@@ -107,6 +107,17 @@ def turbulence_model(case):
     return "laminar"
 
 
+def case_mesh(case, merge_patches=True):
+    """The case's mesh as SimpleFoam holds it: runs of patches with the same boundary entries merged."""
+    m = Mesh(case)
+    if merge_patches:
+        from . import foamio
+        from .fields import group_runs
+        m.merge_patches(group_runs(m, [foamio.read_field(Path(case) / "0" / f)["boundary"]
+                                       for f in ("U", "p", "k", "omega", "nut") if (Path(case) / "0" / f).exists()]))
+    return m
+
+
 class SimpleFoam:
     """simpleFoam on a chosen operator backend: backend='face' (OpenFOAM's face loops, fp64 oracle) or 'ell' (the
     device form, fp64 or fp32)."""
@@ -114,12 +125,7 @@ class SimpleFoam:
     def __init__(self, case, turbulence=True, backend="face", dtype=np.float64, log=print, ell_order="face",
                  merge_patches=True, chunk=1 << 16, host_solver=None):
         self.case = Case(case)
-        self.mesh = m = Mesh(case)
-        if merge_patches:
-            from . import foamio
-            from .fields import group_runs
-            m.merge_patches(group_runs(m, [foamio.read_field(self.case.path / "0" / f)["boundary"]
-                                           for f in ("U", "p", "k", "omega", "nut") if (self.case.path / "0" / f).exists()]))
+        self.mesh = m = case_mesh(self.case.path, merge_patches)
         self.log = log
         self.matrix_hook = None
         self.ops = EllOps(m, dtype, ell_order, chunk=chunk) if backend == "ell" else FaceOps(m, dtype)
