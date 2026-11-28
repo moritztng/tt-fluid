@@ -1,0 +1,74 @@
+"""`--l1 auto` with default `--gcache -1` reserves `T + 1` gather-cache slots (matching runtime), while fixed `--l1`
+retains the `min(6, T + 1)` feasibility floor so tight images whose runtime clamps `gcache` below `T + 1` still lower."""
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = (
+    "--arch bh --mesh 1,1 --cores 2 --layout rcb --tiles 12 --wplace 2 --gw 1 --nsh 1 "
+    "--page 16 --nwin 1024 --tabstream --lsched --phase --sliced --fuse --cse 1 --hlate 1 --min-free-gb 0"
+).split()
+
+
+def _plan(*extra):
+    r = subprocess.run(
+        [sys.executable, "-m", "ttfluid.device.run_mesh", "synth", "1", *BASE, *map(str, extra)],
+        cwd=ROOT, env=dict(os.environ, PYTHONPATH=str(ROOT)), capture_output=True, text=True, timeout=180,
+    )
+    return r.returncode, r.stdout + r.stderr
+
+
+def _last_l1_auto(out):
+    ms = re.findall(r"l1 auto: (\d+) vector slots in L1, CB bytes (\d+)", out)
+    assert ms, out[-2000:]
+    return int(ms[-1][0]), int(ms[-1][1])
+
+
+def _cb_est(out):
+    m = re.search(r"cb_bytes estimate (\d+)", out)
+    assert m, out[-2000:]
+    return int(m.group(1))
+
+
+def test_l1_auto_reserves_full_gcache_and_fixed_l1_keeps_floor():
+    # Measure exact cb_bytes at fixed l1=3 with gcache=6 vs gcache=13 (T=12 -> T+1=13).
+    rc6, out6 = _plan("--l1", 3, "--gcache", 6, "--plan")
+    assert rc6 == 0, out6[-2000:]
+    cb_l3_g6 = _cb_est(out6)
+
+    rc13, out13 = _plan("--l1", 3, "--gcache", 13, "--plan")
+    assert rc13 == 0, out13[-2000:]
+    cb_l3_g13 = _cb_est(out13)
+    assert cb_l3_g13 - cb_l3_g6 == 7 * 4096
+
+    # Pick an L1 budget where l1=3 fits gcache=7 (passes old 6-slot estimate) but starves gcache below T+1=13.
+    budget = cb_l3_g6 + 4096
+    assert cb_l3_g6 < budget < cb_l3_g13
+
+    # Default --gcache -1 with --l1 auto must reserve T+1=13 slots and step down to l1=2, matching explicit --gcache 13.
+    rc_auto, out_auto = _plan("--l1", "auto", "--gcache", -1, "--l1-bytes", budget, "--plan")
+    assert rc_auto == 0, out_auto[-2000:]
+    k_auto, cb_auto = _last_l1_auto(out_auto)
+
+    rc_exp, out_exp = _plan("--l1", "auto", "--gcache", 13, "--l1-bytes", budget, "--plan")
+    assert rc_exp == 0, out_exp[-2000:]
+    k_exp, cb_exp = _last_l1_auto(out_exp)
+    assert k_auto == k_exp == 2
+    assert cb_auto == cb_exp <= budget
+
+    # Control / broken-arm: explicit --gcache 6 on the same budget fits l1=3 (proves budget straddles 6 vs T+1).
+    rc_g6, out_g6 = _plan("--l1", "auto", "--gcache", 6, "--l1-bytes", budget, "--plan")
+    assert rc_g6 == 0, out_g6[-2000:]
+    k_g6, _ = _last_l1_auto(out_g6)
+    assert k_g6 == 3
+
+    # Tight fixed --l1 3 with --gcache -1 must still pass --preflight (runtime clamps gcache to 7), while explicit
+    # --gcache 13 on the same budget is refused.
+    rc_fix, out_fix = _plan("--l1", 3, "--gcache", -1, "--l1-bytes", budget, "--preflight")
+    assert rc_fix == 0 and "preflight ok:" in out_fix, out_fix[-2000:]
+
+    rc_ref, out_ref = _plan("--l1", 3, "--gcache", 13, "--l1-bytes", budget, "--preflight")
+    assert rc_ref != 0 and "over --l1-bytes" in out_ref, out_ref[-2000:]

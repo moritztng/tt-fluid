@@ -476,16 +476,17 @@ else:
     SHS, NSH = pl["SHS"], pl["NSH"]            # words per shadow region, shadow regions (ttfluid.resident.chipplan)
 
 
-    def cb_bytes(E):
+    def cb_bytes(E, full_gcache=False):
         mm = E.m
         pad = lambda n: -(-n // 16) * 64
         fixed = 4096 + 16384 + 8 * 64 * 32 + 32 + 4096 + -(-mm.hwords * 4 // 64) * 64
-        rings = (a.ring * (4096 + 32) + a.ring * 4096 + 4096 + 512 + 512) if mm.ndram else 256
+        rings = (a.ring * (4096 + DA) + a.ring * 4096 + 4096 + 32 * DA) if mm.ndram else 256
         mesh = 8192 + 512 + 2 * K * (16 if mm.red2 else 12 * PP) + NSH * SHS * 4 + 512
         code = (a.page * 1024 if a.page else pad(len(E.c))) + pad(len(E.b)) + (a.nwin * 4 if a.nwin else pad(len(E.n)))
         ts = 2 * (4096 + 2560) if E.tab_stream else 0
         ts += 4096 if E.tab_stream and (a.bpatch != 0 or any(gshare())) else 0      # cb_sync may grow a page for the mailboxes
-        return mm.ntiles * 4096 + code + pad(E.tab.shape[1] + 64) + fixed + rings + mesh + max(a.gcache, 6 if a.gcache < 0 else 0) * 4096 + ts + (0 if mm.ndram else 2048 * min(a.narrow, 2))
+        gc = a.gcache if a.gcache >= 0 else (mm.T + 1 if full_gcache else min(6, mm.T + 1))
+        return mm.ntiles * 4096 + code + pad(E.tab.shape[1] + 64) + fixed + rings + mesh + gc * 4096 + ts + (0 if mm.ndram else 2048 * min(a.narrow, 2))
 
 
     ttfluid.resident.encode.WIDE = a.wide or m.T > 64   # over 65,536 lanes a core: 22-bit gather entries (ttfluid/resident/encode.py)
@@ -512,13 +513,14 @@ else:
             from ttfluid.resident.tabstream import check
             check(E, E.tab_stream, E.tab_cursor)
             print("tabstream check: streamed walk == cursor walk on every core, map and tile (wide %d)" % ttfluid.resident.encode.WIDE, flush=True)
-        if a.l1 == "auto" and cb_bytes(E) > a.l1_bytes:   # as run_vm.py: as many vector slots in L1 as fit
-            k = max(0, int((a.l1_bytes - (cb_bytes(E) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
+        if a.l1 == "auto" and cb_bytes(E, full_gcache=True) > a.l1_bytes:   # as run_vm.py: as many vector slots in L1 as fit
+            k = max(0, int((a.l1_bytes - (cb_bytes(E, full_gcache=True) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
             while True:
                 m.place(k, print)
                 E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips)
-                print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb_bytes(E)), flush=True)
-                if cb_bytes(E) <= a.l1_bytes or k == 0:
+                cb = cb_bytes(E, full_gcache=True)
+                print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
+                if cb <= a.l1_bytes or k == 0:
                     break
                 k -= 1
         if a.gtile:
