@@ -11,6 +11,7 @@
 #define CFD_ADR(r, k) "sh2add " #r ", " #r ", %[src]\n"
 #define CFD_LDV(r, k) "lw " #r ", 0(" #r ")\n"
 #define CFD_STV(r, k) "sw " #r ", 4*" #k "(%[out])\n"
+#define CFD_R4(F) F(t0, 0) F(t1, 1) F(t2, 2) F(t3, 3)
 #define CFD_R16(F) \
     F(t0, 0) F(t1, 1) F(t2, 2) F(t3, 3) F(t4, 4) F(t5, 5) F(t6, 6) F(s2, 7) F(s3, 8) \
     F(s4, 9) F(s5, 10) F(s6, 11) F(s7, 12) F(s8, 13) F(s9, 14) F(s10, 15)
@@ -25,7 +26,12 @@ static __attribute__((noinline, optimize("O3"))) void cfd_gather16(
         asm volatile("1:\n" CFD_R16(CFD_LHU) CFD_R16(CFD_ADR) CFD_R16(CFD_LDV) CFD_R16(CFD_STV)
                      "addi %[ix], %[ix], 32\naddi %[out], %[out], 64\nbne %[ix], %[end], 1b\n"
                      : [ix] "+r"(ix), [out] "+r"(out) : [src] "r"(src), [end] "r"(end) : CFD_CLOB);
-    for (uint32_t e = n & ~15u; e < n; ++e) *out++ = src[*ix++];
+    const uint16_t* const e4 = ix + ((n & 15u) & ~3u);
+    if (ix != e4)
+        asm volatile("1:\n" CFD_R4(CFD_LHU) CFD_R4(CFD_ADR) CFD_R4(CFD_LDV) CFD_R4(CFD_STV)
+                     "addi %[ix], %[ix], 8\naddi %[out], %[out], 16\nbne %[ix], %[e4], 1b\n"
+                     : [ix] "+r"(ix), [out] "+r"(out) : [src] "r"(src), [e4] "r"(e4) : "t0", "t1", "t2", "t3", "memory");
+    for (uint32_t e = n & ~3u; e < n; ++e) *out++ = src[*ix++];
 #else
     uint32_t e = 0;
     for (; e + 8 <= n; e += 8) {

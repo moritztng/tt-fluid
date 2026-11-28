@@ -247,8 +247,9 @@ void kernel_main() {
     const auto t_blob = TensorAccessor(a_blob, get_common_arg_val<uint32_t>(xy0 + P + 1), 4096);
     const uint32_t TBP = get_arg_val<uint32_t>(2);
     const uint32_t ts0 = get_write_ptr(CFD_TABSTREAM);
-    // two staging buffers of 4096 + 64 * 32 bytes (run_vm.py CB_TS): GATHER reads tile t + 1 while it applies tile t
-    constexpr uint32_t TSB = 4096 + 64 * 32;
+    // two staging buffers of 4096 + 2560 B (run_mesh.py CB_TS): fits a dense tile (512 loc + 1024 halo/zero = 6144 B)
+    // plus DA=64 alignment slack across 3 sections (<= 6528 B) and worst-case 17-section sparse tiles (<= 6272 B)
+    constexpr uint32_t TSB = 4096 + 2560;
     const uint32_t* sp_[2][17];
     uint32_t sn_[2][17];
     const uint32_t** sp = sp_[0];
@@ -271,10 +272,14 @@ void kernel_main() {
         for (uint32_t k = 0; k < ns; ++k) {
             const uint32_t j = k * tm + t;
             const uint32_t a = t < tm ? base + H[j] : 0, n = t < tm ? H[j + 1] - H[j] : 0;
+            sn[k] = n;
+            if (!n) {
+                sp[k] = nullptr;
+                continue;
+            }
             uint32_t o = (core * TBP * 1024 + a) * 4;
             st += o & (DA - 1);
             sp[k] = reinterpret_cast<const uint32_t*>(st);
-            sn[k] = n;
             for (uint32_t r = n * 4, d = st; r;) {
                 const uint32_t w = o & 4095, c = r < 4096 - w ? r : 4096 - w;
                 noc_async_read(t_blob.get_noc_addr(o >> 12, 0) + w, d, c);
@@ -556,7 +561,7 @@ void kernel_main() {
     // Dispatch a 1,024-lane dense gather across up to 5 RISCs (NCRISC, BRISC, UNPACK, MATH, PACK) with disjoint
     // contiguous lane slices; waits for every active helper before returning so halo/zero overlays stay bit-exact.
     auto dense_tile = [&](const uint32_t* gs, const uint16_t* ix, uint32_t* o,
-                          uint32_t nN, uint32_t nB, uint32_t nU, uint32_t nM, uint32_t nP) -> bool {
+                          uint32_t nN, uint32_t nB, uint32_t nU, uint32_t nM, uint32_t nP) __attribute__((noinline)) -> bool {
         uint32_t off = nN;
 #ifdef CFD_BMBOX
         if (nB) {
