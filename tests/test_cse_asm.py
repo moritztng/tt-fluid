@@ -128,6 +128,7 @@ def test_gbatch_pseg_span_bitwise_and_devsim():
         dict(cse_ir=4, gbatch=True, pseg=0),
         dict(cse_ir=4, gbatch=True, pseg=3),
         dict(cse_ir=4, gbatch=True, pseg=3, l1_vec=2, lsplit=1),
+        dict(cse_ir=4, gbatch=True, pseg=3, l1_vec=2, lsplit=1, span=3),
     ):
         kw = {**KW, **extra}
         m = Machine(prog, s.mesh, P=4, log=lambda *a: None, **kw)
