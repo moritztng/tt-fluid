@@ -177,6 +177,7 @@ ap.add_argument("--gbatch", type=int, default=0, help="1: group outer-body singl
                 "(cuts halo slots and L1 span fills), serve pending DRAM halos and pseg patched loads from the L1 span (Machine(gbatch=True)), bit-exact")
 ap.add_argument("--span-homes", type=int, default=0, help="1: allow equal-size vectors with disjoint intra-segment spans to share a physical L1/DRAM slot "
                 "(Machine(span_homes=True); frees an L1 colour inside Krylov loops, bit-exact)")
+ap.add_argument("--tmask", type=int, default=0, help="1: contiguous-prefix tail mask (2 one-tile constants instead of a T-tile L1 mask colour, bit-exact); 2: broken arm")
 ap.add_argument("--pseg", type=int, default=0, help="as run_vm.py: a split gather joins its fused run as one reader-patched page (Machine(pseg)); 3, 4 need --tabstream (mesh has no trid). Default 0 keeps the built images unchanged")
 ap.add_argument("--os", type=int, default=0, help="1: BRISC built for size (#pragma GCC optimize Os), 2: NCRISC too, for a program over the kernel config buffer")
 ap.add_argument("--stock-sfpu", action="store_true", help="disable Blackhole fast SFPU ops (CFD_STOCK_SFPU), for A/B comparison")
@@ -276,7 +277,7 @@ if a.tsort:   # images and --save files from before the flag have unsorted table
     LOWER["tsort"] = 1
 # flags added since: in LOWER only when not at their default, so an image or --save without them still matches
 LOWER.update({k: getattr(a, k) for k in ("cse", "dedup", "narrow", "amg", "amg_kind", "amg_stack", "amg_vec", "ptiles", "lsched", "sliced", "amg_smoothed", "amg_lag",
-                                         "amg_lag_warm", "amg_depth", "amg_min_core", "amg_global", "hlate", "hre", "gtile", "vpre", "vpost", "vcoarse", "vgamma", "forces", "pseg", "lsplit", "span", "hpack", "gsmin", "gbatch", "order", "span_homes") if getattr(a, k) != ap.get_default(k)})
+                                         "amg_lag_warm", "amg_depth", "amg_min_core", "amg_global", "hlate", "hre", "gtile", "vpre", "vpost", "vcoarse", "vgamma", "forces", "pseg", "lsplit", "span", "hpack", "gsmin", "gbatch", "order", "span_homes", "tmask") if getattr(a, k) != ap.get_default(k)})
 assert a.pseg < 3 or a.tabstream, "--pseg 3, 4 patch many pages per stream: the reader does that with --tabstream only"
 assert not a.amg_global or a.emuonly or a.plan, "--amg-global: a CPU reference (the gateway carries the cell plan only)"
 IMG = None
@@ -440,7 +441,7 @@ else:
                         l1_vec=None if a.l1 in (None, "auto") else int(a.l1), fuse=a.fuse, redm=bool(a.redm), sched=a.sched, hoist=bool(a.hoist),
                         joint_red=bool(a.jointred), fold1=bool(a.fold1), fusepart=bool(a.fusepart), gsplit=bool(a.gsplit), wplace=a.wplace,
                         bcast_run=bool(a.bcast), bgather=bool(a.bgather), bscal=bool(a.bscal), scratch_cap=a.cap, narrow=a.narrow,
-                        amg_vec=a.amg_vec, ptiles=a.ptiles, lsched=a.lsched, sliced=a.sliced, dedup=bool(a.dedup), cse_ir=a.cse, hlate=bool(a.hlate), hre=a.hre, pseg=a.pseg, span=a.span, lsplit=a.lsplit, order=a.order, hpack=bool(a.hpack), gsmin=a.gsmin, gbatch=bool(a.gbatch), span_homes=bool(a.span_homes))
+                        amg_vec=a.amg_vec, ptiles=a.ptiles, lsched=a.lsched, sliced=a.sliced, dedup=bool(a.dedup), cse_ir=a.cse, hlate=bool(a.hlate), hre=a.hre, pseg=a.pseg, span=a.span, lsplit=a.lsplit, order=a.order, hpack=bool(a.hpack), gsmin=a.gsmin, gbatch=bool(a.gbatch), span_homes=bool(a.span_homes), tmask=a.tmask)
         if a.gdump:
             from ttfluid.tools import gcensus
             gcensus.dump(m, prog, a.gdump, [int(x) for x in a.gdump_cores.split(",")] if a.gdump_cores else list(range(0, P, 11)))

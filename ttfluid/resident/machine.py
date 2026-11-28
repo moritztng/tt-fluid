@@ -1451,7 +1451,7 @@ def slot_extents(code, space, cells, slotfold, L, T):
 class Machine:
     def __init__(self, prog, mesh, P, nslot=NSLOT, log=print, layout="rcb", tiles=None, l1_vec=None, fuse=False, scratch_cap=32,
                  span_homes=False, hoist=False, cap_min=False, sched=False, amg_vec=False, ptiles=False, bcast_run=False, joint_red=False, fold1=False,
-                 gsplit=False, fusepart=False, bgather=False, wplace=False, mad=False, bscal=False, hsplit=False, bloc=0, hrun=False, chip_cores=None, red2=None, chip_line=False, redm=False, pseg=False, dedup=False, narrow=False, lsched=False, sliced=False, cse_ir=False, hlate=False, hre=0, span=0, lsplit=False, order="index", hpack=False, gsmin=0.0, gbatch=False):
+                 gsplit=False, fusepart=False, bgather=False, wplace=False, mad=False, bscal=False, hsplit=False, bloc=0, hrun=False, chip_cores=None, red2=None, chip_line=False, redm=False, pseg=False, dedup=False, narrow=False, lsched=False, sliced=False, cse_ir=False, hlate=False, hre=0, span=0, lsplit=False, order="index", hpack=False, gsmin=0.0, gbatch=False, tmask=0):
         # two-stage reductions: fold the chip's partials, then the K chip sums. Needed when K * P partials do not fit
         # one fold tile, and the default from 8 chips (r13 2x4: 520.3 vs 546.9 ms/it). Joint reductions (redm/joint_red)
         # pack up to 3 sums into both stages (scope 1 via bc, scope 2 in the 16-B XB chip block: 0 extra fabric bytes).
@@ -1557,6 +1557,9 @@ class Machine:
         self.maps = Maps(prog, self.lay, self.space)
         self.maps.group = chip_cores
         self.masks = {}
+        self.tmask = int(tmask)
+        self.tmasks = {}
+        self.pre_core = {}
         assert not self.red2 or (chip_cores <= LANES and P // chip_cores <= LANES)
         assert self.red2 or P <= LANES, "K * P partials exceed one fold tile"
         # fixed zeroed tiles, alternating per reduction (triples under joint_red, a second stage under red2)
@@ -1703,6 +1706,41 @@ class Machine:
             self.pre[r] = np.ones(sp.n, self.F)      # preloaded; padding lanes are 0 by the scatter
         return self.masks[sp.name]
 
+    def _tail_mask(self, sp):
+        """Contiguous-prefix reduction mask for a multi-tile space: 2 one-tile constants (tail_mask, q_full)
+        instead of a T-tile L1 vector colour (frees 156 KB at Small k2 and skips 97% of mask loads/where ops).
+        Returns None (falling back to _mask) if disabled, T <= 1, or any core's live lanes are non-contiguous."""
+        if not self.tmask or sp.name not in self.lay.wide or self.Ts.get(sp.name, 1) <= 1:
+            return None
+        if sp.name in self.tmasks:
+            return self.tmasks[sp.name]
+        Tsp = self.Ts[sp.name]
+        arr = self.lay.scatter(sp, np.ones(sp.n, self.F), Tsp)
+        cnt = self.lay.count[sp.name]
+        cols = np.arange(Tsp * LANES, dtype=np.int64)[None, :]
+        if not bool(np.array_equal(arr != 0, cols < cnt[:, None])):
+            self.tmasks[sp.name] = None
+            return None
+        tail_r = self._tmp(SCALAR)
+        q_r = self._tmp(SCALAR)
+        q = (cnt // LANES).astype(np.uint32)
+        rem = (cnt % LANES).astype(np.int64)
+        tail = (np.arange(LANES, dtype=np.int64)[None, :] < rem[:, None]).astype(self.F)
+        if self.tmask == 2:   # broken arm: skip tail masking (or zero tile 0 if exact multiple of LANES)
+            if (rem == 0).all():
+                q[:] = 0
+                tail[:] = 0.0
+            else:
+                q = q + 1
+        qarr = np.zeros((self.P, LANES), np.uint32)
+        qarr[:, 0] = q
+        self.pre[tail_r] = None
+        self.pre[q_r] = None
+        self.pre_core[tail_r] = tail
+        self.pre_core[q_r] = qarr.view(self.F)
+        self.tmasks[sp.name] = (tail_r, q_r)
+        return (tail_r, q_r)
+
     # ---- IR -> MIR
     def _lower(self):
         code = self.code
@@ -1800,8 +1838,12 @@ class Machine:
                     sp = self.space[x]
                     assert sp is not SCALAR
                     part = self._tmp(SCALAR)
-                    partial = [("ld", 0, x), ("ld", 1, self._mask(sp)), ("fill", 2, 0.0),
-                               ("op", "where", 0, 1, 0, 2), ("fold", 0)]
+                    tm = self._tail_mask(sp)
+                    if tm is not None:
+                        partial = [("ld", 0, x), ("tmask", 0, 1, 2, tm[0], tm[1]), ("fold", 0)]
+                    else:
+                        partial = [("ld", 0, x), ("ld", 1, self._mask(sp)), ("fill", 2, 0.0),
+                                   ("op", "where", 0, 1, 0, 2), ("fold", 0)]
                     if self.is_vec(x) and self.T > 1 and self.fold1 and not self.fusepart:   # fusepart folds once itself
                         # fold1: the masked tiles add lane by lane into one tile, folded once (not once per tile)
                         acc = self._tmp(SCALAR)
@@ -1878,6 +1920,8 @@ class Machine:
             return [u[1], u[2]]
         if k == "un":
             return [u[2]]
+        if k == "tmask":
+            return [u[1], u[2], u[3]]
         return None
 
     # ---- mad: a multiply whose product is only read by the next add or subtract of the block becomes one SFPU pass
@@ -1889,6 +1933,8 @@ class Machine:
             return (), (u[1],)
         if k in ("fold",):
             return (u[1],), (u[1],)
+        if k == "tmask":
+            return (u[1],), (u[1], u[2], u[3])
         if k == "op":
             return tuple(u[3:]), (u[2],)
         if k == "cpd":
@@ -1961,6 +2007,13 @@ class Machine:
             if x[0] != "blk" or len(x[2]) != 1 or x[2][0][0] != 0:
                 return None
             u = x[1]
+            if len(u) >= 3 and u[0][:2] == ("ld", 0) and u[1][0] == "tmask" and u[1][1:4] == (0, 1, 2) and u[2] == ("fold", 0):
+                tm = ("tmask", u[1][4], u[1][5])
+                if len(u) == 3:
+                    return u[0][2], tm, None, x[2][0][1]
+                if len(u) == 5 and u[3][:2] == ("ld", 1) and u[4] == ("op", "add", 0, 0, 1) and u[3][2] == x[2][0][1]:
+                    return u[0][2], tm, x[2][0][1], x[2][0][1]
+                return None
             if len(u) < 5 or u[0][:2] != ("ld", 0) or u[1][:2] != ("ld", 1) or u[2] != ("fill", 2, 0.0) or \
                     u[3] != ("op", "where", 0, 1, 0, 2) or u[4] != ("fold", 0):
                 return None
@@ -2019,11 +2072,12 @@ class Machine:
                     out.append(mir[init])
             if i in merged:
                 (m, z, tq), mask, parts = merged[i]
-                uops = list(x[1]) + [("ld", m, mask), ("fill", z, 0.0)]
+                is_tm = isinstance(mask, tuple) and mask[0] == "tmask"
+                uops = list(x[1]) + ([] if is_tm else [("ld", m, mask), ("fill", z, 0.0)])
                 once = self.fold1 and all(acc is not None for _, _, acc, _ in parts)
                 for sx, part, acc, _ in parts:
                     # fold1: the masked tiles add lane by lane into part, folded once after the block
-                    uops += [("op", "where", sx, m, sx, z)] + ([] if once else [("fold", sx)])
+                    uops += ([("tmask", sx, m, z, mask[1], mask[2])] if is_tm else [("op", "where", sx, m, sx, z)]) + ([] if once else [("fold", sx)])
                     if acc is not None:
                         uops += [("ld", tq, acc), ("op", "add", sx, sx, tq)]
                 xr = {r for _, _, _, r in parts}
@@ -2249,7 +2303,8 @@ class Machine:
         run defines, writes nothing it touched) moves before it; one that only reads what the run defines (a halo push
         or reduction of a run value, a gather of one) moves after it, and the run continues until a block touches what
         such a deferred instruction reads or writes. Order among moved instructions is kept, so values are unchanged."""
-        reads = lambda b: {u[2] for u in b[1] if u[0] in ("ld", "lds", "rvf") and u[2] != "__anchor__"}
+        reads = lambda b: ({u[2] for u in b[1] if u[0] in ("ld", "lds", "rvf") and u[2] != "__anchor__"} |
+                           {r for u in b[1] if u[0] == "tmask" for r in (u[4], u[5])})
         out, pre, cur, post = [], [], [], []
         defs, rd, shifted = set(), set(), set()
         pdefs, puses = set(), set()      # what the deferred instructions write / read
@@ -2545,6 +2600,8 @@ class Machine:
                 return (u[2],)
             if k == "op":
                 return u[2:]
+            if k == "tmask":
+                return (u[1], u[2], u[3])
             raise ValueError(u)
 
         def u_remap(u, mp):
@@ -2557,6 +2614,8 @@ class Machine:
                 return (k, u[1], mp[u[2]])
             if k == "op":
                 return (k, u[1]) + tuple(mp[x] for x in u[2:])
+            if k == "tmask":
+                return (k, mp[u[1]], mp[u[2]], mp[u[3]], u[4], u[5])
             raise ValueError(u)
 
         t_orig = self.tiles(blks)
@@ -2802,7 +2861,7 @@ class Machine:
         # one-tile preloaded register nothing writes (a vector, a mask included, may move to DRAM in _place; a
         # written tile would add sync waits)
         wr = {r for ins in mir for r in _mir_defs(ins)}
-        ro = sorted(phys[r] for r in self.pre if r in phys and not pool(r) and r not in wr and r not in self.fold)
+        ro = sorted(phys[r] for r in self.pre if r in phys and not pool(r) and r not in wr and r not in self.fold and r not in self.pre_core)
         assert nsmall > 0
         phys["__anchor__"] = ro[0] if ro else 0
         # halo slots, colored per plan into disjoint ranges: a slot's credit and data counters assume one sender set
@@ -3524,7 +3583,7 @@ class Machine:
                 for r in rr:
                     cocc[r] |= rr
         small = lambda y: y in phys and y != "__anchor__" and not isinstance(y, tuple) and not isv(y) and phys[y] < ns
-        fixed = {phys["__anchor__"]} | {phys[r] for r in self.fold if r in phys}
+        fixed = {phys["__anchor__"]} | {phys[r] for r in self.fold if r in phys} | {phys[r] for r in self.pre_core if r in phys}
         out = {}
         for r in regs:
             n = min(self.size(r), T)
@@ -3748,7 +3807,8 @@ class Machine:
                 return {r for b in x[1] for r in tile_reads(b)}
             if x[0] == "blk":
                 return {u[2] for u in x[1] if u[0] in ("ld", "lds") and u[2] != "__anchor__"} | \
-                       {r for u in x[1] if u[0] == "ldr" for r in ([u[2]] if u[2] is not None else []) + [s for s, _ in u[5]]}
+                       {r for u in x[1] if u[0] == "ldr" for r in ([u[2]] if u[2] is not None else []) + [s for s, _ in u[5]]} | \
+                       {r for u in x[1] if u[0] == "tmask" for r in (u[4], u[5])}
             if x[0] == "gather":
                 return {s for s, _ in x[3]}
             if x[0] == "halo":
@@ -3768,6 +3828,8 @@ class Machine:
                     slot[u[1]] = u[2] != "__anchor__" and u[2] not in nonu and small(u[2])
                 elif k in ("lds", "ldr", "fold"):
                     slot[u[1]] = False
+                elif k == "tmask":
+                    slot[u[1]] = slot[u[2]] = slot[u[3]] = False
                 elif k == "cpd":
                     slot[u[2]] = slot.get(u[1], False)
                 elif k == "un":
@@ -3902,7 +3964,8 @@ class Machine:
         pack token; a tile read at or before the block that writes it is carried to the next pass (a partial), which
         a token at the end of the pass covers."""
         phys = self.phys
-        rd = lambda b: {phys[u[2]] for u in b[1] if u[0] in ("ld", "lds", "rvf") and phys[u[2]] < DBASE}
+        rd = lambda b: ({phys[u[2]] for u in b[1] if u[0] in ("ld", "lds", "rvf") and phys[u[2]] < DBASE} |
+                        {phys[r] for u in b[1] if u[0] == "tmask" for r in (u[4], u[5]) if phys[r] < DBASE})
         wr = lambda b: {phys[r] for _, r in b[2] if phys[r] < DBASE}
         items, packed, seen_rd, carried = [], set(), set(), False
         for b in ins[1]:
@@ -3954,6 +4017,8 @@ def _mir_uses(ins):
             elif u[0] == "ldr":
                 out += ([u[2]] if u[2] is not None else []) + [s for s, h in u[5]] + \
                        [("H", h) for s, h in u[5] if h is not None]
+            elif u[0] == "tmask":
+                out += [u[4], u[5]]
         return out
     if op == "gather":
         return [s for s, h in ins[3]] + [("H", h) for s, h in ins[3] if h is not None]
@@ -3997,7 +4062,8 @@ def _rename_uses(ins, ren):
     if op == "blk":
         return ("blk", [(u[0], u[1], f(u[2])) + u[3:] if u[0] in ("ld", "rvf", "lds") else
                         (u[:2] + (f(u[2]) if u[2] is not None else None,) + u[3:5] + ([(f(s), h) for s, h in u[5]],))
-                        if u[0] == "ldr" else u for u in ins[1]], ins[2])
+                        if u[0] == "ldr" else
+                        (u[0], u[1], u[2], u[3], f(u[4]), f(u[5])) if u[0] == "tmask" else u for u in ins[1]], ins[2])
     if op == "gather":
         return ("gather", f(ins[1]), ins[2], [(f(s), h) for s, h in ins[3]])
     if op == "red" and len(ins) > 4:
@@ -4116,6 +4182,9 @@ def _mir_access(ins, phys):
             elif u[0] == "ldr":
                 for r in ([u[2]] if u[2] is not None else []) + [s for s, h in u[5]]:
                     a.append(("N", phys[r], "R"))
+            elif u[0] == "tmask":
+                a.append(("U", phys[u[4]], "R"))
+                a.append(("U", phys[u[5]], "R"))
         for _, r in ins[2]:
             a.append(("B" if phys[r] >= DBASE else "P", phys[r], "W"))
     elif op == "gather":
