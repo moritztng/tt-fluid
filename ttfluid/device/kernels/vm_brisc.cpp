@@ -123,6 +123,12 @@ static __attribute__((noinline, optimize("O3"))) void cfd_bsvc_run(volatile tt_l
             cfd_gather16(src, reinterpret_cast<const uint16_t*>(xs), n & 0x7fffffffu, out);
             continue;
         }
+#ifdef CFD_RUNCOPY
+        if (n & (1u << 30)) {   // run-copy tile slice (vm_ncrisc.cpp runcopy_tile)
+            cfd_gather_run(src, xs, n & 0x3fffffffu, out);
+            continue;
+        }
+#endif
 #endif
         uint32_t e = 0;
         for (; e + 4 <= n; e += 4) {

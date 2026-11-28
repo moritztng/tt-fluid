@@ -139,8 +139,8 @@ void kernel_main() {
     // D-gather mailbox: 64 B before TMB for MATH (trisc1) and PACK (trisc2) on dense tiles
     constexpr uint32_t DMB = CFD_SYNCB / 4 - 144;
     enum : uint32_t { D_SRC = DMB, D_IX = DMB + 1, D_OUT = DMB + 2,
-                      D_MSEQ = DMB + 4, D_MOFF = DMB + 5, D_MDONE = DMB + 6,
-                      D_PSEQ = DMB + 8, D_POFF = DMB + 9, D_PDONE = DMB + 10 };
+                      D_MSEQ = DMB + 4, D_MOFF = DMB + 5, D_MDONE = DMB + 6, D_MCMD = DMB + 7,
+                      D_PSEQ = DMB + 8, D_POFF = DMB + 9, D_PDONE = DMB + 10, D_PCMD = DMB + 11 };
 #ifdef CFD_DMP_M
     uint32_t mseq = 0;
 #endif
@@ -558,16 +558,46 @@ void kernel_main() {
         ok_;                                                                     \
     })
 #ifdef CFD_DENSE
-    // Dispatch a 1,024-lane dense gather across up to 5 RISCs (NCRISC, BRISC, UNPACK, MATH, PACK) with disjoint
-    // contiguous lane slices; waits for every active helper before returning so halo/zero overlays stay bit-exact.
-    auto dense_tile = [&](const uint32_t* gs, const uint16_t* ix, uint32_t* o,
+    // Dispatch a 1,024-lane dense (sn0 == 512) or run-copy (sn0 < 512, CFD_RUNCOPY) gather across up to 5 RISCs
+    // with disjoint contiguous lane slices; waits for every active helper before returning so halo/zero overlays stay bit-exact.
+    auto dense_tile = [&](const uint32_t* gs, const uint32_t* sp0, uint32_t sn0, uint32_t* o,
                           uint32_t nN, uint32_t nB, uint32_t nU, uint32_t nM, uint32_t nP) __attribute__((noinline)) -> bool {
-        uint32_t off = nN;
+        const uint16_t* const ix = reinterpret_cast<const uint16_t*>(sp0);
+        uint32_t off = nN, cB = 0, cU = 0, cP = 0;
+#ifdef CFD_RUNCOPY
+        const bool is_rc = sn0 != 512;
+        if (is_rc) {
+            nM = 0;
+            if (nB && nU && nP) {
+                const uint32_t w2 = sp0[2], w3 = sp0[3], w4 = sp0[4];
+                const uint32_t q1 = w2 & 0xffffu, q2 = w3 & 0xffffu, q3 = w4 & 0xffffu;
+                nN = q1, nB = q2 - q1, nU = q3 - q2, nP = 1024 - q3;
+                cB = w2 >> 16, cU = w3 >> 16, cP = w4 >> 16;
+            } else if (nB && nU) {
+                const uint32_t w0 = sp0[0], w1 = sp0[1];
+                const uint32_t c1 = w0 & 0xffffu, c2 = w1 & 0xffffu;
+                nN = c1, nB = c2 - c1, nU = 1024 - c2, nP = 0;
+                cB = w0 >> 16, cU = w1 >> 16;
+            } else if (nB) {
+                const uint32_t w3 = sp0[3];
+                const uint32_t q2 = w3 & 0xffffu;
+                nN = q2, nB = 1024 - q2, nU = 0, nP = 0;
+                cB = w3 >> 16;
+            } else {
+                nN = 1024, nB = 0, nU = 0, nP = 0;
+            }
+            off = nN;
+        }
+#else
+        constexpr bool is_rc = false;
+        (void)sn0;
+#endif
+        const uint32_t flag = is_rc ? (1u << 30) : (1u << 31);
 #ifdef CFD_BMBOX
         if (nB) {
             S[M_JOB] = reinterpret_cast<uint32_t>(gs);
-            S[M_JOB + 1] = reinterpret_cast<uint32_t>(ix + off);
-            S[M_JOB + 2] = nB | (1u << 31);
+            S[M_JOB + 1] = is_rc ? reinterpret_cast<uint32_t>(sp0 + cB) : reinterpret_cast<uint32_t>(ix + off);
+            S[M_JOB + 2] = nB | flag;
             S[M_JOB + 3] = reinterpret_cast<uint32_t>(o + off);
             S[M_N] = 1;
             off += nB;
@@ -576,8 +606,8 @@ void kernel_main() {
 #ifdef CFD_TMBOX
         if (nU) {
             S[T_JOB] = reinterpret_cast<uint32_t>(gs);
-            S[T_JOB + 1] = reinterpret_cast<uint32_t>(ix + off);
-            S[T_JOB + 2] = nU | (1u << 31);
+            S[T_JOB + 1] = is_rc ? reinterpret_cast<uint32_t>(sp0 + cU) : reinterpret_cast<uint32_t>(ix + off);
+            S[T_JOB + 2] = nU | flag;
             S[T_JOB + 3] = reinterpret_cast<uint32_t>(o + off);
             S[T_N] = 1;
             off += nU;
@@ -586,17 +616,21 @@ void kernel_main() {
 #ifdef CFD_DMP
         if (nM || nP) {
             S[D_SRC] = reinterpret_cast<uint32_t>(gs);
-            S[D_IX] = reinterpret_cast<uint32_t>(ix);
+            S[D_IX] = reinterpret_cast<uint32_t>(sp0);
             S[D_OUT] = reinterpret_cast<uint32_t>(o);
 #ifdef CFD_DMP_M
             if (nM) { S[D_MOFF] = off | (nM << 16); off += nM; }
 #endif
 #ifdef CFD_DMP_P
-            if (nP) { S[D_POFF] = off | (nP << 16); off += nP; }
+            if (nP) {
+                S[D_POFF] = off | ((nP | (is_rc ? 0x8000u : 0u)) << 16);
+                if (is_rc) S[D_PCMD] = cP;
+                off += nP;
+            }
 #endif
         }
 #endif
-        (void)off; (void)nB; (void)nU; (void)nM; (void)nP;
+        (void)off; (void)cB; (void)cU; (void)cP; (void)flag; (void)nB; (void)nU; (void)nM; (void)nP;
         asm volatile("" ::: "memory");
         invalidate_l1_cache();
 #ifdef CFD_DMP_M
@@ -611,7 +645,13 @@ void kernel_main() {
 #ifdef CFD_TMBOX
         if (nU) S[T_SEQ] = ++tseq;
 #endif
-        if (nN) cfd_gather16(gs, ix, nN, o);
+        if (nN) {
+#ifdef CFD_RUNCOPY
+            if (is_rc) cfd_gather_run(gs, sp0 + 5, nN, o);
+            else
+#endif
+            cfd_gather16(gs, ix, nN, o);
+        }
 #ifdef CFD_BMBOX
         if (nB && !WAIT_UNTIL(S[M_DONE] == bseq, 21)) return false;
 #endif
@@ -780,7 +820,6 @@ void kernel_main() {
                             // order, so every lane is gathered once with a sequential store across up to 5 RISCs;
                             // halo values and zero lanes go on top once every helper has answered
                             const uint32_t* const gs = A + parts[0] * 1024;
-                            const uint16_t* const ix = reinterpret_cast<const uint16_t*>(sp[0]);
                             uint32_t* const o = dst + 1024 * t;
 #ifdef CFD_DSHARE
                             static_assert(CFD_DN + CFD_DB + CFD_DU + CFD_DM + CFD_DP == 64, "dshare sum");
@@ -798,7 +837,7 @@ void kernel_main() {
 #endif
                             constexpr uint32_t dN = 1024 - dB - dU, dM = 0, dP = 0;
 #endif
-                            if (!dense_tile(gs, ix, o, dN, dB, dU, dM, dP)) { run = false; break; }
+                            if (!dense_tile(gs, sp[0], sn[0], o, dN, dB, dU, dM, dP)) { run = false; break; }
                             scatter(hbuf(parts[1]), sp[1], sn[1], dt);
                             for (uint32_t e = 0; e < sn[2]; ++e) dt[sp[2][e]] = 0;
                         } else
@@ -1208,7 +1247,7 @@ void kernel_main() {
 #endif
                                     constexpr uint32_t pN = 1024 - pB - pU, pM = 0, pP = 0;
 #endif
-                                    if (!dense_tile(A + sd * 1024, reinterpret_cast<const uint16_t*>(sp[0]), pd, pN, pB, pU, pM, pP)) {
+                                    if (!dense_tile(A + sd * 1024, sp[0], sn[0], pd, pN, pB, pU, pM, pP)) {
                                         run = false;
                                         break;
                                     }

@@ -103,6 +103,10 @@ ap.add_argument("--tabdense", type=int, default=0, help="N > 0 with --tabstream:
                 "530 is the measured break-even on BH (6.45 cycles a dense lane against 12.1 a residue entry)")
 ap.add_argument("--tabdense-break", type=int, default=0, help="the broken arm of the --tabdense gate: N pairs of lanes of every dense table of "
                 "core 0 read each other's source, so the state must differ from the control's")
+ap.add_argument("--tabrun", type=int, default=0, help="RMIN > 0 with --tabdense: encode qualifying dense tiles (< 512 words) as run-copy command "
+                "streams with balanced 2T/3T/4T splits and halo/zero don't-care bridging (CFD_RUNCOPY; tabstream.encode_runcopy). Bit-exact.")
+ap.add_argument("--run-weights", default="1,1,1", help="comma-separated 3-thread (NCRISC,BRISC,UNPACK) cost weights for --tabrun (e.g. 1,1,1 or 3,2,3)")
+ap.add_argument("--tabrun-break", type=int, default=0, help="the broken arm of the --tabrun gate: corrupt the first N COPY-RUN commands of core 0")
 ap.add_argument("--tsort", type=int, default=None, help="as run_vm.py: tabstream residue entries sorted by source tile (CFD_TSORT). "
                 "Default on with --tabstream; with --from-images as the images were lowered")
 ap.add_argument("--bpatch", type=int, default=None, help="as run_vm.py: -1 / unset auto (4 when --tabstream and >= --bpatch-min local residue entries per patched map tile), K in 1..7 BRISC scatters (8 - K) / 8 of a patched page's L1 residue (CFD_BPATCH; mailbox in the last 256 B of cb_sync)")
@@ -269,7 +273,7 @@ if a.tsort:   # images and --save files from before the flag have unsorted table
     LOWER["tsort"] = 1
 # flags added since: in LOWER only when not at their default, so an image or --save without them still matches
 LOWER.update({k: getattr(a, k) for k in ("cse", "dedup", "narrow", "amg", "amg_kind", "amg_stack", "amg_vec", "ptiles", "lsched", "sliced", "amg_smoothed", "amg_lag",
-                                         "amg_lag_warm", "amg_depth", "amg_min_core", "amg_global", "hlate", "hre", "gtile", "vpre", "vpost", "vcoarse", "vgamma", "forces", "pseg", "lsplit", "span", "hpack", "gsmin", "gbatch", "order") if getattr(a, k) != ap.get_default(k)})
+                                         "amg_lag_warm", "amg_depth", "amg_min_core", "amg_global", "hlate", "hre", "gtile", "vpre", "vpost", "vcoarse", "vgamma", "forces", "pseg", "lsplit", "span", "hpack", "gsmin", "gbatch", "order", "tabrun", "run_weights") if getattr(a, k) != ap.get_default(k)})
 assert a.pseg < 3 or a.tabstream, "--pseg 3, 4 patch many pages per stream: the reader does that with --tabstream only"
 assert not a.amg_global or a.emuonly or a.plan, "--amg-global: a CPU reference (the gateway carries the cell plan only)"
 IMG = None
@@ -484,17 +488,25 @@ else:
     ttfluid.resident.encode.WIDE = a.wide or m.T > 64   # over 65,536 lanes a core: 22-bit gather entries (ttfluid/resident/encode.py)
     assert a.tabstream or not ttfluid.resident.encode.WIDE, "T=%d > 64 needs --tabstream" % m.T
     assert not (ttfluid.resident.encode.WIDE and (a.tgts or a.gtile)), "--tgts / --gtile hand over 16-bit gather entries (vm_compute tsvc): not with wide ones"
+    run_w = tuple(float(x) for x in a.run_weights.split(","))
+    assert len(run_w) == 3 and all(w > 0 for w in run_w), "--run-weights: three positive numbers"
     stream_chips = bool((a.images or a.preflight) and not (a.save or a.load))
     if not a.load:
         ST.methods(Encoded, ["_tables", "_arena"])
         import ttfluid.resident.tabstream
         ST.methods(ttfluid.resident.tabstream, ["stream"])
         with ST("encode"):
-            E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips)
+            E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, tab_run=a.tabrun, run_weights=run_w, tab_run_break=a.tabrun_break, arena=not stream_chips)
         if a.tabdense:
             S_ = E.tab_stream
             print("tabdense %d: %d twin maps, %d of %d (core, twin) tables dense, L1 table %d words, blob %d words a core (staging %d w / %d B)" % (
                 a.tabdense, len(S_["dense"]), S_["ndense"], len(S_["l1"]) * len(S_["dense"]), S_["l1_words"], S_["blob_words"], S_["staging_words"], S_["staging_bytes"]), flush=True)
+            if a.tabrun:
+                print("tabrun %d (weights %s): %d of %d dense tiles run-copy (%.1f %%), %.1f %% lanes in runs, %.1f words/tile (vs 512)" % (
+                    a.tabrun, a.run_weights, S_["nrun_tiles"], S_["ntot_dense_tiles"],
+                    100.0 * S_["nrun_tiles"] / max(S_["ntot_dense_tiles"], 1),
+                    100.0 * S_["run_lanes"] / max(S_["tot_lanes"], 1),
+                    S_["run_words"] / max(S_["ntot_dense_tiles"], 1)), flush=True)
             from ttfluid.resident.tabstream import gcensus
             from ttfluid.resident.program import PHASES
             gc_ = gcensus(E)   # which gathers the dense twin reaches, one execution of every op, means over the cores
@@ -509,7 +521,7 @@ else:
             k = max(0, int((a.l1_bytes - (cb_bytes(E) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
             while True:
                 m.place(k, print)
-                E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips)
+                E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, tab_run=a.tabrun, run_weights=run_w, tab_run_break=a.tabrun_break, arena=not stream_chips)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb_bytes(E)), flush=True)
                 if cb_bytes(E) <= a.l1_bytes or k == 0:
                     break
@@ -939,6 +951,7 @@ def kd(src, ct, cfg, rt=None, crt=None):
         ([("CFD_BPATCH", str(a.bpatch))] if a.bpatch and src in ("vm_ncrisc.cpp", "vm_brisc.cpp") else []) + \
         ([("CFD_BGTS", str(a.bgts))] if a.bgts and src in ("vm_ncrisc.cpp", "vm_brisc.cpp") else []) + \
         ([("CFD_DENSE", "1")] if a.tabdense and src in ("vm_ncrisc.cpp", "vm_brisc.cpp", "vm_compute.cpp") else []) + \
+        ([("CFD_RUNCOPY", "1")] if a.tabrun and src in ("vm_ncrisc.cpp", "vm_brisc.cpp", "vm_compute.cpp") else []) + \
         ([("CFD_TGTS", str(a.tgts))] if a.tgts and src in ("vm_ncrisc.cpp", "vm_compute.cpp") else []) + \
         ([("CFD_TPAT", str(a.tpat))] if a.tpat and src == "vm_ncrisc.cpp" else []) + \
         ([("CFD_DSHARE", "1"), ("CFD_DN", str(dshare[0])), ("CFD_DB", str(dshare[1])), ("CFD_DU", str(dshare[2])), ("CFD_DM", str(dshare[3])), ("CFD_DP", str(dshare[4]))] if dshare and src == "vm_ncrisc.cpp" else []) + \

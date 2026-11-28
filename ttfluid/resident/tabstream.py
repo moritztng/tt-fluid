@@ -122,6 +122,141 @@ def _aligned_tile_bytes(starts, counts, da=64):
     return st
 
 
+def _run_cost(L):
+    """4T L1-port-aware cycle cost for a COPY-RUN segment of length L (2 L1 ops/lane vs 3 for d16a16)."""
+    return L * 4.65 + 18.0
+
+
+def _lit_cost(L):
+    """4T cycle cost for a LITERAL-GATHER segment of length L via cfd_gather16 (16-wide + 4-wide + scalar tail)."""
+    return (L // 16) * 111.0 + ((L % 16) // 4) * 34.0 + (L % 4) * 20.0 + 28.0
+
+
+def _enc_seg(seg, rmin):
+    """Encode one contiguous lane segment into (COPY-RUN, LITERAL-GATHER) 32-bit words."""
+    n = len(seg)
+    if n == 0:
+        return [], 0, 0.0
+    cont = np.zeros(n, dtype=bool)
+    cont[1:] = seg[1:] == seg[:-1] + 1
+    starts = np.flatnonzero(~cont)
+    ends = np.r_[starts[1:], n]
+    words = []
+    lit = []
+    run_lanes = 0
+    cost = 0.0
+
+    def flush_lit():
+        nonlocal cost
+        if not lit:
+            return
+        L = len(lit)
+        words.append(L)
+        words.extend(_half(lit))
+        cost += _lit_cost(L)
+        lit.clear()
+
+    for s0, e0 in zip(starts, ends):
+        L = int(e0 - s0)
+        if L >= rmin:
+            flush_lit()
+            words.append((1 << 31) | (L << 16) | int(seg[s0]))
+            run_lanes += L
+            cost += _run_cost(L)
+        else:
+            lit.extend(seg[s0:e0].tolist())
+    flush_lit()
+    return words, run_lanes, cost
+
+
+def encode_runcopy(tile_idx, tile_dc, max_src, rmin=4, weights=(1, 1, 1), brk=0):
+    """Encode one 1024-lane dense tile as a run-copy stream (< 512 words) with a 5-word thread-split header,
+    or return None to fall back to a plain 512-word dense tile.
+
+    Header words 0..4: c1|c1_off<<16, c2|c2_off<<16 (3-thread), q1|q1_off<<16, q2|q2_off<<16, q3|q3_off<<16
+    (4-thread, with q2 also serving as the balanced 2-thread midpoint); 1-thread runs from word 5.
+    Don't-care lanes (overwritten by halo or zero sections) bridge runs while staying within [0, max_src]."""
+    v = tile_idx.copy()
+    if tile_dc.any():
+        for j in range(1, 1024):
+            if tile_dc[j] and v[j - 1] + 1 <= max_src:
+                v[j] = v[j - 1] + 1
+        j = 0
+        while j < 1024 and tile_dc[j]:
+            j += 1
+        if j < 1024:
+            for q in range(j - 1, -1, -1):
+                if v[q + 1] > 0:
+                    v[q] = v[q + 1] - 1
+    cont = np.zeros(1024, dtype=bool)
+    cont[1:] = v[1:] == v[:-1] + 1
+    starts = np.flatnonzero(~cont)
+    ends = np.r_[starts[1:], 1024]
+    cost = np.zeros(1024, dtype=np.float64)
+    is_run = np.zeros(1024, dtype=bool)
+    for s0, e0 in zip(starts, ends):
+        L = int(e0 - s0)
+        if L >= rmin:
+            cost[s0:e0] = _run_cost(L) / L
+            is_run[s0:e0] = True
+    nr = ~is_run
+    lit_s = np.flatnonzero(nr & np.r_[True, ~nr[:-1]])
+    lit_e = np.flatnonzero(nr & np.r_[~nr[1:], True]) + 1
+    for ls, le in zip(lit_s, lit_e):
+        L = int(le - ls)
+        cost[ls:le] = _lit_cost(L) / L
+    cc = np.cumsum(cost)
+    tot = float(cc[-1])
+    wn, wt, wb = weights
+    ws = float(wn + wt + wb)
+    c1 = int(np.clip(np.searchsorted(cc, tot * wn / ws), 1, 1022))
+    c2 = int(np.clip(np.searchsorted(cc, tot * (wn + wt) / ws), c1 + 1, 1023))
+    q1 = int(np.clip(np.searchsorted(cc, tot * 0.25), 1, 1021))
+    q2 = int(np.clip(np.searchsorted(cc, tot * 0.50), q1 + 1, 1022))
+    q3 = int(np.clip(np.searchsorted(cc, tot * 0.75), q2 + 1, 1023))
+    pts = sorted({0, 1024, c1, c2, q1, q2, q3})
+    off = {0: 5}
+    body = []
+    tot_runs = 0
+    seg_cost = {}
+    for a, b in zip(pts[:-1], pts[1:]):
+        w_ab, r_ab, k_ab = _enc_seg(v[a:b], rmin)
+        body.extend(w_ab)
+        tot_runs += r_ab
+        seg_cost[(a, b)] = k_ab
+        off[b] = 5 + len(body)
+    words = [
+        c1 | (off[c1] << 16),
+        c2 | (off[c2] << 16),
+        q1 | (off[q1] << 16),
+        q2 | (off[q2] << 16),
+        q3 | (off[q3] << 16),
+    ] + body
+    if len(words) >= 512:
+        return None
+    # Per-tile win gate: keep plain DENSE unless balanced 4T run-copy strictly beats 4T d16a16 (with 8% margin)
+    def _span_cost(lo, hi):
+        return sum(seg_cost[(a, b)] for a, b in zip(pts[:-1], pts[1:]) if lo <= a and b <= hi)
+    if not brk and max(_span_cost(0, q1), _span_cost(q1, q2), _span_cost(q2, q3), _span_cost(q3, 1024)) >= 0.92 * 256 * 6.91:
+        return None
+    if brk:
+        left = brk
+        p = 5
+        while p < len(words) and left > 0:
+            w = words[p]
+            if w >> 31:
+                s = w & 0xFFFF
+                ns = (s + 1) % max(max_src + 1, 1)
+                if ns == s:
+                    ns = s ^ 1
+                words[p] = (w & 0xFFFF0000) | ns
+                left -= 1
+                p += 1
+            else:
+                p += 1 + ((w + 1) >> 1)
+    return words, tot_runs
+
+
 def bpatch_auto(loc, bpatch_min):
     """--bpatch auto: (K, local residue entries per patched map tile). K is 4 when the lowering counted at least
     `bpatch_min` entries per patched (map, tile), else 0. `loc` is stream()'s pair of sums; None when there are no
@@ -130,15 +265,16 @@ def bpatch_auto(loc, bpatch_min):
     return (4 if lm >= bpatch_min else 0), lm
 
 
-def stream(E, sort=False, dense=None, brk=0):
+def stream(E, sort=False, dense=None, brk=0, run=0, run_weights=(1, 1, 1), run_brk=0):
     """dense: [(map, shift, min local entries a tile)]: twin j is map nm + j, the same entries as its map, stored
     dense on a core when the local residue entries per tile reach the minimum (encode.py points the pages whose
     window and residue come from one L1 vector at the twin). brk: the broken arm of the dense gate: on core 0 the
-    first brk pairs of residue lanes of every dense table read each other's source (the state compare must fail)."""
+    first brk pairs of residue lanes of every dense table read each other's source (the state compare must fail).
+    run: RMIN > 0 encodes qualifying dense tiles (< 512 words, faster than gather16) as run-copy command streams
+    with balanced 2T/3T/4T split headers and halo/zero don't-care bridging (CFD_RUNCOPY)."""
     m = E.m
     dense = list(dense or [])
     assert not (dense and _enc.WIDE), "dense tables index 16-bit lanes"
-    ndense = 0
     P, T, nm = len(E.tab), m.T, len(m.maps.tab)      # E's rows: every core, or the cores of Encoded(cores=)
     nparts = [t["nparts"] for t in m.maps.tab]
     wide = _enc.WIDE
@@ -150,6 +286,7 @@ def stream(E, sort=False, dense=None, brk=0):
         L = [len(nparts)] + [0] * len(nparts)
         B_chunks, b_len = [], 0
         stg, stg_b, loc_i, nd_i = 0, 0, [], 0
+        nr_i = ntd_i = rw_i = dw_i = rl_i = tl_i = 0
         for mid in range(len(nparts)):
             orig, dsh, dmin = (mid, 0, 0) if mid < nm else dense[mid - nm]
             secs, counts = _sections(tab, orig, nparts[mid])
@@ -167,15 +304,51 @@ def stream(E, sort=False, dense=None, brk=0):
                 if dn and si == 0:
                     assert nparts[mid] == 1 and kind == "l" and len(np.unique(lanes)) == len(lanes)
                     loc_tile += np.diff(bounds)
-                    H += (b_len - base + np.arange(tm) * 512).tolist()
                     idx = dense_index(ent, tm, dsh)
                     if brk and i == 0:
                         ln = lanes[:2 * (min(brk, len(lanes) // 2))]
                         idx[ln[0::2]], idx[ln[1::2]] = idx[ln[1::2]].copy(), idx[ln[0::2]].copy()
-                    h_arr = np.asarray(_half(idx), np.uint32)
-                    B_chunks.append(h_arr)
-                    b_len += len(h_arr)
-                    per_tile += 512
+                    if run:
+                        dc = np.zeros(tm * 1024, dtype=bool)
+                        h_lanes = _lane("h", secs[1][1].astype(np.int64))
+                        z_lanes = _lane("z", secs[2][1].astype(np.int64))
+                        if len(h_lanes):
+                            dc[h_lanes[h_lanes < tm * 1024]] = True
+                        if len(z_lanes):
+                            dc[z_lanes[z_lanes < tm * 1024]] = True
+                        real = ~dc
+                        max_src = int(idx[real].max()) if real.any() else 0
+                        for t in range(tm):
+                            H.append(b_len - base)
+                            sl_t = slice(t * 1024, (t + 1) * 1024)
+                            enc = encode_runcopy(
+                                idx[sl_t], dc[sl_t], max_src, rmin=run, weights=run_weights,
+                                brk=run_brk if i == 0 else 0,
+                            )
+                            ntd_i += 1
+                            tl_i += 1024
+                            dw_i += 512
+                            if enc is not None:
+                                w_t, rl_t = enc
+                                w_arr = np.asarray(w_t, np.uint32)
+                                B_chunks.append(w_arr)
+                                b_len += len(w_arr)
+                                per_tile[t] += len(w_arr)
+                                nr_i += 1
+                                rw_i += len(w_arr)
+                                rl_i += rl_t
+                            else:
+                                h_arr = np.asarray(_half(idx[sl_t]), np.uint32)
+                                B_chunks.append(h_arr)
+                                b_len += len(h_arr)
+                                per_tile[t] += 512
+                                rw_i += 512
+                    else:
+                        H += (b_len - base + np.arange(tm) * 512).tolist()
+                        h_arr = np.asarray(_half(idx), np.uint32)
+                        B_chunks.append(h_arr)
+                        b_len += len(h_arr)
+                        per_tile += 512
                     nd_i += 1
                     continue
                 if sort and kind == "l":
@@ -216,7 +389,7 @@ def stream(E, sort=False, dense=None, brk=0):
         h_off = len(L) + d
         L += tab[int(E.tab_halo[i]) - d:E.tab_len[i]].tolist()   # not the padding up to the longest core's table
         B_arr = np.concatenate(B_chunks) if B_chunks else np.zeros(0, np.uint32)
-        return np.array(L, np.uint32), B_arr, h_off, stg, stg_b, loc_i, nd_i
+        return np.array(L, np.uint32), B_arr, h_off, stg, stg_b, loc_i, nd_i, nr_i, ntd_i, rw_i, dw_i, rl_i, tl_i
 
     if RUNSTATS is None and P > 1:
         with ThreadPoolExecutor(min(8, P)) as ex:
@@ -230,13 +403,21 @@ def stream(E, sort=False, dense=None, brk=0):
     staging_bytes = max((r[4] for r in res), default=0)
     loc = [x for r in res for x in r[5]]
     ndense = sum(r[6] for r in res)
+    nrun_tiles = sum(r[7] for r in res)
+    ntot_dense_tiles = sum(r[8] for r in res)
+    run_words = sum(r[9] for r in res)
+    dense_words = sum(r[10] for r in res)
+    run_lanes = sum(r[11] for r in res)
+    tot_lanes = sum(r[12] for r in res)
     loc = np.concatenate(loc) if loc else np.zeros(0)
     # loc: local residue entries and the patched (map, tile)s they sit in, over these cores; run_mesh --bpatch auto
     # tests their ratio. Two integers, so the chips of a per-chip lowering add up to the global lowering's pair.
     return dict(sort=sort, dense=dense, ndense=ndense, loc=(int(loc.sum()), len(loc)), l1=l1, blob=blob, halo_off=halo_off,
                 staging_words=staging, staging_bytes=staging_bytes, nparts=nparts,
                 l1_words=max(len(x) for x in l1), blob_words=max(len(x) for x in blob),
-                today_words=E.tab.shape[1])
+                today_words=E.tab.shape[1],
+                run=run, nrun_tiles=nrun_tiles, ntot_dense_tiles=ntot_dense_tiles,
+                run_words=run_words, dense_words=dense_words, run_lanes=run_lanes, tot_lanes=tot_lanes)
 
 
 def gcensus(E):
@@ -292,11 +473,53 @@ def _walk_stream(L, B, mid, nparts, T):
             else [] for t in range(T)]
 
 
+def _unrun(w):
+    """Exact Python mirror of vm_gather.h cfd_gather_run: verifies 1T, 2T, 3T and 4T splits match."""
+    assert 5 <= len(w) < 512, f"bad run-copy tile length {len(w)}"
+    c1, c1_off = int(w[0] & 0xFFFF), int(w[0] >> 16)
+    c2, c2_off = int(w[1] & 0xFFFF), int(w[1] >> 16)
+    q1, q1_off = int(w[2] & 0xFFFF), int(w[2] >> 16)
+    q2, q2_off = int(w[3] & 0xFFFF), int(w[3] >> 16)
+    q3, q3_off = int(w[4] & 0xFFFF), int(w[4] >> 16)
+
+    def dec(off, nd, expect_end=None):
+        out = []
+        p = off
+        while len(out) < nd:
+            assert p < len(w), f"run-copy overrun at word {p}/{len(w)} (decoded {len(out)}/{nd})"
+            x = int(w[p])
+            p += 1
+            if x >> 31:
+                L = (x >> 16) & 0x7FFF
+                s = x & 0xFFFF
+                out.extend(range(s, s + L))
+            else:
+                L = x
+                nw = (L + 1) >> 1
+                assert p + nw <= len(w), "literal overrun"
+                for k in range(L):
+                    word = int(w[p + (k >> 1)])
+                    out.append((word >> 16) if (k & 1) else (word & 0xFFFF))
+                p += nw
+        assert len(out) == nd, f"run-copy lane overshoot {len(out)} != {nd}"
+        if expect_end is not None:
+            assert p == expect_end, f"run-copy end offset {p} != {expect_end}"
+        return np.array(out, np.int64)
+
+    d1 = dec(5, 1024, len(w))
+    d2 = np.concatenate([dec(5, q2, q2_off), dec(q2_off, 1024 - q2, len(w))])
+    d3 = np.concatenate([dec(5, c1, c1_off), dec(c1_off, c2 - c1, c2_off), dec(c2_off, 1024 - c2, len(w))])
+    d4 = np.concatenate([dec(5, q1, q1_off), dec(q1_off, q2 - q1, q2_off), dec(q2_off, q3 - q2, q3_off), dec(q3_off, 1024 - q3, len(w))])
+    assert (d1 == d2).all() and (d1 == d3).all() and (d1 == d4).all(), "run-copy 1T/2T/3T/4T split mismatch"
+    return d1
+
+
 def _undense(tile, t, shift):
-    """a dense tile as the reader applies it, checked against the residue walk: (lane, source) of every lane"""
+    """a dense or run-copy tile as the reader applies it: (idx[1024], is_run)"""
     w = np.array([x for k, x in tile if k == "d"], np.int64)
-    assert len(w) == 512
-    return np.stack([w & 0xFFFF, w >> 16], 1).ravel()
+    if len(w) == 512:
+        return np.stack([w & 0xFFFF, w >> 16], 1).ravel(), False
+    return _unrun(w), True
 
 
 def check(E, S, tab=None):
@@ -314,17 +537,43 @@ def check(E, S, tab=None):
             if any(k == "d" for tile in b for k, _ in tile):
                 # a dense map: every lane's index is its residue source, or the window's lane; the rest as stored
                 sh = S["dense"][mid - nm][1]
+                max_src = 0
+                if S.get("run"):
+                    for t, ta in enumerate(a):
+                        if not ta:
+                            continue
+                        lane = t * 1024 + np.arange(1024)
+                        want = np.where((lane + sh >= 0) & (lane + sh < 1 << 16), lane + sh, lane)
+                        dc = np.zeros(1024, dtype=bool)
+                        for k, x in ta:
+                            if k == "l":
+                                want[(x >> 16) - t * 1024] = x & 0xFFFF
+                            elif k == "h":
+                                dc[(x >> 16) - t * 1024] = True
+                            elif k == "z":
+                                dc[x - t * 1024] = True
+                        if (~dc).any():
+                            max_src = max(max_src, int(want[~dc].max()))
                 for t, (ta, tb) in enumerate(zip(a, b)):
                     if not tb:
                         assert not ta
                         continue
-                    idx = _undense(tb, t, sh)
+                    idx, is_run = _undense(tb, t, sh)
                     lane = t * 1024 + np.arange(1024)
                     want = np.where((lane + sh >= 0) & (lane + sh < 1 << 16), lane + sh, lane)
+                    dc = np.zeros(1024, dtype=bool)
                     for k, x in ta:
                         if k == "l":
                             want[(x >> 16) - t * 1024] = x & 0xFFFF
-                    assert (idx == want).all(), f"core {i} map {mid} tile {t}: dense index differs"
+                        elif k == "h":
+                            dc[(x >> 16) - t * 1024] = True
+                        elif k == "z":
+                            dc[x - t * 1024] = True
+                    if is_run:
+                        assert (idx[~dc] == want[~dc]).all(), f"core {i} map {mid} tile {t}: dense index differs"
+                        assert ((idx >= 0) & (idx <= max_src)).all(), f"core {i} map {mid} tile {t}: run-copy src out of bounds"
+                    else:
+                        assert (idx == want).all(), f"core {i} map {mid} tile {t}: dense index differs"
                     assert sorted(e for e in ta if e[0] != "l") == sorted(e for e in tb if e[0] != "d"), \
                         f"core {i} map {mid}: streamed walk differs"
                 continue
