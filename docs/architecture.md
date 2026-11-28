@@ -96,7 +96,10 @@ Two more options, also value-preserving and off by default, keep work out of DRA
 holds an SRAM slot across a solver loop that does not use it in DRAM for the duration of the loop, so the loop's own
 vectors get the slot. `--lsplit 2` does the same for the solution of the solve, which the loop touches once a pass.
 `--cse 2` recognises gathers whose index arrays have the same content, so an interpolation or a gradient that several
-callers ask for is computed and gathered once.
+callers ask for is computed and gathered once. `--pvec` moves one-tile boundary patch spaces into the wide pool with their own one-tile size so they leave the
+permanent one-tile SRAM pool (`nsmall`) without claiming a `T`-tile L1 colour or the `T`-tile L1 span; non-interfering
+patch temporaries still overlay on idle one-tile slots, the rest live in one-tile DRAM homes, freeing SRAM for L1 vector
+colours and the gather cache.
 
 `ttfluid.resident.encode` packs the result into three uint32 streams per core, one for each kernel:
 
