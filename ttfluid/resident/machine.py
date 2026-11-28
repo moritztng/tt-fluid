@@ -2696,9 +2696,14 @@ class Machine:
                 k = len(ins[1])
                 span = {r: (-1, -1) for r in ud[i][0] if not isinstance(r, tuple)}
                 for j, x in enumerate(ins[1]):
-                    for r in _mir_uses(x) + _mir_defs(x):
+                    ds = [r for r in _mir_defs(x) if r != "__anchor__" and not isinstance(r, tuple)]
+                    for a in ds:
+                        for b in ds:
+                            if a != b:
+                                adj[a].add(b)
+                    for r in _mir_uses(x) + ds:
                         if r != "__anchor__" and not isinstance(r, tuple):
-                            span[r] = (span[r][0], j) if r in span else (j, j)
+                            span[r] = (span[r][0], max(span[r][1], j)) if r in span else (j, j)
                     for u in x[1]:
                         if u[0] == "lds":
                             span[u[2]] = (-1, k)
@@ -2711,8 +2716,11 @@ class Machine:
                         span[r] = (span[r][0], k)
                 for a in span:
                     for b in span:
-                        if a != b and ((not self.span_homes and not (self.space[a] is SCRATCH and self.space[b] is SCRATCH))
-                                       or not (span[a][1] <= span[b][0] or span[b][1] <= span[a][0])):
+                        if a == b:
+                            continue
+                        same_cls = ((self.space[a] is SCRATCH and self.space[b] is SCRATCH)
+                                    or (self.span_homes and self.is_vec(a) and self.is_vec(b) and self.size(a) == self.size(b)))
+                        if not same_cls or not (span[a][1] <= span[b][0] or span[b][1] <= span[a][0]):
                             adj[a].add(b)
         # a gather, shifted load, or patched reader page never runs in place: N/UNPACK reads arbitrary tiles of its
         # source while PACK/BRISC writes destination tiles. Between two spaces the lane maps overlap (a multigrid
@@ -2998,20 +3006,31 @@ class Machine:
             # l1_vec - 1 colours finds the DRAM-homed vectors outside loops; _span_fill inserts unpinned copies only
             # outside innermost loop regions; _allocate builds exact interference with those copies; final colouring
             # places all span copies first into colour 0 and colours everything else around them (both colours free
-            # inside Krylov loops where no span copy is live).
+            # inside Krylov loops where no span copy is live). Final colouring with span_held pinned to colour 0 can
+            # evict a register that the trial kept in L1; iterate D0 to a fixed point so no outside-loop DRAM vector
+            # misses the L1 span.
             assert self.wplace, "--span 3 needs --wplace"
+            mir0, space0, ext0, phys0 = list(mir), list(self.space), dict(self.ext), dict(phys)
             _, col0, _, ovl0, _, _, _ = self._wplace_color(l1_vec - 1)
-            writes0 = {r for ins in mir if ins[0] != "fetch" for r in _mir_defs(ins)}
-            D0 = {r for r in phys if isv(r) and r not in ovl0 and r not in col0}
-            alias0 = {r for r in D0 if r in self.fetched_from and r not in writes0}
-            skip = {k for _, _, lo, hi in self._loop_regions(mir) for k in range(lo, hi + 1)}
-            mir = self._span_fill(mir, D0, None, alias=alias0, skip=skip)
-            if self.span_held:
-                self.mir = mir
-                self._allocate()
-                mir, phys = self.mir, self.phys
-            vslot_d, col, dcol, ovl, keep, vsize, dslot = self._wplace_color(l1_vec, first=self.span_held)
-            assert all(col.get(h) == 0 for h in self.span_held), "span 3: a span copy missed colour 0"
+            writes0 = {r for ins in mir0 if ins[0] != "fetch" for r in _mir_defs(ins)}
+            D0 = {r for r in phys0 if isv(r) and r not in ovl0 and r not in col0}
+            skip = {k for _, _, lo, hi in self._loop_regions(mir0) for k in range(lo, hi + 1)}
+            for it in range(4):
+                self.mir, self.space, self.ext, self.phys = list(mir0), list(space0), dict(ext0), dict(phys0)
+                alias0 = {r for r in D0 if r in self.fetched_from and r not in writes0}
+                mir = self._span_fill(self.mir, D0, None, alias=alias0, skip=skip)
+                if self.span_held or it > 0:
+                    self.mir = mir
+                    self._allocate()
+                    mir, phys = self.mir, self.phys
+                else:
+                    phys = self.phys
+                vslot_d, col, dcol, ovl, keep, vsize, dslot = self._wplace_color(l1_vec, first=self.span_held)
+                assert all(col.get(h) == 0 for h in self.span_held), "span 3: a span copy missed colour 0"
+                evicted = {r for r in phys0 if isv(r) and r not in ovl and r not in col and r not in D0}
+                if not evicted:
+                    break
+                D0 |= evicted
             vslot = vslot_d.get
         elif self.wplace:
             vslot_d, col, dcol, ovl, keep, vsize, dslot = self._wplace_color(l1_vec)

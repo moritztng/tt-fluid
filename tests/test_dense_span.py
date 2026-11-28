@@ -102,3 +102,76 @@ def test_encode_catches_nonlocal_ldr_phys_overlap():
     with pytest.raises(AssertionError, match="overlaps loop store"):
         Encoded(m, tab_stream=True, tab_dense=530, phase=prog.phase_at)
 
+
+def test_span3_fixed_point_and_span_homes_bitwise_devsim():
+    """--span 3 fixed-point eviction leaves 0 outside-loop single-source DRAM patched ldrs, and --span-homes 1
+    cuts DRAM slots/traffic (0 p_solve DRAM writes at l1=4) while staying bit-exact under MachineEmu + DevSim."""
+    import numpy as np
+    import ttfluid.resident.trace as tr
+    from ttfluid.resident.devsim import DevSim
+    from ttfluid.resident.encode import Encoded
+    from ttfluid.resident.machine import DBASE, Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+    from ttfluid.solver.simple import SimpleFoam
+
+    tr.FIELD_MAJOR = True
+    s = SimpleFoam(str(ROOT / "cases" / "pitzDaily"), backend="ell", dtype=np.float32, log=lambda *x: None, ell_order="face")
+    prog = build(s, 2, phase=True)
+    base_kw = dict(layout="rcb", tiles=20, chip_cores=3, chip_line=True, fuse=True, redm=True,
+                   sched=3, wplace=2, lsched=True, sliced=True, hlate=True, log=lambda *x: None)
+    m_ref = Machine(prog, s.mesh, 3, l1_vec=2, lsplit=2, cse_ir=2, **base_kw)
+    me_ref = MachineEmu(m_ref)
+    me_ref.run()
+
+    def out_loop_dram_ldr(m):
+        skip = {k for _, _, lo, hi in m._loop_regions(m.mir) for k in range(lo, hi + 1)}
+        n = 0
+        for i, ins in enumerate(m.mir):
+            if i in skip or ins[0] not in ("blk", "seg"):
+                continue
+            blks = [b for b in (ins[1] if ins[0] == "seg" else [ins]) if b[0] == "blk"]
+            sdefs = {r for b in blks for _, r in b[2]}
+            for b in blks:
+                for u in b[1]:
+                    if u[0] == "ldr" and u[4] is not None and u[2] is not None and u[2] in m.dram:
+                        if u[2] not in m.alias and u[2] not in sdefs and all(x == u[2] for x, _ in u[5]) and u[4] in m.base:
+                            n += 1
+        return n
+
+    # 1. --span 3 fixed-point: 0 evicted outside-loop single-source DRAM patched ldrs (both gbatch=False and gbatch=True)
+    for gb in (False, True):
+        m = Machine(prog, s.mesh, 3, l1_vec=2, lsplit=2, cse_ir=4, gbatch=gb, pseg=4, span=3, **base_kw)
+        assert out_loop_dram_ldr(m) == 0, f"gbatch={gb}: outside-loop DRAM patched ldrs missed --span 3"
+        me = MachineEmu(m)
+        me.run()
+        assert me.history == me_ref.history
+        for k, v in me_ref.state().items():
+            assert np.array_equal(me.state()[k].view(np.uint32), v.view(np.uint32)), f"gbatch={gb} state {k}"
+        DevSim(Encoded(m, page=True, pdev=3, tab_stream=True, tab_sort=True, tab_dense=530), me.branches).run()
+
+    # 2. --span-homes 1: strictly fewer DRAM slots, 0 DRAM writes in p_solve at l1=4, bitwise + DevSim
+    m_off = Machine(prog, s.mesh, 3, l1_vec=2, lsplit=2, cse_ir=4, gbatch=True, pseg=4, span=3, span_homes=False, **base_kw)
+    for l1v in (2, 4):
+        m = Machine(prog, s.mesh, 3, l1_vec=l1v, lsplit=2, cse_ir=4, gbatch=True, pseg=4, span=3, span_homes=True, **base_kw)
+        if l1v == 2:
+            assert m.ndram < m_off.ndram, f"span_homes=True did not cut ndram ({m.ndram} vs {m_off.ndram})"
+        if l1v == 4:
+            p_dw = 0
+            for _, _, lo, hi in m._loop_regions(m.mir):
+                pa = [prog.phase_at[ins[1]] for ins in m.mir[:lo + 1] if ins[0] == "label" and ins[1] in prog.phase_at]
+                if pa and pa[-1] == "p_solve":
+                    for ins in m.mir[lo:hi + 1]:
+                        if ins[0] in ("blk", "seg"):
+                            for b in (ins[1] if ins[0] == "seg" else [ins]):
+                                if b[0] == "blk":
+                                    p_dw += sum(1 for _, r in b[2] if not isinstance(r, tuple) and m.phys.get(r, 0) >= DBASE)
+            assert p_dw == 0, f"expected 0 DRAM writes in p_solve at l1=4 with span_homes=True, got {p_dw}"
+        me = MachineEmu(m)
+        me.run()
+        assert me.history == me_ref.history
+        for k, v in me_ref.state().items():
+            assert np.array_equal(me.state()[k].view(np.uint32), v.view(np.uint32)), f"l1={l1v} state {k}"
+        DevSim(Encoded(m, page=True, pdev=3, tab_stream=True, tab_sort=True, tab_dense=530), me.branches).run()
+
+
