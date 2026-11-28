@@ -545,11 +545,23 @@ def pull_gather(code, space, max_ops=16):
             full_cache[k] = v
         return v
 
+    ac_memo = {}
+
+    def acid(a):
+        if isinstance(a, np.ndarray):
+            k = _aid(a)
+            v = ac_memo.get(k)
+            if v is None:
+                v = _acid(a)
+                ac_memo[k] = v
+            return v
+        return _acid(a)
+
     def mid_of(dst, pos):
         k = (id(dst), id(pos))
         v = mid_cache.get(k)
         if v is None:
-            v = (_acid(dst), _acid(pos))
+            v = (acid(dst), acid(pos))
             mid_cache[k] = v
         return v
 
