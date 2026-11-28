@@ -2254,10 +2254,11 @@ class Machine:
             out.extend(post)
             for x in (pre, cur, post, defs, rd, shifted, pdefs, puses):
                 x.clear()
-            nonlocal npatch, gsrc_cur
+            nonlocal npatch, gsrc_cur, psrc
             npatch = 0
             gsrc_cur = None
-        mir, skip, npatch = self.mir, False, 0
+            psrc = None
+        mir, skip, npatch, psrc = self.mir, False, 0, None
         labels = {ins[1]: i for i, ins in enumerate(mir) if ins[0] == "label"}
         depth = np.zeros(len(mir) + 1, int)     # pseg 2, 3: only in the outer iteration's body, not in a solve's loop
         for j, ins in enumerate(mir):
@@ -2282,10 +2283,16 @@ class Machine:
                     close()
                 if (not npatch or self.pseg >= 3) and not srcs & (defs | pdefs) and dst not in defs | rd | shifted | pdefs | puses:
                     page = ("blk", [("ldr", 0, src, u[3] if src is not None else 0, nxt[2], nxt[3])], [(0, dst)])
+                    ps = src if (src is not None and src not in self.const_regs and all(x == src for x, _ in nxt[3])) else None
                     if cur and self.tiles([page]) != self.tiles(cur):     # one tile count per segment, as below
                         self.cuts["tiles"] += 1
                         close()
+                    elif not one_src and cur and self.span >= 2 and ps is not None and psrc is not None and ps != psrc:
+                        self.cuts["span-src"] += 1
+                        close()
                     cur.append(page)
+                    if ps is not None:
+                        psrc = ps
                     defs.add(dst)
                     rd |= srcs
                     shifted |= srcs
@@ -2495,12 +2502,13 @@ class Machine:
             for j, b in enumerate(blks):
                 uops = [(u[0], u[1], ren.get(u[2], u[2])) + u[3:] if u[0] in ("ld", "rvf") else u for u in b[1]]
                 later = {r for x in blks[j + 1:] for r in _mir_uses(x)}
+                later_defs = {r for x in blks[j + 1:] for _, r in x[2]}
                 sts = []
                 for slot, r in b[2]:
                     ren.pop(r, None)
                     if not self.is_vec(r):
                         sts.append((slot, r))
-                    elif r not in after:
+                    elif r not in after or r in later_defs:
                         ren[r] = self._tmp(SCRATCH)
                         self.stiles[ren[r]] = self.size(r)
                         sts.append((slot, ren[r]))
@@ -2511,7 +2519,106 @@ class Machine:
                     else:
                         sts.append((slot, r))
                 out.append(("blk", uops, sts))
-            mir[i] = ("seg", out)
+            out = self._seg_fuse(out)
+            mir[i] = ("seg", out) if len(out) > 1 else out[0]
+
+    def _seg_fuse(self, blks):
+        """Within one fused segment, eliminate one-tile scratch round-trips (bit-exact, same ldr order and tile count):
+        1) inline a single-use pseg ldr block into its immediate consumer block;
+        2) merge consecutive single-use scratch producer->consumer blocks when Dest slots fit in self.nslot."""
+        def u_slots(u):
+            k = u[0]
+            if k in ("ld", "ldr", "lds", "fill", "rvf", "fold"):
+                return (u[1],)
+            if k == "cpd":
+                return (u[1], u[2])
+            if k == "un":
+                return (u[2],)
+            if k == "op":
+                return u[2:]
+            raise ValueError(u)
+
+        def u_remap(u, mp):
+            k = u[0]
+            if k in ("ld", "ldr", "lds", "fill", "rvf", "fold"):
+                return (k, mp[u[1]]) + u[2:]
+            if k == "cpd":
+                return (k, mp[u[1]], mp[u[2]])
+            if k == "un":
+                return (k, u[1], mp[u[2]])
+            if k == "op":
+                return (k, u[1]) + tuple(mp[x] for x in u[2:])
+            raise ValueError(u)
+
+        t_orig = self.tiles(blks)
+        # Pass 1: inline single-use pseg ldr blocks ("blk", [("ldr", 0, ...)], [(0, s)]) into blks[j + 1]
+        out, j = [], 0
+        while j < len(blks):
+            if j + 1 < len(blks):
+                u0, s0 = blks[j][1], blks[j][2]
+                if len(u0) == 1 and u0[0][0] == "ldr" and len(s0) == 1 and s0[0][0] == u0[0][1]:
+                    s = s0[0][1]
+                    if isinstance(s, int) and self.space[s] is SCRATCH and all(s not in _mir_uses(b) for b in blks[j + 2:]):
+                        u1, s1 = blks[j + 1][1], blks[j + 1][2]
+                        idxs = [k for k, u in enumerate(u1) if u[0] == "ld" and u[2] == s]
+                        other = any((u[0] in ("lds", "rvf") and u[2] == s) or
+                                    (u[0] == "ldr" and (u[2] == s or any(x == s for x, _ in u[5]))) for u in u1)
+                        if len(idxs) == 1 and not other and s not in _mir_defs(blks[j + 1]):
+                            k = idxs[0]
+                            sl = u1[k][1]
+                            ldr_u = ("ldr", sl) + u0[0][2:]
+                            pre_sl = {x for u in u1[:k] for x in u_slots(u)}
+                            new_u = ([ldr_u] + u1[:k] + u1[k + 1:]) if sl not in pre_sl else (u1[:k] + [ldr_u] + u1[k + 1:])
+                            cand = ("blk", new_u, s1)
+                            if self.tiles(out + [cand] + blks[j + 2:]) == t_orig:
+                                out.append(cand)
+                                j += 2
+                                continue
+            out.append(blks[j])
+            j += 1
+        blks = out
+
+        # Pass 2: merge consecutive single-use scratch producer->consumer blocks within self.nslot Dest slots
+        out, j = [], 0
+        while j < len(blks):
+            cur = blks[j]
+            while j + 1 < len(blks):
+                uA, sA = cur[1], cur[2]
+                if len(sA) != 1:
+                    break
+                slA, rA = sA[0]
+                if not (isinstance(rA, int) and self.space[rA] is SCRATCH):
+                    break
+                if any(rA in _mir_uses(b) for b in blks[j + 2:]):
+                    break
+                uB, sB = blks[j + 1][1], blks[j + 1][2]
+                idxs = [k for k, u in enumerate(uB) if u[0] == "ld" and u[2] == rA]
+                other = any((u[0] in ("lds", "rvf") and u[2] == rA) or
+                            (u[0] == "ldr" and (u[2] == rA or any(x == rA for x, _ in u[5]))) for u in uB)
+                if len(idxs) != 1 or other or rA in _mir_defs(blks[j + 1]):
+                    break
+                k = idxs[0]
+                slB = uB[k][1]
+                pre_sl = {x for u in uB[:k] for x in u_slots(u)}
+                s_hold = next((s for s in (slB, slA, *range(self.nslot)) if s not in pre_sl), None)
+                if s_hold is None:
+                    break
+                mpA = list(range(self.nslot))
+                mpA[slA], mpA[s_hold] = s_hold, slA
+                mpB = list(range(self.nslot))
+                mpB[slB], mpB[s_hold] = s_hold, slB
+                new_u = ([u_remap(u, mpA) for u in uA]
+                         + list(uB[:k])
+                         + [u_remap(u, mpB) for u in uB[k + 1:]])
+                new_s = [(mpB[sl], r) for sl, r in sB]
+                cand = ("blk", new_u, new_s)
+                if self.tiles(out + [cand] + blks[j + 2:]) != t_orig:
+                    break
+                cur = cand
+                j += 1
+            out.append(cur)
+            j += 1
+        return out
 
     def _halos(self):
         mir = self.mir
@@ -2607,17 +2714,33 @@ class Machine:
                         if a != b and ((not self.span_homes and not (self.space[a] is SCRATCH and self.space[b] is SCRATCH))
                                        or not (span[a][1] <= span[b][0] or span[b][1] <= span[a][0])):
                             adj[a].add(b)
-        # a gather never runs in place: N writes destination lanes while it still reads source lanes. Between two
-        # spaces the lane maps overlap (a multigrid prolongation amg1 -> cells overwrote aggregates before reading
-        # them); within one space a neighbour permutation does the same (a cells -> cells gather whose source died at
-        # it took the source's tile once _lsched moved its consumer up, and pitzDaily stalled on the device). The
-        # emulator builds the result aside, so only this rule keeps the two apart
+        # a gather, shifted load, or patched reader page never runs in place: N/UNPACK reads arbitrary tiles of its
+        # source while PACK/BRISC writes destination tiles. Between two spaces the lane maps overlap (a multigrid
+        # prolongation amg1 -> cells overwrote aggregates before reading them); within one space a neighbour
+        # permutation does the same (a cells -> cells gather whose source died at it took the source's tile once
+        # _lsched moved its consumer up, and a 2-block pseg fused to a single blk took its dead ldr source's L1 or
+        # DRAM slot). The emulator builds the result aside, so only this rule keeps the two apart
         for ins in mir:
             if ins[0] == "gather":
                 for src, _ in ins[3]:
                     if src != ins[1]:
                         adj[ins[1]].add(src)
                         adj[src].add(ins[1])
+            elif ins[0] == "blk":
+                dsts = [r for _, r in ins[2] if not isinstance(r, tuple)]
+                nonlocal_srcs = set()
+                for u in ins[1]:
+                    if u[0] == "lds" and u[2] != "__anchor__":
+                        nonlocal_srcs.add(u[2])
+                    elif u[0] == "ldr" and (u[3] or u[4] is not None or u[5]):
+                        if u[2] is not None and u[2] != "__anchor__":
+                            nonlocal_srcs.add(u[2])
+                        nonlocal_srcs.update(y for y, _ in u[5] if y != "__anchor__")
+                for src in nonlocal_srcs:
+                    for d in dsts:
+                        if src != d:
+                            adj[d].add(src)
+                            adj[src].add(d)
         # everything live at entry (preloaded consts, state, masks) is live together
         entry = sorted(x for x in (live0 | set(self.pre)) & tiles if isinstance(x, int))
         for a in entry:
@@ -3049,6 +3172,21 @@ class Machine:
         out, cur, held, nfill, npage, skipped = [], None, None, 0, 0, Counter()
         alias = self.alias if alias is None else alias
         self.span_held, self.span_src = set(), {}
+
+        def ensure(src):
+            nonlocal cur, held, nfill
+            if cur != src:
+                held = self._tmp(self.space[src])
+                if src in self.ext:
+                    self.ext[held] = self.ext[src]
+                if base is not None:
+                    self.phys[held] = base
+                self.span_held.add(held)
+                self.span_src[held] = src
+                out.append(("blk", [("ld", 0, src)], [(0, held)]))
+                cur, nfill = src, nfill + 1
+            return held
+
         i = 0
         while i < len(mir):
             ins = mir[i]
@@ -3060,6 +3198,12 @@ class Machine:
                     u = ins[1][-1]
                     if u[0] == "lds" and u[2] in D and (len(ins[1]) == 1 or (len(ins[1]) == 2 and ins[1][0][2] == "__anchor__")):
                         skipped["loop"] += 1
+                elif ins[0] in ("seg", "blk"):
+                    blks = ins[1] if ins[0] == "seg" else [ins]
+                    for b in blks:
+                        for u in b[1]:
+                            if u[0] == "ldr" and u[4] is not None and u[2] is not None and u[2] in D and u[4] in self.base:
+                                skipped["loop"] += 1
                 out.append(ins)
                 i += 1
                 continue
@@ -3077,21 +3221,53 @@ class Machine:
                     else:
                         skipped[why] += 1
             if src is not None:
-                if cur != src:
-                    held = self._tmp(self.space[src])
-                    if src in self.ext:
-                        self.ext[held] = self.ext[src]
-                    if base is not None:
-                        self.phys[held] = base
-                    self.span_held.add(held)
-                    self.span_src[held] = src
-                    out.append(("blk", [("ld", 0, src)], [(0, held)]))
-                    cur, nfill = src, nfill + 1
-                out.append(("blk", list(ins[1][:-1]) + [("lds", u[1], held, u[3])], ins[2]))
-                out.append(("gather", nxt[1], nxt[2], [(held, h) for _, h in nxt[3]]))
+                h = ensure(src)
+                out.append(("blk", list(ins[1][:-1]) + [("lds", u[1], h, u[3])], ins[2]))
+                out.append(("gather", nxt[1], nxt[2], [(h, hl) for _, hl in nxt[3]]))
                 npage += 1
                 i += 2
                 continue
+            if ins[0] in ("seg", "blk"):
+                is_seg = ins[0] == "seg"
+                blks = ins[1] if is_seg else [ins]
+                sdefs = {r for b in blks for r in _mir_defs(b)}
+                cands = Counter()
+                for b in blks:
+                    for u in b[1]:
+                        if u[0] == "ldr" and u[4] is not None and u[2] is not None and u[2] in D:
+                            s = u[2]
+                            why = "constant" if s in alias else "parts" if any(x != s for x, _ in u[5]) \
+                                else "self" if s in sdefs else "nobase" if u[4] not in self.base else None
+                            if why is None:
+                                cands[s] += 1
+                            else:
+                                skipped[why] += 1
+                if cands:
+                    pick = max(cands, key=lambda r: (cands[r], r == cur))
+                    for r, cnt in cands.items():
+                        if r != pick:
+                            skipped["seg-multi"] += cnt
+                    h = ensure(pick)
+                    nblks = []
+                    for b in blks:
+                        nu = []
+                        for u in b[1]:
+                            if u[0] == "ldr" and u[4] is not None and u[2] == pick and \
+                                    all(x == pick for x, _ in u[5]) and u[4] in self.base:
+                                nu.append((u[0], u[1], h, u[3], u[4], [(h, hl) for _, hl in u[5]]))
+                                npage += 1
+                            elif u[0] == "ldr" and u[4] is not None and u[2] is None and \
+                                    u[5] and all(x == pick for x, _ in u[5]):
+                                nu.append((u[0], u[1], None, u[3], u[4], [(h, hl) for _, hl in u[5]]))
+                                npage += 1
+                            elif u[0] == "ld" and u[2] == pick:
+                                nu.append((u[0], u[1], h))
+                            elif u[0] == "lds" and u[2] == pick:
+                                nu.append((u[0], u[1], h, u[3]))
+                            else:
+                                nu.append(u)
+                        nblks.append(("blk", nu, b[2]))
+                    ins = ("seg", nblks) if is_seg else nblks[0]
             if cur is not None and cur in _mir_defs(ins):
                 cur = None
             out.append(ins)
@@ -3180,10 +3356,12 @@ class Machine:
                         out.append(ins)
                     i += 1
                     continue
-            if ins[0] == "seg":
+            if ins[0] == "seg" or (ins[0] == "blk" and any(u[0] == "ldr" and u[4] is not None for u in ins[1])):
+                is_seg = ins[0] == "seg"
+                blks = ins[1] if is_seg else [ins]
                 seg_defs = set(_mir_defs(ins))
                 cand = Counter()
-                for b in ins[1]:
+                for b in blks:
                     if b[0] != "blk":
                         continue
                     for u in b[1]:
@@ -3197,7 +3375,7 @@ class Machine:
                     src = cur if cur in cand else cand.most_common(1)[0][0]
                     ensure_span(src)
                     new_blks = []
-                    for b in ins[1]:
+                    for b in blks:
                         if b[0] != "blk":
                             new_blks.append(b)
                             continue
@@ -3217,9 +3395,15 @@ class Machine:
                                 if u[3] % 4 == 0:
                                     nu.append(("lds", u[1], held, u[3]))
                                     continue
+                            elif u[0] == "ld" and u[2] == src:
+                                nu.append(("ld", u[1], held))
+                                continue
+                            elif u[0] == "lds" and u[2] == src:
+                                nu.append(("lds", u[1], held, u[3]))
+                                continue
                             nu.append(u)
                         new_blks.append(("blk", nu, b[2]))
-                    ins = ("seg", new_blks)
+                    ins = ("seg", new_blks) if is_seg else new_blks[0]
                 drop_halo_used(ins)
                 for d in seg_defs:
                     if d == cur:
@@ -3674,7 +3858,7 @@ class Machine:
                         inq.add(s)
         if os.environ.get("CFD_SYNC_ALL") == "1":    # debugging: every agent pair synced before every MIR op
             every = {("C", "B"), ("C", "N"), ("B", "C"), ("N", "C"), ("B", "N"), ("N", "B"), ("P", "U")}
-            need = [every if ins[0] in ("blk", "gather", "halo", "red", "out", "fetch") else need[i]
+            need = [every if ins[0] in ("blk", "seg", "gather", "halo", "red", "out", "fetch") else need[i]
                     for i, ins in enumerate(mir)]
         out = []
         for i, ins in enumerate(mir):
@@ -3831,8 +4015,9 @@ def _adjacent_reduces(code, window=64):
                 break
             else:
                 ind.append(b)
+                wr |= d
             k += 1
-        if hit is None or not dins:
+        if hit is None or (not dins and not ind):
             out.append(a)
             i += 1
             continue

@@ -243,10 +243,35 @@ class Encoded:
             loop = any(vec(r) for r in lds + sts) or bool(ldr)
             if loop:
                 assert not any(u[0] == "rvf" and vec(u[2]) for u in uops)
-                # a shifted load reads the neighbouring tiles: never of a vector this loop overwrites
+                # a shifted load or patched/L1 reader page reads arbitrary tiles: never overlapping a written tile range
                 assert not {u[2] for u in uops if u[0] == "lds"} & set(sts)
                 assert not {x for u in ldr if u[3] or u[4] is not None
                             for x in [u[2]] + [y for y, _ in u[5]]} & set(sts)
+                prange = lambda r: (phys[r], phys[r] + (m.size(r) if phys[r] >= DBASE else (min(m.size(r), m.T) if vec(r) else 1)))
+                nl_srcs = {u[2] for u in uops if u[0] == "lds" and u[2] != "__anchor__"}
+                for u in ldr:
+                    srcs = ([u[2]] if u[2] is not None else []) + [y for y, _ in u[5]]
+                    if u[3] or u[4] is not None or u[5]:
+                        nl_srcs.update(x for x in srcs if x != "__anchor__")
+                    else:
+                        nl_srcs.update(x for x in srcs if x != "__anchor__" and phys[x] < DBASE)
+                if nl_srcs and sts:
+                    drngs = [prange(d) for d in set(sts)]
+                    for x in nl_srcs:
+                        a1, b1 = prange(x)
+                        assert all(b1 <= a2 or b2 <= a1 for a2, b2 in drngs), \
+                            f"non-local read {x}@{a1}..{b1} overlaps loop store in {[(d, prange(d)) for d in set(sts)]}"
+                if len(blks) > 1:
+                    bw_rngs = []
+                    for bk in blks:
+                        for u in bk[1]:
+                            if u[0] == "ldr" and bw_rngs:
+                                for x in ([u[2]] if u[2] is not None else []) + [y for y, _ in u[5]]:
+                                    if x != "__anchor__":
+                                        a1, b1 = prange(x)
+                                        assert all(b1 <= a2 or b2 <= a1 for a2, b2 in bw_rngs), \
+                                            f"seg ldr {x}@{a1}..{b1} reads DRAM slot written earlier in seg"
+                        bw_rngs += [prange(r) for _, r in bk[2] if phys[r] >= DBASE]
                 c(W(C_TBEG) | m.tiles(blks) << 16)
                 if waitn[0]:
                     waitn[:] = [False, len(c.w)]
