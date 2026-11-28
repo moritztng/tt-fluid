@@ -118,6 +118,7 @@ class MachineEmu:
         self._ovt = {r: tuple(range(m.phys[r], m.phys[r] + min(m.size(r), T))) for r in getattr(m, "ovl", {})}
         ovdev = {**getattr(m, "ovdev", {}), **{b0: b0 for b0, _ in m.vslots}}
         ovwid = {**getattr(m, "ovwid", {}), **{b0: n0 for b0, n0 in m.vslots}}
+        self._rng_old = None
         self.owner = _Owner(ovdev, ovwid, lambda r: min(m.size(r), T))     # physical tile -> register whose value it holds (checking the allocation)
         for r, t in self.phys.items():
             if r in m.pre:
@@ -162,6 +163,8 @@ class MachineEmu:
                 ins = mir[pc]
                 pc += 1
                 op = ins[0]
+                if not (op == "range" and ins[1] > 0):
+                    self._rng_old = None
                 self.counts[op] += 1
                 self.pcc[pc - 1] += 1
                 if op == "label" and ins[1] in self.phase_at:
@@ -174,6 +177,11 @@ class MachineEmu:
                     # a fused segment runs all its blocks tile by tile; ownership is checked in program order
                     if op == "range":
                         t0, t1, inner = ins[1], ins[2], ins[3]
+                        # a segment split by tile (dead-pass cell_mask split): the tiles of the later range still
+                        # hold what the first range found, also where a store reuses the slot of a register it
+                        # reads (tile t is read before tile t is written). The later range checks against that.
+                        if t0 == 0:
+                            self._rng_old = {}
                         blks = [inner] if inner[0] == "blk" else [x for x in inner[1] if x[0] == "blk"]
                     else:
                         t0, t1 = 0, None
@@ -190,6 +198,8 @@ class MachineEmu:
                                 for y in ([u[2]] if u[2] is not None else []) + [y for y, _ in u[5]]:
                                     self._chk(y, pc)
                         for _, r in x[2]:
+                            if op == "range" and self._rng_old is not None:
+                                self._rng_old.setdefault(phys[r], self.owner.get(phys[r]))
                             self.owner[phys[r]] = r
                     self._bt = m.tiles(blks)
                     if t1 is None:
@@ -500,6 +510,8 @@ class MachineEmu:
         if self.check and r != "__anchor__":
             t = self.phys[r]
             if t >= KBASE:      # a constant read in place (several fetch registers alias it)
+                return
+            if self._rng_old is not None and t in self._rng_old and self._rng_old[t] == r:
                 return
             assert self.owner.get(t) == r, f"MIR {pc - 1}: tile {t} holds {self.owner.get(t)}, read as {r}"
 
