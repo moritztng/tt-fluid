@@ -40,4 +40,57 @@ static __attribute__((noinline, optimize("O3"))) void cfd_gather16(
 #endif
     asm volatile("" ::: "memory");
 }
+
+#ifdef CFD_RUNCOPY
+#if defined(__riscv_zba)
+#define CFD_LW(r, k) "lw " #r ", 4*" #k "(%[p])\n"
+#define CFD_SW(r, k) "sw " #r ", 4*" #k "(%[o])\n"
+#define CFD_R8(F) F(t0, 0) F(t1, 1) F(t2, 2) F(t3, 3) F(t4, 4) F(t5, 5) F(t6, 6) F(s2, 7)
+#define CFD_CLOB8 "t0", "t1", "t2", "t3", "t4", "t5", "t6", "s2", "memory"
+#endif
+
+// Hand-scheduled 8-register sequential run copy + Zba cfd_gather16 for literals (tabstream.encode_runcopy).
+// 8-wide asm hides L1 load-use latency on runs >= 8 (median run 6-12), clobbers only s2, and keeps code size ~200 B/RISC.
+static __attribute__((noinline, optimize("O3"))) void cfd_gather_run(
+    const uint32_t* src, const uint32_t* cmd, uint32_t nd, uint32_t* out) {
+    uint32_t* o = out;
+    uint32_t* const end = o + nd;
+    while (o < end) {
+        const uint32_t w = *cmd++;
+        if (w >> 31) {
+            const uint32_t len = (w >> 16) & 0x7fffu;
+            const uint32_t* p = src + (w & 0xffffu);
+#if defined(__riscv_zba)
+            const uint32_t* const pe = p + (len & ~7u);
+            if (p != pe)
+                asm volatile("1:\n" CFD_R8(CFD_LW) CFD_R8(CFD_SW)
+                             "addi %[p], %[p], 32\naddi %[o], %[o], 32\nbne %[p], %[pe], 1b\n"
+                             : [p] "+r"(p), [o] "+r"(o) : [pe] "r"(pe) : CFD_CLOB8);
+            if (len & 4u) {
+                const uint32_t v0 = p[0], v1 = p[1], v2 = p[2], v3 = p[3];
+                o[0] = v0, o[1] = v1, o[2] = v2, o[3] = v3;
+                p += 4, o += 4;
+            }
+            uint32_t r = len & 3u;
+#pragma GCC unroll 1
+            while (r--) *o++ = *p++;
+#else
+            uint32_t e = 0;
+            for (; e + 4 <= len; e += 4) {
+                const uint32_t v0 = p[e], v1 = p[e + 1], v2 = p[e + 2], v3 = p[e + 3];
+                o[e] = v0, o[e + 1] = v1, o[e + 2] = v2, o[e + 3] = v3;
+            }
+            for (; e < len; ++e) o[e] = p[e];
+            o += len;
+#endif
+        } else {
+            const uint32_t len = w;
+            cfd_gather16(src, reinterpret_cast<const uint16_t*>(cmd), len, o);
+            o += len;
+            cmd += (len + 1) >> 1;
+        }
+    }
+    asm volatile("" ::: "memory");
+}
+#endif
 #endif
