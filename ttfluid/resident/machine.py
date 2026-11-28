@@ -1468,7 +1468,7 @@ def slot_extents(code, space, cells, slotfold, L, T, extra=None):
 class Machine:
     def __init__(self, prog, mesh, P, nslot=NSLOT, log=print, layout="rcb", tiles=None, l1_vec=None, fuse=False, scratch_cap=32,
                  span_homes=False, hoist=False, cap_min=False, sched=False, amg_vec=False, ptiles=False, bcast_run=False, joint_red=False, fold1=False,
-                 gsplit=False, fusepart=False, bgather=False, wplace=False, mad=False, bscal=False, hsplit=False, bloc=0, hrun=False, chip_cores=None, red2=None, chip_line=False, redm=False, pseg=False, dedup=False, narrow=False, lsched=False, sliced=False, cse_ir=False, hlate=False, hre=0, span=0, lsplit=False, order="index", hpack=False, gsmin=0.0, gbatch=False):
+                 gsplit=False, fusepart=False, bgather=False, wplace=False, mad=False, bscal=False, hsplit=False, bloc=0, hrun=False, chip_cores=None, red2=None, chip_line=False, redm=False, pseg=False, dedup=False, narrow=False, lsched=False, sliced=False, cse_ir=False, hlate=False, hre=0, span=0, lsplit=False, order="index", hpack=False, gsmin=0.0, gbatch=False, tdefer=False):
         # two-stage reductions: fold the chip's partials, then the K chip sums; no joint reductions then. Needed when
         # K * P partials do not fit one fold tile, and the default from 8 chips (r13 2x4: 520.3 vs 546.9 ms/it)
         self.red2 = bool(chip_cores) and ((P > LANES or P >= 8 * chip_cores) if red2 is None else red2)
@@ -1487,6 +1487,7 @@ class Machine:
         self.pseg = pseg
         self.gsmin = float(gsmin)   # _split_gathers: least share of a map's values its shift must cover to split it
         self.gbatch = bool(gbatch)
+        self.tdefer = bool(tdefer)  # _segments: defer narrow (nt < cur_nt) outer blocks/split-gathers to post so full-width runs fuse
         self.narrow_on, self.narrow, self.narrow_slot, self.pre_h, self.narrow_home = narrow, set(), {}, {}, set()   # narrow: bf16 DRAM pages for eligible constants (_narrow)
         self.coff, self.cpages, self.hpages, self.dslots = {}, 0, 0, []
         self.F = prog.dtype.type
@@ -2283,112 +2284,165 @@ class Machine:
         run defines, writes nothing it touched) moves before it; one that only reads what the run defines (a halo push
         or reduction of a run value, a gather of one) moves after it, and the run continues until a block touches what
         such a deferred instruction reads or writes. Order among moved instructions is kept, so values are unchanged."""
-        reads = lambda b: {u[2] for u in b[1] if u[0] in ("ld", "lds", "rvf") and u[2] != "__anchor__"}
-        out, pre, cur, post = [], [], [], []
-        defs, rd, shifted = set(), set(), set()
-        pdefs, puses = set(), set()      # what the deferred instructions write / read
+        reads = lambda b: {u[2] for u in b[1] if u[0] in ("ld", "lds", "rvf") and u[2] != "__anchor__"} | \
+            {r for u in b[1] if u[0] == "ldr" for r in (([u[2]] if u[2] is not None and u[2] != "__anchor__" else [])
+                                                        + [x for x, _ in u[5] if x != "__anchor__"]
+                                                        + [("H", h) for _, h in u[5] if h is not None])}
+        nonlocal_r = lambda b: {u[2] for u in b[1] if u[0] == "lds" and u[2] != "__anchor__"} | \
+            {r for u in b[1] if u[0] == "ldr" for r in (([u[2]] if u[2] is not None and u[2] != "__anchor__" else [])
+                                                        + [x for x, _ in u[5] if x != "__anchor__"])}
         self.cuts = Counter()       # why runs ended (census only)
         one_src = self.gbatch and self.pseg >= 3 and self.span > 0
-        gsrc_cur = None
-
-        def close():
-            out.extend(pre)
-            out.extend([("seg", list(cur))] if len(cur) > 1 else cur)
-            out.extend(post)
-            for x in (pre, cur, post, defs, rd, shifted, pdefs, puses):
-                x.clear()
-            nonlocal npatch, gsrc_cur, psrc
-            npatch = 0
+        npasses = 5 if self.tdefer else 1
+        for pno in range(npasses):
+            out, pre, cur, post = [], [], [], []
+            defs, rd, shifted = set(), set(), set()
+            pdefs, puses = set(), set()      # what the deferred instructions write / read
             gsrc_cur = None
-            psrc = None
-        mir, skip, npatch, psrc = self.mir, False, 0, None
-        labels = {ins[1]: i for i, ins in enumerate(mir) if ins[0] == "label"}
-        depth = np.zeros(len(mir) + 1, int)     # pseg 2, 3: only in the outer iteration's body, not in a solve's loop
-        for j, ins in enumerate(mir):
-            if ins[0] in ("jump", "jumpif") and labels.get(ins[-1], j) < j:
-                depth[labels[ins[-1]]:j + 1] += 1
-        for i, ins in enumerate(mir):
-            if skip:
-                skip = False
-                continue
-            nxt = mir[i + 1] if i + 1 < len(mir) else None
-            split = ins[0] == "blk" and nxt is not None and nxt[0] == "gather" and nxt[2] in self.base and \
-                any(x == nxt[1] for _, x in ins[2])      # the first half of a split gather stays with its patch
-            if split and self.pseg and self.is_vec(nxt[1]) and not (self.pseg in (2, 3) and depth[i] > 1) and not (self.pseg == 5 and depth[i] <= 1):
-                # pseg: the pair joins the run as one page the reader builds (shifted source or zeros, residue patched
-                # in), when nothing it reads is written by the run; the reader keeps one patch per stream
-                u, dst = ins[1][-1], nxt[1]
-                src = u[2] if u[0] == "lds" else None
-                srcs = {x for x, _ in nxt[3]} | ({src} if src is not None else set())
-                gsrc = next(iter(srcs)) if len(srcs) == 1 else None
-                if one_src and cur and gsrc_cur is not None and gsrc != gsrc_cur:
-                    self.cuts["span-src"] += 1
-                    close()
-                if (not npatch or self.pseg >= 3) and not srcs & (defs | pdefs) and dst not in defs | rd | shifted | pdefs | puses:
+            cur_nt = 0
+            moved = 0
+
+            def close():
+                out.extend(pre)
+                out.extend([("seg", list(cur))] if len(cur) > 1 else cur)
+                out.extend(post)
+                for x in (pre, cur, post, defs, rd, shifted, pdefs, puses):
+                    x.clear()
+                nonlocal npatch, gsrc_cur, psrc, cur_nt
+                npatch = 0
+                gsrc_cur = None
+                psrc = None
+                cur_nt = 0
+            mir, skip, npatch, psrc = self.mir, False, 0, None
+            labels = {ins[1]: i for i, ins in enumerate(mir) if ins[0] == "label"}
+            depth = np.zeros(len(mir) + 1, int)     # pseg 2, 3: only in the outer iteration's body, not in a solve's loop
+            for j, ins in enumerate(mir):
+                if ins[0] in ("jump", "jumpif") and labels.get(ins[-1], j) < j:
+                    depth[labels[ins[-1]]:j + 1] += 1
+            do_defer = self.tdefer and pno < npasses - 1
+            for i, ins in enumerate(mir):
+                if skip:
+                    skip = False
+                    continue
+                nxt = mir[i + 1] if i + 1 < len(mir) else None
+                split = ins[0] == "blk" and nxt is not None and nxt[0] == "gather" and nxt[2] in self.base and \
+                    any(x == nxt[1] for _, x in ins[2])      # the first half of a split gather stays with its patch
+                if split and self.pseg and self.is_vec(nxt[1]) and not (self.pseg in (2, 3) and depth[i] > 1) and not (self.pseg == 5 and depth[i] <= 1):
+                    # pseg: the pair joins the run as one page the reader builds (shifted source or zeros, residue patched
+                    # in), when nothing it reads is written by the run; the reader keeps one patch per stream
+                    u, dst = ins[1][-1], nxt[1]
+                    src = u[2] if u[0] == "lds" else None
+                    srcs = {x for x, _ in nxt[3]} | ({src} if src is not None else set())
+                    gsrc = next(iter(srcs)) if len(srcs) == 1 else None
                     page = ("blk", [("ldr", 0, src, u[3] if src is not None else 0, nxt[2], nxt[3])], [(0, dst)])
-                    ps = src if (src is not None and src not in self.const_regs and all(x == src for x, _ in nxt[3])) else None
-                    if cur and self.tiles([page]) != self.tiles(cur):     # one tile count per segment, as below
-                        self.cuts["tiles"] += 1
-                        close()
-                    elif not one_src and cur and self.span >= 2 and ps is not None and psrc is not None and ps != psrc:
+                    pnt = self.tiles([page])
+                    if do_defer and cur and pnt < cur_nt and depth[i] <= 1 and (not one_src or gsrc is None or gsrc_cur is None or gsrc == gsrc_cur):
+                        ru = srcs | {("H", h) for _, h in nxt[3] if h is not None}
+                        post.extend([ins, nxt])
+                        pdefs.add(dst)
+                        puses |= ru
+                        skip = True
+                        moved += 1
+                        self.cuts["tdefer-split"] += 1
+                        continue
+                    if one_src and cur and gsrc_cur is not None and gsrc is not None and gsrc != gsrc_cur:
                         self.cuts["span-src"] += 1
                         close()
-                    cur.append(page)
-                    if ps is not None:
-                        psrc = ps
-                    defs.add(dst)
-                    rd |= srcs
-                    shifted |= srcs
-                    if one_src and gsrc is not None:
-                        gsrc_cur = gsrc
-                    npatch, skip = 1, True
-                    self.cuts["pseg"] += 1
-                    continue
-            if ins[0] == "blk" and not split:
-                r, d = reads(ins), {x for _, x in ins[2]}
-                if any(self.is_vec(x) for x in r | d):
-                    if cur and self.tiles([ins]) != self.tiles(cur):     # one tile count per segment
-                        self.cuts["tiles"] += 1
-                        close()
-                    if {u[2] for u in ins[1] if u[0] == "lds"} & defs or d & shifted:
-                        self.cuts["shift-dep" if cur else "none"] += 1
-                        close()
-                    elif r & pdefs or d & (pdefs | puses):
-                        self.cuts["deferred-dep"] += 1
-                        close()
-                    cur.append(ins)
-                    defs |= d
-                    rd |= r
-                    shifted |= {u[2] for u in ins[1] if u[0] == "lds"}
-                    continue
-                if cur and not (r & (defs | pdefs)) and not (d & (defs | rd | pdefs | puses)):
+                    if (not npatch or self.pseg >= 3) and not srcs & (defs | pdefs) and dst not in defs | rd | shifted | pdefs | puses:
+                        ps = src if (src is not None and src not in self.const_regs and all(x == src for x, _ in nxt[3])) else None
+                        if cur and pnt != cur_nt:     # one tile count per segment, as below
+                            self.cuts["tiles"] += 1
+                            close()
+                        elif not one_src and cur and self.span >= 2 and ps is not None and psrc is not None and ps != psrc:
+                            self.cuts["span-src"] += 1
+                            close()
+                        cur.append(page)
+                        cur_nt = pnt
+                        if ps is not None:
+                            psrc = ps
+                        defs.add(dst)
+                        rd |= srcs | {("H", h) for _, h in nxt[3] if h is not None}
+                        shifted |= srcs
+                        if one_src and gsrc is not None:
+                            gsrc_cur = gsrc
+                        npatch, skip = 1, True
+                        self.cuts["pseg"] += 1
+                        continue
+                if ins[0] == "blk" and not split:
+                    r, d = reads(ins), {x for _, x in ins[2]}
+                    if any(self.is_vec(x) for x in r | d):
+                        pnt = self.tiles([ins])
+                        ldr_u = [u for u in ins[1] if u[0] == "ldr"]
+                        if ldr_u:
+                            lsrcs = {x for u in ldr_u for x in (([u[2]] if u[2] is not None else []) + [y for y, _ in u[5]])}
+                            gsrc = next(iter(lsrcs)) if len(lsrcs) == 1 else None
+                            ps = ldr_u[0][2] if (len(ldr_u) == 1 and ldr_u[0][2] is not None and ldr_u[0][2] not in self.const_regs
+                                                 and all(x == ldr_u[0][2] for x, _ in ldr_u[0][5])) else None
+                        else:
+                            gsrc, ps = None, None
+                        if do_defer and cur and pnt < cur_nt and depth[i] <= 1 and (not one_src or gsrc is None or gsrc_cur is None or gsrc == gsrc_cur):
+                            post.append(ins)
+                            pdefs |= d
+                            puses |= r
+                            moved += 1
+                            self.cuts["tdefer-blk"] += 1
+                            continue
+                        if one_src and cur and gsrc_cur is not None and gsrc is not None and gsrc != gsrc_cur:
+                            self.cuts["span-src"] += 1
+                            close()
+                        elif not one_src and cur and self.span >= 2 and ps is not None and psrc is not None and ps != psrc:
+                            self.cuts["span-src"] += 1
+                            close()
+                        if cur and pnt != cur_nt:     # one tile count per segment
+                            self.cuts["tiles"] += 1
+                            close()
+                        nl = nonlocal_r(ins)
+                        if nl & defs or d & shifted:
+                            self.cuts["shift-dep" if cur else "none"] += 1
+                            close()
+                        elif r & pdefs or d & (pdefs | puses):
+                            self.cuts["deferred-dep"] += 1
+                            close()
+                        cur.append(ins)
+                        cur_nt = pnt
+                        if ps is not None:
+                            psrc = ps
+                        defs |= d
+                        rd |= r
+                        shifted |= nl
+                        if one_src and gsrc is not None:
+                            gsrc_cur = gsrc
+                        continue
+                    if cur and not (r & (defs | pdefs)) and not (d & (defs | rd | pdefs | puses)):
+                        pre.append(ins)
+                        continue
+                elif ins[0] == "fetch" and cur and ins[1] not in defs | rd | pdefs | puses:
                     pre.append(ins)
                     continue
-            elif ins[0] == "fetch" and cur and ins[1] not in defs | rd | pdefs | puses:
-                pre.append(ins)
-                continue
-            elif self.hoist and cur and ins[0] in ("gather", "halo", "red", "red2"):
-                u, d = set(_mir_uses(ins)), set(_mir_defs(ins))
-                if not d & (defs | rd | pdefs | puses):
-                    if not u & (defs | pdefs):
-                        pre.append(ins)
-                        self.cuts["hoisted-" + ins[0]] += 1
-                    else:
-                        post.append(ins)
-                        pdefs |= d
-                        puses |= u
-                        self.cuts["deferred-" + ins[0]] += 1
-                    continue
-            if cur:
-                k = "split-gather" if split else "blk-dep" if ins[0] == "blk" else ins[0]
-                if ins[0] == "gather":
-                    src = {x for x, _ in ins[3]}
-                    k += "-dep" if src & defs or ins[1] in defs | rd else "-indep"
-                self.cuts[k] += 1
+                elif self.hoist and cur and ins[0] in ("gather", "halo", "red", "red2"):
+                    u, d = set(_mir_uses(ins)), set(_mir_defs(ins))
+                    if not d & (defs | rd | pdefs | puses):
+                        if not u & (defs | pdefs):
+                            pre.append(ins)
+                            self.cuts["hoisted-" + ins[0]] += 1
+                        else:
+                            post.append(ins)
+                            pdefs |= d
+                            puses |= u
+                            self.cuts["deferred-" + ins[0]] += 1
+                        continue
+                if cur:
+                    k = "split-gather" if split else "blk-dep" if ins[0] == "blk" else ins[0]
+                    if ins[0] == "gather":
+                        src = {x for x, _ in ins[3]}
+                        k += "-dep" if src & defs or ins[1] in defs | rd else "-indep"
+                    self.cuts[k] += 1
+                close()
+                out.append(ins)
             close()
-            out.append(ins)
-        close()
-        self.mir = out
+            self.mir = out
+            if not moved:
+                break
 
     def _schedule(self, blks):
         """Reorder a run's blocks (dependences kept: read/write, write/read, write/write on every register) so values
@@ -2811,16 +2865,36 @@ class Machine:
         slot = {}
         pool = lambda r: self.T > 1 and self.is_vec(r)
         cls = lambda r: self.size(r) if pool(r) else 0
-        if getattr(self.prog, "amg", False):
+        if getattr(self.prog, "amg", False) or self.wplace >= 3:
             # pack one-tile registers live inside innermost loops (Krylov scalars, fold tiles) into the lowest slots
-            # [0..K-1], leaving [K..nsmall-1] as one contiguous free block for wplace 2's overlays during every solve
+            # [0..K-1], leaving [K..nsmall-1] as one contiguous free block for overlays during every solve.
+            # Under wplace 3, weight by loop passes (p_solve first, then U_solve, then omega/k, outer-only last) and
+            # also order the entry clique so hot-solve constants sit at [0..K-1] without fragmenting [K..nsmall-1].
             labels = {ins[1]: i for i, ins in enumerate(mir) if ins[0] == "label"}
             back = [(labels[ins[-1]], j) for j, ins in enumerate(mir) if ins[0] in ("jump", "jumpif") and labels[ins[-1]] < j]
             inner = [(i, j) for i, j in back if not any((a, b) != (i, j) and i <= a and b <= j for a, b in back)]
-            in_loop = set(self.fold) | {r for i, j in inner for k in range(i, j + 1)
-                                        for r in (live_in[k] | live_out[k]) if not isinstance(r, tuple) and not pool(r)}
-            order = entry + [t for t in sorted(tiles - set(entry) - halos,
-                                               key=lambda r: (0 if not pool(r) and r in in_loop else 1, -len(adj[r])))]
+            if self.wplace >= 3:
+                trips = getattr(self.prog, "trips", {})
+                passes = np.ones(len(mir))
+                for j, ins in enumerate(mir):
+                    if ins[0] in ("jump", "jumpif") and labels[ins[-1]] < j:
+                        passes[labels[ins[-1]]:j + 1] *= trips.get(ins[-1], 10)
+                sm_w = Counter()
+                for i, j in inner:
+                    w = float(passes[i])
+                    for r in {r for k in range(i, j + 1) for r in (live_in[k] | live_out[k])
+                              if not isinstance(r, tuple) and not pool(r)}:
+                        sm_w[r] += w
+                for r in self.fold:
+                    sm_w[r] += 1e12
+                e_ord = sorted(entry, key=lambda r: (0 if not pool(r) else 1, -sm_w[r], r))
+                order = e_ord + sorted(tiles - set(entry) - halos,
+                                       key=lambda r: (0 if not pool(r) and sm_w[r] > 0 else 1, -sm_w[r], -len(adj[r]), r))
+            else:
+                in_loop = set(self.fold) | {r for i, j in inner for k in range(i, j + 1)
+                                            for r in (live_in[k] | live_out[k]) if not isinstance(r, tuple) and not pool(r)}
+                order = entry + [t for t in sorted(tiles - set(entry) - halos,
+                                                   key=lambda r: (0 if not pool(r) and r in in_loop else 1, -len(adj[r])))]
         else:
             order = entry + [t for t in sorted(tiles - set(entry) - halos, key=lambda r: -len(adj[r]))]
         for r in order:
@@ -2974,18 +3048,22 @@ class Machine:
             self.mir = [x for k, ins in enumerate(mir) for x in front.get(k, []) + [ins] + behind.get(k, [])]
         return n
 
-    def _wplace_color(self, l1_vec, first=()):
+    def _wplace_color(self, l1_vec, first=(), keep_l1=()):
         """Weighted per-register colouring (wplace >= 1). Registers in `first` are coloured ahead of weight order
-        (never overlaid on one-tile slots), so non-interfering span copies share colour 0 deterministically."""
+        (never overlaid on one-tile slots), so non-interfering span copies share colour 0 deterministically.
+        Registers in `keep_l1` (from --span 3's trial placement) keep priority right after `first` so span-copy
+        reads cannot promote another register above them and cause spurious DRAM halos."""
         mir, phys, T = self.mir, self.phys, self.T
         # a use weighs the passes its loops typically make: the trace's hint per loop (a pressure solve runs hundreds,
         # a smoother a few), 10 for a loop without one; this picks what lives in L1 and never changes results
         labels = {ins[1]: i for i, ins in enumerate(mir) if ins[0] == "label"}
         trips = getattr(self.prog, "trips", {})
         passes = np.ones(len(mir))
+        depth = np.zeros(len(mir), dtype=int)
         for j, ins in enumerate(mir):
             if ins[0] in ("jump", "jumpif") and labels[ins[-1]] < j:
                 passes[labels[ins[-1]]:j + 1] *= trips.get(ins[-1], 10)
+                depth[labels[ins[-1]]:j + 1] += 1
         isv = lambda r: r != "__anchor__" and not isinstance(r, tuple) and self.is_vec(r)
         rweight = Counter()
         for j, ins in enumerate(mir):
@@ -3011,8 +3089,95 @@ class Machine:
         wr = {r for ins in mir if ins[0] != "fetch" for r in _mir_defs(ins)}
         inplace = {r for r in getattr(self, "fetched_from", {}) if r not in wr and nread[r] <= 1}
         first_s = set(first)
+        keep_set = set(keep_l1) - first_s
         vslot, col, dcol = {}, {}, {}
-        if self.wplace >= 2 and getattr(self.prog, "amg", False):
+        has_amg = getattr(self.prog, "amg", False)
+        if self.wplace >= 3:
+            # wplace 3: true tile-byte weight (rweight * size) so 1-tile ELL slices / narrow patches never steal full
+            # T-tile L1 colours from T-tile cell vectors; two-tier ordering keeps all loop-touched vectors ahead of
+            # pure-outer vectors, and ranks pure-outer vectors by tile-byte density (tile_w / (1 + vdeg)) so many
+            # short-lived outer cell vectors share an L1 colour ahead of low-read live-forever constants.
+            cands = [r for r in phys if isv(r) and r not in inplace and r not in first_s]
+            in_loop = set()
+            for j, ins in enumerate(mir):
+                if depth[j] <= 1:
+                    continue
+                if ins[0] in ("blk", "seg"):
+                    for b in ([ins] if ins[0] == "blk" else ins[1]):
+                        for u in b[1]:
+                            if u[0] in ("ld", "lds", "ldr") and u[2] is not None:
+                                in_loop.add(u[2])
+                            if u[0] == "ldr":
+                                for y, _ in u[5]:
+                                    in_loop.add(y)
+                        for _, r in b[2]:
+                            in_loop.add(r)
+                elif ins[0] == "gather":
+                    in_loop.add(ins[1])
+                    for x, _ in ins[3]:
+                        in_loop.add(x)
+                elif ins[0] == "halo":
+                    in_loop.add(ins[2])
+            tile_w = {r: rweight[r] * min(self.size(r), T) for r in cands}
+            vdeg = {r: sum(1 for y in self.adj[r] if isv(y)) for r in cands}
+            key = lambda r: (
+                0 if r in in_loop else 1 if r in keep_set else 2,
+                -tile_w[r] if r in in_loop else -tile_w[r] / (1.0 + vdeg[r]),
+                -tile_w[r],
+                str(r),
+            )
+            order = sorted(cands, key=key)
+            if has_amg:
+                ovl = self._overlay(sorted(first_s, key=str) + order, T, isv, l1_vec, first=first_s)
+                ns = self.nsmall
+                need_end = max((o + min(self.size(r), T) for r, o in ovl.items()), default=ns)
+                ncol = max(0, -(-(need_end - ns) // T))
+                pure = set()
+                for c in range(ncol):
+                    lo, hi = ns + c * T, ns + (c + 1) * T
+                    touch = [r for r, o in ovl.items() if o < hi and o + min(self.size(r), T) > lo]
+                    if touch and all(ovl[r] == lo and ovl[r] + min(self.size(r), T) <= hi for r in touch):
+                        pure.add(c)
+                for r in list(ovl):
+                    o = ovl[r]
+                    if o >= ns and (o - ns) % T == 0 and (o - ns) // T in pure:
+                        col[r] = vslot[r] = (o - ns) // T
+                        del ovl[r]
+                    else:
+                        vslot[r] = ("ovl", o)
+                for r in sorted(first_s, key=str) + order:
+                    if r in vslot:
+                        continue
+                    n = self.size(r)
+                    used = {dcol[y] for y in self.adj[r] if y in dcol}
+                    d = 0
+                    while (n, d) in used:
+                        d += 1
+                    dcol[r] = vslot[r] = (n, d)
+                keep = list(range(ncol))
+            else:
+                # Stage 1: overlay hot vectors onto dead one-tile slots [K..ns) (packed by hottest-solve in _allocate).
+                # Stage 2: exact adj[r] colouring over l1_vec colours so --span-homes 1 intra-segment sharing is 100%
+                # preserved (never blocked by _overlay's segment-wide cocc).
+                ovl_order = sorted(cands, key=lambda r: (0 if r in in_loop else 1, -tile_w[r], str(r)))
+                ovl = self._overlay(ovl_order, T, isv)
+                for r in sorted(first_s, key=str) + order:
+                    if r in ovl:
+                        vslot[r] = ("ovl", ovl[r])
+                        continue
+                    used = {col[y] for y in self.adj[r] if y in col}
+                    c = next((c for c in range(l1_vec) if c not in used), None)
+                    if c is not None:
+                        col[r] = vslot[r] = c
+                    else:
+                        n = self.size(r)
+                        used = {dcol[y] for y in self.adj[r] if y in dcol}
+                        d = 0
+                        while (n, d) in used:
+                            d += 1
+                        dcol[r] = vslot[r] = (n, d)
+                keep = list(range(1 + max(col.values(), default=-1)))
+        elif self.wplace >= 2 and has_amg:
             order = sorted((r for r in phys if isv(r) and r not in inplace), key=lambda r: (-rweight[r], str(r)))
             ovl = self._overlay(order, T, isv, l1_vec, first=first_s)
             ns = self.nsmall
@@ -3109,7 +3274,8 @@ class Machine:
                     mir, phys = self.mir, self.phys
                 else:
                     phys = self.phys
-                vslot_d, col, dcol, ovl, keep, vsize, dslot = self._wplace_color(l1_vec, first=self.span_held)
+                vslot_d, col, dcol, ovl, keep, vsize, dslot = self._wplace_color(
+                    l1_vec, first=self.span_held, keep_l1=(set(col0) - D0) if self.wplace >= 3 else ())
                 assert all(col.get(h) == 0 or ovl.get(h) == self.nsmall for h in self.span_held), \
                     "span 3: a span copy missed colour 0"
                 evicted = {r for r in phys0 if isv(r) and r not in ovl and r not in col and r not in D0}
@@ -3201,12 +3367,15 @@ class Machine:
             for r in self.ovl:
                 wid[phys[r]] = max(wid[phys[r]], min(self.size(r), T))
             self.ovwid = {v: wid[o] for v, o in self.ovdev.items()}
+            ivs = [(lo, lo + wid[lo]) for lo in wid]
+            ivs += [(b0, b0 + n0) for b0, n0 in self.vslots
+                    if any(lo < b0 + n0 and lo + w > b0 for lo, w in wid.items())]
             grp, hi = [], -1
-            for lo in sorted(wid):
+            for lo, end_i in sorted(ivs):
                 if lo >= hi:
                     grp.append(lo)
-                hi = max(hi, lo + wid[lo])
-                for t in range(lo, lo + wid[lo]):
+                hi = max(hi, end_i)
+                for t in range(lo, end_i):
                     self.locmap[t] = grp[-1]
             self._log("wplace 2: %d vector registers overlaid on one-tile slots (%d offsets), %d stay in %d L1 colours" % (
                 len(self.ovl), len(wid), sum(1 for r in phys if r not in self.ovl and isv(r) and r not in self.dram), len(keep)))
@@ -3761,9 +3930,92 @@ class Machine:
     # ---- sync insertion (on physical tiles)
     def _dedup(self):
         """dedup: a fused run whose blocks read one DRAM page (same register, shift and patch) more than once streams
-        it once: a copy block ahead of the first reader puts it in a one-tile scratch, every reader loads that. The
-        scratch tiles go after the one-tile registers (vector homes move up), coloured by their span in the run."""
+        it once: a copy block ahead of the first reader puts it in a one-tile scratch, every reader loads that.
+        dedup=1 allocates new scratch tiles after the one-tile registers (shifting vector homes up).
+        dedup=2 borrows dead L1 tiles (dead vector-colour tiles first, then dead one-tile slots) at +0 extra L1 bytes,
+        recording vslots tile borrows in locmap so _sync inserts exact inter-agent barriers."""
         key = lambda u: (u[2], u[3], u[4], tuple(u[5]))
+        if int(self.dedup) >= 2:
+            ud, live_in, live_out = _liveness(self.mir)
+            phys, T = self.phys, self.T
+            wr = {r for _, d in ud for r in d}
+            vslot_of = {t: b0 for b0, n0 in self.vslots for t in range(b0, b0 + n0)}
+            always_busy = {phys["__anchor__"]} | {phys[r] for r in self.fold if r in phys}
+            state_regs = {self.ren(r) for _, c in self.prog.state for r in c.ravel()}
+            pin = set(self.masks.values()) | set(self.live_entry) | state_regs | {r for r in self.pre if r not in wr}
+            for r in pin:
+                if r in phys and phys[r] < DBASE:
+                    p = phys[r]
+                    if self.is_vec(r):
+                        always_busy.update(range(p, p + min(self.size(r), T)))
+                    else:
+                        always_busy.add(p)
+            cand_tiles = list(range(self.nsmall, self.ntiles)) + list(range(self.nsmall))
+            nruns, npages, nsaved, max_borrow = 0, 0, 0, 0
+            for i, ins in enumerate(self.mir):
+                if ins[0] != "seg":
+                    continue
+                blks = ins[1]
+                uses = defaultdict(list)
+                for j, b in enumerate(blks):
+                    if b[0] == "blk":
+                        for u in b[1]:
+                            if u[0] == "ldr":
+                                uses[key(u)].append(j)
+                dup = {k: (v[0], v[-1], len(v) - 1) for k, v in uses.items() if len(v) > 1}
+                if not dup:
+                    continue
+                busy = set(always_busy)
+                for r in live_in[i] | live_out[i] | set(ud[i][0]) | set(ud[i][1]):
+                    if isinstance(r, tuple) or r == "__anchor__" or r not in phys:
+                        continue
+                    p = phys[r]
+                    if p >= DBASE:
+                        continue
+                    if self.is_vec(r):
+                        busy.update(range(p, p + min(self.size(r), T)))
+                    else:
+                        busy.add(p)
+                free_tiles = [t for t in cand_tiles if t not in busy]
+                if not free_tiles:
+                    continue
+                # Colour heaviest-saving dup intervals first up to len(free_tiles) concurrent colours (0 extra L1)
+                col, ends = {}, []
+                for k, (a, z, sav) in sorted(dup.items(), key=lambda kv: (-kv[1][2], kv[1][0], kv[1][1])):
+                    c = next((c for c, ivs in enumerate(ends) if all(z < ia or a > iz for ia, iz in ivs)), None)
+                    if c is None:
+                        if len(ends) >= len(free_tiles):
+                            continue
+                        ends.append([(a, z)])
+                        c = len(ends) - 1
+                    else:
+                        ends[c].append((a, z))
+                    col[k] = free_tiles[c]
+                if not col:
+                    continue
+                regs = {k: self._tmp(SCRATCH) for k in col}
+                for k, r in regs.items():
+                    t = col[k]
+                    phys[r] = t
+                    if t not in self.locmap and t in vslot_of:
+                        self.locmap[t] = self.locmap.get(vslot_of[t], vslot_of[t])
+                out = []
+                for j, b in enumerate(blks):
+                    for k, r in regs.items():
+                        if dup[k][0] == j:
+                            out.append(("blk", [("ldr", 0) + k[:3] + (k[3],)], [(0, r)]))
+                    if b[0] == "blk":
+                        b = ("blk", [("ld", u[1], regs[key(u)]) if u[0] == "ldr" and key(u) in regs else u
+                                     for u in b[1]], b[2])
+                    out.append(b)
+                self.mir[i] = ("seg", out)
+                nruns += 1
+                npages += len(col)
+                nsaved += sum(dup[k][2] for k in col)
+                max_borrow = max(max_borrow, len(ends))
+            self._log("dedup 2: %d runs, %d pages now streamed once, %d reads fewer per tile pass, 0 extra tiles (peak %d borrowed)" % (
+                nruns, npages, nsaved, max_borrow))
+            return
         segs, need, saved = [], 0, 0
         for i, ins in enumerate(self.mir):
             if ins[0] != "seg":
@@ -3795,6 +4047,11 @@ class Machine:
         for r, p in self.phys.items():
             if base <= p < DBASE:
                 self.phys[r] = p + K
+        self.vslots = [(b + K, n) for b, n in self.vslots]
+        if self.ovl:
+            self.ovl = {r: v + K for r, v in self.ovl.items()}
+            self.ovdev = {v + K: o for v, o in self.ovdev.items()}
+            self.ovwid = {v + K: w for v, w in self.ovwid.items()}
         self.nsmall += K
         self.ntiles += K
         for i, dup, col in segs:
