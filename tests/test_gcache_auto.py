@@ -72,3 +72,13 @@ def test_l1_auto_reserves_full_gcache_and_fixed_l1_keeps_floor():
 
     rc_ref, out_ref = _plan("--l1", 3, "--gcache", 13, "--l1-bytes", budget, "--preflight")
     assert rc_ref != 0 and "over --l1-bytes" in out_ref, out_ref[-2000:]
+
+
+def test_l1_auto_runs_tabdense_and_tscheck_after_shrink():
+    rc, out = _plan("--l1", "auto", "--l1-bytes", 260000, "--tabdense", 1, "--tscheck", "--plan")
+    assert rc == 0, out[-2000:]
+    pos_auto = out.rfind("l1 auto:")
+    pos_dense = out.find("tabdense 1:")
+    pos_tscheck = out.find("tabstream check:")
+    assert pos_auto >= 0 and pos_dense > pos_auto and pos_tscheck > pos_auto, out[-2000:]
+

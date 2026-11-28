@@ -508,6 +508,16 @@ else:
         ST.methods(ttfluid.resident.tabstream, ["stream"])
         with ST("encode"):
             E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips)
+        if a.l1 == "auto" and cb_bytes(E, full_gcache=True) > a.l1_bytes:   # as run_vm.py: as many vector slots in L1 as fit
+            k = max(0, int((a.l1_bytes - (cb_bytes(E, full_gcache=True) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
+            while True:
+                m.place(k, print)
+                E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips)
+                cb = cb_bytes(E, full_gcache=True)
+                print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
+                if cb <= a.l1_bytes or k == 0:
+                    break
+                k -= 1
         if a.tabdense:
             S_ = E.tab_stream
             print("tabdense %d: %d twin maps, %d of %d (core, twin) tables dense, L1 table %d words, blob %d words a core (staging %d w / %d B)" % (
@@ -522,16 +532,6 @@ else:
             from ttfluid.resident.tabstream import check
             check(E, E.tab_stream, E.tab_cursor)
             print("tabstream check: streamed walk == cursor walk on every core, map and tile (wide %d)" % ttfluid.resident.encode.WIDE, flush=True)
-        if a.l1 == "auto" and cb_bytes(E, full_gcache=True) > a.l1_bytes:   # as run_vm.py: as many vector slots in L1 as fit
-            k = max(0, int((a.l1_bytes - (cb_bytes(E, full_gcache=True) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
-            while True:
-                m.place(k, print)
-                E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips)
-                cb = cb_bytes(E, full_gcache=True)
-                print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
-                if cb <= a.l1_bytes or k == 0:
-                    break
-                k -= 1
         if a.gtile:
             print("gtile: %d gathers hand over per tile" % E.gtile_n, flush=True)
     if a.gruns:
