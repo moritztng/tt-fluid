@@ -301,3 +301,36 @@ def test_stack5_tdefer_pseg4_span_homes_and_spmd():
 
 
 
+
+
+def test_tfuse_typed_fusion_bitwise_and_can_fail(monkeypatch):
+    """--tfuse 1 on the Stack 5 schedule: same state as the untouched schedule on pitzDaily with fewer tile loops,
+    and the check can fail: with the read-after-write dependences dropped the reordering changes the state or trips
+    the emulator's checks."""
+    from ttfluid.resident import machine as M
+    s = SimpleFoam(CASE, backend="ell", dtype=np.float32, log=lambda *a: None, ell_order="face")
+    prog = program.build(s, 2, phase=True)
+    s5 = {**KW, "cse_ir": 4, "gbatch": True, "pseg": 4, "l1_vec": 3, "lsplit": 1, "span": 3, "span_homes": True,
+          "wplace": 3, "dedup": 2, "ptiles": True, "tdefer": True}
+    loops = lambda m: sum(ins[0] in ("blk", "seg") for ins in m.mir)
+
+    def run(**kw):
+        m = Machine(prog, s.mesh, P=4, log=lambda *a: None, **{**s5, **kw})
+        me = MachineEmu(m)
+        me.check = True
+        me.run()
+        return m, me
+    m0, me0 = run()
+    m1, me1 = run(tfuse=True)
+    assert _digest(me1) == _digest(me0)
+    assert loops(m1) < loops(m0), (loops(m1), loops(m0))
+    DevSim(Encoded(m1, page=True, pdev=4, tab_stream=True, tab_sort=True, tab_dense=530), me1.branches).run()
+
+    real = M._dep_preds
+    monkeypatch.setattr(M, "_dep_preds", lambda uses, defs: real([set() for _ in uses], defs))
+    try:
+        _, me2 = run(tfuse=True)
+        broken = _digest(me2) != _digest(me0)
+    except (AssertionError, KeyError, IndexError, FloatingPointError):
+        broken = True
+    assert broken, "a reordering that ignores reads must not pass"

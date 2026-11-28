@@ -1465,7 +1465,7 @@ def slot_extents(code, space, cells, slotfold, L, T, extra=None):
 class Machine:
     def __init__(self, prog, mesh, P, nslot=NSLOT, log=print, layout="rcb", tiles=None, l1_vec=None, fuse=False, scratch_cap=32,
                  span_homes=False, hoist=False, cap_min=False, sched=False, amg_vec=False, ptiles=False, bcast_run=False, joint_red=False, fold1=False,
-                 gsplit=False, fusepart=False, bgather=False, wplace=False, mad=False, bscal=False, hsplit=False, bloc=0, hrun=False, chip_cores=None, red2=None, chip_line=False, redm=False, pseg=False, dedup=False, narrow=False, lsched=False, sliced=False, cse_ir=False, hlate=False, hre=0, span=0, lsplit=False, order="index", hpack=False, gsmin=0.0, gbatch=False, tdefer=False):
+                 gsplit=False, fusepart=False, bgather=False, wplace=False, mad=False, bscal=False, hsplit=False, bloc=0, hrun=False, chip_cores=None, red2=None, chip_line=False, redm=False, pseg=False, dedup=False, narrow=False, lsched=False, sliced=False, cse_ir=False, hlate=False, hre=0, span=0, lsplit=False, order="index", hpack=False, gsmin=0.0, gbatch=False, tdefer=False, tfuse=False):
         # two-stage reductions: fold the chip's partials, then the K chip sums; no joint reductions then. Needed when
         # K * P partials do not fit one fold tile, and the default from 8 chips (r13 2x4: 520.3 vs 546.9 ms/it)
         self.red2 = bool(chip_cores) and ((P > LANES or P >= 8 * chip_cores) if red2 is None else red2)
@@ -1484,6 +1484,7 @@ class Machine:
         self.pseg = pseg
         self.gsmin = float(gsmin)   # _split_gathers: least share of a map's values its shift must cover to split it
         self.gbatch = bool(gbatch)
+        self.tfuse = bool(tfuse)    # _typed_fuse builds the outer body's tile loops (typed fusion) instead of _segments' scan
         self.tdefer = bool(tdefer)  # _segments: defer narrow (nt < cur_nt) outer blocks/split-gathers to post so full-width runs fuse
         self.narrow_on, self.narrow, self.narrow_slot, self.pre_h, self.narrow_home = narrow, set(), {}, {}, set()   # narrow: bf16 DRAM pages for eligible constants (_narrow)
         self.coff, self.cpages, self.hpages, self.dslots = {}, 0, 0, []
@@ -1603,7 +1604,11 @@ class Machine:
         self.span = span
         self.sched = sched
         if fuse and self.T > 1:
-            self._segments()
+            placed = set()
+            if self.tfuse:
+                placed, stats = self._typed_fuse()
+                log("tfuse: %d stretches of the outer body, %d fused loops of %d vector blocks" % stats)
+            self._segments(placed)
             self._scratch()
         self._allocate()
         if lsplit:
@@ -2271,8 +2276,127 @@ class Machine:
                 touched |= uj | dj
         return [x for u in res for x in u], moved
 
+    def _typed_fuse(self):
+        """Typed loop fusion (Kennedy and McKinley 1993) of the outer body, in place of _segments' scan there: in
+        every straight-line stretch a vector block joins the earliest loop of its tile count that no dependence path
+        through another kind of instruction separates it from, widest tile count first. Kept apart inside a tile
+        count, as _segments keeps them: a shifted or gathered read of a value the loop defines, a reader page whose
+        destination the loop touched, and (one L1 span) two gather sources. Only instructions with no dependence
+        between them (read/write, write/read, write/write on a register or halo slot) change order, so every value
+        is what it was. A split gather becomes a reader page under the pseg rules or moves with its block; labels,
+        jumps and outputs stay where they are and end the stretch. Returns the instructions it
+        placed (final: _segments passes them through) and (stretches, loops, blocks in loops)."""
+        mir = self.mir
+        labels = {ins[1]: i for i, ins in enumerate(mir) if ins[0] == "label"}
+        depth = np.zeros(len(mir) + 1, int)
+        for j, ins in enumerate(mir):
+            if ins[0] in ("jump", "jumpif") and labels.get(ins[-1], j) < j:
+                depth[labels[ins[-1]]:j + 1] += 1
+        one_src = self.gbatch and self.pseg >= 3 and self.span > 0
+        one = lambda xs: next(iter(xs)) if len(xs) == 1 else None
+
+        def unit(i):
+            """(instructions, uses, defs, tile count or None, non-local reads, gather source, page destination)"""
+            ins, nxt = mir[i], mir[i + 1] if i + 1 < len(mir) else None
+            if ins[0] == "blk" and nxt is not None and nxt[0] == "gather" and nxt[2] in self.base and \
+                    any(x == nxt[1] for _, x in ins[2]):
+                u, dst = ins[1][-1], nxt[1]
+                if not (self.pseg and self.pseg != 5 and self.is_vec(dst)):
+                    uses = (set(_mir_uses(ins)) | set(_mir_uses(nxt))) - {"__anchor__", dst}
+                    return [ins, nxt], uses, set(_mir_defs(ins)) | {dst}, None, set(), None, None
+                src = u[2] if u[0] == "lds" else None
+                ins = ("blk", [("ldr", 0, src, u[3] if src is not None else 0, nxt[2], nxt[3])], [(0, dst)])
+            uses, defs = set(_mir_uses(ins)) - {"__anchor__"}, set(_mir_defs(ins))
+            if ins[0] == "red":         # it adds to its destination, and the masked form reads a second vector
+                uses |= {ins[1]} | set(ins[5:6])
+            if ins[0] != "blk" or not any(self.is_vec(r) for r in uses | defs):
+                return [ins], uses, defs, None, set(), None, None
+            ldr = {r for u in ins[1] if u[0] == "ldr" for r in ([u[2]] if u[2] is not None else []) + [x for x, _ in u[5]]}
+            nl = ({u[2] for u in ins[1] if u[0] == "lds"} | ldr) - {"__anchor__"}
+            return [ins], uses, defs, self.tiles([ins]), nl, one(ldr), defs.copy() if ins is not mir[i] else None
+
+        def fuse(units):
+            n = len(units)
+            U, Df, ty, NL, GS, PD = ([u[k] for u in units] for k in range(1, 7))
+            pred = _dep_preds(U, Df)
+            # halo pushes and the gathers that read them keep their order: a push moved ahead of the previous
+            # slot's last reader would need a second halo slot in L1
+            hk = [k for k in range(n) if any(isinstance(r, tuple) for r in U[k] | Df[k])]
+            for j, k in zip(hk, hk[1:]):
+                pred[k].add(j)
+            apart = lambda j, k: bool(NL[k] & Df[j] or Df[k] & NL[j] or (PD[k] is not None and PD[k] & (Df[j] | U[j]))
+                                      or (PD[j] is not None and PD[k] is not None and self.pseg < 3)
+                                      or (one_src and GS[j] is not None and GS[k] is not None and GS[j] != GS[k]))
+            nodes = [[k] for k in range(n)]      # the condensed graph, always in a topological order
+            for t in sorted({x for x in ty if x is not None}, reverse=True):
+                where = {k: a for a, nd in enumerate(nodes) for k in nd}
+                npred = [{where[p] for k in nd for p in pred[k]} - {a} for a, nd in enumerate(nodes)]
+                is_t = [ty[nd[0]] == t for nd in nodes]
+                prevent = lambda a, b: any(apart(j, k) for j in nodes[a] for k in nodes[b])
+                num, A, B, groups = {}, [], [], []     # A: last loop a node is reachable from, B: by a separating path
+                for a in range(len(nodes)):
+                    b, low = -1, -1
+                    for p in npred[a]:
+                        if is_t[a] and is_t[p] and not prevent(p, a):
+                            b, low = max(b, B[p]), max(low, num[p])
+                        else:
+                            b = max(b, A[p])
+                    B.append(b)
+                    if not is_t[a]:
+                        A.append(b)
+                        continue
+                    # with an operand from a loop it may join, that loop (the operand stays in scratch); with none,
+                    # the latest loop it may join, the one nearest to where its readers will stand
+                    cand = range(max(b + 1, low), len(groups)) if low >= 0 else range(len(groups) - 1, b, -1)
+                    g = next((g for g in cand if not any(prevent(q, a) for q in groups[g])), len(groups))
+                    if g == len(groups):
+                        groups.append([])
+                    groups[g].append(a)
+                    num[a] = g
+                    A.append(max([g] + [A[p] for p in npred[a]]))
+                comp = [("g", num[a]) if a in num else ("s", a) for a in range(len(nodes))]
+                mem, cpred = defaultdict(list), defaultdict(set)
+                for a, c in enumerate(comp):
+                    mem[c] += nodes[a]
+                    cpred[c] |= {comp[p] for p in npred[a]} - {c}
+                ready = sorted(mem, key=lambda c: min(mem[c]))
+                done, nodes = set(), []
+                while ready:
+                    c = next((c for c in ready if cpred[c] <= done), None)
+                    assert c is not None, "typed fusion made a dependence cycle"
+                    ready.remove(c)
+                    done.add(c)
+                    nodes.append(sorted(mem[c]))
+            return [y for nd in nodes for y in ([("seg", [units[k][0][0] for k in nd])] if len(nd) > 1 else units[nd[0]][0])]
+
+        out, stretch, placed, stats = [], [], set(), [0, 0, 0]
+
+        def flush():
+            if stretch:
+                res = fuse(stretch)
+                stats[0] += 1
+                stats[1] += sum(x[0] == "seg" for x in res)
+                stats[2] += sum(len(x[1]) for x in res if x[0] == "seg")
+                placed.update(id(x) for x in res)
+                out.extend(res)
+                stretch.clear()
+        i = 0
+        while i < len(mir):
+            if mir[i][0] in ("blk", "gather", "halo", "fetch", "red", "red2") and depth[i] <= 1:
+                paired = i + 1 < len(mir) and mir[i][0] == "blk" and mir[i + 1][0] == "gather" and \
+                    mir[i + 1][2] in self.base and any(x == mir[i + 1][1] for _, x in mir[i][2])
+                stretch.append(unit(i))
+                i += 2 if paired else 1
+            else:
+                flush()
+                out.append(mir[i])
+                i += 1
+        flush()
+        self.mir = out
+        return placed, tuple(stats)
+
     # ---- halos: one push per (straight-line segment, source value), hoisted to just after the source's last write
-    def _segments(self):
+    def _segments(self, placed=()):
         """Segment tile-loop fusion, step 1: wrap each maximal run of vector blocks that can run tile by tile as
         ('seg', blocks). A run ends at a non-block instruction it cannot move past, at a shifted read of a value the run
         defined, and at a definition of a value the run read shifted. A one-tile block independent of the run moves
@@ -2320,6 +2444,10 @@ class Machine:
             for i, ins in enumerate(mir):
                 if skip:
                     skip = False
+                    continue
+                if id(ins) in placed:       # typed fusion placed it: final
+                    close()
+                    out.append(ins)
                     continue
                 nxt = mir[i + 1] if i + 1 < len(mir) else None
                 split = ins[0] == "blk" and nxt is not None and nxt[0] == "gather" and nxt[2] in self.base and \
@@ -4310,6 +4438,23 @@ class Machine:
 
 
 # ---- MIR helpers
+def _dep_preds(uses, defs):
+    """Dependence predecessors of each of a straight-line list of instructions, given their use and def sets: the last
+    writer of everything it reads or writes, and every reader since that writer of what it writes."""
+    pred, lastdef, rds = [set() for _ in uses], {}, defaultdict(list)
+    for k, (u, d) in enumerate(zip(uses, defs)):
+        for r in u:
+            if r in lastdef:
+                pred[k].add(lastdef[r])
+            rds[r].append(k)
+        for r in d:
+            if r in lastdef:
+                pred[k].add(lastdef[r])
+            pred[k].update(j for j in rds.pop(r, []) if j != k)
+            lastdef[r] = k
+    return pred
+
+
 def _mir_uses(ins):
     op = ins[0]
     if op == "seg":       # the values the run reads before writing them
