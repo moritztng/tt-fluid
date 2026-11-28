@@ -20,9 +20,15 @@ from ttfluid import __version__
 SRAM = ["--layout", "rcb", "--amg", "--amg-depth", "0", "--amg-stack", "--amg-vec", "--amg-smoothed", "0", "--lsched",
         "--phase", "--sliced", "--fuse", "--cse", "1", "--hlate", "1"]
 P300_SUBSYSTEMS = {"0x0044", "0x0045", "0x0046"}
-# Blackhole Galaxy: a tray of 8 chips is a 4x2 ladder (0-1-2-3 over 4-5-6-7), so these are one chip and physical 1x2 and
-# 2x2 blocks. Other blocks: set TT_VISIBLE_DEVICES (docs/architecture.md).
-GALAXY_BLOCK = {1: "0", 2: "0,1", 4: "0,1,4,5", 8: "0,1,2,3,4,5,6,7"}
+# Blackhole Galaxy: a tray of 8 chips is a 4x2 ladder (0-1-2-3 over 4-5-6-7), and two adjacent trays (0..15, or 16..31)
+# form a 4x4 mesh with >= 2 Ethernet channels on every edge. Other blocks: set TT_VISIBLE_DEVICES (docs/architecture.md).
+GALAXY_BLOCK = {
+    1: "0",
+    2: "0,1",
+    4: "0,1,4,5",
+    8: "0,1,2,3,4,5,6,7",
+    16: ",".join(str(i) for i in range(16)),
+}
 
 
 def mesh_shape(chips):
