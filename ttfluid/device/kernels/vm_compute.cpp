@@ -44,6 +44,12 @@ static __attribute__((noinline, optimize("O3"))) void cfd_tsvc_run(volatile uint
             cfd_gather16(src, reinterpret_cast<const uint16_t*>(xs), n & 0x7fffffffu, out);
             continue;
         }
+#ifdef CFD_RUNCOPY
+        if (n & (1u << 30)) {   // run-copy tile slice (vm_ncrisc.cpp runcopy_tile)
+            cfd_gather_run(src, xs, n & 0x3fffffffu, out);
+            continue;
+        }
+#endif
 #endif
         uint32_t e = 0;
         for (; e + 4 <= n; e += 4) {
@@ -69,6 +75,14 @@ static __attribute__((noinline, optimize("O3"))) void cfd_dsvc_run(
     const uint32_t len = spec >> 16;
     if (len) {
         const uint32_t off = spec & 0xffffu;
+#ifdef CFD_RUNCOPY
+        if (len & 0x8000u) {
+            cfd_gather_run(reinterpret_cast<const uint32_t*>(dmb[0]),
+                           reinterpret_cast<const uint32_t*>(dmb[1]) + dmb[off_idx + 2],
+                           len & 0x7fffu,
+                           reinterpret_cast<uint32_t*>(dmb[2]) + off);
+        } else
+#endif
         cfd_gather16(reinterpret_cast<const uint32_t*>(dmb[0]),
                      reinterpret_cast<const uint16_t*>(dmb[1]) + off,
                      len,
