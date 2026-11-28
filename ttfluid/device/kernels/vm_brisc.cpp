@@ -27,7 +27,7 @@
 #if defined(CFD_BPATCH) || defined(CFD_BGTS) || defined(CFD_DB) || defined(CFD_PB)
 #define CFD_BMBOX 1
 #endif
-#if defined(CFD_DENSE) && defined(CFD_BMBOX)
+#if (defined(CFD_DENSE) && defined(CFD_BMBOX)) || !defined(CFD_WIDE)
 #include "vm_gather.h"
 #endif
 
@@ -109,8 +109,11 @@ static inline uint32_t hsplit_at(const uint32_t* t) {
     }
 #endif
 
-static __attribute__((noinline, optimize("O3"))) void cfd_scatter_u32(
+static inline void cfd_scatter_u32(
     const uint32_t* src, const uint32_t* xs, uint32_t n, uint32_t* out) {
+#ifndef CFD_WIDE
+    cfd_scatter8(src, xs, n, out);
+#else
     uint32_t e = 0;
     for (; e + 4 <= n; e += 4) {
         const uint32_t x0 = xs[e], x1 = xs[e + 1], x2 = xs[e + 2], x3 = xs[e + 3];
@@ -121,6 +124,7 @@ static __attribute__((noinline, optimize("O3"))) void cfd_scatter_u32(
         out[x3 >> XS] = v3;
     }
     for (; e < n; ++e) out[xs[e] >> XS] = src[xs[e] & XI];
+#endif
 }
 
 #if defined(CFD_BMBOX)
@@ -498,6 +502,7 @@ void kernel_main() {
     constexpr uint32_t SHS = get_compile_time_arg_val(xa + 8);     // words per shadow slot ([slot][run] layout)
     constexpr uint32_t cb_fh = get_compile_time_arg_val(xa + 9);   // packet headers
     constexpr uint32_t HDR = sizeof(PACKET_HEADER_TYPE);
+    static_assert(HDR <= 64, "cb_fh 8 packet headers");
     constexpr uint32_t MAXPAY = 2048;
     constexpr uint32_t CBS = 4 * PP;                               // one chip block of partials, 16-B aligned
     const uint32_t tab_gw = get_arg_val<uint32_t>(2), mrun = get_arg_val<uint32_t>(3), pid = get_arg_val<uint32_t>(4);
@@ -524,6 +529,21 @@ void kernel_main() {
     }
     size_t cidx = 9 + K;
     const bool fab = core == 0;
+    bool row_contig = fab && mw > 1 && mh > 1;
+    uint32_t row_p0 = 0;
+    if (row_contig) {
+        for (uint32_t r = 0; r < mh && row_contig; ++r) {
+            uint32_t pmin = K, pmax = 0;
+            for (uint32_t c = 0; c < mw; ++c) {
+                const uint32_t pv = get_arg_val<uint32_t>(9 + r * mw + c);
+                if (pv < pmin) pmin = pv;
+                if (pv > pmax) pmax = pv;
+            }
+            if (pmax - pmin + 1u != mw) row_contig = false;
+            if (r == my) row_p0 = pmin;
+        }
+    }
+    uint32_t ccol_exp[2] = {0, 0};
     const bool hasd[4] = {fab && mx > 0, fab && mx + 1 < mw, fab && my > 0, fab && my + 1 < mh};
     WorkerToFabricEdmSender conn[4], gconn;
     for (uint32_t d = 0; d < 4; ++d) if (hasd[d]) conn[d] = WorkerToFabricEdmSender::build_from_args<ProgrammableCoreType::TENSIX>(cidx);
@@ -539,6 +559,7 @@ void kernel_main() {
     // with an increment of the count at `cnt` (0: no count)
     auto mcast = [&](uint32_t axis, uint32_t src, uint32_t bytes, uint32_t cnt) {
         const uint32_t pos = axis ? my : mx, len = axis ? mh : mw;
+        bool sent = false;
         for (uint32_t side = 0; side < 2; ++side) {
             const uint32_t d = 2 * axis + side, range = side ? len - 1 - pos : pos;
             if (!hasd[d] || range == 0) continue;
@@ -551,8 +572,10 @@ void kernel_main() {
                 ph->to_noc_unicast_write(NocUnicastCommandHeader{get_noc_addr(src)}, bytes);
             if (!slot(conn[d], 40 + d)) return;
             conn[d].send_payload_without_header_non_blocking_from_address(src, bytes);
-            conn[d].send_payload_flush_blocking_from_address((uint32_t)ph, HDR);
+            conn[d].send_payload_flush_non_blocking_from_address((uint32_t)ph, HDR);
+            sent = true;
         }
+        if (sent) noc_async_writes_flushed(get_fabric_worker_noc());
     };
 #else
     constexpr uint32_t nrem = 0;   // one chip: no remote halo pairs
@@ -761,6 +784,10 @@ void kernel_main() {
                             }
                             const uint32_t cn = n - c0 < HCAP - so ? n - c0 : HCAP - so;
                             if (kd == 0) {
+#ifndef CFD_WIDE
+                                PSUB(13, cfd_halo_gather16(const_cast<const uint32_t*>(x), ix + c0, cn,
+                                                           const_cast<uint32_t*>(ST) + so));
+#else
                                 // runs (a run's first lane carries its length << 16, the rest 0 there) copy word by
                                 // word, clipped at the chunk end (the rest of a cut run reads as lone values); four
                                 // lone values go in flight together (volatile pointers serialise: ~29 cyc each)
@@ -802,6 +829,7 @@ void kernel_main() {
                                     asm volatile("" ::: "memory");   // the stage is pushed by the NoC after this
                                 };
                                 PSUB(13, copy());
+#endif
                             } else {
                                 const uint32_t* L = ix + c0;
                                 for (uint32_t q0 = 0; q0 < cn; q0 += 16) {
@@ -853,15 +881,19 @@ void kernel_main() {
                     MESH_ACC(51, th1);
                     if (!WAIT_GE(&S[(E0 + 1024 + 16 * s) / 4], k, 32)) { run = false; break; }
                     MESH_ACC(52, th1);
+                    const uint32_t maxpay = gconn.buffer_size_bytes >= 4096u + HDR ? 4096u : MAXPAY;
+                    uint32_t pi = 0;
                     uint32_t q = tab_gw + 4;
                     for (uint32_t r = 0; r < nrcv; ++r, q += 5) {
                         const uint32_t rxy = T[q], sq = T[q + 1], lo = T[q + 2], n = T[q + 3], cnt = T[q + 4];
                         const uint32_t w0 = hoff[s] + lo;
                         uint32_t src = shadow + (nh0 % CFD_NSH * SHS + sq) * 4, dst = halo + w0 * 4, left = n * 4;
                         while (left) {
-                            const uint32_t b = left > MAXPAY ? MAXPAY : left;
+                            if (pi >= 8u && (pi & 7u) == 0u) noc_async_writes_flushed(get_fabric_worker_noc());
+                            const uint32_t b = left > maxpay ? maxpay : left;
                             left -= b;
-                            auto* ph = pkt(0);
+                            auto* ph = pkt(pi & 7u);
+                            ++pi;
                             fabric_set_unicast_route<false>((LowLatencyPacketHeader*)ph, 1);
                             const uint64_t na = get_noc_addr(rxy & 0xffff, rxy >> 16, dst);
                             if (left)
@@ -871,12 +903,13 @@ void kernel_main() {
                                     na, get_noc_addr(rxy & 0xffff, rxy >> 16, sync + 16 * s), cnt, true}, b);
                             if (!slot(gconn, 45)) { run = false; break; }
                             gconn.send_payload_without_header_non_blocking_from_address(src, b);
-                            gconn.send_payload_flush_blocking_from_address((uint32_t)ph, HDR);
+                            gconn.send_payload_flush_non_blocking_from_address((uint32_t)ph, HDR);
                             src += b;
                             dst += b;
                         }
+                        if (!run) break;
                     }
-                    noc_async_writes_flushed();
+                    noc_async_writes_flushed(get_fabric_worker_noc());
                     for (uint32_t r = 0, nm = T[q++]; r < nm; ++r, q += 2) {
                         const uint32_t xy = get_common_arg_val<uint32_t>(xy0 + T[q]);
                         cfd_sem_inc(xy, sync + E0 + 1600, T[q + 1]);
@@ -925,13 +958,14 @@ void kernel_main() {
                 }
                 const uint32_t bc = sync + RB + par * BW;
                 if (core == 0) {
+                    uint32_t* stp = const_cast<uint32_t*>(ST);
                     if (scope != 2) {
                         volatile tt_l1_ptr uint32_t* R = S + (GB + 16 * par * P) / 4;
                         for (uint32_t k = 0; k < P && run; ++k) {
                             if (!WAIT_EQ(&R[4 * k + 1], nred, 8)) run = false;
-                            ST[k] = R[4 * k];
-                            ST[KW + k] = R[4 * k + 2];
-                            ST[2 * KW + k] = R[4 * k + 3];
+                            stp[k] = R[4 * k];
+                            if (more) stp[KW + k] = R[4 * k + 2];
+                            if (more > 1) stp[2 * KW + k] = R[4 * k + 3];
                         }
                         if (!run) break;
                     }
@@ -944,24 +978,32 @@ void kernel_main() {
                         const uint32_t bs = scope == 2 ? 16 : CBS * (1 + more);   // block bytes
                         const uint32_t blk = xr + 512 + (nxg & 1) * K * XB, u = (nxg + 1) >> 1;
                         const uint32_t crow = E0 + 1536 + 16 * (2 * (nxg & 1)), ccol = crow + 16;   // sync offsets
-                        volatile tt_l1_ptr uint32_t* own = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(blk + pid * bs);
+                        uint32_t* own = reinterpret_cast<uint32_t*>(blk + pid * bs);
                         if (scope == 2)
                             own[0] = A[part * 1024];
                         else
                             for (uint32_t j = 0; j <= more; ++j)
-                                for (uint32_t k = 0; k < P; ++k) own[j * PP + k] = ST[j * KW + k];
+                                for (uint32_t k = 0; k < P; ++k) own[j * PP + k] = stp[j * KW + k];
+                        asm volatile("" ::: "memory");
                         mcast(0, blk + pid * bs, bs, sync + crow);
                         if (!WAIT_GE(&S[crow / 4], u * (mw - 1), 35)) { run = false; break; }
-                        for (uint32_t c = 0; c < mw; ++c)
-                            mcast(1, blk + get_arg_val<uint32_t>(9 + my * mw + c) * bs, bs, sync + ccol);
-                        if (!WAIT_GE(&S[ccol / 4], u * (mh - 1) * mw, 36)) { run = false; break; }
-                        const volatile tt_l1_ptr uint32_t* all = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(blk);
+                        if (row_contig && mw * bs <= MAXPAY) {
+                            mcast(1, blk + row_p0 * bs, mw * bs, sync + ccol);
+                            ccol_exp[nxg & 1] += mh - 1;
+                        } else {
+                            for (uint32_t c = 0; c < mw; ++c)
+                                mcast(1, blk + get_arg_val<uint32_t>(9 + my * mw + c) * bs, bs, sync + ccol);
+                            ccol_exp[nxg & 1] += (mh - 1) * mw;
+                        }
+                        if (!WAIT_GE(&S[ccol / 4], ccol_exp[nxg & 1], 36)) { run = false; break; }
+                        invalidate_l1_cache();
+                        const uint32_t* all = reinterpret_cast<const uint32_t*>(blk);
                         if (scope == 2)
-                            for (uint32_t k = 0; k < K; ++k) ST[k] = all[4 * k];
+                            for (uint32_t k = 0; k < K; ++k) stp[k] = all[4 * k];
                         else
                             for (uint32_t c = 0; c < K; ++c)
                                 for (uint32_t j = 0; j <= more; ++j)
-                                    for (uint32_t k = 0; k < P; ++k) ST[j * KW + c * P + k] = all[((1 + more) * c + j) * PP + k];
+                                    for (uint32_t k = 0; k < P; ++k) stp[j * KW + c * P + k] = all[((1 + more) * c + j) * PP + k];
                         MESH_ACC(48, tr);
                         ++hdr[49];
 #if defined(CFD_STOP) && CFD_STOP == 2
@@ -973,7 +1015,11 @@ void kernel_main() {
 #endif
                     volatile tt_l1_ptr uint32_t* seqw = ST + 4096 - 8;
                     *seqw = nred;
-                    noc_async_write_multicast_loopback_src(stage, mc_base | bc, 4 * nb, P, true);
+                    asm volatile("" ::: "memory");
+                    // scope != 2 already passed every core's B_WAITC + partial barrier, so multicast straight to fold
+                    // (same invariant as fold2/fold3); scope == 2 has no per-core gather barrier and goes via bc.
+                    const uint32_t dst0 = scope == 2 ? bc : (arena + fold * 4096);
+                    noc_async_write_multicast_loopback_src(stage, mc_base | dst0, 4 * nb, P, true);
                     if (more)
                         noc_async_write_multicast_loopback_src(stage + 4 * KW, mc_base | (arena + fold2 * 4096), 4 * nb, P, true);
                     if (more > 1)
@@ -983,8 +1029,13 @@ void kernel_main() {
                 }
                 volatile tt_l1_ptr uint32_t* Bc = S + (RB + par * BW) / 4;
                 if (!WAIT_EQ(&Bc[(BW - 16) / 4], nred, 8)) { run = false; break; }
-                volatile tt_l1_ptr uint32_t* F = A + fold * 1024;
-                for (uint32_t k = 0; k < nb; ++k) F[k] = Bc[k];
+                if (scope == 2) {
+                    invalidate_l1_cache();
+                    const uint32_t* bcp = const_cast<const uint32_t*>(Bc);
+                    uint32_t* F = const_cast<uint32_t*>(A + fold * 1024);
+                    for (uint32_t k = 0; k < nb; ++k) F[k] = bcp[k];
+                    asm volatile("" ::: "memory");
+                }
                 break;
             }
             case B_GATHER: {
