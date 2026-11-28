@@ -136,8 +136,9 @@ the device run never holds the whole program in memory and reads only its chips'
    90 GB of RAM.
 2. `lower/of_state.py` turns an OpenFOAM time directory (for example the potentialFoam result) into a starting state.
 3. `run_mesh case N ... --from-images DIR --state-in STATE.npz` runs on the device. The launch reads only the bytes
-   the images store: four fifths of a Small image are zero pages, and they never reach host memory. HPC_motorbike
-   Small on two chips takes about 11 GB of host RAM per run.
+   the images store: four fifths of a Small image are zero pages, and they never reach host memory. Constants and
+   homes are staged in bounded chunks and cleared on the device. HPC_motorbike Small takes about 3.7 GB of host RAM
+   per run on two chips and 3.9 GB on four, so eight four-chip cases share a Galaxy host in roughly 31 GB.
 
 `lower/prep.py` and `lower/spmd.py` split the lowering into one process per chip for cases too large for one host
 process. That path is experimental in v0.1.0.
