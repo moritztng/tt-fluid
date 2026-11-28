@@ -26,14 +26,22 @@ All notable changes to this project are documented here. The format follows
   count what the tables reach.
 - Images record the residue counts `--bpatch` needs, so a run from images chooses it by itself, as it already sized
   the gather cache.
+- Matched aggregation multigrid for the pressure solve on the device: `--amg --amg-kind matched --amg-stack`, with the
+  cycle set by `--amg-shape` and the stacked chunk bound by `--amg-chunk` (the `CFD_AMG_CHUNK` variable before). On
+  HPC_motorbike Small on two Blackhole chips the first 100 iterations take 51.6 s of device time against 74.1 s with
+  Jacobi-preconditioned CG on the same build, 1.44 times faster, and the pressure solve 11.2 s against 28.1 s. The
+  iterates change, so the state is not the Jacobi line's bit for bit. Legs `J` and `MG` in
+  `results/tenstorrent/galaxy-blackhole-pair/`.
 - Packed GPU baseline: `bench/nvidia/pack_plan.sh` runs several SPUMA cases at once on one GPU under MPS. The measured
   H100 cells (1, 2, 4 and 8 cases per GPU) and their raw data are in `results/nvidia/h100-packed/`, and
   `bench/per_dollar.py` prices them.
 
 ### Changed
 - Image files are written sparse in one pass and digested without a copy; the bytes are unchanged.
-- HPC_motorbike Small on two Blackhole chips: the first 100 iterations take 108 s of device time with the tutorial's
-  new line (`--l1 1 --lsplit 2 --cse 2 --tabdense 530 --span 2` and the settings the run chooses itself), 1.49 times
+- The tutorial's Part 2 runs the multigrid line above. Against v0.1.0's `--l1 1 --gcache 14` (161 s) it is 3.12 times
+  faster on the device.
+- HPC_motorbike Small on two Blackhole chips: the first 100 iterations take 108 s of device time with the line the
+  tutorial gave before (`--l1 1 --lsplit 2 --cse 2 --tabdense 530 --span 2` and the settings the run chooses itself), 1.49 times
   faster than v0.1.0's `--l1 1 --gcache 14` (161 s), with a bit-identical state. The line in between
   (`--l1 2 --lsplit 1`) took 136 s, and 1030 s for 800 iterations.
 - On Blackhole with streamed tables a run shares the copies of a gather tile among the three processors of a core by

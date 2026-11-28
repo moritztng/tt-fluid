@@ -18,6 +18,10 @@ QuietBox 2: the cost table in the README does not use them.
 | `M3.1` | the same line on the build with the fp32 omega floor (2ab0309) | 100 | 107.99 s | 111.97 s | 139.2 s | 11.9 GB |
 | `M3d.1` | the tutorial's line as it is printed, no share option given, on the same build | 100 | 107.96 s | 108.03 s | 129.2 s | 11.9 GB |
 | `B352.1` | `B3.1`'s line with `--bgts 5 --tgts 2` | 100 | 112.41 s | 116.25 s | 142.0 s | 14.4 GB |
+| `J.1` | Jacobi PCG for p, the fastest line without multigrid on build ba6e21c, chips 10 and 11 | 100 | 74.12 s | 75.76 s | not recorded | not recorded |
+| `J.2` | `J.1` again | 100 | 74.11 s | 74.19 s | not recorded | not recorded |
+| `MG.1` | the tutorial's line: matched multigrid for p (`--amg --amg-kind matched --amg-stack`, `--l1 3 --lsplit 1 --pseg 4 --span 3`), same build and chips | 100 | 51.57 s | 53.16 s | not recorded | not recorded |
+| `MG.2` | `MG.1` again | 100 | 51.57 s | 51.62 s | not recorded | not recorded |
 
 - Device time is core 0's cycle count over the iterations at 1350 MHz (`run 0 wall ... ticks [...]` in each log). The
   process wall includes the image upload, the state download and the save.
@@ -39,4 +43,9 @@ QuietBox 2: the cost table in the README does not use them.
 - `S.800.cd` is the output of `python3 bench/cdgrade.py --run S.800.hist.json:0 --from 201`: Cd is 9.6 counts above
   OpenFOAM fp64 on iterations 201-799, inside the one-run band of 17.8. The grade of record is the pool in
   [docs/accuracy.md](../../../docs/accuracy.md), not this one run.
+- `J` and `MG` ran interleaved (`J.1`, `MG.1`, `MG.2`, `J.2`) on 2026-11-28. 74.12 s / 51.57 s = 1.44, and
+  161.15 s / 51.57 s = 3.12 against `C.100`. The pressure solve takes 11.21 s of the 51.57 s against 28.14 s
+  of the 74.12 s (`phase p_solve` in each log). Multigrid changes the iterates, so `MG` does not end on the
+  state of `J`; the two `MG` legs end on the same residuals and forces (`last` in each `jsonl`), and so do the two
+  `J` legs. Their `*.clk` files carry the load and the AICLK of both chips (`node10`, `node11`) by name.
 - Home paths in the logs are shortened to `~`. Nothing else is edited.
