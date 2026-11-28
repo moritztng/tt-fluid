@@ -143,7 +143,7 @@ enum : uint32_t {
     C_END = 0, C_ACQ, C_COMMIT, C_REL, C_LD, C_ST, C_FILL, C_RVF,
     C_ADD, C_SUB, C_MUL, C_DIV, C_MAX, C_MIN, C_WHERE, C_CPD,
     C_NEG, C_ABS, C_SQRT, C_TANH, C_LOG, C_EXP, C_GTZ, C_GEZ, C_LTZ, C_LEZ, C_EQZ, C_NEZ,
-    C_FOLD, C_TOK, C_SIGB, C_SIGN, C_WAITB, C_WAITN, C_JMP, C_BRT, C_LDS, C_TBEG, C_TEND, C_LDR, C_STW, C_MAD, C_MSB, C_LDRH, C_STWH, C_PH
+    C_FOLD, C_TOK, C_SIGB, C_SIGN, C_WAITB, C_WAITN, C_JMP, C_BRT, C_LDS, C_TBEG, C_TEND, C_LDR, C_STW, C_MAD, C_MSB, C_LDRH, C_STWH, C_PH, C_TMASK
 };
 constexpr uint32_t TILE = 0x80;   // op bit: the tile operand is offset by the tile loop counter
 
@@ -626,6 +626,7 @@ void kernel_main() {
     init_sfpu(cb_v, cb_v);
     if constexpr (CR == 0) cb_wait_front(cb_code, 1);
     cb_wait_front(cb_v, nv);
+    const volatile uint32_t* V0 = reinterpret_cast<const volatile uint32_t*>(get_tile_address(cb_v, 0));
     const volatile uint32_t* P = reinterpret_cast<const volatile uint32_t*>(get_tile_address(cb_code, 0));
     volatile uint32_t* sw = reinterpret_cast<volatile uint32_t*>(get_tile_address(cb_sync, 0));
     uint32_t hi = 0, rel = 0;   // paged: pages acquired (virtual pc below hi * PW is readable), pages released
@@ -900,7 +901,35 @@ void kernel_main() {
 #endif
                 break;
             case C_TBEG: tn = w >> 16; tl = 0; tpc = pc; S_CLR(); break;
-            case C_TEND: if (++tl < tn) pc = tpc; else S_CLR(); break;
+            case C_TEND: if (++tl < tn) pc = tpc; else { tl = 0; tn = 0; S_CLR(); } break;
+            case C_TMASK: {
+                const uint32_t w2 = CW(pc);
+                ++pc;
+                const uint32_t q = V0[(w2 >> 16) * 1024];
+                if (tl < q) break;
+                if (tl == q) {
+                    const uint32_t c_ = w2 & 0xf;
+                    LDI(cb_v);
+                    copy_tile(cb_v, w >> 16, b);
+#ifdef CFD_FAST_SFPU
+                    MATH(({ SFI_AM(); cfd_sfpu_fill(c_, 0u); }));
+                    MATH(({ SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st)); cfd_sfpu_where(a, b, a, c_, sfpu_st); }));
+#else
+                    SFI(C_FILL, fill_tile_init());
+                    fill_tile_bitcast(c_, 0u);
+                    SFI(C_WHERE, where_tile_init());
+                    where_tile<DataFormat::Float32>(b, a, c_, a);
+#endif
+                } else {
+#ifdef CFD_FAST_SFPU
+                    MATH(({ SFI_AM(); cfd_sfpu_fill(a, 0u); }));
+#else
+                    SFI(C_FILL, fill_tile_init());
+                    fill_tile_bitcast(a, 0u);
+#endif
+                }
+                break;
+            }
             case C_FILL: {
                 const uint32_t imm = CW(pc);
                 ++pc;
