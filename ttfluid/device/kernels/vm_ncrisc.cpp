@@ -20,7 +20,7 @@
 #if defined(CFD_TGTS) || defined(CFD_DU) || defined(CFD_PU)
 #define CFD_TMBOX 1
 #endif
-#ifdef CFD_DENSE
+#if defined(CFD_DENSE) || !defined(CFD_WIDE)
 #include "vm_gather.h"
 #endif
 
@@ -362,9 +362,11 @@ void kernel_main() {
         qsrc[nq] = l1;
         if (++nq == 16) flush();
     };
-    // out[x >> XS] = src[x & XI] for n entries x, four at a time with all loads before the stores, so the in-order
-    // core overlaps the L1 load latencies
+    // out[x >> XS] = src[x & XI] for n entries x (8-wide Zba lhu asm on !CFD_WIDE, 4-wide scalar on CFD_WIDE)
     auto scatter = [](const uint32_t* src, const uint32_t* xs, uint32_t n, uint32_t* out) {
+#ifndef CFD_WIDE
+        cfd_scatter8(src, xs, n, out);
+#else
         uint32_t e = 0;
         for (; e + 4 <= n; e += 4) {
             const uint32_t x0 = xs[e], x1 = xs[e + 1], x2 = xs[e + 2], x3 = xs[e + 3];
@@ -379,6 +381,7 @@ void kernel_main() {
             out[x >> XS] = src[x & XI];
         }
         asm volatile("" ::: "memory");   // the page is pushed (or the tile used) after this
+#endif
     };
 #ifdef CFD_HRUN
     // hrun: a halo entry with bit 15 set heads a run (its length in the next word) that agrees with its destination

@@ -26,8 +26,9 @@
 #if defined(CFD_TGTS) || defined(CFD_DU) || defined(CFD_PU)
 #define CFD_TMBOX 1
 #endif
-#if defined(CFD_DENSE) && ((defined(CFD_TMBOX) && defined(TRISC_UNPACK)) || \
-    (defined(CFD_DMP_M) && defined(TRISC_MATH)) || (defined(CFD_DMP_P) && defined(TRISC_PACK)))
+#if defined(CFD_TMBOX) && defined(TRISC_UNPACK)
+#include "vm_gather.h"
+#elif defined(CFD_DENSE) && ((defined(CFD_DMP_M) && defined(TRISC_MATH)) || (defined(CFD_DMP_P) && defined(TRISC_PACK)))
 #include "vm_gather.h"
 #endif
 
@@ -45,6 +46,9 @@ static __attribute__((noinline, optimize("O3"))) void cfd_tsvc_run(volatile uint
             continue;
         }
 #endif
+#ifndef CFD_WIDE
+        cfd_scatter8(src, xs, n, out);
+#else
         uint32_t e = 0;
         for (; e + 4 <= n; e += 4) {
             const uint32_t x0 = xs[e], x1 = xs[e + 1], x2 = xs[e + 2], x3 = xs[e + 3];
@@ -55,6 +59,7 @@ static __attribute__((noinline, optimize("O3"))) void cfd_tsvc_run(volatile uint
             out[x3 >> 16] = v3;
         }
         for (; e < n; ++e) out[xs[e] >> 16] = src[xs[e] & 0xffff];
+#endif
     }
     asm volatile("" ::: "memory");
     mb[4] = q;
@@ -96,9 +101,9 @@ static __attribute__((noinline, optimize("O3"))) void cfd_twait(
 
 #if defined(CFD_DMP) && defined(CFD_DMP_M) && defined(TRISC_MATH)
 static __attribute__((noinline, optimize("O3"))) void cfd_mwait_u(
-    volatile uint32_t* sw, uint32_t usync, uint32_t& mseen) {
+    volatile uint32_t* sw, uint32_t sync_off, uint32_t usync, uint32_t& mseen) {
     constexpr uint32_t DMB = CFD_SYNCB / 4 - 144;
-    while (static_cast<int32_t>(sw[DMB + 12] - usync) < 0) {
+    while (static_cast<int32_t>(sw[DMB + sync_off] - usync) < 0) {
         const uint32_t q = sw[DMB + 4];
         if (q != mseen) {
             cfd_dsvc_run(sw + DMB, 5, 6, q);
@@ -110,9 +115,9 @@ static __attribute__((noinline, optimize("O3"))) void cfd_mwait_u(
 
 #if defined(CFD_DMP) && defined(CFD_DMP_P) && defined(TRISC_PACK)
 static __attribute__((noinline, optimize("O3"))) void cfd_pwait_u(
-    volatile uint32_t* sw, uint32_t usync, uint32_t& pseen) {
+    volatile uint32_t* sw, uint32_t sync_off, uint32_t usync, uint32_t& pseen) {
     constexpr uint32_t DMB = CFD_SYNCB / 4 - 144;
-    while (static_cast<int32_t>(sw[DMB + 12] - usync) < 0) {
+    while (static_cast<int32_t>(sw[DMB + sync_off] - usync) < 0) {
         const uint32_t q = sw[DMB + 8];
         if (q != pseen) {
             cfd_dsvc_run(sw + DMB, 9, 10, q);
@@ -144,43 +149,77 @@ constexpr uint32_t TILE = 0x80;   // op bit: the tile operand is offset by the t
 
 #if defined(ARCH_BLACKHOLE) && !defined(CFD_STOCK_SFPU) && defined(TRISC_MATH)
 #define CFD_FAST_SFPU 1
-constexpr uint32_t C_FAST_BIN   = 0x100u;
-constexpr uint32_t C_FAST_AM    = 0x101u;
-constexpr uint32_t C_FAST_WHERE = 0x102u;
+constexpr uint32_t C_FAST_UNI = 0x100u;
+constexpr uint32_t C_FAST_AM  = 0x101u;
 
-// Fast Blackhole fp32 SFPU ops (ADD/SUB/MUL/WHERE via SFPLOADMACRO, FILL/CPD/NEG/ABS/FOLD via replay):
-// bitwise equal to stock LLK tile ops while cutting ~8 KB from trisc1.elf.
+enum : uint32_t {
+    S23_NONE = 0,
+    S23_WHERE_AC,
+    S23_WHERE_AB,
+    S23_WHERE_AD,
+    S23_WHERE_OOP,
+    S23_FMA_A,
+    S23_FMA_C,
+    S23_SUB,
+    S23_RSUB,
+    S23_OOP_ADD,
+    S23_OOP_SUB,
+    S23_OOP_MUL,
+};
+
+struct CfdSfpuState {
+    uint32_t s23;
+    bool i23_sub;
+    bool s1_mul;
+};
+
+// Unified Blackhole fp32 SFPU ops (ADD/SUB/MUL/WHERE/fused MUL+ADD via SFPLOADMACRO, FILL/CPD/NEG/ABS/FOLD via
+// replay): bitwise equal to stock LLK tile ops while keeping ADD, MUL, and WHERE(a==c) resident simultaneously with
+// zero SFPCONFIG thrashing, fusing dead-slot MUL+ADD (2 IEEE roundings) at 3 cyc/row, and running WHERE a==d at 3 cyc/row.
 static __attribute__((noinline)) void cfd_sfpu_am_init() {
     addr_mod_t{.srca = {.incr = 0}, .srcb = {.incr = 0}, .dest = {.incr = 0}}.set(ADDR_MOD_7);
     addr_mod_t{.srca = {.incr = 0}, .srcb = {.incr = 0}, .dest = {.incr = 2}}.set(ADDR_MOD_6);
 }
 
-static __attribute__((noinline)) void cfd_sfpu_bin_init(uint32_t& s2_cfg) {
+static inline void cfd_sfpu_cfg_seq(uint32_t idx, uint32_t lo, uint32_t hi) {
+    ckernel::instrn_buffer[0] = TT_OP_SFPLOADI(0, sfpi::SFPLOADI_MOD0_LOWER, lo);
+    ckernel::instrn_buffer[0] = TT_OP_SFPLOADI(0, sfpi::SFPLOADI_MOD0_UPPER, hi);
+    ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(0, 4u + idx, 0);
+}
+
+static __attribute__((noinline)) void cfd_sfpu_uni_init(CfdSfpuState& st) {
     cfd_sfpu_am_init();
-    constexpr uint32_t add_mad = (0u << 3) | 4u;             // T0 (ADD: L2 + VC), delay 0
-    constexpr uint32_t mul_mad = 0x80u | (0u << 3) | 6u;     // T2 (MUL: L2 * VB), use_vb, delay 0
+    constexpr uint32_t add_mad = (0u << 3) | 4u;             // I0 (ADD: L0 + VC), delay 0
+    constexpr uint32_t mul_mad = 0x80u | (0u << 3) | 5u;     // I1 (MUL: L2 * VB), use_vb, delay 0
     constexpr uint32_t ip_st   = (2u << 3) | 3u;             // store loaded LREG, delay 2
-    constexpr uint32_t oop_st  = 0x40u | (1u << 3) | 3u;     // store LReg[16], delay 1
-    ckernel::instrn_buffer[0] = TT_OP_SFPADD(p_sfpu::LCONST_1, p_sfpu::LREG2, 0, 12, 0);
-    ckernel::instrn_buffer[0] = TT_OP_SFPADD(p_sfpu::LCONST_1, p_sfpu::LREG2, 0, 13, 2);
-    ckernel::instrn_buffer[0] = TT_OP_SFPMUL(p_sfpu::LREG2, 0, p_sfpu::LCONST_0, 14, 0);
-    ckernel::instrn_buffer[0] = TT_OP_SFPADD(p_sfpu::LCONST_1, 0, p_sfpu::LREG2, 15, 2);
-    ckernel::instrn_buffer[0] = TT_OP_SFPLOADI(0, sfpi::SFPLOADI_MOD0_LOWER, add_mad << 8);
-    ckernel::instrn_buffer[0] = TT_OP_SFPLOADI(0, sfpi::SFPLOADI_MOD0_UPPER, ip_st << 8);
-    ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(0, 4 + 0, 0);
-    ckernel::instrn_buffer[0] = TT_OP_SFPLOADI(0, sfpi::SFPLOADI_MOD0_LOWER, mul_mad << 8);
-    ckernel::instrn_buffer[0] = TT_OP_SFPLOADI(0, sfpi::SFPLOADI_MOD0_UPPER, ip_st << 8);
-    ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(0, 4 + 1, 0);
-    ckernel::instrn_buffer[0] = TT_OP_SFPLOADI(0, sfpi::SFPLOADI_MOD0_LOWER, 0);
-    ckernel::instrn_buffer[0] = TT_OP_SFPLOADI(0, sfpi::SFPLOADI_MOD0_UPPER, oop_st << 8);
-    ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(0, 4 + 3, 0);
-    ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(0x0f0, 8, 1);
-    s2_cfg = 0xffffffffu;
+    constexpr uint32_t s_setcc = (0u << 3) | 6u;             // I2 (SETCC EQ0), delay 0
+    constexpr uint32_t s_encc  = (0u << 3) | 7u;             // I3 (ENCC), delay 0
+    constexpr uint32_t st_d1   = (1u << 3) | 3u;             // store LREG0 from cyc 1 -> cyc 3 (dst == true)
+    ckernel::instrn_buffer[0] = TT_OP_SFPADD(p_sfpu::LCONST_1, p_sfpu::LREG0, 0, 12, 0);
+    ckernel::instrn_buffer[0] = TT_OP_SFPMUL(p_sfpu::LREG2, 0, p_sfpu::LCONST_0, 13, 0);
+    ckernel::instrn_buffer[0] = TT_OP_SFPSETCC(0, 0, 14, sfpi::SFPSETCC_MOD1_LREG_EQ0);
+    ckernel::instrn_buffer[0] = TT_OP_SFPENCC(0, 0, 15, 0);
+    cfd_sfpu_cfg_seq(0u, add_mad << 8, ip_st << 8);
+    cfd_sfpu_cfg_seq(1u, mul_mad << 8, ip_st << 8);
+    ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(s_setcc, 4u + 2u, 1);
+    cfd_sfpu_cfg_seq(3u, s_encc, st_d1 << 8);
+    ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(0xcf0u, 8, 1);
+    st.s23 = S23_WHERE_AC;
+    st.i23_sub = false;
+    st.s1_mul = true;
+}
+
+static inline void cfd_sfpu_set_i23_sub(CfdSfpuState& st) {
+    if (!st.i23_sub) {
+        ckernel::instrn_buffer[0] = TT_OP_SFPADD(p_sfpu::LCONST_1, p_sfpu::LREG0, 0, 14, 2);
+        ckernel::instrn_buffer[0] = TT_OP_SFPADD(p_sfpu::LCONST_1, 0, p_sfpu::LREG0, 15, 2);
+        st.i23_sub = true;
+    }
 }
 
 // kind: 0 = ADD (a = b + c), 1 = SUB (a = b - c), 2 = MUL (a = b * c)
 static __attribute__((noinline)) void cfd_sfpu_bin(
-    uint32_t kind, uint32_t a, uint32_t b, uint32_t c, uint32_t& s2_cfg) {
+    uint32_t kind, uint32_t a, uint32_t b, uint32_t c, CfdSfpuState& st) {
     constexpr uint32_t FP32 = InstrModLoadStore::FP32;
     _llk_math_eltwise_binary_sfpu_start_<DST_SYNC_MODE>(0);
     if (kind != 1u && a == b && a != c) {
@@ -189,32 +228,48 @@ static __attribute__((noinline)) void cfd_sfpu_bin(
         c = t;
     }
     if (a == c || (kind == 1u && a == b)) {
-        uint32_t seq, src0, src1;
+        uint32_t seq, src0, src1, l0, r0, r1;
         if (kind == 0u) {
             seq = 0u;
             src0 = b;
             src1 = c;
+            l0 = p_sfpu::LREG0;
+            r0 = 1u;
+            r1 = 2u;
         } else if (kind == 2u) {
+            if (!st.s1_mul) {
+                constexpr uint32_t mul_mad = 0x80u | (0u << 3) | 5u;
+                constexpr uint32_t ip_st = (2u << 3) | 3u;
+                cfd_sfpu_cfg_seq(1u, mul_mad << 8, ip_st << 8);
+                st.s1_mul = true;
+            }
             seq = 1u;
             src0 = b;
             src1 = c;
+            l0 = p_sfpu::LREG2;
+            r0 = 0u;
+            r1 = 1u;
         } else {
             const bool rsub = (a != c);
-            const uint32_t mad = rsub ? (0x80u | (0u << 3) | 7u) : ((0u << 3) | 5u);
-            const uint32_t want = ((((2u << 3) | 3u) << 8) << 16) | (mad << 8);
-            if (want != s2_cfg) {
-                ckernel::instrn_buffer[0] = TT_OP_SFPLOADI(0, sfpi::SFPLOADI_MOD0_LOWER, want & 0xffffu);
-                ckernel::instrn_buffer[0] = TT_OP_SFPLOADI(0, sfpi::SFPLOADI_MOD0_UPPER, want >> 16);
-                ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(0, 4 + 2, 0);
-                s2_cfg = want;
+            cfd_sfpu_set_i23_sub(st);
+            const uint32_t want = rsub ? S23_RSUB : S23_SUB;
+            if (st.s23 != want) {
+                const uint32_t mad = rsub ? (0x80u | (0u << 3) | 7u) : ((0u << 3) | 6u);
+                constexpr uint32_t ip_st = (2u << 3) | 3u;
+                cfd_sfpu_cfg_seq(2u, mad << 8, ip_st << 8);
+                ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(0x0f0u, 8, 1);
+                st.s23 = want;
             }
             seq = 2u;
             src0 = rsub ? c : b;
             src1 = rsub ? b : c;
+            l0 = p_sfpu::LREG0;
+            r0 = 1u;
+            r1 = 2u;
         }
-        const uint32_t ld = TT_OP_SFPLOAD(p_sfpu::LREG2, FP32, ADDR_MOD_7, src0 << 6);
-        const uint32_t m0 = TT_OP_SFPLOADMACRO((seq << 2) | 0u, FP32, ADDR_MOD_6, src1 << 6);
-        const uint32_t m1 = TT_OP_SFPLOADMACRO((seq << 2) | 1u, FP32, ADDR_MOD_6, src1 << 6);
+        const uint32_t ld = TT_OP_SFPLOAD(l0, FP32, ADDR_MOD_7, src0 << 6);
+        const uint32_t m0 = TT_OP_SFPLOADMACRO((seq << 2) | r0, FP32, ADDR_MOD_6, src1 << 6);
+        const uint32_t m1 = TT_OP_SFPLOADMACRO((seq << 2) | r1, FP32, ADDR_MOD_6, src1 << 6);
         ckernel::instrn_buffer[0] = TT_OP_REPLAY(0, 4, 0, 1);
         ckernel::instrn_buffer[0] = ld;
         ckernel::instrn_buffer[0] = m0;
@@ -228,20 +283,25 @@ static __attribute__((noinline)) void cfd_sfpu_bin(
             ckernel::instrn_buffer[0] = rp;
         }
     } else {
-        const uint32_t mad = (kind == 0u) ? (0x40u | (0u << 3) | 4u)
-                           : (kind == 1u) ? (0x40u | (0u << 3) | 5u)
-                                          : (0xc0u | (0u << 3) | 6u);
-        const uint32_t want = mad << 8;
-        if (want != s2_cfg) {
-            ckernel::instrn_buffer[0] = TT_OP_SFPLOADI(0, sfpi::SFPLOADI_MOD0_LOWER, want);
-            ckernel::instrn_buffer[0] = TT_OP_SFPLOADI(0, sfpi::SFPLOADI_MOD0_UPPER, 0);
-            ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(0, 4 + 2, 0);
-            s2_cfg = want;
+        if (kind == 1u) cfd_sfpu_set_i23_sub(st);
+        const uint32_t want = S23_OOP_ADD + kind;
+        if (st.s23 != want) {
+            const uint32_t mad = (kind == 0u) ? (0x40u | (0u << 3) | 4u)
+                               : (kind == 1u) ? (0x40u | (0u << 3) | 6u)
+                                              : (0xc0u | (0u << 3) | 5u);
+            constexpr uint32_t oop_st = 0x40u | (1u << 3) | 3u;
+            cfd_sfpu_cfg_seq(2u, mad << 8, 0u);
+            cfd_sfpu_cfg_seq(3u, 0u, oop_st << 8);
+            ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(0x0f0u, 8, 1);
+            st.s23 = want;
         }
+        const uint32_t l0 = (kind == 2u) ? p_sfpu::LREG2 : p_sfpu::LREG0;
+        const uint32_t r0 = (kind == 2u) ? 0u : 1u;
+        const uint32_t r1 = (kind == 2u) ? 1u : 2u;
         ckernel::instrn_buffer[0] = TT_OP_REPLAY(0, 3, 0, 1);
-        ckernel::instrn_buffer[0] = TT_OP_SFPLOAD(p_sfpu::LREG2, FP32, ADDR_MOD_7, b << 6);
-        ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO((2u << 2) | 0u, FP32, ADDR_MOD_7, c << 6);
-        ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO((3u << 2) | 1u, FP32, ADDR_MOD_6, a << 6);
+        ckernel::instrn_buffer[0] = TT_OP_SFPLOAD(l0, FP32, ADDR_MOD_7, b << 6);
+        ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO((2u << 2) | r0, FP32, ADDR_MOD_7, c << 6);
+        ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO((3u << 2) | r1, FP32, ADDR_MOD_6, a << 6);
         const uint32_t rp = TT_OP_REPLAY(0, 3, 0, 0);
         for (uint32_t r = 0; r < 8; ++r) {
             ckernel::instrn_buffer[0] = rp;
@@ -250,6 +310,43 @@ static __attribute__((noinline)) void cfd_sfpu_bin(
             ckernel::instrn_buffer[0] = rp;
         }
     }
+    ckernel::instrn_buffer[0] = TT_OP_SFPNOP;
+    ckernel::instrn_buffer[0] = TT_OP_SFPNOP;
+    ckernel::instrn_buffer[0] = TT_OP_SFPNOP;
+    _llk_math_eltwise_binary_sfpu_done_();
+}
+
+// Fused MUL then ADD (two IEEE fp32 roundings, bitwise equal to C_MUL + C_ADD) at 3 cyc/row through I0/I1:
+// dst_is_c == false: x = x + b * c (stores L16 to x at cyc 2+3+1=6);
+// dst_is_c == true:  c = x + b * c (stores L16 to c at cyc 1+4+1=6).
+static __attribute__((noinline)) void cfd_sfpu_mul_add(
+    uint32_t b, uint32_t c, uint32_t x, bool dst_is_c, CfdSfpuState& st) {
+    constexpr uint32_t FP32 = InstrModLoadStore::FP32;
+    _llk_math_eltwise_binary_sfpu_start_<DST_SYNC_MODE>(0);
+    const uint32_t want = dst_is_c ? S23_FMA_C : S23_FMA_A;
+    if (st.s23 != want) {
+        constexpr uint32_t mul_mad = 0x80u | (0u << 3) | 5u;        // I1 (MUL: L2 * L0 -> L0), delay 0
+        constexpr uint32_t add_mad = 0x40u | (1u << 3) | 4u;        // I0 (ADD: L0 + L1 -> L16), delay 1
+        constexpr uint32_t st_x    = 0x40u | (3u << 3) | 3u;        // store L16 to x (cyc 2 -> 6)
+        constexpr uint32_t st_c    = 0x40u | (4u << 3) | 3u;        // store L16 to c (cyc 1 -> 6)
+        cfd_sfpu_cfg_seq(2u, mul_mad << 8, dst_is_c ? (st_c << 8) : 0u);
+        cfd_sfpu_cfg_seq(3u, add_mad << 8, dst_is_c ? 0u : (st_x << 8));
+        ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(0x0f0u, 8, 1);
+        st.s23 = want;
+    }
+    ckernel::instrn_buffer[0] = TT_OP_REPLAY(0, 3, 0, 1);
+    ckernel::instrn_buffer[0] = TT_OP_SFPLOAD(p_sfpu::LREG2, FP32, ADDR_MOD_7, b << 6);
+    ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO((2u << 2) | 0u, FP32, ADDR_MOD_7, c << 6);
+    ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO((3u << 2) | 1u, FP32, ADDR_MOD_6, x << 6);
+    const uint32_t rp = TT_OP_REPLAY(0, 3, 0, 0);
+    for (uint32_t r = 0; r < 8; ++r) {
+        ckernel::instrn_buffer[0] = rp;
+        ckernel::instrn_buffer[0] = rp;
+        ckernel::instrn_buffer[0] = rp;
+        ckernel::instrn_buffer[0] = rp;
+    }
+    ckernel::instrn_buffer[0] = TT_OP_SFPNOP;
+    ckernel::instrn_buffer[0] = TT_OP_SFPNOP;
     ckernel::instrn_buffer[0] = TT_OP_SFPNOP;
     ckernel::instrn_buffer[0] = TT_OP_SFPNOP;
     ckernel::instrn_buffer[0] = TT_OP_SFPNOP;
@@ -288,48 +385,64 @@ static __attribute__((noinline)) void cfd_sfpu_cpd(uint32_t src, uint32_t dst) {
     _llk_math_eltwise_binary_sfpu_done_();
 }
 
-static __attribute__((noinline)) void cfd_sfpu_un(uint32_t a, uint32_t op_word) {
+static __attribute__((noinline)) void cfd_sfpu_un(uint32_t src, uint32_t dst, uint32_t op_word) {
     constexpr uint32_t FP32 = InstrModLoadStore::FP32;
     _llk_math_eltwise_binary_sfpu_start_<DST_SYNC_MODE>(0);
     ckernel::instrn_buffer[0] = TT_OP_REPLAY(0, 3, 0, 1);
-    ckernel::instrn_buffer[0] = TT_OP_SFPLOAD(p_sfpu::LREG0, FP32, ADDR_MOD_7, a << 6);
+    ckernel::instrn_buffer[0] = TT_OP_SFPLOAD(p_sfpu::LREG0, FP32, ADDR_MOD_7, src << 6);
     ckernel::instrn_buffer[0] = op_word;
-    ckernel::instrn_buffer[0] = TT_OP_SFPSTORE(p_sfpu::LREG0, FP32, ADDR_MOD_6, a << 6);
+    ckernel::instrn_buffer[0] = TT_OP_SFPSTORE(p_sfpu::LREG0, FP32, ADDR_MOD_6, dst << 6);
     const uint32_t rp = TT_OP_REPLAY(0, 3, 0, 0);
     for (uint32_t r = 0; r < 32; ++r) ckernel::instrn_buffer[0] = rp;
     _llk_math_eltwise_binary_sfpu_done_();
 }
 
-static __attribute__((noinline)) void cfd_sfpu_where_init() {
-    cfd_sfpu_am_init();
-    ckernel::instrn_buffer[0] = TT_OP_SFPSETCC(0, 0, 12, sfpi::SFPSETCC_MOD1_LREG_EQ0);
-    ckernel::instrn_buffer[0] = TT_OP_SFPENCC(0, 0, 13, 0);
-    constexpr uint32_t s_setcc = (0u << 3) | 4u;
-    constexpr uint32_t s_encc  = (0u << 3) | 5u;
-    constexpr uint32_t st_d2   = (2u << 3) | 3u;   // store LREG0 from cyc 0 -> cyc 3 (dst == cond)
-    constexpr uint32_t st_d1   = (1u << 3) | 3u;   // store LREG0 from cyc 1 -> cyc 3 (dst == true)
-    ckernel::instrn_buffer[0] = TT_OP_SFPLOADI(0, sfpi::SFPLOADI_MOD0_LOWER, s_setcc);
-    ckernel::instrn_buffer[0] = TT_OP_SFPLOADI(0, sfpi::SFPLOADI_MOD0_UPPER, st_d2 << 8);
-    ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(0, 4 + 0, 0);
-    ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(s_setcc, 4 + 1, 1);
-    ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(s_encc, 4 + 2, 1);
-    ckernel::instrn_buffer[0] = TT_OP_SFPLOADI(0, sfpi::SFPLOADI_MOD0_LOWER, s_encc);
-    ckernel::instrn_buffer[0] = TT_OP_SFPLOADI(0, sfpi::SFPLOADI_MOD0_UPPER, st_d1 << 8);
-    ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(0, 4 + 3, 0);
-    ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(0xff0, 8, 1);
-}
-
-// a = b != 0 ? c : d; 3 cyc/row in-place when a == b or a == c (reduction-mask hot case), 4 cyc/row otherwise.
-static __attribute__((noinline)) void cfd_sfpu_where(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+// a = b != 0 ? c : d; 3 cyc/row in-place when a == c, a == b, or a == d, 4 cyc/row otherwise.
+static __attribute__((noinline)) void cfd_sfpu_where(
+    uint32_t a, uint32_t b, uint32_t c, uint32_t d, CfdSfpuState& st) {
     constexpr uint32_t I32 = InstrModLoadStore::INT32;
+    constexpr uint32_t s_setcc = (0u << 3) | 6u;
+    constexpr uint32_t s_encc  = (0u << 3) | 7u;
+    constexpr uint32_t st_d2   = (2u << 3) | 3u;
+    constexpr uint32_t st_d1   = (1u << 3) | 3u;
+    constexpr uint32_t st_d0   = (0u << 3) | 3u;
     _llk_math_eltwise_binary_sfpu_start_<DST_SYNC_MODE>(0);
-    if (a == b || a == c) {
-        const uint32_t m0 = (a == b) ? (0u << 2) : (1u << 2);
-        const uint32_t m1 = (a == b) ? (2u << 2) : (3u << 2);
+    if (st.i23_sub) {
+        ckernel::instrn_buffer[0] = TT_OP_SFPSETCC(0, 0, 14, sfpi::SFPSETCC_MOD1_LREG_EQ0);
+        ckernel::instrn_buffer[0] = TT_OP_SFPENCC(0, 0, 15, 0);
+        st.i23_sub = false;
+    }
+    const uint32_t want = (a == c) ? S23_WHERE_AC
+                        : (a == b) ? S23_WHERE_AB
+                        : (a == d) ? S23_WHERE_AD
+                                   : S23_WHERE_OOP;
+    if (st.s23 != want) {
+        if (want == S23_WHERE_AC) {
+            ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(s_setcc, 4u + 2u, 1);
+            cfd_sfpu_cfg_seq(3u, s_encc, st_d1 << 8);
+        } else if (want == S23_WHERE_AB) {
+            cfd_sfpu_cfg_seq(2u, s_setcc, st_d2 << 8);
+            ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(s_encc, 4u + 3u, 1);
+        } else {
+            if (st.s23 != S23_WHERE_AD && st.s23 != S23_WHERE_OOP) {
+                ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(s_setcc, 4u + 2u, 1);
+                ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(s_encc, 4u + 3u, 1);
+            }
+        }
+        ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(0xcf0u, 8, 1);
+        st.s23 = want;
+    }
+    if (want == S23_WHERE_AD && st.s1_mul) {
+        cfd_sfpu_cfg_seq(1u, 0u, st_d0 << 8);
+        st.s1_mul = false;
+    }
+    if (want != S23_WHERE_OOP) {
         ckernel::instrn_buffer[0] = TT_OP_REPLAY(0, 3, 0, 1);
-        ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO(m0, I32, ADDR_MOD_7, b << 6);
-        ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO(m1, I32, ADDR_MOD_7, c << 6);
-        ckernel::instrn_buffer[0] = TT_OP_SFPLOAD(p_sfpu::LREG0, I32, ADDR_MOD_6, d << 6);
+        ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO(2u << 2, I32, ADDR_MOD_7, b << 6);
+        ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO(3u << 2, I32, ADDR_MOD_7, c << 6);
+        ckernel::instrn_buffer[0] = (want == S23_WHERE_AD)
+            ? TT_OP_SFPLOADMACRO(1u << 2, I32, ADDR_MOD_6, d << 6)
+            : TT_OP_SFPLOAD(p_sfpu::LREG0, I32, ADDR_MOD_6, d << 6);
         const uint32_t rp = TT_OP_REPLAY(0, 3, 0, 0);
         for (uint32_t r = 0; r < 8; ++r) {
             ckernel::instrn_buffer[0] = rp;
@@ -339,8 +452,8 @@ static __attribute__((noinline)) void cfd_sfpu_where(uint32_t a, uint32_t b, uin
         }
     } else {
         ckernel::instrn_buffer[0] = TT_OP_REPLAY(0, 4, 0, 1);
-        ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO(1u << 2, I32, ADDR_MOD_7, b << 6);
-        ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO(2u << 2, I32, ADDR_MOD_7, c << 6);
+        ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO(2u << 2, I32, ADDR_MOD_7, b << 6);
+        ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO(3u << 2, I32, ADDR_MOD_7, c << 6);
         ckernel::instrn_buffer[0] = TT_OP_SFPLOAD(p_sfpu::LREG0, I32, ADDR_MOD_7, d << 6);
         ckernel::instrn_buffer[0] = TT_OP_SFPSTORE(p_sfpu::LREG0, I32, ADDR_MOD_6, a << 6);
         const uint32_t rp = TT_OP_REPLAY(0, 4, 0, 0);
@@ -354,6 +467,41 @@ static __attribute__((noinline)) void cfd_sfpu_where(uint32_t a, uint32_t b, uin
     ckernel::instrn_buffer[0] = TT_OP_SFPNOP;
     ckernel::instrn_buffer[0] = TT_OP_SFPNOP;
     _llk_math_eltwise_binary_sfpu_done_();
+}
+
+// Conservative single-page check: returns true iff DEST slot `slot` is provably overwritten before any read or
+// discarded at C_REL without being stored by C_ST/C_STW/C_STWH. Used to fuse C_MUL(t, b, c) + C_ADD(a, a, t).
+static inline bool cfd_slot_dead(const volatile uint32_t* P, uint32_t mask, uint32_t pk, uint32_t plim, uint32_t slot) {
+    auto cw = [&](uint32_t i) -> uint32_t { return P[mask ? (i & mask) : i]; };
+    for (uint32_t s = 0; s < 12u && pk < plim; ++s) {
+        const uint32_t mw = cw(pk), mop = mw & 0x7fu;
+        if (mop == C_LD || mop == C_LDR || mop == C_LDRH || mop == C_RVF) {
+            if (((mw >> 8) & 0xfu) == slot) return true;
+            ++pk;
+        } else if (mop == C_FILL || mop == C_LDS) {
+            if (((mw >> 8) & 0xfu) == slot) return true;
+            pk += 2u;
+        } else if (mop == C_COMMIT) {
+            ++pk;
+            for (uint32_t s2 = 0; s2 < 12u && pk < plim; ++s2) {
+                const uint32_t sw = cw(pk), sop = sw & 0x7fu;
+                if (sop == C_ST || sop == C_STW || sop == C_STWH) {
+                    if (((sw >> 8) & 0xfu) == slot) return false;
+                    ++pk;
+                } else if (sop == C_REL) {
+                    return true;
+                } else if (sop == C_TOK || sop == C_SIGB || sop == C_SIGN) {
+                    ++pk;
+                } else {
+                    return false;
+                }
+            }
+            return false;
+        } else {
+            return false;
+        }
+    }
+    return false;
 }
 
 // Tile sum reduction into lane [0, 0] (bitwise identical to sfpu_reduce<COL> + sfpu_reduce<ROW> at lane 0,
@@ -500,27 +648,55 @@ void kernel_main() {
 #define TWAIT(cb)
 #endif
 #ifdef CFD_DMP
-    // 64-B dense mailbox below TMB: NCRISC posts (src, ix, out) and bumps D_MSEQ/D_PSEQ; MATH and PACK spin on
-    // D_USYNC at every UNPACK external wait (C_WAITB, C_WAITN, C_LDR, C_LDRH) and during paged-code/CB-free waits
-    // so they service dense gathers in parallel without advancing into hardware stalls.
+    // 64-B dense mailbox below TMB: NCRISC posts (src, ix, out) and bumps D_MSEQ/D_PSEQ. Threads that participate in
+    // N_STREAM dense patches (CFD_PMP_M/P) sync on D_USYNC at every C_LDR/C_LDRH; threads that only assist N_GATHER
+    // (CFD_DMP_M/P without CFD_PMP_M/P) sync on D_MSYNC once per N_STREAM loop (first C_LDR/C_LDRH after C_TBEG/sync)
+    // and at every C_WAITB/C_WAITN, removing per-tile MATH stalls behind UNPACK without any deadlock risk.
     constexpr uint32_t DMB = CFD_SYNCB / 4 - 144;
-    enum : uint32_t { D_MSEQ = DMB + 4, D_PSEQ = DMB + 8, D_USYNC = DMB + 12 };
+    enum : uint32_t { D_MSEQ = DMB + 4, D_PSEQ = DMB + 8, D_USYNC = DMB + 12, D_MSYNC = DMB + 13 };
+#if (defined(CFD_DMP_M) && !defined(CFD_PMP_M)) || (defined(CFD_DMP_P) && !defined(CFD_PMP_P))
+#define CFD_DMP_SYNC_ONCE 1
+    bool in_stream = false;
+    UNPACK(uint32_t msync = 0;)
+#define MSYNC() UNPACK(({ asm volatile("" ::: "memory"); sw[D_MSYNC] = ++msync; }))
+#define S_CLR() (in_stream = false)
+#else
+#define MSYNC()
+#define S_CLR()
+#endif
+#if defined(CFD_PMP_M) || defined(CFD_PMP_P)
     UNPACK(uint32_t usync = 0;)
 #define USYNC() UNPACK(({ asm volatile("" ::: "memory"); sw[D_USYNC] = ++usync; }))
+#else
+#define USYNC()
+#endif
 #ifdef CFD_DMP_M
     MATH(uint32_t usync = 0;)
     MATH(uint32_t mseen = 0;)
 #define MSVC() MATH(({ const uint32_t q_ = sw[D_MSEQ]; if (q_ != mseen) { cfd_dsvc_run(sw + DMB, 5, 6, q_); mseen = q_; } }))
-#define MWAIT_U() MATH(({ ++usync; if (static_cast<int32_t>(sw[D_USYNC] - usync) < 0) cfd_mwait_u(sw, usync, mseen); }))
+#ifdef CFD_PMP_M
+#define MWAIT_U() MATH(({ ++usync; if (static_cast<int32_t>(sw[D_USYNC] - usync) < 0) cfd_mwait_u(sw, 12u, usync, mseen); }))
+#define MWAIT_L() MWAIT_U()
+#else
+#define MWAIT_U() MATH(({ ++usync; if (static_cast<int32_t>(sw[D_MSYNC] - usync) < 0) cfd_mwait_u(sw, 13u, usync, mseen); }))
+#define MWAIT_L() MATH(({ if (!in_stream) { ++usync; if (static_cast<int32_t>(sw[D_MSYNC] - usync) < 0) cfd_mwait_u(sw, 13u, usync, mseen); } }))
+#endif
 #else
 #define MSVC()
 #define MWAIT_U()
+#define MWAIT_L()
 #endif
 #ifdef CFD_DMP_P
     PACK(uint32_t usync = 0;)
     PACK(uint32_t pseen = 0;)
 #define PSVC() PACK(({ const uint32_t q_ = sw[D_PSEQ]; if (q_ != pseen) { cfd_dsvc_run(sw + DMB, 9, 10, q_); pseen = q_; } }))
-#define PWAIT_U() PACK(({ ++usync; if (static_cast<int32_t>(sw[D_USYNC] - usync) < 0) cfd_pwait_u(sw, usync, pseen); }))
+#ifdef CFD_PMP_P
+#define PWAIT_U() PACK(({ ++usync; if (static_cast<int32_t>(sw[D_USYNC] - usync) < 0) cfd_pwait_u(sw, 12u, usync, pseen); }))
+#define PWAIT_L() PWAIT_U()
+#else
+#define PWAIT_U() PACK(({ ++usync; if (static_cast<int32_t>(sw[D_MSYNC] - usync) < 0) cfd_pwait_u(sw, 13u, usync, pseen); }))
+#define PWAIT_L() PACK(({ if (!in_stream) { ++usync; if (static_cast<int32_t>(sw[D_MSYNC] - usync) < 0) cfd_pwait_u(sw, 13u, usync, pseen); } }))
+#endif
 #define PWAIT(cb) PACK(({ \
     const uint16_t rec_ = get_local_cb_interface(cb).tiles_received; \
     const uint16_t cap_ = get_local_cb_interface(cb).fifo_num_pages; \
@@ -531,15 +707,23 @@ void kernel_main() {
 #else
 #define PSVC()
 #define PWAIT_U()
+#define PWAIT_L()
 #define PWAIT(cb)
 #endif
+#ifdef CFD_DMP_SYNC_ONCE
+#define U_LDR_SYNC() do { USYNC(); UNPACK(({ if (!in_stream) { MSYNC(); } })); MWAIT_L(); PWAIT_L(); in_stream = true; } while (0)
+#define U_BAR_SYNC() do { in_stream = false; USYNC(); MSYNC(); MWAIT_U(); PWAIT_U(); } while (0)
 #else
-#define USYNC()
+#define U_LDR_SYNC() do { USYNC(); MWAIT_L(); PWAIT_L(); } while (0)
+#define U_BAR_SYNC() do { USYNC(); MWAIT_U(); PWAIT_U(); } while (0)
+#endif
+#else
+#define S_CLR()
 #define MSVC()
-#define MWAIT_U()
 #define PSVC()
-#define PWAIT_U()
 #define PWAIT(cb)
+#define U_LDR_SYNC()
+#define U_BAR_SYNC()
 #endif
     uint32_t tl = 0, tn = 0, tpc = 0;   // tile loop: counter, count, first op of the body
     bool run = true;
@@ -585,9 +769,9 @@ void kernel_main() {
 #define SFI(k, init) MATH((init))
 #endif
 #ifdef CFD_FAST_SFPU
-    uint32_t s2_cfg = 0xffffffffu;
+    CfdSfpuState sfpu_st = {S23_NONE, false, true};
 #ifdef CFD_ICACHE
-#define SFI_AM() do { if (si != C_FAST_BIN && si != C_FAST_AM && si != C_FAST_WHERE) { cfd_sfpu_am_init(); si = C_FAST_AM; } } while (0)
+#define SFI_AM() do { if (si != C_FAST_UNI && si != C_FAST_AM) { cfd_sfpu_am_init(); si = C_FAST_AM; } } while (0)
 #else
 #define SFI_AM() cfd_sfpu_am_init()
 #endif
@@ -665,9 +849,7 @@ void kernel_main() {
             case C_LDR:   // next reader page; the tile starts b 16-B units in (the DRAM source's 32-B phase)
                 TWAIT(cb_in);
                 cb_wait_front(cb_in, 1);
-                USYNC();
-                MWAIT_U();
-                PWAIT_U();
+                U_LDR_SYNC();
                 LDI(cb_in);
                 UNPACK((get_local_cb_interface(cb_in).fifo_rd_ptr += b));
                 copy_tile(cb_in, 0, a);
@@ -678,9 +860,7 @@ void kernel_main() {
             case C_LDRH:   // C_LDR of a bf16 page: CB CFD_NARROW (bfloat16) views cb_in's front page, srcA widens it to fp32
                 TWAIT(cb_in);
                 cb_wait_front(cb_in, 1);
-                USYNC();
-                MWAIT_U();
-                PWAIT_U();
+                U_LDR_SYNC();
                 copy_tile_to_dst_init_short_with_dt(cb_in, CFD_NARROW);
                 UNPACK((get_local_cb_interface(CFD_NARROW).fifo_rd_ptr = get_local_cb_interface(cb_in).fifo_rd_ptr + b));
                 copy_tile(CFD_NARROW, 0, a);
@@ -719,8 +899,8 @@ void kernel_main() {
                 }));
 #endif
                 break;
-            case C_TBEG: tn = w >> 16; tl = 0; tpc = pc; break;
-            case C_TEND: if (++tl < tn) pc = tpc; break;
+            case C_TBEG: tn = w >> 16; tl = 0; tpc = pc; S_CLR(); break;
+            case C_TEND: if (++tl < tn) pc = tpc; else S_CLR(); break;
             case C_FILL: {
                 const uint32_t imm = CW(pc);
                 ++pc;
@@ -744,14 +924,61 @@ void kernel_main() {
             }
             // binary: a = b op c
 #ifdef CFD_FAST_SFPU
-            case C_ADD: MATH(({ SFI(C_FAST_BIN, cfd_sfpu_bin_init(s2_cfg)); cfd_sfpu_bin(0u, a, b, c, s2_cfg); })); break;
-            case C_SUB: MATH(({ SFI(C_FAST_BIN, cfd_sfpu_bin_init(s2_cfg)); cfd_sfpu_bin(1u, a, b, c, s2_cfg); })); break;
-            case C_MUL: MATH(({ SFI(C_FAST_BIN, cfd_sfpu_bin_init(s2_cfg)); cfd_sfpu_bin(2u, a, b, c, s2_cfg); })); break;
-            case C_CPD: MATH(({ SFI_AM(); cfd_sfpu_cpd(a, b); })); break;
-            case C_NEG: MATH(({ SFI_AM(); cfd_sfpu_un(a, TT_OP_SFPMOV(0, p_sfpu::LREG0, p_sfpu::LREG0, 1)); })); break;
-            case C_ABS: MATH(({ SFI_AM(); cfd_sfpu_un(a, TT_OP_SFPABS(0, p_sfpu::LREG0, p_sfpu::LREG0, 1)); })); break;
+            case C_ADD: MATH(({ SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st)); cfd_sfpu_bin(0u, a, b, c, sfpu_st); })); break;
+            case C_SUB: MATH(({ SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st)); cfd_sfpu_bin(1u, a, b, c, sfpu_st); })); break;
+            case C_MUL:
+                MATH(({
+                    SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st));
+                    bool fused = false;
+#ifndef CFD_TRACE
+                    const uint32_t plim = CR ? (hi * PW) : 0xffffffffu;
+                    if (pc < plim) {
+                        const uint32_t nw = CW(pc);
+                        if ((nw & 0x7fu) == C_ADD) {
+                            const uint32_t na = (nw >> 8) & 0xfu, nb = (nw >> 12) & 0xfu, nc = (nw >> 16) & 0xfu;
+                            if (na == a && ((nb == a && nc != a) || (nc == a && nb != a)) && (a == b || a == c)) {
+                                cfd_sfpu_mul_add((a == c) ? b : c, a, (nb == a) ? nc : nb, true, sfpu_st);
+                                ++pc;
+                                ++nops;
+                                fused = true;
+                            } else if (na != a && ((nb == na && nc == a) || (nc == na && nb == a)) &&
+                                       cfd_slot_dead(P, CR ? (CR * PW - 1u) : 0u, pc + 1u, plim, a)) {
+                                cfd_sfpu_mul_add(b, c, na, false, sfpu_st);
+                                ++pc;
+                                ++nops;
+                                fused = true;
+                            }
+                        }
+                    }
+#endif
+                    if (!fused) cfd_sfpu_bin(2u, a, b, c, sfpu_st);
+                }));
+                break;
+            case C_CPD:
+                MATH(({
+                    SFI_AM();
+                    bool fused = false;
+#ifndef CFD_TRACE
+                    const uint32_t plim = CR ? (hi * PW) : 0xffffffffu;
+                    if (pc < plim) {
+                        const uint32_t nw = CW(pc), nop = nw & 0x7fu;
+                        if ((nop == C_NEG || nop == C_ABS) && ((nw >> 8) & 0xfu) == b) {
+                            cfd_sfpu_un(a, b, nop == C_NEG
+                                ? TT_OP_SFPMOV(0, p_sfpu::LREG0, p_sfpu::LREG0, 1)
+                                : TT_OP_SFPABS(0, p_sfpu::LREG0, p_sfpu::LREG0, 1));
+                            ++pc;
+                            ++nops;
+                            fused = true;
+                        }
+                    }
+#endif
+                    if (!fused) cfd_sfpu_cpd(a, b);
+                }));
+                break;
+            case C_NEG: MATH(({ SFI_AM(); cfd_sfpu_un(a, a, TT_OP_SFPMOV(0, p_sfpu::LREG0, p_sfpu::LREG0, 1)); })); break;
+            case C_ABS: MATH(({ SFI_AM(); cfd_sfpu_un(a, a, TT_OP_SFPABS(0, p_sfpu::LREG0, p_sfpu::LREG0, 1)); })); break;
             // a = b != 0 ? c : d
-            case C_WHERE: MATH(({ SFI(C_FAST_WHERE, cfd_sfpu_where_init()); cfd_sfpu_where(a, b, c, d); })); break;
+            case C_WHERE: MATH(({ SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st)); cfd_sfpu_where(a, b, c, d, sfpu_st); })); break;
             case C_FOLD: MATH(({ SFI_AM(); cfd_sfpu_fold(a); })); break;
 #else
             case C_ADD: SFI(C_ADD, add_binary_tile_init()); add_binary_tile(b, c, a); break;
@@ -791,12 +1018,13 @@ void kernel_main() {
                 cb_wait_front(cb_tok, 1);     // UNPACK
                 cb_pop_front(cb_tok, 1);
                 break;
-            case C_SIGB: PWAIT(cb_cb); cb_reserve_back(cb_cb, 1); cb_push_back(cb_cb, 1); break;
-            case C_SIGN: PWAIT(cb_cn); cb_reserve_back(cb_cn, 1); cb_push_back(cb_cn, 1); break;
-            case C_WAITB: TWAIT(cb_bc); cb_wait_front(cb_bc, 1); USYNC(); MWAIT_U(); PWAIT_U(); cb_pop_front(cb_bc, 1); break;
-            case C_WAITN: TWAIT(cb_nc); cb_wait_front(cb_nc, 1); USYNC(); MWAIT_U(); PWAIT_U(); cb_pop_front(cb_nc, 1); break;
-            case C_JMP: pc = CR ? (pc + PW - 1) / PW * PW : CW(pc); break;
+            case C_SIGB: PWAIT(cb_cb); cb_reserve_back(cb_cb, 1); cb_push_back(cb_cb, 1); S_CLR(); break;
+            case C_SIGN: PWAIT(cb_cn); cb_reserve_back(cb_cn, 1); cb_push_back(cb_cn, 1); S_CLR(); break;
+            case C_WAITB: TWAIT(cb_bc); cb_wait_front(cb_bc, 1); U_BAR_SYNC(); cb_pop_front(cb_bc, 1); break;
+            case C_WAITN: TWAIT(cb_nc); cb_wait_front(cb_nc, 1); U_BAR_SYNC(); cb_pop_front(cb_nc, 1); break;
+            case C_JMP: pc = CR ? (pc + PW - 1) / PW * PW : CW(pc); S_CLR(); break;
             case C_BRT: {
+                S_CLR();
                 const uint32_t v = read_tile_value(cb_v, CW(pc), 0);
                 const uint32_t target = CR ? (pc + 2 + PW - 1) / PW * PW : CW(pc + 1);
                 pc += 2;
