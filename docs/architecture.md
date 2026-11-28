@@ -98,6 +98,20 @@ vectors get the slot. `--lsplit 2` does the same for the solution of the solve, 
 `--cse 2` recognises gathers whose index arrays have the same content, so an interpolation or a gradient that several
 callers ask for is computed and gathered once.
 
+The fields a run never changes (geometry, coefficients, masks) are DRAM constants, streamed like any DRAM-homed vector.
+Many of their 4 KB pages hold one value in every lane: zero where a stencil slot has no neighbour, one or a half
+elsewhere. `--kfold 1` never streams such a page. Each core gets a fold table in one SRAM tile: a 2-bit code per
+constant page and a palette of the three uniform values that cover the most pages on that core. The reader sends
+nothing for a coded page and the compute kernel fills the register from the palette, the same bits the page holds,
+emitting the table check only on constants that have at least one coded page. Off by default; the state stays
+bit-identical.
+
+`--deadpass 1` skips whole tile-passes that cannot change any live state on a given core. It splits `cell_mask` loops
+into full leading tiles (with the mask load and `where` removed) and the masked tail tile, and packs a per-core
+live-tile bitmap into one reserved SRAM tile that compute (`C_TBEGM`), NCRISC (`N_STREAM`), and BRISC (`B_SINK`) read
+together to jump over dead tiles. Under `--tabdense`, split-gather shifted loads that a dense gather overwrites on every
+core are omitted as well. Off by default; the state stays bit-identical.
+
 `ttfluid.resident.encode` packs the result into three uint32 streams per core, one for each kernel:
 
 - `vm_brisc.cpp` (BRISC) loads the core's arena and code, then runs the B stream: signals and waits, halo pushes with
