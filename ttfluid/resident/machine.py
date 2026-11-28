@@ -1207,12 +1207,15 @@ def _dfs_order(blks, rev=False):
 _MOVABLE = ("ew", "gather", "reduce", "copy", "bsum")
 
 
-def _lsched(code, space, log=print):
+def _lsched(code, space, log=print, keep_reds=False):
     """Reorder each straight-line run of ew/gather/reduce/copy/bsum to cut the peak number of live vector registers.
     The trace emits numpy's whole-array order (all S gathers of an ELL product, then all S products, then the sums),
     so every slot's term is live at once; a post-order walk from the run's sinks finishes one term into the
     accumulator before making the next. Same instructions on the same registers, only reordered under RAW/WAR/WAW,
-    so results are bit-identical. Per run, keeps the order (original, walk, reversed walk) with the lowest peak."""
+    so results are bit-identical. Per run, keeps the order (original, walk, reversed walk) with the lowest peak.
+    When keep_reds=True (joint_red/redm), independent reduces that have no intervening gather/bsum in blk stay
+    ordered after every gather/bsum the group depends on, so lsched never splits a 2-3 way joint reduction across
+    an SpMV (BiCGStab --bjoint, Chronopoulos-Gear --cg1, AMG --jointred)."""
     n = len(code)
     vec = lambda r: space[r] is not SCALAR
     live_end = {}
@@ -1254,6 +1257,36 @@ def _lsched(code, space, log=print):
                     reads[r].append(k)
                 for r in d:
                     lastw[r], reads[r] = k, []
+            if keep_reds:
+                anc = [set() for _ in blk]
+                for k in range(len(blk)):
+                    a = set(pred[k])
+                    for p in pred[k]:
+                        a |= anc[p]
+                    anc[k] = a
+                k = 0
+                while k < len(blk):
+                    if blk[k][0] != "reduce":
+                        k += 1
+                        continue
+                    grp, k2 = [k], k + 1
+                    while k2 < len(blk) and blk[k2][0] not in ("gather", "bsum") and len(grp) < 3:
+                        if blk[k2][0] == "reduce":
+                            if anc[k2] & set(grp):
+                                break
+                            grp.append(k2)
+                        k2 += 1
+                    if len(grp) >= 2:
+                        barriers = {g for r in grp for g in anc[r] if blk[g][0] in ("gather", "bsum")}
+                        if barriers:
+                            gmax = max(barriers)
+                            # Every barrier g < grp[0] <= r and g < x for x > gmax, so these edges are acyclic.
+                            for r in grp:
+                                pred[r].update(barriers)
+                                for x in anc[r]:
+                                    if x > gmax:
+                                        pred[x].update(barriers)
+                    k = grp[-1] + 1
             hassucc = {a for p in pred for a in p}
             for rev in (False, True):
                 seen, o = set(), []
@@ -1517,7 +1550,7 @@ class Machine:
         code = dce(code)
         log(f"IR: {len(code)} instructions, copies {n0} -> {sum(1 for i in code if i[0] == 'copy')}")
         if lsched:
-            code = _lsched(code, space, log)
+            code = _lsched(code, space, log, keep_reds=self.joint_red)
         if self.redm:
             code = _adjacent_reduces(code)
         self.code = code
@@ -4224,9 +4257,10 @@ def _rename_regs(ins, ren):
 
 
 def _adjacent_reduces(code, window=64):
-    """Trace-level half of the pairing: reduce A ... reduce B with only ew/copy between and B not depending on A
-    becomes (the between that does not need A) A B (the between that does). Lowering then puts nothing but B's partial
-    between the two reds, so fusion cannot glue A's scalar consumers to B's operand, and joint_red groups them."""
+    """Trace-level half of the pairing: reduce A ... reduce B [ ... reduce C ] with only ew/copy/imm between and
+    later reduces not depending on earlier ones becomes (the between that does not need the reduces) A B [C]
+    (the between that does). Lowering then puts nothing but each partial between the reds, so fusion cannot glue
+    an earlier reduce's scalar consumers to a later reduce's operand, and joint_red groups up to 3 sums."""
     out, i = [], 0
     while i < len(code):
         a = code[i]
@@ -4234,7 +4268,7 @@ def _adjacent_reduces(code, window=64):
             out.append(a)
             i += 1
             continue
-        dep, rd, wr, dins, ind, hit = {a[1]}, {a[3]}, set(), [], [], None
+        hits, dep, rd, wr, dins, ind, best = [a], {a[1]}, {a[3]}, set(), [], [], None
         k = i + 1
         while k < len(code) and k <= i + window:
             b = code[k]
@@ -4242,7 +4276,14 @@ def _adjacent_reduces(code, window=64):
             u, d = set(u), set(d)
             if b[0] == "reduce":
                 if not u & dep and not d & (rd | wr | dep):
-                    hit = b
+                    hits.append(b)
+                    dep |= d
+                    rd |= u
+                    best = (list(ind), list(hits), list(dins), k + 1)
+                    if len(hits) == 3:
+                        break
+                    k += 1
+                    continue
                 break
             if b[0] not in ("ew", "copy", "imm"):
                 break
@@ -4257,12 +4298,13 @@ def _adjacent_reduces(code, window=64):
                 ind.append(b)
                 wr |= d
             k += 1
-        if hit is None or (not dins and not ind):
+        if best is None:
             out.append(a)
             i += 1
             continue
-        out += ind + [a, hit] + dins
-        i = k + 1
+        b_ind, b_hits, b_dins, nxt = best
+        out += b_ind + b_hits + b_dins
+        i = nxt
     return out
 
 
