@@ -142,3 +142,162 @@ def test_gbatch_pseg_span_bitwise_and_devsim():
         E = Encoded(m, page=True, pdev=4, tab_stream=True, tab_sort=True, tab_dense=530)
         DevSim(E, me.branches).run()
 
+
+def test_stack5_dedup2_wplace3_and_owner_broken_arm():
+    """Stack 5: --dedup 2 borrows dead L1 tiles (+0 extra tiles), --dedup 1 preserves vslots/ovl offsets,
+    --wplace 3 keeps loop priority + tile-byte density, all bitwise-equal to --cse 2 and DevSim-clean;
+    broken arm confirms MachineEmu._Owner catches clobbering a live vector via a borrowed vslots tile."""
+    import pytest
+    s = SimpleFoam(CASE, backend="ell", dtype=np.float32, log=lambda *a: None, ell_order="face")
+    prog = program.build(s, 2, phase=True)
+    mref = Machine(prog, s.mesh, P=4, log=lambda *a: None, cse_ir=2, **KW)
+    meref = MachineEmu(mref)
+    meref.check = True
+    meref.run()
+    ref_dig = _digest(meref)
+
+    m0 = Machine(prog, s.mesh, P=4, log=lambda *a: None,
+                 **{**KW, "cse_ir": 4, "gbatch": True, "pseg": 3, "l1_vec": 3, "lsplit": 1, "span": 3, "wplace": 2, "dedup": 0})
+    nt0 = m0.ntiles
+
+    for extra in (
+        dict(cse_ir=4, gbatch=True, pseg=3, l1_vec=3, lsplit=1, span=3, wplace=2, dedup=1),
+        dict(cse_ir=4, gbatch=True, pseg=3, l1_vec=3, lsplit=1, span=3, wplace=2, dedup=2),
+        dict(cse_ir=4, gbatch=True, pseg=3, l1_vec=3, lsplit=1, span=3, wplace=3, dedup=2),
+        dict(cse_ir=4, gbatch=True, pseg=3, l1_vec=2, lsplit=1, span=3, wplace=3, dedup=2),
+    ):
+        logs = []
+        m = Machine(prog, s.mesh, P=4, log=logs.append, **{**KW, **extra})
+        if extra["dedup"] == 2 and extra["l1_vec"] == 3:
+            assert m.ntiles == nt0, f"dedup 2 must add 0 extra tiles: {m.ntiles} != {nt0}"
+            assert any("0 extra tiles" in line and "pages now streamed once" in line for line in logs)
+        reg = region_of(m.mir)
+        dh = sum(1 for j, ins in enumerate(m.mir) if reg[j] == "outer" and ins[0] == "halo" and m.phys[ins[2]] >= DBASE)
+        assert dh == 0, f"{extra}: expected 0 DRAM outer halos, got {dh}"
+        me = MachineEmu(m)
+        me.check = True
+        me.run()
+        assert _digest(me) == ref_dig, f"{extra}: digest mismatch"
+        E = Encoded(m, page=True, pdev=4, tab_stream=True, tab_sort=True, tab_dense=530)
+        DevSim(E, me.branches).run()
+
+    # Broken arm: writing a 1-tile scratch at b0 + 1 while a live vector occupies vslot b0 must fail _Owner check.
+    m_brk = Machine(prog, s.mesh, P=4, log=lambda *a: None,
+                    **{**KW, "cse_ir": 4, "gbatch": True, "pseg": 3, "l1_vec": 3, "lsplit": 1, "span": 3, "wplace": 3, "dedup": 2})
+    b0, n0 = next((b, n) for b, n in m_brk.vslots if n >= 2)
+    # Find a reg residing at b0 that is read later, and inject a conflicting 1-tile write to b0 + 1 right before its read.
+    bad_idx = None
+    for idx, ins in enumerate(m_brk.mir):
+        blks = [ins] if ins[0] == "blk" else [x for x in ins[1] if x[0] == "blk"] if ins[0] == "seg" else []
+        if any(u[0] in ("ld", "lds") and u[2] != "__anchor__" and m_brk.phys.get(u[2]) == b0 and m_brk.is_vec(u[2])
+               for x in blks for u in x[1]):
+            if idx > 0:
+                bad_idx = idx
+                break
+    assert bad_idx is not None
+    from ttfluid.resident.machine import SCRATCH
+    s_reg = m_brk._tmp(SCRATCH)
+    m_brk.phys[s_reg] = b0 + 1
+    m_brk.mir.insert(bad_idx, ("blk", [("fill", 0, 0.0)], [(0, s_reg)]))
+    me_brk = MachineEmu(m_brk)
+    me_brk.check = True
+    with pytest.raises(AssertionError, match="one-tile"):
+        me_brk.run()
+
+
+def test_stack5_tdefer_pseg4_span_homes_and_spmd():
+    """Stack 5b: --tdefer 1 + unified --wplace 3 compose cleanly with --pseg 4 --span 3 --span-homes 1
+    --dedup 2 --ptiles on 1-chip + 2-chip SPMD pitzDaily, AND directly verify narrow-tile (nt < T) deferral
+    and dependency preservation on a multi-tile-count program through MachineEmu(check=True) + Encoded + DevSim."""
+    from types import SimpleNamespace
+    from ttfluid.resident.program import Program
+    from ttfluid.resident.trace import Tracer, Space, SCALAR
+
+    # 1) Direct multi-tile-count test: T=4 full-width cells interleaved by nt=2 narrow patch blocks.
+    N, N2 = 4096, 2048
+    sp_c = Space("cells", N)
+    sp_s = Space("patch:sub", N2, cells=np.arange(N2, dtype=np.int64))
+    rng = np.random.default_rng(7)
+    a0 = rng.standard_normal(N).astype(np.float32)
+    b0 = rng.standard_normal(N).astype(np.float32)
+    c0 = rng.standard_normal(N2).astype(np.float32)
+    d0 = rng.standard_normal(N2).astype(np.float32)
+    mesh = SimpleNamespace(
+        nCells=N, nInternalFaces=0, owner=np.zeros(0, np.int64), neighbour=np.zeros(0, np.int64),
+        C=np.stack([np.arange(N, dtype=np.float64), np.zeros(N), np.zeros(N)], axis=1),
+        V=np.ones(N, np.float64), Sf=np.zeros((0, 3), np.float64), patches=[],
+    )
+    tr = Tracer(np.float32)
+    ra = tr.const(a0, sp_c)
+    rb = tr.const(b0, sp_c)
+    rc = tr.const(c0, sp_s)
+    rd = tr.const(d0, sp_s)
+    sout = tr.reg(sp_c)
+    tr.code.append(("state", sout, np.zeros(N, np.float32)))
+    snar = tr.reg(sp_s)
+    tr.code.append(("state", snar, np.zeros(N2, np.float32)))
+    cnt = tr.reg(SCALAR)
+    tr.copy(cnt, tr.imm(0.0))
+    one, two = tr.imm(1.0), tr.imm(2.0)
+    # Loop body: full(4) -> narrow(2) -> full(4) -> narrow(2) -> full(4), with narrow_2 consuming narrow_1,
+    # each step forced into its own block by a multi-use temp so _blocks leaves interleaved nt=4 and nt=2 blocks.
+    L0 = tr.new_label()
+    tr.label(L0)
+    t1 = tr.ew("add", sout, ra)        # nt=4
+    n1 = tr.ew("add", snar, rc)        # nt=2 (chops nt=4 without tdefer!)
+    t2 = tr.ew("mul", t1, rb)          # nt=4 (consumes t1)
+    n2 = tr.ew("mul", n1, rd)          # nt=2 (consumes n1 -> must stay ordered AFTER n1 in post!)
+    t3 = tr.ew("add", t2, t1)          # nt=4 (consumes t1 and t2)
+    n3 = tr.ew("add", n2, n1)          # nt=2 (consumes n1 and n2)
+    tr.copy(sout, t3)
+    tr.copy(snar, n3)
+    cnt2 = tr.ew("add", cnt, one)
+    tr.copy(cnt, cnt2)
+    tr.out("oc", tr.reduce("sum", sout))
+    tr.out("os", tr.reduce("sum", snar))
+    tr.out("it", cnt)
+    cond = tr.ew("lt", cnt, two)
+    tr.jumpif(cond, L0)
+    prog_td = Program(tr, sp_c, {"sub": sp_s},
+                      [("out_c", np.array(sout, dtype=object)),
+                       ("out_s", np.array(snar, dtype=object))],
+                      ["oc", "os", "it"], [])
+
+    kw_td = dict(fuse=True, wplace=3, sched=3, l1_vec=2, dedup=2, ptiles=True, pseg=4, span=3, span_homes=True)
+    m_off = Machine(prog_td, mesh, P=1, log=lambda *a: None, tdefer=False, **kw_td)
+    m_on = Machine(prog_td, mesh, P=1, log=lambda *a: None, tdefer=True, **kw_td)
+    assert m_off.cuts.get("tiles", 0) >= 2, f"expected >=2 tiles cuts without tdefer, got {m_off.cuts}"
+    assert m_on.cuts.get("tdefer-blk", 0) >= 1, f"expected tdefer-blk moves, got {m_on.cuts}"
+    assert m_on.cuts.get("tiles", 0) < m_off.cuts.get("tiles", 0), f"tdefer should cut tiles cuts: {m_on.cuts} vs {m_off.cuts}"
+    me_off, me_on = MachineEmu(m_off), MachineEmu(m_on)
+    me_off.check = me_on.check = True
+    me_off.run()
+    me_on.run()
+    assert _digest(me_on) == _digest(me_off), "tdefer multi-tile-count digest mismatch"
+    E_on = Encoded(m_on, page=True, pdev=4, tab_stream=True, tab_sort=True, tab_dense=530)
+    DevSim(E_on, me_on.branches).run()
+
+    # 2) Full 1-chip (P=4) and 2-chip SPMD (P=4, chip_cores=2) pitzDaily with pseg=4 + span=3 + span_homes + S5 + tdefer
+    s = SimpleFoam(CASE, backend="ell", dtype=np.float32, log=lambda *a: None, ell_order="face")
+    prog = program.build(s, 2, phase=True)
+    for chip_cores, chip_line in ((None, False), (2, True)):
+        mref = Machine(prog, s.mesh, P=4, chip_cores=chip_cores, chip_line=chip_line,
+                       log=lambda *a: None, cse_ir=2, **KW)
+        meref = MachineEmu(mref)
+        meref.check = True
+        meref.run()
+        ref_dig = _digest(meref)
+
+        m_s5 = Machine(prog, s.mesh, P=4, chip_cores=chip_cores, chip_line=chip_line, log=lambda *a: None,
+                       **{**KW, "cse_ir": 4, "gbatch": True, "pseg": 4, "l1_vec": 3, "lsplit": 1,
+                          "span": 3, "span_homes": True, "wplace": 3, "dedup": 2, "ptiles": True, "tdefer": True})
+        assert m_s5.nhalo <= 1, f"chip_cores={chip_cores}: expected nhalo <= 1, got {m_s5.nhalo}"
+        me_s5 = MachineEmu(m_s5)
+        me_s5.check = True
+        me_s5.run()
+        assert _digest(me_s5) == ref_dig, f"chip_cores={chip_cores}: S5+tdefer digest mismatch"
+        E_s5 = Encoded(m_s5, page=True, pdev=4, tab_stream=True, tab_sort=True, tab_dense=530)
+        DevSim(E_s5, me_s5.branches).run()
+
+
+
