@@ -89,6 +89,10 @@ class MachineEmu:
                 if t >= m.nsmall and tile.shape[1] < self.A[t].shape[1]:   # a multigrid level in a T-tile slot
                     tile = np.concatenate([tile, np.full((P, self.A[t].shape[1] - tile.shape[1]), np.nan, self.F)], 1)
                 self.A[t] = tile
+        for r, arr in getattr(m, "pre_core", {}).items():
+            t = self.phys.get(r)
+            if t is not None:
+                self.A[t] = arr.copy()
         self.ctile = {}
         for r in m.streamed:
             sp = m.space[r]
@@ -172,6 +176,9 @@ class MachineEmu:
                                 vec = True
                                 for y in ([u[2]] if u[2] is not None else []) + [y for y, _ in u[5]]:
                                     self._chk(y, pc)
+                            elif u[0] == "tmask":
+                                self._chk(u[4], pc)
+                                self._chk(u[5], pc)
                         for _, r in x[2]:
                             self.owner[phys[r]] = r
                     self._bt = m.tiles(blks)
@@ -424,6 +431,17 @@ class MachineEmu:
                 y = np.full((m.P, LANES), np.nan, F)
                 y[:, 0] = sm
                 D[u[1]] = y
+            elif k == "tmask":
+                q = self.A[self.phys[u[5]]].view(np.uint32)[:, 0]
+                eq = (t == q)[:, None]
+                gt = (t > q)[:, None]
+                if eq.any():
+                    tail = self.A[self.phys[u[4]]]
+                    D[u[1]] = np.where(eq, np.where(tail != 0, D[u[1]], F(0.0)), D[u[1]]).astype(F)
+                    D[u[2]] = tail.copy()
+                    D[u[3]] = np.zeros((m.P, LANES), F)
+                if gt.any():
+                    D[u[1]] = np.where(gt, F(0.0), D[u[1]]).astype(F)
             else:
                 raise NotImplementedError(k)
         for s_, r in ins[2]:
@@ -440,6 +458,9 @@ class MachineEmu:
                     use.add(u[2])
                 elif u[0] == "ldr":
                     use.update(([u[2]] if u[2] is not None else []) + [y for y, _ in u[5]])
+                elif u[0] == "tmask":
+                    use.add(u[4])
+                    use.add(u[5])
             dfn.update(r for _, r in x[2])
         tiles = lambda r: self._ovt[r] if r in self._ovt else (m.phys[r],) if m.phys.get(r, DBASE) < m.nsmall else ()
         ov = [r for r in use | dfn if r in self._ovt]

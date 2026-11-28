@@ -193,7 +193,7 @@ class DevSim:
         if a == "c":
             if op == E.C_END:
                 return "end"
-            if op == E.C_FILL:
+            if op in (E.C_FILL, E.C_TMASK):
                 pcs[ag] = pc + 2
             elif op in (E.C_LD, E.C_ST, E.C_RVF):
                 pcs[ag] = pc + 1

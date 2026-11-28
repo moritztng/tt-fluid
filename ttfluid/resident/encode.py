@@ -34,6 +34,7 @@ C_MAD, C_MSB = 41, 42   # a = d + b c, a = d - b c
 C_LDRH = 43             # C_LDR of a bf16 page (Machine narrow), widened to fp32 in Dest
 C_STWH = 44             # C_STW packed to bf16 (Machine narrow 2)
 C_PH = 45               # phase marker (Encoded(phase=...)): phase id in the top 16 bits; vm_compute CFD_PHASE
+C_TMASK = 46            # contiguous-prefix tail mask: W(C_TMASK, a, b)|tail<<16, q<<16|c (vm_compute.cpp)
 NARROW = 1 << 27        # desc bit: a bf16 constant page (vm_ncrisc window)
 TILE = 0x80     # op bit: tile operand += loop counter
 # BRISC
@@ -344,6 +345,9 @@ class Encoded:
                     c(W(C_UN[u[1]], u[2]))
                 elif k == "fold":
                     c(W(C_FOLD, u[1]))
+                elif k == "tmask":
+                    assert phys[u[4]] < DBASE and phys[u[5]] < DBASE, "tmask constants must live in L1"
+                    c(W(C_TMASK, u[1], u[2]) | phys[u[4]] << 16, phys[u[5]] << 16 | u[3])
                 else:
                     raise NotImplementedError(k)
             c(W(C_COMMIT))
@@ -767,6 +771,11 @@ class Encoded:
             X, t = (Hm, t - DBASE) if t >= DBASE else (A, t)
             _write_into(X[:, t:t + n], m.space[r], v, n)
             _tick()
+        for r, arr in getattr(m, "pre_core", {}).items():
+            t = m.phys.get(r)
+            if t is not None and t < DBASE:
+                A[:, t, :].view(np.uint32)[:] = arr[sub].view(np.uint32)
+                _tick()
         for r, o in m.coff.items():
             n = m.size(r)
             _write_into(C[:, o:o + n], m.space[r], m.pre[r], n)
