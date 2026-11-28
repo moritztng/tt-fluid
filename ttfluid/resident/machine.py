@@ -284,8 +284,8 @@ def _acid(a):
     """An index array's identity by its content (dtype, shape, digest of the bytes): --cse 2. The tracer builds equal
     index arrays again per caller (interp and grad of one field from two schemes), and by memory identity those
     gathers never match, so everything computed from them is computed and gathered once per caller."""
-    a = np.asarray(a)
-    return (a.dtype.str, a.shape, hashlib.sha1(np.ascontiguousarray(a).tobytes()).digest())
+    a = np.ascontiguousarray(a)
+    return (a.dtype.str, a.shape, hashlib.blake2b(a.reshape(-1).view(np.uint8), digest_size=16).digest())
 
 
 def cse(code, content=False):
@@ -294,7 +294,19 @@ def cse(code, content=False):
     trace's recomputation (grad U built three times in the momentum phase, interp of one field per caller, ...).
     Only single-definition registers take part as results. A copy into a register forgets every entry that reads it;
     a jump target forgets everything (a value from before a loop head or a merge may not hold on every path)."""
-    aid = _acid if content else _aid     # content: equal index arrays match whatever object holds them (--cse 2)
+    if content:   # equal index arrays match whatever object holds them (--cse 2), memoised by view identity
+        _cmemo = {}
+        def aid(a):
+            if isinstance(a, np.ndarray):
+                k = _aid(a)
+                v = _cmemo.get(k)
+                if v is None:
+                    v = _acid(a)
+                    _cmemo[k] = v
+                return v
+            return _acid(a)
+    else:
+        aid = _aid
     defs = Counter(d for ins in code for d in _uses_defs(ins)[1])
     targets = {ins[-1] for ins in code if ins[0] in ("jump", "jumpif")}
     memo, readers, ren, out = {}, defaultdict(list), {}, []
