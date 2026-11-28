@@ -108,6 +108,20 @@ def dense_index(ent, tm, shift):
     return idx
 
 
+TSB_BYTES = 4096 + 2560   # vm_ncrisc.cpp TSB & run_mesh.py CB_TS per half-buffer (DA=64 aligned)
+
+
+def _aligned_tile_bytes(starts, counts, da=64):
+    """Exact byte usage of vm_ncrisc.cpp load_tile for one tile at DRAM alignment da (64 on BH)."""
+    st = 0
+    for a, n in zip(starts, counts):
+        if not n:
+            continue
+        st += (a * 4) & (da - 1)
+        st = (st + n * 4 + da - 1) & ~(da - 1)
+    return st
+
+
 def bpatch_auto(loc, bpatch_min):
     """--bpatch auto: (K, local residue entries per patched map tile). K is 4 when the lowering counted at least
     `bpatch_min` entries per patched (map, tile), else 0. `loc` is stream()'s pair of sums; None when there are no
@@ -135,7 +149,7 @@ def stream(E, sort=False, dense=None, brk=0):
         tab = E.tab[i]
         L = [len(nparts)] + [0] * len(nparts)
         B_chunks, b_len = [], 0
-        stg, loc_i, nd_i = 0, [], 0
+        stg, stg_b, loc_i, nd_i = 0, 0, [], 0
         for mid in range(len(nparts)):
             orig, dsh, dmin = (mid, 0, 0) if mid < nm else dense[mid - nm]
             secs, counts = _sections(tab, orig, nparts[mid])
@@ -184,6 +198,15 @@ def stream(E, sort=False, dense=None, brk=0):
                     loc_tile += np.diff(bounds)
             H.append(b_len - base)
             assert (H[-1] < 1 << 32 if wide else H[-1] < 1 << 16) and len(counts) <= 32
+            ns = len(secs)
+            for t in range(tm):
+                tb = _aligned_tile_bytes(
+                    [base + H[k * tm + t] for k in range(ns)],
+                    [H[k * tm + t + 1] - H[k * tm + t] for k in range(ns)],
+                )
+                if tb > stg_b:
+                    stg_b = tb
+                assert tb <= TSB_BYTES, f"core {i} map {mid} tile {t}: aligned staging {tb} B > CB_TS {TSB_BYTES} B"
             # section offsets: two uint16 a word, or (WIDE: a map may hold more than 65,536 entries on a core) one a word
             L += [base, sum(1 << k for k, (_, nh) in enumerate(counts) if nh) | (DENSE if dn else 0)] + (H if wide else _half(H))
             if mid < nm:
@@ -193,7 +216,7 @@ def stream(E, sort=False, dense=None, brk=0):
         h_off = len(L) + d
         L += tab[int(E.tab_halo[i]) - d:E.tab_len[i]].tolist()   # not the padding up to the longest core's table
         B_arr = np.concatenate(B_chunks) if B_chunks else np.zeros(0, np.uint32)
-        return np.array(L, np.uint32), B_arr, h_off, stg, loc_i, nd_i
+        return np.array(L, np.uint32), B_arr, h_off, stg, stg_b, loc_i, nd_i
 
     if RUNSTATS is None and P > 1:
         with ThreadPoolExecutor(min(8, P)) as ex:
@@ -204,12 +227,14 @@ def stream(E, sort=False, dense=None, brk=0):
     blob = [r[1] for r in res]
     halo_off = [r[2] for r in res]
     staging = max((r[3] for r in res), default=0)
-    loc = [x for r in res for x in r[4]]
-    ndense = sum(r[5] for r in res)
+    staging_bytes = max((r[4] for r in res), default=0)
+    loc = [x for r in res for x in r[5]]
+    ndense = sum(r[6] for r in res)
     loc = np.concatenate(loc) if loc else np.zeros(0)
     # loc: local residue entries and the patched (map, tile)s they sit in, over these cores; run_mesh --bpatch auto
     # tests their ratio. Two integers, so the chips of a per-chip lowering add up to the global lowering's pair.
-    return dict(sort=sort, dense=dense, ndense=ndense, loc=(int(loc.sum()), len(loc)), l1=l1, blob=blob, halo_off=halo_off, staging_words=staging, nparts=nparts,
+    return dict(sort=sort, dense=dense, ndense=ndense, loc=(int(loc.sum()), len(loc)), l1=l1, blob=blob, halo_off=halo_off,
+                staging_words=staging, staging_bytes=staging_bytes, nparts=nparts,
                 l1_words=max(len(x) for x in l1), blob_words=max(len(x) for x in blob),
                 today_words=E.tab.shape[1])
 

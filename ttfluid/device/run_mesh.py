@@ -470,7 +470,7 @@ else:
         rings = (a.ring * (4096 + 32) + a.ring * 4096 + 4096 + 512 + 512) if mm.ndram else 256
         mesh = 8192 + 512 + 2 * K * (16 if mm.red2 else 12 * PP) + NSH * SHS * 4 + 512
         code = (a.page * 1024 if a.page else pad(len(E.c))) + pad(len(E.b)) + (a.nwin * 4 if a.nwin else pad(len(E.n)))
-        ts = 2 * (4096 + 64 * 32) if E.tab_stream else 0
+        ts = 2 * (4096 + 2560) if E.tab_stream else 0
         ts += 4096 if E.tab_stream and (a.bpatch != 0 or any(gshare())) else 0      # cb_sync may grow a page for the mailboxes
         return mm.ntiles * 4096 + code + pad(E.tab.shape[1] + 64) + fixed + rings + mesh + max(a.gcache, 6 if a.gcache < 0 else 0) * 4096 + ts + (0 if mm.ndram else 2048 * min(a.narrow, 2))
 
@@ -487,8 +487,8 @@ else:
             E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips)
         if a.tabdense:
             S_ = E.tab_stream
-            print("tabdense %d: %d twin maps, %d of %d (core, twin) tables dense, L1 table %d words, blob %d words a core (staging %d)" % (
-                a.tabdense, len(S_["dense"]), S_["ndense"], len(S_["l1"]) * len(S_["dense"]), S_["l1_words"], S_["blob_words"], S_["staging_words"]), flush=True)
+            print("tabdense %d: %d twin maps, %d of %d (core, twin) tables dense, L1 table %d words, blob %d words a core (staging %d w / %d B)" % (
+                a.tabdense, len(S_["dense"]), S_["ndense"], len(S_["l1"]) * len(S_["dense"]), S_["l1_words"], S_["blob_words"], S_["staging_words"], S_["staging_bytes"]), flush=True)
             from ttfluid.resident.tabstream import gcensus
             from ttfluid.resident.program import PHASES
             gc_ = gcensus(E)   # which gathers the dense twin reaches, one execution of every op, means over the cores
@@ -855,7 +855,7 @@ cbs = [cbd(CB_V, nv, 4096, ttnn.float32), cbd(CB_CC, a.page, 1024) if a.page els
       [cbd(CB_DONE, 1, 32), cbd(CB_HDR, 1, 4096)]
 if m.ndram:
     cbs += [cbd(CB_IN, RING, 4096 + DA, ttnn.float32), out_cb(RING), cbd(CB_RS, 1, 4096 + 16 * DA),
-            cbd(CB_BS, 1, 16 * DA)] + ([cbd(CB_TS, 1, 2 * (4096 + 64 * 32))] if a.tabstream else [])
+            cbd(CB_BS, 1, 16 * DA)] + ([cbd(CB_TS, 1, 2 * (4096 + 2560))] if a.tabstream else [])
 else:
     cbs += [cbd(CB_IN, 1, 64, ttnn.float32), cbd(CB_OUT, 1, 64, ttnn.float32), cbd(CB_RS, 1, 64), cbd(CB_BS, 1, 64)]
 cbs += [cbd(CB_XR, 1, 512 + 2 * K * XB), cbd(CB_SH, 1, NSH * SHS * 4), cbd(CB_FH, 1, 512)]
