@@ -139,6 +139,9 @@ ap.add_argument("--amg-shape", default="fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc
                      "coarse/fine prolongation, g=2,gf=2 W-cycle, ktype=amli,kf=1,r1=1.15,r2=2.4 SPD polynomial W-cycle, "
                      "outer=fcg1 Notay FCG(1) for nonsymmetric cycles)")
 ap.add_argument("--amg-stack", action="store_true", help="as run_vm.py: stacked coarse SpMV")
+ap.add_argument("--amg-chunk", type=float, default=None,
+                help="--amg-stack: a stacked coarse chunk spans at most this many tiles, so its gather target and products fit the "
+                     "one-tile pool (0: the fine cells' tile count; default: the environment's CFD_AMG_CHUNK, else 0)")
 ap.add_argument("--amg-vec", action="store_true", help="as run_vm.py: coarse values are vector registers (--l1 auto may home them in DRAM)")
 ap.add_argument("--order", default="index", choices=("index", "rcm", "box", "boxu"), help="with --sliced: the cells of a core inside each slot class. index: by cell id. "
                 "rcm: reverse Cuthill-McKee on the core's cell graph, so face neighbours are a few tiles apart and a small --gcache holds them. "
@@ -292,6 +295,9 @@ if a.amg_kind == "matched":
               float(v) if k in ("a", "ca", "ac", "a1", "w", "wf", "r1", "r2") else int(v)
               for k, v in (kv.split("=") for kv in a.amg_shape.split(","))}
 import ttfluid.resident.trace  # noqa: E402
+if a.amg_chunk is not None:
+    import ttfluid.resident.sa  # noqa: E402
+    ttfluid.resident.sa.CHUNK = a.amg_chunk
 ttfluid.resident.trace.FIELD_MAJOR = bool(a.hlate)
 ttfluid.resident.krylov.CG1 = bool(a.cg1)
 ttfluid.resident.krylov.BJOINT = bool(a.bjoint)
@@ -313,7 +319,7 @@ if a.tsort:   # images and --save files from before the flag have unsorted table
     LOWER["tsort"] = 1
 # flags added since: in LOWER only when not at their default, so an image or --save without them still matches
 LOWER.update({k: getattr(a, k) for k in ("cse", "dedup", "narrow", "amg", "amg_kind", "amg_shape", "amg_stack", "amg_vec", "ptiles", "lsched", "sliced", "amg_smoothed", "amg_lag",
-                                         "amg_lag_warm", "amg_depth", "amg_min_core", "amg_global", "hlate", "hre", "gtile", "vpre", "vpost", "vcoarse", "vgamma", "forces", "pseg", "lsplit", "span", "hpack", "gsmin", "gbatch", "order", "span_homes", "tdefer", "kfold", "kfold_broken", "deadpass", "deadpass_broken", "usolve", "tsolve", "ucad", "uomega", "usolve_break") if getattr(a, k) != ap.get_default(k)})
+                                         "amg_lag_warm", "amg_depth", "amg_min_core", "amg_global", "amg_chunk", "hlate", "hre", "gtile", "vpre", "vpost", "vcoarse", "vgamma", "forces", "pseg", "lsplit", "span", "hpack", "gsmin", "gbatch", "order", "span_homes", "tdefer", "kfold", "kfold_broken", "deadpass", "deadpass_broken", "usolve", "tsolve", "ucad", "uomega", "usolve_break") if getattr(a, k) != ap.get_default(k)})
 assert a.pseg < 3 or a.tabstream, "--pseg 3, 4 patch many pages per stream: the reader does that with --tabstream only"
 assert not a.amg_global or a.emuonly or a.plan, "--amg-global: a CPU reference (the gateway carries the cell plan only)"
 ELL_ORDER = slot_order(a.layout, a.order)   # of every per-slot array: the trace, the images, a state's phi
@@ -424,7 +430,7 @@ else:
         if a.cache:   # the stage's key: every flag, file, environment variable and source file the trace reads (lower/cache.py)
             from ttfluid.lower import cache as lcache
             TRACE_FLAGS = ("what", "n", "layout", "mesh", "strips", "arch", "cores", "phase", "amg", "amg_kind", "amg_shape", "amg_smoothed", "amg_stack", "amg_lag", "amg_lag_warm",
-                           "amg_global", "amg_depth", "amg_min_core", "vpre", "vpost", "vcoarse", "vgamma", "jointred", "cg1", "bjoint", "hlate", "usolve", "tsolve", "ucad", "uomega", "usolve_break")
+                           "amg_global", "amg_depth", "amg_min_core", "amg_chunk", "vpre", "vpost", "vcoarse", "vgamma", "jointred", "cg1", "bjoint", "hlate", "usolve", "tsolve", "ucad", "uomega", "usolve_break")
             with ST("cache key"):
                 key = dict({k: getattr(a, k) for k in TRACE_FLAGS}, ell_order=ELL_ORDER,
                            case=lcache.tree_digest(a.case),
