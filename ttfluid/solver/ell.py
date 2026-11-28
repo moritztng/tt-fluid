@@ -22,6 +22,11 @@ def max_count(counts):
     return counts.max()
 
 
+def slot_order(layout, order):
+    """The ELL slot order a lowering uses (run_mesh --layout, --order): what a state's phi is laid out in."""
+    return "dir" if layout == "lattice" or order in ("box", "boxu") else "face"
+
+
 class Ell:
     def __init__(self, mesh, dtype=np.float64, order="face"):
         """order: slot order within a row. "face" = face index (OpenFOAM's order); "dir" = by the direction of the
