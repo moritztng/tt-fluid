@@ -35,6 +35,10 @@ C_LDRH = 43             # C_LDR of a bf16 page (Machine narrow), widened to fp32
 C_STWH = 44             # C_STW packed to bf16 (Machine narrow 2)
 C_PH = 45               # phase marker (Encoded(phase=...)): phase id in the top 16 bits; vm_compute CFD_PHASE
 NARROW = 1 << 27        # desc bit: a bf16 constant page (vm_ncrisc window)
+C_LDK = 46              # C_LDR of a constant page the fold table may serve (Machine kfold): bits 12 up = the
+#                         constant's page offset; a non-zero code of page offset + tile fills the slot, no page comes
+C_TBEGM = 47            # masked tile loop (--deadpass): bits 8..15 = t0, bits 16..31 = t1; next word = dpid | body_words << 16
+FOLD = 1 << 26          # desc bit: the reader skips the pages of this constant that the fold table codes (vm_ncrisc)
 TILE = 0x80     # op bit: tile operand += loop counter
 # BRISC
 B_END, B_SIGC, B_WAITC, B_SIGN, B_WAITN, B_HALO, B_RED, B_OUT, B_FETCH, B_JMP, B_BRT, B_SINK = range(12)
@@ -71,6 +75,38 @@ def phase_h(d):
 def f32bits(v):
     return int(np.float32(v).view(np.uint32))
 
+
+
+def kfold_table(pages, entries):
+    """The fold table of one core. pages: (cpages, LANES) uint32, the core's DRAM constant pages as the image stores
+    them. A page whose 1,024 words are one bit pattern is uniform; the palette is the three patterns with the most
+    uniform pages (ties: the smaller pattern), and such a page gets code 1 + its palette index, every other page and
+    every entry past the pages code 0 (streamed). Returns (palette (3,) uint32, codes (entries,) uint8). Content
+    only, so the encoder, the emulator and the census (tools/const_census.py) agree on it by calling this."""
+    pal, code = np.zeros(3, np.uint32), np.zeros(entries, np.uint8)
+    if len(pages):
+        uni = (pages == pages[:, :1]).all(1)
+        vals, cnt = np.unique(pages[uni, 0], return_counts=True)
+        top = vals[np.lexsort((vals, -cnt))[:3]]
+        pal[:len(top)] = top
+        for k, v in enumerate(top):
+            code[:len(pages)][uni & (pages[:, 0] == v)] = k + 1
+    return pal, code
+
+
+def kfold_words(pal, code):
+    """The table's words as the arena holds them: palette in words 0-2, word 3 zero, page i's code in bits
+    2 (i & 15) of word 4 + (i >> 4)."""
+    c = np.zeros(-(-len(code) // 16) * 16, np.uint32)
+    c[:len(code)] = code
+    return np.r_[pal, np.uint32(0), (c.reshape(-1, 16) << (2 * np.arange(16, dtype=np.uint32))).sum(1, dtype=np.uint32)]
+
+
+def kfold_codes(words, i):
+    """Codes of pages i (any integer array) read back from table words (..., n): kfold_words inverted, as the kernels do."""
+    i = np.asarray(i)
+    return (np.take_along_axis(words, np.broadcast_to(4 + (i >> 4), words.shape[:-1] + i.shape[-1:]), -1)
+            >> (2 * (i & 15)).astype(np.uint32)) & 3
 
 
 class Stream:
@@ -155,8 +191,20 @@ def hrun_words(lane, idx, rmin=8):
 
 
 class Encoded:
+    def _all_chips_and(self, v):
+        return bool(v)
+
+    def _all_chips_or(self, v):
+        return bool(v)
+
+    def _all_chips_max(self, v):
+        return int(v)
+
+    def _all_chips_union(self, s):
+        return set(s)
+
     def __init__(self, m, page=False, pdev=None, tab_stream=False, look=False, cores=None, tab_sort=False, phase=None,
-                 gtile=False, tab_dense=0, tab_break=0, arena=True):
+                 gtile=False, tab_dense=0, tab_break=0, arena=True, kfold_broken=0, evict=None):
         """page: the compute stream is paged from DRAM through a ring NCRISC fills (vm_ncrisc N_CODE): every basic
         block starts on a PW-word page, the padding is C_JMP (in paged mode JMP and BRT end a block and compute moves
         on to the next delivered page), and NCRISC pushes the pages of a MIR instruction before any of its own ops
@@ -180,6 +228,10 @@ class Encoded:
         C_TBEG. Paged: that gather's N_CODE also looks ahead over the loop's pages. Same values, same order."""
         phase = phase or {}
         self.m, self.page, self.look = m, page, look
+        self.kfold, self.kfold_broken, self.kfold_broke = None, kfold_broken, None   # --kfold: the tables (P, words), see _arena
+        self.kfold_regs = None
+        self.dp, self.dp_map, self.dp_broke, self.dp_stats = None, {}, None, None
+        self.lds_skipped = 0
         self.cores = np.arange(m.P) if cores is None else np.asarray(cores)
         assert not (tab_stream and getattr(m, "hrun", False)), "hrun marks the L1 gather tables"
         assert not (tab_dense and (not tab_stream or WIDE)), "dense index tables: streamed, 16-bit lanes"
@@ -206,9 +258,19 @@ class Encoded:
         vec = lambda r: m.T > 1 and r != "__anchor__" and (phys[r] >= m.nsmall or r in getattr(m, "ovl", ()))
         tf = lambda r: TILE if vec(r) and phys[r] < DBASE else 0
 
+        def unwrap_blks(x):
+            if x[0] == "range":
+                x = x[3]
+            return [bk for bk in x[1] if bk[0] == "blk"] if x[0] == "seg" else [x] if x[0] == "blk" else []
+
         def blk_rw(x):
             uops = x[1]
             return uops, [u[2] for u in uops if u[0] in ("ld", "lds", "rvf")], [u for u in uops if u[0] == "ldr"], [r for _, r in x[2]]
+
+        # Build tables up front so dense-gather lds skipping, --kfold coded-only C_LDK, and --deadpass whole-pass
+        # live-tile bitmaps can guide stream emission. When arena=False (streaming per-chip --images), kfold/deadpass
+        # scan one chip's (arena, home, consts) at a time so peak RSS stays bounded by one chip.
+        self._tables()
 
         gt = {}     # gtile: MIR index of a gather -> its consumer loop's tile count
         if gtile:
@@ -227,36 +289,207 @@ class Encoded:
                     continue
                 gt[j] = m.tiles([x])
             self.gtile_n = len(gt)
+
+        # Item 1 (--tabdense): skip split-gather lds pass when the following dense N_GATHER is dense on every core
+        # across all chips and extended to overwrite every tile of its destination vector.
+        mir = m.mir
+        skip = set()
+        dense_gather_j = set()
+        dense_ftm = {}   # (orig_mid, shift) -> max force_tm required for skipped split-gather lds
+        if tab_stream and tab_dense and getattr(m, "deadpass", False):
+            from .tabstream import _sections as _ts_sections, _lane as _ts_lane
+            _dense_cache = {}
+
+            def _all_dense(orig_mid):
+                if orig_mid not in _dense_cache:
+                    ok = m.maps.tab[orig_mid]["nparts"] == 1
+                    if ok:
+                        for ci in range(len(self.tab)):
+                            secs, _ = _ts_sections(self.tab[ci], orig_mid, 1)
+                            tm_nat = max([int(_ts_lane(k, e.astype(np.int64)).max()) // 1024 + 1 for k, e in secs if len(e)] or [1])
+                            if len(secs[0][1]) < tab_dense * tm_nat:
+                                ok = False
+                                break
+                    _dense_cache[orig_mid] = self._all_chips_and(ok)
+                return _dense_cache[orig_mid]
+
+            for j, ins in enumerate(mir):
+                if ins[0] != "gather" or (len(ins) > 4 and ins[4]):
+                    continue
+                jb = j - 1
+                while jb >= 0 and mir[jb][0] in ("sync", "tok"):
+                    jb -= 1
+                xb = mir[jb] if jb >= 0 else ("",)
+                split = (len(ins[3]) == 1 and xb[0] == "blk"
+                         and [r for _, r in xb[2]] == [ins[1]] and xb[1][-1][0] == "lds"
+                         and xb[1][-1][2] == ins[3][0][0] and all(u[2] == "__anchor__" for u in xb[1][:-1]))
+                if split and phys[ins[3][0][0]] < DBASE and _all_dense(ins[2]):
+                    key = (ins[2], xb[1][-1][3])
+                    dense_ftm[key] = max(dense_ftm.get(key, 0), m.tiles([xb]))
+                    skip.add(jb)
+                    dense_gather_j.add(j)
+                    self.lds_skipped += 1
+
+        need_kf = bool(getattr(m, "kfold", False))
+        need_dp = bool(getattr(m, "deadpass", False))
+        if arena:
+            self.arena, self.home, self.consts = self.chip_arena(evict=evict, populate_tables=False)
+        if need_kf or need_dp:
+            n_cores = len(self.cores)
+            if arena:
+                chunks = [(slice(0, n_cores), self.arena, self.home, self.consts)]
+            else:
+                def _chip_chunks():
+                    for k0 in range(0, n_cores, P):
+                        sl = slice(k0, min(k0 + P, n_cores))
+                        A_k, H_k, C_k = self.chip_arena(sl, evict=evict, populate_tables=False)
+                        yield sl, A_k, H_k, C_k
+                chunks = _chip_chunks()
+            kf_buf = np.zeros((n_cores, m.kfold_tiles * LANES), np.uint32) if need_kf else None
+            coded_orig = set()
+            if need_dp:
+                from .deadpass import analyze_deadpass, dp_pack_core
+                skip_gtile = {gj + 2 for gj in gt}
+                eligible_j, per_core_masks, any_dead, dp_ranges = None, [], None, {}
+            for sl, A_k, H_k, C_k in chunks:
+                sub_cores = self.cores[sl]
+                if need_kf:
+                    n_kf = m.cpages + m.T
+                    for r in range(len(sub_cores)):
+                        pal, code = kfold_table(C_k[r, :m.cpages].view(np.uint32), n_kf)
+                        if self.kfold_broken and int(sub_cores[r]) == 0:
+                            self._kfold_break(C_k[r, :m.cpages].view(np.uint32), pal, code)
+                        w = kfold_words(pal, code)
+                        kf_buf[sl.start + r, :len(w)] = w
+                    kf_sl = kf_buf[sl]
+                    for r_c, o in m.coff.items():
+                        if r_c in coded_orig:
+                            continue
+                        sz = m.size(r_c)
+                        if sz > 0 and (kfold_codes(kf_sl, np.arange(o, o + sz)[None].repeat(len(kf_sl), 0)) > 0).any():
+                            coded_orig.add(r_c)
+                if need_dp:
+                    el_j, pcm_k, ad_k, dpr_k = analyze_deadpass(
+                        m, sub_cores, C_k, A_k, H_k,
+                        skip_mir=skip, skip_gtile=skip_gtile, tab_stream=bool(tab_stream),
+                        dense_gather_j=dense_gather_j)
+                    if eligible_j is None:
+                        eligible_j = el_j
+                        any_dead = list(ad_k)
+                    else:
+                        any_dead = [a or b for a, b in zip(any_dead, ad_k)]
+                    per_core_masks.extend(pcm_k)
+                    dp_ranges = dpr_k
+                if not arena:
+                    del A_k, H_k, C_k
+            if need_kf:
+                self.kfold = kf_buf
+                coded_orig = self._all_chips_union(coded_orig)
+                self.kfold_regs = {r for r in phys if phys[r] >= KBASE and (r in coded_orig or m.fetched_from.get(r) in coded_orig)}
+                if arena:
+                    self.arena[:, m.kfold_tile:m.kfold_tile + m.kfold_tiles].view(np.uint32).reshape(n_cores, -1)[:] = self.kfold
+            if need_dp:
+                dp_loops_local = {eligible_j[k] for k in range(len(eligible_j)) if any_dead[k]}
+                dp_loops = sorted(self._all_chips_union(dp_loops_local))
+                self.dp_map = {j: idx + 1 for idx, j in enumerate(dp_loops)}   # 1-based dpid
+                bt_max = max((dp_ranges[j][1] for j in dp_loops if j in dp_ranges), default=m.T)
+                bt_max = max(bt_max, m.T)
+                nw = max(1, (bt_max + 31) // 32)
+                dead_passes = 0
+                total_passes = 0
+                for ci in range(n_cores):
+                    cm = per_core_masks[ci]
+                    for j in eligible_j:
+                        t0_j, t1_j = dp_ranges[j]
+                        n_j = t1_j - t0_j
+                        total_passes += n_j
+                        dead_passes += n_j - int(cm[j]).bit_count()
+                dp_rows = []
+                for ci, gcore in enumerate(self.cores.tolist()):
+                    cm = dict(per_core_masks[ci])
+                    if getattr(m, "deadpass_broken", 0) == 1 and gcore == 0 and dp_loops:
+                        # Broken arm 1: clear the lowest live tile bit on core 0 across dp_loops (proves the DP bitmap
+                        # table in CFD_DPT is actively decoded and obeyed by compute, NCRISC, and BRISC)
+                        flipped = []
+                        for j in dp_loops:
+                            ins_j = mir[j]
+                            t0_j, t1_j = dp_ranges.get(j, (ins_j[1], ins_j[2]) if ins_j[0] == "range" else (0, m.tiles(unwrap_blks(ins_j))))
+                            mb = cm.get(j, (1 << t1_j) - (1 << t0_j))
+                            for t in range(t0_j, t1_j):
+                                if (mb >> t) & 1:
+                                    cm[j] = mb & ~(1 << t)
+                                    flipped.append((j, t))
+                                    break
+                        assert flipped, "no live tile in any dp_loop on core 0 for --deadpass-broken 1"
+                        self.dp_broke = f"core 0: cleared 1 live tile bit in {len(flipped)} dp_loops (first mir {flipped[0][0]} tile {flipped[0][1]})"
+                    mlist = []
+                    for j in dp_loops:
+                        if j in cm:
+                            mlist.append(cm[j])
+                        else:
+                            ins_j = mir[j]
+                            t0_j, t1_j = (ins_j[1], ins_j[2]) if ins_j[0] == "range" else (0, m.tiles(unwrap_blks(ins_j)))
+                            mlist.append((1 << t1_j) - (1 << t0_j))
+                    dp_rows.append(dp_pack_core(mlist, bt_max))
+                max_w = self._all_chips_max(max((len(w) for w in dp_rows), default=1))
+                need_tiles = max(1, -(-max_w // LANES))
+                if need_tiles > m.dp_tiles:
+                    extra = need_tiles - m.dp_tiles
+                    if arena:
+                        self.arena = np.concatenate([self.arena, np.zeros((n_cores, extra, LANES), np.float32)], axis=1)
+                    m.dp_tiles = need_tiles
+                    m.ntiles = m.dp_tile + m.dp_tiles
+                dp_buf = np.zeros((n_cores, m.dp_tiles * LANES), np.uint32)
+                for ci, w in enumerate(dp_rows):
+                    dp_buf[ci, :len(w)] = w
+                self.dp = dp_buf
+                if arena:
+                    self.arena[:, m.dp_tile:m.dp_tile + m.dp_tiles].view(np.uint32).reshape(n_cores, -1)[:] = self.dp
+                self.dp_stats = dict(n_loops=len(dp_loops), max_words=max_w, tiles=m.dp_tiles, nw=nw,
+                                     dead_passes=dead_passes, total_passes=total_passes,
+                                     mask_splits=getattr(m, "mask_split_n", 0))
+        kfolds = lambda u: m.kfolds(u) and (self.kfold_regs is None or u[2] in self.kfold_regs)
+
         waitn = [False, None]   # gtile: a C_WAITN owed after the next C_TBEG; where it went
         # gather census (tabstream.gcensus): one row per patched reader page and per gather op in program order:
         # (class, map, dense twin or None, parts, phase id or None)
         self.gops, cur_ph = [], [None]
         gsrc = lambda xs: "dram" if all(phys[x] >= DBASE for x in xs) else "mixed" if any(phys[x] >= DBASE for x in xs) else "l1"
 
-        def head(blks):
-            """Open the tile loop of one block or of a fused segment's blocks: TBEG, the reader's one stream of every
-            ldr page in program order, the writer's one sink of every DRAM store."""
+        def head(blks, t0=0, t1=None, dpid=0, force_loop=False):
+            """Open the tile loop of one block or of a fused segment's blocks: TBEG/TBEGM, the reader's one stream of
+            every ldr page in program order, the writer's one sink of every DRAM store."""
             uops = [u for x in blks for u in x[1]]
             lds = [u[2] for u in uops if u[0] in ("ld", "lds", "rvf")]
             ldr = [u for u in uops if u[0] == "ldr"]
             sts = [r for x in blks for _, r in x[2]]
-            loop = any(vec(r) for r in lds + sts) or bool(ldr)
+            bt = m.tiles(blks)
+            if t1 is None:
+                t1 = bt
+            assert 0 <= t0 < t1 <= bt and t0 < 256 and t1 < 65536 and dpid < 65536
+            loop = any(vec(r) for r in lds + sts) or bool(ldr) or t0 > 0 or force_loop
+            dm_pos = None
             if loop:
                 assert not any(u[0] == "rvf" and vec(u[2]) for u in uops)
                 # a shifted load reads the neighbouring tiles: never of a vector this loop overwrites
                 assert not {u[2] for u in uops if u[0] == "lds"} & set(sts)
                 assert not {x for u in ldr if u[3] or u[4] is not None
                             for x in [u[2]] + [y for y, _ in u[5]]} & set(sts)
-                c(W(C_TBEG) | m.tiles(blks) << 16)
+                if dpid:
+                    assert not waitn[0], "gtile consumer cannot carry a deadpass bitmap"
+                    c(W(C_TBEGM) | t0 << 8 | t1 << 16, 0)
+                    dm_pos = len(c.w) - 1
+                else:
+                    c(W(C_TBEG) | t0 << 8 | t1 << 16)
                 if waitn[0]:
                     waitn[:] = [False, len(c.w)]
                     c(W(C_WAITN))
             # pages per stream / sink: a vector's tile count, 0 = T (the multigrid levels have fewer)
-            tn = 0 if m.tiles(blks) == m.T else m.tiles(blks)
+            tn = 0 if t1 == m.T else t1
             if ldr:
                 # one patched entry per stream, or any number with pseg >= 3 (vm_ncrisc: CFD_TABSTREAM without CFD_TRID)
                 assert sum(u[4] is not None for u in ldr) <= 1 or getattr(m, "pseg", 0) >= 3
-                n(W(N_STREAM), len(ldr) | tn << 16)
+                n(W(N_STREAM) | t0 << 8 | dpid << 16, len(ldr) | tn << 16)
                 for u in ldr:
                     assert len(u[5]) <= 8      # the reader keeps 8 part cursors (vm_ncrisc.cpp)
                     ss = 14 if WIDE else 16     # WIDE: 18-bit shift, 10-bit map (vm_ncrisc SS, SM)
@@ -271,16 +504,16 @@ class Encoded:
                                           "dram" if phys[u[2]] >= DBASE else "same l1" if xs == [u[2]] else "other l1"),
                                           u[4], mid if mid != u[4] else None, len(xs), cur_ph[0]))
                     assert -(1 << 31 - ss) <= u[3] < 1 << 31 - ss and (mid or 0) < (1 << 28 - ss) - 1, (u[3], mid)
-                    n(desc(u[2]), (u[3] & (1 << 32 - ss) - 1) << ss | (0 if mid is None else mid + 1) << 4 | len(u[5]))
+                    n(desc(u[2]) | (FOLD if kfolds(u) else 0), (u[3] & (1 << 32 - ss) - 1) << ss | (0 if mid is None else mid + 1) << 4 | len(u[5]))
                     for x, h in u[5]:
                         n(desc(x), NONE16 if h is None else halo_slot(h))
             sink = [r for r in sts if phys[r] >= DBASE]
             if sink:
                 assert all(phys[r] < KBASE for r in sink)
-                b(W(B_SINK), len(sink) | tn << 16)
+                b(W(B_SINK) | t0 << 8 | dpid << 16, len(sink) | tn << 16)
                 for r in sink:
                     b(desc(r))
-            return loop, lds, sts
+            return loop, lds, sts, dm_pos
 
         def body(ins):
             c(W(C_ACQ))
@@ -291,6 +524,9 @@ class Encoded:
                 elif k == "lds":      # offset load: lane l reads lane l + u[3] (a multiple of 4 = 16 B)
                     assert u[3] % 4 == 0
                     c(W(C_LDS, u[1]) | tf(u[2]) | phys[u[2]] << 16, u[3] // 4)
+                elif k == "ldr" and kfolds(u):
+                    assert phys[u[2]] - KBASE < 1 << 20 and page_phase(0) == 0
+                    c(W(C_LDK, u[1]) | phys[u[2]] - KBASE << 12)
                 elif k == "ldr":
                     if u[2] is not None and (m.fetched_from.get(u[2]) in m.narrow or u[2] in m.narrow_home):
                         assert u[3] % 8 == 0 and u[4] is None
@@ -342,8 +578,6 @@ class Encoded:
         # while NCRISC pushes the next instruction's pages: the ring must hold both
         rel, tpc = 0, None
         gwant = {}
-        mir = m.mir
-        skip = set()
         for j, ins in enumerate(mir):
             if j in skip:
                 continue
@@ -361,9 +595,16 @@ class Encoded:
                     n(W(N_CODE), -(-len(c.w) // PW), -(-len(c.w) // PW))     # falling into the label: the code before it is pushed first
                 seal(-(-len(c.w) // PW))    # N_CODEAT at the label rewinds the cursor: no push may pass it
                 pad()
-            if op in ("blk", "seg"):
-                items = [ins] if op == "blk" else ins[1]
-                loop, lds, sts = head([x for x in items if x[0] == "blk"])
+            if op in ("blk", "seg", "range"):
+                if op == "range":
+                    t0, t1, inner = ins[1], ins[2], ins[3]
+                    iop = inner[0]
+                    items = [inner] if iop == "blk" else inner[1]
+                else:
+                    t0, t1, iop = 0, None, op
+                    items = [ins] if op == "blk" else ins[1]
+                dpid = self.dp_map.get(j, 0)
+                loop, lds, sts, dm_pos = head([x for x in items if x[0] == "blk"], t0=t0, t1=t1, dpid=dpid, force_loop=(op == "range"))
                 tpc = (len(c.w) if waitn[1] is None else waitn[1]) if loop else None
                 assert not waitn[0], "gtile: the consumer loop did not open"
                 waitn[1] = None
@@ -374,9 +615,13 @@ class Encoded:
                         c(W(C_TOK))
                 if loop:
                     # one tile carried to the next pass (a partial); a segment's sync pass places its own tokens
-                    if op == "blk" and {r for r in lds if not vec(r)} & set(sts):
+                    if iop == "blk" and {r for r in lds if not vec(r)} & set(sts):
                         c(W(C_TOK))
                     c(W(C_TEND))
+                    if dm_pos is not None:
+                        bsz = len(c.w) - tpc
+                        assert 0 < bsz < (1 << 16), f"C_TBEGM body too large: {bsz} words"
+                        c.w[dm_pos] = dpid | bsz << 16
             elif op == "tok":
                 c(W(C_TOK))
             elif op == "sync":
@@ -512,18 +757,17 @@ class Encoded:
         b(W(B_END)), n(W(N_END))
         assert m.ntiles < 1 << 16
         self.c, self.b, self.n = c.done(), b.done(), n.done()
-        self._tables()
         if tab_stream:      # residue tables in DRAM, a tile-offset index in L1 (tabstream.py)
             from .tabstream import stream
             self.tab_cursor, self.tab_halo_cursor = self.tab, self.tab_halo
-            self.tab_stream = S = stream(self, sort=tab_sort, dense=[(o, sh, tab_dense) for o, sh in twin], brk=tab_break)
+            self.tab_stream = S = stream(self, sort=tab_sort,
+                                         dense=[(o, sh, tab_dense, dense_ftm.get((o, sh), 0)) for o, sh in twin],
+                                         brk=tab_break)
             self.tab = _pad(S["l1"])
             self.tab_blob = _pad(S["blob"])
             self.tab_halo = np.array(S["halo_off"], np.uint32)
         else:
             self.tab_stream = None
-        if arena:
-            self._arena()
 
     # ---- per-core tables (uint32 words), same layout on every core, padded to one length
     def _tables(self):
@@ -533,7 +777,10 @@ class Encoded:
         nm = len(maps.tab)
         # hrun: halo entries of maps no stream patches carry runs (lane and position consecutive, agreeing mod 4) as a
         # head word with bit 15 set and the run's length after it (vm_ncrisc hscatter moves each with one NoC copy)
-        blks = lambda x: x[1] if x[0] == "seg" else [x] if x[0] == "blk" else []
+        def blks(x):
+            if x[0] == "range":
+                x = x[3]
+            return x[1] if x[0] == "seg" else [x] if x[0] == "blk" else []
         smaps = {u[4] for x in m.mir for bk in blks(x) if bk[0] == "blk" for u in bk[1] if u[0] == "ldr"}
         hrun = getattr(m, "hrun", False)
         self.hrun_stat = [0, 0]     # halo entries in marked maps, entries a run copy replaces (minus its two words)
@@ -674,7 +921,7 @@ class Encoded:
         out[own[sel] - cores[0], lane[sel]] = values[sel]
         return out.reshape(len(cores), n, LANES)
 
-    def chip_arena(self, rows=None, evict=None):
+    def chip_arena(self, rows=None, evict=None, populate_tables=True):
         """Build (arena, home, consts) for self.cores[rows] (default all of self.cores) without faulting zero pages.
         `evict`, when given, is called every 64 constants read from m.pre so mmap'd cache buffers stay out of RSS."""
         m = self.m
@@ -744,12 +991,49 @@ class Encoded:
             if nz.any():
                 dst_u[nz] = packed[nz]
             _tick()
+        if populate_tables:
+            sl = slice(None) if rows is None else rows
+            if getattr(m, "kfold", False) and self.kfold is not None:
+                A[:, m.kfold_tile:m.kfold_tile + m.kfold_tiles].view(np.uint32).reshape(nP, -1)[:] = self.kfold[sl]
+            if getattr(m, "deadpass", False) and self.dp is not None:
+                A[:, m.dp_tile:m.dp_tile + m.dp_tiles].view(np.uint32).reshape(nP, -1)[:] = self.dp[sl]
         if evict is not None:
             evict()
         return A, Hm, C
 
     def _arena(self):
         self.arena, self.home, self.consts = self.chip_arena()
+
+    def _kfold_break(self, pages, pal, code):
+        """--kfold-broken on core 0, the arms a gate has to fail on: 1 = one page that is not uniform gets a code (the
+        page a stream reads whose words differ most from the palette value); 2 = every non-zero palette value is one
+        ulp off (a uniform 1.0 page is mostly a mask, which one ulp does not move: pitzDaily and the hood cut keep
+        their state when only that value is off)."""
+        m = self.m
+        if self.kfold_broken == 2:
+            ks = [k for k in range(3) if int(pal[k]) & 0x7fffffff and (code == k + 1).any()]
+            assert ks, "no non-zero uniform page on core 0"
+            was = pal.copy()
+            pal[ks] += 1
+            self.kfold_broke = "core 0: palette " + ", ".join("%#010x -> %#010x" % (was[k], pal[k]) for k in ks)
+            return
+        read = np.zeros(len(code), bool)     # pages some FOLD stream reads
+        for x in m.mir:
+            if x[0] == "range":
+                x = x[3]
+            for bk in (x[1] if x[0] == "seg" else [x] if x[0] == "blk" else []):
+                if bk[0] != "blk":
+                    continue
+                for u in bk[1]:
+                    if m.kfolds(u):
+                        o = m.phys[u[2]] - KBASE
+                        read[o:o + m.size(u[2])] = True
+        cand = np.nonzero(read[:len(pages)] & (code[:len(pages)] == 0))[0]
+        assert len(cand), "no streamed constant page on core 0"
+        diff = (pages[cand] != pal[0]).sum(1)
+        i = int(cand[np.argmax(diff)])
+        code[i] = 1
+        self.kfold_broke = "core 0: page %d (%d of %d words differ from %#010x) coded 1" % (i, diff.max(), LANES, pal[0])
 
     def state_from_arena(self, arena, home=None):
         """arena (P, ntiles, LANES) and DRAM homes (P, hpages, LANES) -> state name -> global arrays."""

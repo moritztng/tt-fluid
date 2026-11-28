@@ -138,7 +138,7 @@ enum : uint32_t {
     C_END = 0, C_ACQ, C_COMMIT, C_REL, C_LD, C_ST, C_FILL, C_RVF,
     C_ADD, C_SUB, C_MUL, C_DIV, C_MAX, C_MIN, C_WHERE, C_CPD,
     C_NEG, C_ABS, C_SQRT, C_TANH, C_LOG, C_EXP, C_GTZ, C_GEZ, C_LTZ, C_LEZ, C_EQZ, C_NEZ,
-    C_FOLD, C_TOK, C_SIGB, C_SIGN, C_WAITB, C_WAITN, C_JMP, C_BRT, C_LDS, C_TBEG, C_TEND, C_LDR, C_STW, C_MAD, C_MSB, C_LDRH, C_STWH, C_PH
+    C_FOLD, C_TOK, C_SIGB, C_SIGN, C_WAITB, C_WAITN, C_JMP, C_BRT, C_LDS, C_TBEG, C_TEND, C_LDR, C_STW, C_MAD, C_MSB, C_LDRH, C_STWH, C_PH, C_LDK, C_TBEGM
 };
 constexpr uint32_t TILE = 0x80;   // op bit: the tile operand is offset by the tile loop counter
 
@@ -483,6 +483,25 @@ void kernel_main() {
     uint32_t hi = 0, rel = 0;   // paged: pages acquired (virtual pc below hi * PW is readable), pages released
     volatile uint32_t* hw = reinterpret_cast<volatile uint32_t*>(get_tile_address(cb_hdr, 0));
     uint32_t pc = 0, nops = 0, taken = 0;
+#ifdef CFD_KFOLD
+    // run_mesh --kfold: the core's fold table in arena tile CFD_KFOLD (encode.kfold_words): three palette words, a
+    // spare, then a 2-bit code per constant page. Static, so every thread reads it directly
+    const uint32_t* KF = reinterpret_cast<const uint32_t*>(get_tile_address(cb_v, CFD_KFOLD));
+#endif
+#ifdef CFD_DPT
+    // run_mesh --deadpass: whole-pass live-tile bitmap table in arena tile CFD_DPT (deadpass.dp_pack_core)
+    const uint32_t* DP = reinterpret_cast<const uint32_t*>(get_tile_address(cb_v, CFD_DPT));
+    const uint32_t dp_hdr = DP[0];
+    const uint32_t dp_np = dp_hdr & 0xffff, dp_nw = (dp_hdr >> 16) & 0x7fff, dp_u16 = dp_hdr >> 31;
+    const uint32_t dp_ib = 1 + dp_np * dp_nw;
+    auto dp_live = [&](uint32_t id, uint32_t t) -> bool {
+        const uint32_t k = id - 1;
+        const uint32_t pi = dp_u16
+            ? ((DP[dp_ib + (k >> 1)] >> ((k & 1) << 4)) & 0xffff)
+            : ((DP[dp_ib + (k >> 2)] >> ((k & 3) << 3)) & 0xff);
+        return (DP[1 + pi * dp_nw + (t >> 5)] >> (t & 31)) & 1;
+    };
+#endif
 #ifdef CFD_TMBOX
     // T-gather mailbox (vm_ncrisc.cpp, the 256 B of cb_sync before the B-patch one): NCRISC posts UNPACK's
     // share of each GATHER/STREAM tile (src, entries, n, page) and bumps SEQ; UNPACK copies them from
@@ -542,6 +561,9 @@ void kernel_main() {
 #define PWAIT(cb)
 #endif
     uint32_t tl = 0, tn = 0, tpc = 0;   // tile loop: counter, count, first op of the body
+#ifdef CFD_DPT
+    uint32_t dp_id = 0;
+#endif
     bool run = true;
 #ifdef CFD_PROF
     // census: per-op wall-clock cycles of this thread (time from one op's issue to the next's) and op counts
@@ -605,7 +627,7 @@ void kernel_main() {
 #endif
     while (run) {
         if constexpr (CR != 0) {
-            if (pc >= hi * PW) {   // entering page hi (pc is at its start: ops never straddle pages)
+            while (pc >= hi * PW) {   // entering page hi (or skipping past full pages on an all-dead C_TBEGM)
                 UNPACK(({
                     if (hi) cb_pop_front(cb_code, 1);
                     TWAIT(cb_code);
@@ -624,7 +646,7 @@ void kernel_main() {
                     }
                 }));
                 ++hi;
-                const uint32_t r = (tl < tn) ? tpc / PW : pc / PW;   // an open tile loop keeps its body
+                const uint32_t r = (tl < tn) ? tpc / PW : hi - 1;   // an open tile loop keeps its body
                 if (r > rel) {
                     rel = r;
                     PACK(({
@@ -662,18 +684,39 @@ void kernel_main() {
                 break;
             }
             case C_ST: pack_tile<true>(a, cb_v, (w >> 16) + to); break;
-            case C_LDR:   // next reader page; the tile starts b 16-B units in (the DRAM source's 32-B phase)
+#ifdef CFD_KFOLD
+            case C_LDK: {   // C_LDR (phase 0) of constant page (w >> 12) + tile, unless the table codes it: then MATH fills
+                const uint32_t i = (w >> 12) + tl, k = KF[4 + (i >> 4)] >> (2 * (i & 15)) & 3;
+                if (k) {   // the reader sent no page (vm_ncrisc.cpp N_STREAM)
+#ifdef CFD_FAST_SFPU
+                    MATH(({ SFI_AM(); cfd_sfpu_fill(a, KF[k - 1]); }));
+#else
+                    SFI(C_FILL, fill_tile_init());
+                    fill_tile_bitcast(a, KF[k - 1]);
+#endif
+                    break;
+                }
+            }
+            [[fallthrough]];
+#endif
+            case C_LDR: {   // next reader page; the tile starts ph 16-B units in (the DRAM source's 32-B phase)
+                const uint32_t ph =
+#ifdef CFD_KFOLD
+                    op == C_LDK ? 0 :
+#endif
+                    b;
                 TWAIT(cb_in);
                 cb_wait_front(cb_in, 1);
                 USYNC();
                 MWAIT_U();
                 PWAIT_U();
                 LDI(cb_in);
-                UNPACK((get_local_cb_interface(cb_in).fifo_rd_ptr += b));
+                UNPACK((get_local_cb_interface(cb_in).fifo_rd_ptr += ph));
                 copy_tile(cb_in, 0, a);
-                UNPACK((get_local_cb_interface(cb_in).fifo_rd_ptr -= b));
+                UNPACK((get_local_cb_interface(cb_in).fifo_rd_ptr -= ph));
                 cb_pop_front(cb_in, 1);
                 break;
+            }
 #ifdef CFD_NARROW
             case C_LDRH:   // C_LDR of a bf16 page: CB CFD_NARROW (bfloat16) views cb_in's front page, srcA widens it to fp32
                 TWAIT(cb_in);
@@ -719,8 +762,40 @@ void kernel_main() {
                 }));
 #endif
                 break;
-            case C_TBEG: tn = w >> 16; tl = 0; tpc = pc; break;
-            case C_TEND: if (++tl < tn) pc = tpc; break;
+            case C_TBEG:
+                tn = w >> 16;
+                tl = (w >> 8) & 0xff;
+                tpc = pc;
+#ifdef CFD_DPT
+                dp_id = 0;
+#endif
+                break;
+#ifdef CFD_DPT
+            case C_TBEGM: {
+                const uint32_t dm = CW(pc);
+                ++pc;
+                tn = w >> 16;
+                tl = (w >> 8) & 0xff;
+                tpc = pc;
+                dp_id = dm & 0xffff;
+                while (tl < tn && !dp_live(dp_id, tl)) ++tl;
+                if (tl >= tn) {
+                    dp_id = 0;
+                    pc = tpc + (dm >> 16);
+                }
+                break;
+            }
+#endif
+            case C_TEND:
+                ++tl;
+#ifdef CFD_DPT
+                if (dp_id) {
+                    while (tl < tn && !dp_live(dp_id, tl)) ++tl;
+                    if (tl >= tn) dp_id = 0;
+                }
+#endif
+                if (tl < tn) pc = tpc;
+                break;
             case C_FILL: {
                 const uint32_t imm = CW(pc);
                 ++pc;

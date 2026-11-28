@@ -172,6 +172,14 @@ ap.add_argument("--hpack", type=int, default=0, help="1 (with --sliced): a core'
                 "so a halo send list is a few long runs (Machine(hpack=True)). Changes the lane order, so reductions sum in another order: not bitwise against 0")
 ap.add_argument("--gbatch", type=int, default=0, help="1: group outer-body single-source gathers by source before halo allocation "
                 "(cuts halo slots and L1 span fills), serve pending DRAM halos and pseg patched loads from the L1 span (Machine(gbatch=True)), bit-exact")
+ap.add_argument("--kfold", type=int, default=0, help="1: a DRAM constant page that holds one bit pattern (zeros, ones, ...) is not streamed: a per-core "
+                "table in one more arena tile tells the reader to skip it and compute to fill the slot (Machine(kfold)). Same values. Needs a lowering")
+ap.add_argument("--kfold-broken", type=int, default=0, help="test arms of --kfold on core 0, the result has to differ: 1 a page that is not uniform "
+                "is coded as uniform, 2 every non-zero palette value is one ulp off")
+ap.add_argument("--deadpass", type=int, default=0, help="1: bitwise-exact two-range cell_mask split + whole-pass live-tile bitmap skipping dead tile-passes "
+                "across compute, N_STREAM, and B_SINK (table in arena tile CFD_DPT). Same values. Needs a lowering")
+ap.add_argument("--deadpass-broken", type=int, default=0, help="test arms of --deadpass, the result has to differ: 1 flips one live tile bit to dead on core 0; "
+                "2 drops the masked tail tile(s) of split cell_mask loops")
 ap.add_argument("--pseg", type=int, default=0, help="as run_vm.py: a split gather joins its fused run as one reader-patched page (Machine(pseg)); 3, 4 need --tabstream (mesh has no trid). Default 0 keeps the built images unchanged")
 ap.add_argument("--os", type=int, default=0, help="1: BRISC built for size (#pragma GCC optimize Os), 2: NCRISC too, for a program over the kernel config buffer")
 ap.add_argument("--stock-sfpu", action="store_true", help="disable Blackhole fast SFPU ops (CFD_STOCK_SFPU), for A/B comparison")
@@ -185,6 +193,9 @@ ap.add_argument("--save", help="CPU only: lower and encode, pickle the result to
                 "off-chip and the device run (--load) holds its chips only for the run")
 ap.add_argument("--gdump", help="CPU: dump every gather op and the local gather entries of --gdump-cores (tools/gcensus.py), exit before encoding")
 ap.add_argument("--gdump-cores", default=None, help="comma list of global cores (default: every 11th core of chip 0)")
+ap.add_argument("--cx", help="CPU: write the census extract of --cx-cores (tools/const_census.py, fold_census.py) straight from the lowered Machine "
+                "and exit before encoding: no Machine pickle on disk (a Small k2 --mcache is 56 GB)")
+ap.add_argument("--cx-cores", default="0", help="--cx: comma list of global cores")
 ap.add_argument("--mcache", help="CPU: pickle the lowered Machine here, or read it if the file exists (encode-only rerun); *.zst: zstd-compressed")
 ap.add_argument("--load", help="read a --save file instead of lowering; the lowering flags must be the ones it was saved with")
 ap.add_argument("--from-images", help="device run from the per-chip images in this directory (lower/image_dev.py), uploaded chip by "
@@ -218,7 +229,7 @@ K, P = R * C, GRID[0] * GRID[1]
 if a.cores:
     # the widest sub-rectangle of the arch grid that holds exactly --cores: the device launches its kernels on that corner
     w = max((w for w in range(1, GRID[0] + 1) if a.cores % w == 0 and a.cores // w <= GRID[1]), default=0)
-    assert (w and K == 1) or a.plan or a.emuonly or a.solve_census or a.images or a.preflight, \
+    assert (w and K == 1) or a.plan or a.emuonly or a.solve_census or a.images or a.preflight or a.cx, \
         "--cores %d on a device: one chip, and a sub-rectangle of its %dx%d grid" % (a.cores, GRID[0], GRID[1])
     GRID = (w, a.cores // w) if w else GRID
 P = a.cores or P
@@ -271,7 +282,7 @@ if a.tsort:   # images and --save files from before the flag have unsorted table
     LOWER["tsort"] = 1
 # flags added since: in LOWER only when not at their default, so an image or --save without them still matches
 LOWER.update({k: getattr(a, k) for k in ("cse", "dedup", "narrow", "amg", "amg_kind", "amg_stack", "amg_vec", "ptiles", "lsched", "sliced", "amg_smoothed", "amg_lag",
-                                         "amg_lag_warm", "amg_depth", "amg_min_core", "amg_global", "hlate", "hre", "gtile", "vpre", "vpost", "vcoarse", "vgamma", "forces", "pseg", "lsplit", "span", "hpack", "gsmin", "gbatch", "order") if getattr(a, k) != ap.get_default(k)})
+                                         "amg_lag_warm", "amg_depth", "amg_min_core", "amg_global", "hlate", "hre", "gtile", "vpre", "vpost", "vcoarse", "vgamma", "forces", "pseg", "lsplit", "span", "hpack", "gsmin", "gbatch", "order", "kfold", "kfold_broken", "deadpass", "deadpass_broken") if getattr(a, k) != ap.get_default(k)})
 assert a.pseg < 3 or a.tabstream, "--pseg 3, 4 patch many pages per stream: the reader does that with --tabstream only"
 assert not a.amg_global or a.emuonly or a.plan, "--amg-global: a CPU reference (the gateway carries the cell plan only)"
 IMG = None
@@ -435,11 +446,15 @@ else:
                         l1_vec=None if a.l1 in (None, "auto") else int(a.l1), fuse=a.fuse, redm=bool(a.redm), sched=a.sched, hoist=bool(a.hoist),
                         joint_red=bool(a.jointred), fold1=bool(a.fold1), fusepart=bool(a.fusepart), gsplit=bool(a.gsplit), wplace=a.wplace,
                         bcast_run=bool(a.bcast), bgather=bool(a.bgather), bscal=bool(a.bscal), scratch_cap=a.cap, narrow=a.narrow,
-                        amg_vec=a.amg_vec, ptiles=a.ptiles, lsched=a.lsched, sliced=a.sliced, dedup=bool(a.dedup), cse_ir=a.cse, hlate=bool(a.hlate), hre=a.hre, pseg=a.pseg, span=a.span, lsplit=a.lsplit, order=a.order, hpack=bool(a.hpack), gsmin=a.gsmin, gbatch=bool(a.gbatch))
+                        amg_vec=a.amg_vec, ptiles=a.ptiles, lsched=a.lsched, sliced=a.sliced, dedup=bool(a.dedup), cse_ir=a.cse, hlate=bool(a.hlate), hre=a.hre, pseg=a.pseg, span=a.span, lsplit=a.lsplit, order=a.order, hpack=bool(a.hpack), gsmin=a.gsmin, gbatch=bool(a.gbatch), kfold=bool(a.kfold), deadpass=bool(a.deadpass), deadpass_broken=a.deadpass_broken)
         if a.gdump:
             from ttfluid.tools import gcensus
             gcensus.dump(m, prog, a.gdump, [int(x) for x in a.gdump_cores.split(",")] if a.gdump_cores else list(range(0, P, 11)))
             sys.exit(0)
+        if a.cx:
+            from ttfluid.tools import const_census
+            const_census.save_x(const_census.extract(LOWER, prog, m, [int(c) for c in a.cx_cores.split(",")]), a.cx)
+            sys.exit(print("census extract -> %s at %.1f s" % (a.cx, time.time() - t0), flush=True))
         if a.mcache:   # the Machine before encoding: an encode-only rerun skips the lowering (Small k1: 17 min, 98 GB)
             import cloudpickle
             with mcache_open("wb") as f:
@@ -492,7 +507,7 @@ else:
         import ttfluid.resident.tabstream
         ST.methods(ttfluid.resident.tabstream, ["stream"])
         with ST("encode"):
-            E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips)
+            E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None)
         if a.tabdense:
             S_ = E.tab_stream
             print("tabdense %d: %d twin maps, %d of %d (core, twin) tables dense, L1 table %d words, blob %d words a core (staging %d w / %d B)" % (
@@ -511,13 +526,29 @@ else:
             k = max(0, int((a.l1_bytes - (cb_bytes(E) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
             while True:
                 m.place(k, print)
-                E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips)
+                E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb_bytes(E)), flush=True)
                 if cb_bytes(E) <= a.l1_bytes or k == 0:
                     break
                 k -= 1
         if a.gtile:
             print("gtile: %d gathers hand over per tile" % E.gtile_n, flush=True)
+        if a.kfold:
+            from ttfluid.resident.encode import kfold_codes
+            cd = kfold_codes(E.kfold, np.arange(m.cpages)[None].repeat(len(E.kfold), 0))
+            print("kfold: table at arena tile %d (%d tile), %d constant pages a core, coded per core min %d mean %.0f max %d, coded regs %d; core 0 palette %s%s" % (
+                m.kfold_tile, m.kfold_tiles, m.cpages, (cd > 0).sum(1).min(), (cd > 0).sum(1).mean(), (cd > 0).sum(1).max(),
+                len(E.kfold_regs) if E.kfold_regs is not None else 0,
+                " ".join("%#010x" % x for x in E.kfold[0, :3]), "; BROKEN " + E.kfold_broke if E.kfold_broke else ""), flush=True)
+        if a.tabdense and getattr(E, "lds_skipped", 0):
+            print("tabdense: skipped %d dense-overwritten split-gather lds blocks" % E.lds_skipped, flush=True)
+        if a.deadpass:
+            st = E.dp_stats or {}
+            brk = E.dp_broke or getattr(m, "mask_split_broke", None)
+            print("deadpass: table at arena tile %d (%d tile, max %d words, nw %d), %d masked loops, %d/%d dead tile-passes, %d cell_mask splits%s" % (
+                m.dp_tile, m.dp_tiles, st.get("max_words", 0), st.get("nw", 1), st.get("n_loops", 0),
+                st.get("dead_passes", 0), st.get("total_passes", 0), st.get("mask_splits", 0),
+                "; BROKEN " + brk if brk else ""), flush=True)
     if a.gruns:
         from ttfluid.lower import gruns
         assert E.tab_stream, "--gruns reads the tabstream tables"
@@ -657,6 +688,10 @@ if a.ref and not a.emuonly:
 elif not a.noemu:
     t0 = time.time()
     me = MachineEmu(m, np.float32)
+    me.kfold = E.kfold   # --kfold: the emulator fills from the table the device gets (None: off)
+    me.kfold_regs = E.kfold_regs
+    me.dp = E.dp         # --deadpass: the emulator skips dead tile-passes from the table the device gets
+    me.dp_map = E.dp_map
     me.check = a.emu_check
     me.run()
     ref = (me.history, me.state())
@@ -664,6 +699,13 @@ elif not a.noemu:
     print("executed tile ops %d, load tiles %d (per core)" % (me.optiles["op"], me.optiles["ld"]), flush=True)
     for ph_, c_ in me.phtiles.items():   # per SIMPLE phase over the whole run (build(phase=True) markers)
         print("emu phase %-12s %s" % (ph_, " ".join("%s %d" % kv for kv in sorted(c_.items()))), flush=True)
+    if me.dp is not None and me.dp_total.any():
+        print("deadpass emu in %d rows: skipped min %d mean %.0f max %d of %d masked tile-passes (%.1f %%)" % (
+            len(me.history), me.dp_skipped.min(), me.dp_skipped.mean(), me.dp_skipped.max(), int(me.dp_total[0]),
+            100.0 * me.dp_skipped.mean() / max(float(me.dp_total[0]), 1.0)), flush=True)
+    if me.counts["ldr:const"]:   # the census --kfold is judged by: ring pages built from DRAM constants, and the ones it serves
+        print("constant pages a core in %d rows: %d read%s" % (len(me.history), me.counts["ldr:const"], "; kfold serves per core min %d mean %.0f max %d, core 0 %d, so core 0 streams %d" % (
+            me.kcoded.min(), me.kcoded.mean(), me.kcoded.max(), me.kcoded[0], me.counts["ldr:const"] - me.kcoded[0]) if me.kfold is not None else ""), flush=True)
     if a.emuonly:
         for k_, r_ in enumerate(me.history[:5] + me.history[5:][-1:]):
             print("emu row", k_ if k_ < 5 else len(me.history) - 1, " ".join(f"{n} {v:.6g}" for n, v in sorted(r_.items())), flush=True)
@@ -925,7 +967,9 @@ else:
         blob.reshape(K * P, TBP * 1024)[:, :E.tab_blob.shape[1]] = E.tab_blob
     t_blob = to_dev(blob)
 defs = [("CFD_PROF", "1")] * a.prof + [("CFD_STOP", str(a.stop))] * bool(a.stop) + [("CFD_CP", str(m.cpages)), ("CFD_MESH", str(K)), ("CFD_NSH", str(NSH)), ("CFD_SYNCB", str(SYNCB)), ("CFD_GB", str(GB)), ("CFD_RB", str(RB)), ("CFD_CONS", str(E0 + 512))] + ([("CFD_RED2", "1")] if m.red2 else []) + \
-       ([("CFD_TABSTREAM", str(CB_TS))] if a.tabstream else []) + ([("CFD_WIDE", "1")] if ttfluid.resident.encode.WIDE else []) + ([("CFD_BSCAL", "1")] if a.bscal else []) + ([("CFD_OS", str(a.os))] if a.os else [])
+       ([("CFD_TABSTREAM", str(CB_TS))] if a.tabstream else []) + ([("CFD_WIDE", "1")] if ttfluid.resident.encode.WIDE else []) + ([("CFD_BSCAL", "1")] if a.bscal else []) + ([("CFD_OS", str(a.os))] if a.os else []) + \
+       ([("CFD_KFOLD", str(m.kfold_tile))] if getattr(m, "kfold_tile", None) is not None else []) + \
+       ([("CFD_DPT", str(m.dp_tile))] if getattr(m, "dp_tile", None) is not None else [])
 
 
 def kd(src, ct, cfg, rt=None, crt=None):
