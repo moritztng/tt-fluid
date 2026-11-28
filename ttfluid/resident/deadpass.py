@@ -294,7 +294,8 @@ def _compile_mir(m, skip_mir, skip_gtile, tab_stream):
     narrow_h = getattr(m, "narrow_home", ())
     fetched_from = getattr(m, "fetched_from", {})
     vphys = {**phys, **getattr(m, "ovl", {})}
-    vec_fn = lambda r: T > 1 and r != "__anchor__" and (phys[r] >= m.nsmall or r in getattr(m, "ovl", ()))
+    # as encode.py vec: a one-tile register may sit in a tile of a vector slot (Machine wplace 3, dedup 2)
+    vec_fn = lambda r: T > 1 and r != "__anchor__" and m.is_vec(r) and (phys[r] >= m.nsmall or r in getattr(m, "ovl", ()))
 
     def loc_base(r):
         p = phys[r]
