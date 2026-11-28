@@ -1239,7 +1239,11 @@ def _lsched(code, space, log=print):
             return m
         best, pb = blk, peak(blk)
         q0 = pb
-        if len(blk) > 2:
+        def _gmap(ins):
+            return tuple((id(c), id(p)) for _, c, p in ins[2]) if ins[0] == "gather" else None
+        paired = any(_gmap(blk[k]) is not None and _gmap(blk[k]) == _gmap(blk[k + 1])
+                     for k in range(len(blk) - 1))
+        if len(blk) > 2 and not paired:
             pred, lastw, reads = [set() for _ in blk], {}, defaultdict(list)
             for k, ins in enumerate(blk):
                 u, d = _uses_defs(ins)
@@ -2318,7 +2322,7 @@ class Machine:
                 src = u[2] if u[0] == "lds" else None
                 srcs = {x for x, _ in nxt[3]} | ({src} if src is not None else set())
                 gsrc = next(iter(srcs)) if len(srcs) == 1 else None
-                if one_src and cur and gsrc_cur is not None and gsrc != gsrc_cur:
+                if one_src and depth[i] <= 1 and cur and gsrc_cur is not None and gsrc != gsrc_cur:
                     self.cuts["span-src"] += 1
                     close()
                 if (not npatch or self.pseg >= 3) and not srcs & (defs | pdefs) and dst not in defs | rd | shifted | pdefs | puses:
@@ -2327,16 +2331,16 @@ class Machine:
                     if cur and self.tiles([page]) != self.tiles(cur):     # one tile count per segment, as below
                         self.cuts["tiles"] += 1
                         close()
-                    elif not one_src and cur and self.span >= 2 and ps is not None and psrc is not None and ps != psrc:
+                    elif not one_src and depth[i] <= 1 and cur and self.span >= 2 and ps is not None and psrc is not None and ps != psrc:
                         self.cuts["span-src"] += 1
                         close()
                     cur.append(page)
-                    if ps is not None:
+                    if depth[i] <= 1 and ps is not None:
                         psrc = ps
                     defs.add(dst)
                     rd |= srcs
                     shifted |= srcs
-                    if one_src and gsrc is not None:
+                    if one_src and depth[i] <= 1 and gsrc is not None:
                         gsrc_cur = gsrc
                     npatch, skip = 1, True
                     self.cuts["pseg"] += 1
@@ -2694,11 +2698,28 @@ class Machine:
                                 # from it; apart, the gather patches its residue onto a zero page and drops the local half)
                                 assert s not in _mir_defs(out[-1])
                                 pos -= 1
+                            if self.hlate:
+                                # Keep multi-component same-map gathers adjacent (e.g. off_matvec_multi band 0) by
+                                # hoisting their halos together ahead of the first gather in the same-map run.
+                                floor = last_def.get(s, seg_start)
+                                while pos > floor:
+                                    if pos >= floor + 2 and out[pos - 1][0] == "gather" and out[pos - 1][2] == ins[2] and \
+                                            out[pos - 2][0] == "blk" and any(x == out[pos - 1][1] for _, x in out[pos - 2][2]) and \
+                                            s not in _mir_defs(out[pos - 1]) and s not in _mir_defs(out[pos - 2]):
+                                        pos -= 2
+                                    elif out[pos - 1][0] == "gather" and out[pos - 1][2] == ins[2] and \
+                                            s not in _mir_defs(out[pos - 1]):
+                                        pos -= 1
+                                    else:
+                                        break
                             out.insert(pos, ("halo", h, s))
                             # positions after pos moved by one
                             for y in last_def:
                                 if last_def[y] >= pos and y != s:
                                     last_def[y] += 1
+                            for y in lastrd:
+                                if lastrd[y] >= pos:
+                                    lastrd[y] += 1
                             pushed[s] = h
                         h = pushed[s]
                         lastrd[s] = len(out)
@@ -2986,18 +3007,26 @@ class Machine:
         isv = lambda r: r != "__anchor__" and not isinstance(r, tuple) and self.is_vec(r)
         rweight = Counter()
         for j, ins in enumerate(mir):
-            regs = []
+            regs, gregs = [], []
             if ins[0] in ("blk", "seg"):
-                regs = [r for b in ([ins] if ins[0] == "blk" else ins[1])
-                        for r in [u[2] for u in b[1] if u[0] in ("ld", "lds", "ldr") and u[2] is not None] +
-                        [y for u in b[1] if u[0] == "ldr" for y, _ in u[5]] + [r for _, r in b[2]]]
+                for b in ([ins] if ins[0] == "blk" else ins[1]):
+                    regs += [u[2] for u in b[1] if u[0] in ("ld", "lds") and u[2] is not None] + [r for _, r in b[2]]
+                    for u in b[1]:
+                        if u[0] == "ldr":
+                            if u[2] is not None:
+                                gregs.append(u[2])
+                            gregs += [y for y, _ in u[5]]
             elif ins[0] == "gather":
-                regs = [ins[1]] + [x for x, _ in ins[3]]
+                regs = [ins[1]]
+                gregs = [x for x, _ in ins[3]]
             elif ins[0] == "halo":
                 regs = [ins[2]]
             for r in regs:
                 if r in phys and isv(r):
                     rweight[r] += passes[j]
+            for r in gregs:
+                if r in phys and isv(r):
+                    rweight[r] += 10 * passes[j]
         # per register, heaviest first: the lowest of l1_vec L1 colours no interfering register holds, else a
         # DRAM colour the same way (a slot-wise pick leaves a loop's L1 slots idle through the outer body). An L1
         # colour is T tiles wide whatever the registers in it (a narrower multigrid value fills the front of its
@@ -3792,6 +3821,11 @@ class Machine:
         for r, p in self.phys.items():
             if base <= p < DBASE:
                 self.phys[r] = p + K
+        self.vslots = [(b + K, n) for b, n in self.vslots]
+        if self.ovl:
+            self.ovl = {r: v + K for r, v in self.ovl.items()}
+            self.ovdev = {v + K: o for v, o in self.ovdev.items()}
+            self.ovwid = {v + K: w for v, w in self.ovwid.items()}
         self.nsmall += K
         self.ntiles += K
         for i, dup, col in segs:
