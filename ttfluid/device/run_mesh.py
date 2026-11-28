@@ -169,6 +169,8 @@ ap.add_argument("--gbatch", type=int, default=0, help="1: group outer-body singl
                 "(cuts halo slots and L1 span fills), serve pending DRAM halos and pseg patched loads from the L1 span (Machine(gbatch=True)), bit-exact")
 ap.add_argument("--pseg", type=int, default=0, help="as run_vm.py: a split gather joins its fused run as one reader-patched page (Machine(pseg)); 3, 4 need --tabstream (mesh has no trid). Default 0 keeps the built images unchanged")
 ap.add_argument("--os", type=int, default=0, help="1: BRISC built for size (#pragma GCC optimize Os), 2: NCRISC too, for a program over the kernel config buffer")
+ap.add_argument("--stock-sfpu", action="store_true", help="disable Blackhole fast SFPU ops (CFD_STOCK_SFPU), for A/B comparison")
+ap.add_argument("--sfpu-break", action="store_true", help=argparse.SUPPRESS)   # broken-arm test: invert fast SFPU ADD to SUB (CFD_BREAK_SFPU)
 ap.add_argument("--prof", action="store_true", help="census build: per-op cycles of every interpreter (CFD_PROF), means over all K x 72 cores")
 ap.add_argument("--plan", action="store_true", help="CPU only: lower, place the chips, print the plan")
 ap.add_argument("--gruns", help="CPU only: lower and encode (--tabstream), write the gather run census (lower/gruns.py) of the "
@@ -946,7 +948,9 @@ def kd(src, ct, cfg, rt=None, crt=None):
         ([("CFD_DMP_P", "1")] if has_dp and src in ("vm_ncrisc.cpp", "vm_compute.cpp") else []) + \
         ([("CFD_GTILE", "1")] if a.gtile and src == "vm_ncrisc.cpp" else []) + \
         ([("CFD_NARROW", str(CB_H))] if a.narrow and src == "vm_compute.cpp" else []) + \
-        ([("CFD_NARROW_OUT", str(CB_OH))] if a.narrow >= 2 and src == "vm_compute.cpp" else [])
+        ([("CFD_NARROW_OUT", str(CB_OH))] if a.narrow >= 2 and src == "vm_compute.cpp" else []) + \
+        ([("CFD_STOCK_SFPU", "1")] if a.stock_sfpu and src == "vm_compute.cpp" else []) + \
+        ([("CFD_BREAK_SFPU", "1")] if a.sfpu_break and src == "vm_compute.cpp" else [])
     return k
 
 
