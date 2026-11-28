@@ -175,3 +175,78 @@ def test_span3_fixed_point_and_span_homes_bitwise_devsim():
         DevSim(Encoded(m, page=True, pdev=3, tab_stream=True, tab_sort=True, tab_dense=530), me.branches).run()
 
 
+def test_amg_nonsplit_dense_tables_and_broken_arm():
+    amg = "--amg --amg-kind matched --amg-stack".split()
+    ref = last_row(run("--mesh", "1,1", *amg))
+    r = run("--mesh", "1,1", *amg, *DENSE, "--emu-check")
+    assert last_row(r) == ref
+    assert "tabstream check: streamed walk == cursor walk" in r.stdout
+    # confirm non-split and zero-fill 1-part L1 gathers in p_solve went through dense tables
+    m = re.search(r"gcensus p_solve\s+gather 1-part l1\s+ops\s+\d+\s+local entries a core\s+(\d+)\s+through a dense table\s+(\d+)", r.stdout)
+    assert m and int(m.group(2)) > 0, r.stdout[-2000:]
+    # confirm --span 2 also serves multi-gather DRAM sources in AMG (l1=0 forces DRAM fine vectors)
+    r0 = run("--mesh", "1,1", "--l1", "0", *amg, *DENSE, "--emu-check")
+    assert last_row(r0) == ref
+    assert "tabstream check: streamed walk == cursor walk" in r0.stdout
+    bad = run("--mesh", "1,1", *amg, *DENSE, "--tabdense-break", "8")
+    assert bad.returncode != 0
+    assert "dense index differs" in bad.stderr
+
+
+@pytest.mark.parametrize("mesh", ["1,1", "1,2"])
+def test_amg_span3_pseg5_and_broken_arm(mesh):
+    amg = "--l1 2 --lsplit 2 --cse 2 --amg --amg-kind matched --amg-stack".split()
+    ref = last_row(run("--mesh", mesh, *amg))
+    extra = "--span 3 --pseg 5 --bpatch 6 --tpat 3 --tabdense 1 --tscheck --devsim --emu-check".split()
+    r = run("--mesh", mesh, *amg, *extra)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    got = [ln for ln in r.stdout.splitlines() if ln.startswith("red2 ")]
+    assert got and got[-1] == ref
+    assert "tabstream check: streamed walk == cursor walk" in r.stdout
+    assert "devsim ok" in r.stdout
+    sp = re.search(r"span 3: (\d+) gathers read colour 0", r.stdout)
+    assert sp and int(sp.group(1)) > 0, r.stdout[-2000:]
+    up = re.search(r"gcensus U_solve\s+page 1-part l1, window same l1\s+ops\s+\d+\s+local entries a core\s+(\d+)\s+through a dense table\s+(\d+)", r.stdout)
+    assert up and int(up.group(2)) > 0, r.stdout[-2000:]
+    if mesh == "1,1":
+        bad = run("--mesh", mesh, *amg, *extra, "--tabdense-break", "8")
+        assert bad.returncode != 0
+        assert "dense index differs" in bad.stderr
+
+
+def test_amg_composes_with_cse4_gbatch_span3():
+    amg = "--l1 2 --lsplit 2 --amg --amg-kind matched --amg-stack".split()
+    ref = last_row(run("--mesh", "1,1", "--cse", "2", *amg))
+    for pseg in ("4", "5"):
+        extra = ["--cse", "4", "--gbatch", "1", "--span", "3", "--pseg", pseg,
+                 "--tabdense", "1", "--tscheck", "--devsim", "--emu-check"]
+        r = run("--mesh", "1,1", *amg, *extra)
+        assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+        got = [ln for ln in r.stdout.splitlines() if ln.startswith("red2 ")]
+        assert got and got[-1] == ref
+        assert "tabstream check: streamed walk == cursor walk" in r.stdout
+        assert "devsim ok" in r.stdout
+        assert re.search(r"gbatch: (\d+) outer gathers grouped", r.stdout)
+        assert re.search(r"span 3: (\d+) gathers read colour 0", r.stdout)
+    # S4P2 + pfuse (--pseg 4 --span 3 --span-homes 1) + AMG composition and broken arm
+    pfuse_amg = ("--l1 3 --lsplit 1 --cse 4 --gbatch 1 --span 3 --span-homes 1 --pseg 4 "
+                 "--tabdense 1 --amg --amg-kind matched --amg-stack --tscheck --devsim --emu-check").split()
+    rp = run("--mesh", "1,1", *pfuse_amg)
+    assert rp.returncode == 0, rp.stdout[-2000:] + rp.stderr[-2000:]
+    gotp = [ln for ln in rp.stdout.splitlines() if ln.startswith("red2 ")]
+    assert gotp and gotp[-1] == ref
+    assert "tabstream check: streamed walk == cursor walk" in rp.stdout
+    assert "devsim ok" in rp.stdout
+    badp = run("--mesh", "1,1", *pfuse_amg, "--tabdense-break", "8")
+    assert badp.returncode != 0
+    assert "dense index differs" in badp.stderr
+    # S4P2 + --l1 3 + --order boxu + AMG composition and broken arm
+    boxu = ("--l1 3 --lsplit 1 --cse 4 --gbatch 1 --span 3 --pseg 5 --order boxu "
+            "--tabdense 1 --amg --amg-kind matched --amg-stack --tscheck --devsim --emu-check").split()
+    rb = run("--mesh", "1,1", *boxu)
+    assert rb.returncode == 0, rb.stdout[-2000:] + rb.stderr[-2000:]
+    assert "tabstream check: streamed walk == cursor walk" in rb.stdout
+    assert "devsim ok" in rb.stdout
+    bad = run("--mesh", "1,1", *boxu, "--tabdense-break", "8")
+    assert bad.returncode != 0
+    assert "dense index differs" in bad.stderr
