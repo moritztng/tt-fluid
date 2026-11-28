@@ -72,3 +72,25 @@ def test_state_order_moves_phi_between_slot_orders():
     assert str(d["ell_order"]) == "dir" and np.array_equal(d["phi"], sd.phi) and d["p"] is st["p"]
     f = reorder(d, sf.mesh, "face")
     assert str(f["ell_order"]) == "face" and np.array_equal(f["phi"], sf.phi)
+
+
+def test_order_boxu_keeps_coarse_amg_level_widest_first():
+    """--order boxu with --amg: a coarse level over several tiles stays sorted by width, so --sliced still lowers.
+
+    pitzDaily on one core with agg=2 has a 3,445-row first coarse level (4 tiles). Ordering it by leader lane alone
+    refused with 'amg1 slot 4 is not a lane prefix'.
+    """
+    r = subprocess.run([
+        sys.executable, "-m", "ttfluid.device.run_mesh", "case", "1",
+        "--case", str(ROOT / "cases" / "pitzDaily"),
+        "--mesh", "1,1", "--cores", "1", "--arch", "bh", "--layout", "rcb",
+        "--sliced", "--fuse", "--lsched", "--wplace", "2",
+        "--cse", "4", "--l1", "2", "--lsplit", "1", "--pseg", "3", "--span", "3", "--gbatch", "1",
+        "--tabstream", "--tabdense", "128", "--order", "boxu",
+        "--amg", "--amg-kind", "matched", "--amg-stack",
+        "--amg-shape", "agg=2,fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.35",
+        "--tscheck", "--emuonly", "--emu-check",
+    ], cwd=ROOT, capture_output=True, text=True)
+    assert r.returncode == 0, (r.stdout + r.stderr)[-2000:]
+    assert "amg1 slot tiles [4, 4, 4, 4, 3, 2, 1, 1, 1] of 4" in r.stdout
+    assert "tabstream check: streamed walk == cursor walk" in r.stdout
