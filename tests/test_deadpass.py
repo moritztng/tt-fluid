@@ -163,6 +163,25 @@ def test_deadpass_bitwise_and_broken_arms(tmp_path):
     assert rc2 != 0 or s2 != state, "dropped tail cell_mask left state unchanged"
 
 
+STACK5 = ("--tsort 1 --cse 4 --gbatch 1 --span 3 --pseg 4 --lsplit 1 --span-homes 1 --tabdense 1 --amg --amg-kind matched "
+          "--amg-stack --amg-shape agg=4,fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.35 "
+          "--page 32 --wplace 3 --dedup 2 --tdefer 1").split()
+
+
+def test_deadpass_on_stack5_one_tile_registers_in_vector_slots(tmp_path, monkeypatch):
+    # Stack 5 (--wplace 3 --dedup 2) homes one-tile registers in tiles of vector slots (phys >= nsmall). The pass
+    # mirrors encode.py's "is this a vector" test; when it took those registers for vectors the image was wrong on
+    # silicon (hood65, one masked loop) and the emulator's ownership check tripped here.
+    monkeypatch.setenv("CFD_AMG_CHUNK", "3")
+    monkeypatch.setenv("CFD_POOL_PAD", "0")
+    _, _, _, hist, state = run(tmp_path / "ctl", *STACK5)
+    # --emu-check: a cell_mask split of a segment whose store reuses the slot of a register it reads is two ranges
+    # of one tile loop; the emulator's ownership check has to see it that way
+    _, out, _, h, s = run(tmp_path / "dp", *STACK5, "--deadpass", "1", "--kfold", "1", "--tscheck", "--emu-check")
+    assert re.search(r"deadpass: table at arena tile \d+", out), out[-2000:]
+    assert h == hist and s == state, "deadpass + kfold on Stack 5 must match the control bitwise"
+
+
 @pytest.mark.parametrize("mesh", ["1,1", "1,2"])
 def test_deadpass_multichip_spmd(mesh):
     _, out0, _, _, _ = run(None, mesh=mesh)
