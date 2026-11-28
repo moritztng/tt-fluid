@@ -103,11 +103,16 @@ class MachineEmu:
                 _put(tile, m.lay, sp, widen_bf16(m.pre_h[c]))
                 self.A[b] = tile
             self.A.setdefault(b, self.ctile[c].copy())
+        for b0, n0 in m.vslots:
+            for t in range(b0 + 1, b0 + n0):
+                self.A.setdefault(t, self.A[b0][:, (t - b0) * LANES:(t - b0 + 1) * LANES])
         self._page = {}
         self.lds_adjacent = False   # offset loads read past the tile as NaN (strict) or into the next tile (device)
         self.howner = {}    # halo buffer slot -> halo whose values it holds
         self._ovt = {r: tuple(range(m.phys[r], m.phys[r] + min(m.size(r), T))) for r in getattr(m, "ovl", {})}
-        self.owner = _Owner(getattr(m, "ovdev", {}), getattr(m, "ovwid", {}), lambda r: min(m.size(r), T))     # physical tile -> register whose value it holds (checking the allocation)
+        ovdev = {**getattr(m, "ovdev", {}), **{b0: b0 for b0, _ in m.vslots}}
+        ovwid = {**getattr(m, "ovwid", {}), **{b0: n0 for b0, n0 in m.vslots}}
+        self.owner = _Owner(ovdev, ovwid, lambda r: min(m.size(r), T))     # physical tile -> register whose value it holds (checking the allocation)
         for r, t in self.phys.items():
             if r in m.pre:
                 self.owner[t] = r
@@ -164,7 +169,7 @@ class MachineEmu:
                     vec = False
                     for x in blks:
                         regs = [u[2] for u in x[1] if u[0] in ("ld", "lds", "rvf")] + [r for _, r in x[2]]
-                        vec |= any(phys[r] >= m.nsmall for r in regs if r != "__anchor__")
+                        vec |= any(phys[r] >= m.nsmall and m.is_vec(r) for r in regs if r != "__anchor__")
                         for u in x[1]:
                             if u[0] in ("ld", "lds", "rvf"):
                                 self._chk(u[2], pc)
@@ -331,7 +336,7 @@ class MachineEmu:
         """View of tile t of register r (a one-tile register: its only tile)."""
         b = self.phys[r]
         a = self.A[b]
-        return a[:, t * LANES:(t + 1) * LANES] if b >= self.m.nsmall else a
+        return a[:, t * LANES:(t + 1) * LANES] if b >= self.m.nsmall and self.m.is_vec(r) else a[:, :LANES]
 
     def _shifted(self, r, t, d):
         """Tile t of r read at lane offset d: lanes outside the vector are NaN, or (lds_adjacent, as the device) the

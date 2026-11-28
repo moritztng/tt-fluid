@@ -203,7 +203,7 @@ class Encoded:
             if t >= DBASE:
                 return 1 << 28 | (NARROW if r in m.narrow_home else 0) | t - DBASE
             return t
-        vec = lambda r: m.T > 1 and r != "__anchor__" and (phys[r] >= m.nsmall or r in getattr(m, "ovl", ()))
+        vec = lambda r: m.T > 1 and r != "__anchor__" and m.is_vec(r) and (phys[r] >= m.nsmall or r in getattr(m, "ovl", ()))
         tf = lambda r: TILE if vec(r) and phys[r] < DBASE else 0
 
         def blk_rw(x):
