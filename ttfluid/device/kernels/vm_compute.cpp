@@ -161,11 +161,7 @@ static __attribute__((noinline)) void cfd_sfpu_bin_init(uint32_t& s2_cfg) {
     constexpr uint32_t mul_mad = 0x80u | (0u << 3) | 6u;     // T2 (MUL: L2 * VB), use_vb, delay 0
     constexpr uint32_t ip_st   = (2u << 3) | 3u;             // store loaded LREG, delay 2
     constexpr uint32_t oop_st  = 0x40u | (1u << 3) | 3u;     // store LReg[16], delay 1
-#ifdef CFD_BREAK_SFPU
-    ckernel::instrn_buffer[0] = TT_OP_SFPADD(p_sfpu::LCONST_1, p_sfpu::LREG2, 0, 12, 2);   // broken arm: ADD -> SUB
-#else
     ckernel::instrn_buffer[0] = TT_OP_SFPADD(p_sfpu::LCONST_1, p_sfpu::LREG2, 0, 12, 0);
-#endif
     ckernel::instrn_buffer[0] = TT_OP_SFPADD(p_sfpu::LCONST_1, p_sfpu::LREG2, 0, 13, 2);
     ckernel::instrn_buffer[0] = TT_OP_SFPMUL(p_sfpu::LREG2, 0, p_sfpu::LCONST_0, 14, 0);
     ckernel::instrn_buffer[0] = TT_OP_SFPADD(p_sfpu::LCONST_1, 0, p_sfpu::LREG2, 15, 2);
@@ -408,7 +404,11 @@ static __attribute__((noinline)) void cfd_sfpu_fold(uint32_t a) {
     }
     ckernel::instrn_buffer[0] = TT_OP_SFPSHFT2(0, p_sfpu::LREG0, p_sfpu::LREG0, 3);
     ckernel::instrn_buffer[0] = TT_OP_SFPNOP;
+#ifdef CFD_BREAK_SFPU
+    ckernel::instrn_buffer[0] = TT_OP_SFPSTORE(p_sfpu::LCONST_0, FP32, ADDR_MOD_7, 0);   // broken arm: zero tile fold
+#else
     ckernel::instrn_buffer[0] = TT_OP_SFPSTORE(p_sfpu::LREG0, FP32, ADDR_MOD_7, 0);
+#endif
     _llk_math_eltwise_binary_sfpu_done_();
 }
 #endif
