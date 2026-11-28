@@ -175,7 +175,7 @@ def quarter_lanes(owner, P, Q):
 class Layout:
     """Owner core and lane of every element of every space."""
 
-    def __init__(self, prog, cell_owner, P, cell_lane=None, amg_vec=False, ptiles=False):
+    def __init__(self, prog, cell_owner, P, cell_lane=None, amg_vec=False, ptiles=False, follow=False):
         self.P = P
         self.owner, self.lane, self.count = {}, {}, {}
         spaces = [prog.cells] + list(prog.pspace.values())
@@ -189,6 +189,11 @@ class Layout:
             if sp is prog.cells and cell_lane is not None:
                 lane = np.asarray(cell_lane, np.int64)
                 cnt = np.array([lane[own == i].max(initial=-1) + 1 for i in range(P)])
+            elif follow and sp.cells is not None and getattr(sp, "stack", None) is None:
+                # --order rcm/box/boxu: a patch's entries in the lane order of their owning cells, not face order,
+                # so a boundary gather walks the core's tiles once
+                order = np.lexsort((np.arange(sp.n), self.lane[prog.cells.name][sp.cells], own))
+                lane[order] = np.arange(sp.n) - (np.cumsum(cnt) - cnt)[own[order]]
             if getattr(sp, "stack", None) is not None:   # block k at lanes k w + (lane in base), sa._stack
                 base, S, w = sp.stack
                 own = self.owner[base.name][np.arange(sp.n) % base.n]
@@ -1282,6 +1287,69 @@ def face_counts(mesh):
                        minlength=mesh.nCells)
 
 
+def rcm_rank(owner, faces, P):
+    """Rank of every cell in the reverse Cuthill-McKee order of its core's cell graph (the faces inside the core). Face
+    neighbours then sit a cross-section of the core apart, a few tiles, where the mesher's cell index puts the
+    children of a refined cell anywhere on the core."""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import reverse_cuthill_mckee
+    fo, fn = (np.asarray(f, np.int64) for f in faces)
+    inner = owner[fo] == owner[fn]
+    fo, fn = fo[inner], fn[inner]
+    by = np.argsort(owner[fo], kind="stable")
+    fo, fn = fo[by], fn[by]
+    fstart = np.searchsorted(owner[fo], np.arange(P + 1))
+    cells = np.argsort(owner, kind="stable")
+    cnt = np.bincount(owner, minlength=P)
+    start = np.cumsum(cnt) - cnt
+    loc = np.empty(len(owner), np.int64)
+    loc[cells] = np.arange(len(owner)) - np.repeat(start, cnt)
+    rank = np.empty(len(owner), np.int64)
+    for i in range(P):
+        a, b = loc[fo[fstart[i]:fstart[i + 1]]], loc[fn[fstart[i]:fstart[i + 1]]]
+        A = csr_matrix((np.ones(2 * len(a), np.int8), (np.r_[a, b], np.r_[b, a])), shape=(cnt[i], cnt[i]))
+        rank[cells[start[i]:start[i] + cnt[i]][reverse_cuthill_mckee(A, symmetric_mode=True)]] = np.arange(cnt[i])
+    return rank
+
+
+def box_rank(owner, mesh, P, per_piece=False):
+    """Rank of every cell in the lattice order of its core (lattice.box_order): the hexes of one refinement level in
+    index order of the octree lattice. With per_piece=False (--order box) one axis runs fastest on every core; with
+    per_piece=True (--order boxu, unquartered, for --tabrun run-copy) each piece picks its own fastest axis.
+    The cells on no lattice (refinement interfaces, the snapped layer) follow in rcm_rank's order."""
+    from .lattice import box_order, pieces, rows8
+    nI = mesh.nInternalFaces
+    fo, fn = mesh_faces(mesh)
+    bc = [p.faceCells for p in mesh.patches]
+    row = np.concatenate([fo, fn] + bc).astype(np.int64)
+    oth = np.concatenate([fn, fo] + [np.full(len(b), -1) for b in bc]).astype(np.int64)
+    out = np.concatenate([mesh.Sf[:nI], -mesh.Sf[:nI]] + [p.Sf for p in mesh.patches])
+    ax = np.argmax(np.abs(out), axis=1)
+    dc = 2 * ax + (out[np.arange(len(ax)), ax] > 0)
+    del out
+    fc, tie = np.bincount(row, minlength=len(owner)), rcm_rank(owner, (fo, fn), P)
+    by = np.argsort(owner[row], kind="stable")
+    row, oth, dc = row[by], oth[by], dc[by]
+    estart = np.searchsorted(owner[row], np.arange(P + 1))
+    cells = np.argsort(owner, kind="stable")
+    cnt = np.bincount(owner, minlength=P)
+    start = np.cumsum(cnt) - cnt
+    loc = np.empty(len(owner), np.int64)
+    loc[cells] = np.arange(len(owner)) - np.repeat(start, cnt)
+    rank, lat, rows = np.empty(len(owner), np.int64), [], np.zeros(3, np.int64)
+    for i in range(P):
+        e, c = slice(estart[i], estart[i + 1]), cells[start[i]:start[i] + cnt[i]]
+        inside = (oth[e] >= 0) & (owner[oth[e]] == i)
+        _, comp, xyz, size, _, _ = pieces(cnt[i], loc[row[e]], np.where(inside, loc[oth[e]], 0), inside, dc[e], fc[c])
+        lat.append((c, comp, xyz, size))
+        if not per_piece:
+            rows += rows8(comp, xyz, len(size)).sum(0)
+    fast = None if per_piece else "xyz"[int(rows.argmax())]
+    for c, comp, xyz, size in lat:
+        rank[c] = box_order(comp, xyz, size, tie[c], fast)
+    return rank
+
+
 def export_key(owner, fo, fn):
     """Per cell 0 if no other core reads it through a face, else a positive key that sorts cells by their receiver
     set (the cores owning their face neighbours, ascending; sets compare lexicographically, the first D receivers
@@ -1318,14 +1386,19 @@ def halo_runs(send):
     return w, n, big
 
 
-def sliced_lanes(owner, counts, P, Q=0, hkey=None):
+def sliced_lanes(owner, counts, P, Q=0, banded=None, hkey=None):
     """Lanes of a partition with every core's cells sorted by face count, widest first (then by index): ELL slot k's
     real entries are then lanes [0, n_k) of each core, n_k = the core's cells with more than k faces. Q > 0 (layout
     rcbq<Q>): each run of equal face count is quarter-interleaved within itself (_quarter), so index neighbours are a
-    4-lane shift and the [0, n_k) sets do not change. hkey (export_key): inside a face-count class the cells sort by
-    hkey before their index, which keeps the [0, n_k) sets."""
+    4-lane shift and the [0, n_k) sets do not change.
+    banded = (L, rank), --order rcm/box/boxu: cells by slot class instead (L[count - 1], fewest first), then by rank.
+    hkey (export_key): inside a class cells sort by hkey before their index."""
     lane = np.zeros(len(owner), np.int64)
-    order = np.lexsort((np.arange(len(owner)), -counts, owner) if hkey is None else (np.arange(len(owner)), hkey, -counts, owner))
+    if banded is not None:
+        counts = np.asarray(banded[0])[counts - 1]
+        order = np.lexsort((banded[1], counts, owner) if hkey is None else (banded[1], hkey, counts, owner))
+    else:
+        order = np.lexsort((np.arange(len(owner)), -counts, owner) if hkey is None else (np.arange(len(owner)), hkey, -counts, owner))
     cnt = np.bincount(owner, minlength=P)
     pos = np.arange(len(owner)) - np.repeat(np.cumsum(cnt) - cnt, cnt)
     if Q:
@@ -1378,7 +1451,7 @@ def slot_extents(code, space, cells, slotfold, L, T):
 class Machine:
     def __init__(self, prog, mesh, P, nslot=NSLOT, log=print, layout="rcb", tiles=None, l1_vec=None, fuse=False, scratch_cap=32,
                  span_homes=False, hoist=False, cap_min=False, sched=False, amg_vec=False, ptiles=False, bcast_run=False, joint_red=False, fold1=False,
-                 gsplit=False, fusepart=False, bgather=False, wplace=False, mad=False, bscal=False, hsplit=False, bloc=0, hrun=False, chip_cores=None, red2=None, chip_line=False, redm=False, pseg=False, dedup=False, narrow=False, lsched=False, sliced=False, cse_ir=False, hlate=False, hre=0, span=0, lsplit=False, hpack=False, gsmin=0.0, gbatch=False):
+                 gsplit=False, fusepart=False, bgather=False, wplace=False, mad=False, bscal=False, hsplit=False, bloc=0, hrun=False, chip_cores=None, red2=None, chip_line=False, redm=False, pseg=False, dedup=False, narrow=False, lsched=False, sliced=False, cse_ir=False, hlate=False, hre=0, span=0, lsplit=False, order="index", hpack=False, gsmin=0.0, gbatch=False):
         # two-stage reductions: fold the chip's partials, then the K chip sums; no joint reductions then. Needed when
         # K * P partials do not fit one fold tile, and the default from 8 chips (r13 2x4: 520.3 vs 546.9 ms/it)
         self.red2 = bool(chip_cores) and ((P > LANES or P >= 8 * chip_cores) if red2 is None else red2)
@@ -1463,13 +1536,19 @@ class Machine:
             self.lay = Layout(prog, own, P, quarter_lanes(own, P, int(layout[4:])), amg_vec=amg_vec, ptiles=ptiles)
         else:
             own = self._own if sliced else rcb(mesh.C, P, chips=P // chip_cores if chip_cores and chip_line else None, faces=mesh_faces(mesh))
-            Q = int(layout[4:]) if layout.startswith("rcbq") else 0
+            Q = int(layout[4:]) if layout.startswith("rcbq") else LANES // 4 if order == "box" else 0
             assert not hpack or (sliced and not Q), "--hpack sorts the --sliced rcb lanes"
             hkey = export_key(own, *mesh_faces(mesh)) if hpack else None   # exported cells last in their face-count class, by receiver set
-            self.lay = Layout(prog, own, P, sliced_lanes(own, face_counts(mesh), P, Q, hkey) if sliced else None, amg_vec=amg_vec, ptiles=ptiles)
+            banded = None if order == "index" else (
+                self.slotL,
+                rcm_rank(own, mesh_faces(mesh), P) if order == "rcm" else box_rank(own, mesh, P, per_piece=(order == "boxu")),
+            )
+            self.lay = Layout(prog, own, P, sliced_lanes(own, face_counts(mesh), P, Q, banded, hkey) if sliced else None, amg_vec=amg_vec, ptiles=ptiles,
+                              follow=order != "index")
         self.T = max(self.lay.T, tiles or 1)   # tiles: force more tiles per vector than needed (testing)
         self.Ts = {n: (self.T if t == self.lay.T else t) for n, t in self.lay.Ts.items()}   # T: the slot stride
         assert not sliced or layout == "rcb" or layout.startswith("rcbq"), "--sliced sorts rcb lanes"
+        assert order == "index" or sliced and layout == "rcb", "--order orders the lanes of --layout rcb --sliced"
         if sliced:      # the prefix property every narrow register relies on (spmd: lanes come from prep --sliced)
             fc, ln = face_counts(mesh), self.lay.lane[prog.cells.name]
             for k, Lk in enumerate(self.slotL):
@@ -2003,13 +2082,14 @@ class Machine:
         def _one(mid):
             t = self.maps.tab[mid]
             dsp, parts = self.maps.maps[mid]
-            best, ncov = None, len(t["zc"])
+            best, ncov, nloc_m = None, len(t["zc"]), 0
             if dsp.name == cells:
                 loc = t["kind"] == 0
                 for k, (ssp, _, _) in enumerate(parts):
                     if ssp.name != cells:
                         continue
                     sel = loc & (t["part"] == k) if len(parts) > 1 else loc
+                    nloc_m += int(sel.sum())
                     if not sel.any():
                         continue
                     d = t["idx"][sel] - t["lane"][sel]
@@ -2019,15 +2099,15 @@ class Machine:
                         if int(cnt[j]) > ncov:
                             best, ncov = (k, int(vals[j])), int(cnt[j])
             if ncov < thresh:
-                return mid, None, None
+                return mid, None, None, nloc_m, 0
             # gsmin: the 24 values a core date from a 32-cycle scalar copy. With dense tables and three gather threads
             # a patched value is ~9 cycles of wall, and the split costs a block over every tile of the destination
             # plus a C -> N handshake: a shift (or zero fill) that covers under this share of the map's values is
             # left to the gather, which then writes every lane itself. Same values in the same lanes
             if self.gsmin and ncov < self.gsmin * (len(t["core"]) + len(t["zc"])):
-                return mid, None, None
+                return mid, None, None, nloc_m, 0
             cover = None if best is None else ((t["kind"] == 0) & (t["part"] == best[0]) & ((t["idx"] - t["lane"]) == best[1]))
-            return mid, best, Maps.drop(t, cover)
+            return mid, best, Maps.drop(t, cover), nloc_m, ncov if best is not None else 0
 
         nm = len(self.maps.tab)
         if nm > 1:
@@ -2035,10 +2115,15 @@ class Machine:
                 res = list(ex.map(_one, range(nm)))
         else:
             res = [_one(mid) for mid in range(nm)]
-        for mid, best, new_t in res:
+        nloc = nshift = 0
+        for mid, best, new_t, nloc_m, ncov_m in res:
+            nloc += nloc_m
             if new_t is not None:
                 self.base[mid] = best             # None: zero fill
                 self.maps.tab[mid] = new_t
+                nshift += ncov_m
+        self._log("gather split: %d of %d local cell entries of %d maps are at their map's lane shift (%.1f %%), loaded and not gathered; shifts %s" % (
+            nshift, nloc, len(self.maps.tab), 100 * nshift / max(nloc, 1), sorted({b[1] for b in self.base.values() if b is not None})))
         out = []
         for ins in self.mir:
             if ins[0] == "gather" and ins[2] in self.base:
