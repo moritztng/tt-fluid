@@ -191,8 +191,11 @@ class Layout:
                 cnt = np.array([lane[own == i].max(initial=-1) + 1 for i in range(P)])
             elif follow and sp.cells is not None and getattr(sp, "stack", None) is None:
                 # --order rcm/box/boxu: a patch's entries in the lane order of their owning cells, not face order,
-                # so a boundary gather walks the core's tiles once
-                order = np.lexsort((np.arange(sp.n), self.lane[prog.cells.name][sp.cells], own))
+                # so a boundary gather walks the core's tiles once. A degree-sorted coarse AMG level keeps its widest
+                # rows first (the --sliced lane prefix) and follows its leaders' lanes inside a width.
+                sc = getattr(sp, "slot_counts", None)
+                keys = (np.arange(sp.n), self.lane[prog.cells.name][sp.cells])
+                order = np.lexsort(keys + (own,) if sc is None else keys + (-np.asarray(sc, np.int64), own))
                 lane[order] = np.arange(sp.n) - (np.cumsum(cnt) - cnt)[own[order]]
             if getattr(sp, "stack", None) is not None:   # block k at lanes k w + (lane in base), sa._stack
                 base, S, w = sp.stack
