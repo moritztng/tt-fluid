@@ -72,7 +72,7 @@ def case_view(case, names, d):
 
 
 def solver_state(case):
-    s = simple.SimpleFoam(case, backend="ell", dtype=np.float32, log=lambda *x: None, ell_order="face")
+    s = simple.SimpleFoam(case, backend="ell", dtype=np.float32, log=lambda *x: None, ell_order=G["ell_order"])
     st = {}
     for f in s.fields():
         st[f.name] = np.asarray(f.internal, np.float32)
@@ -132,6 +132,8 @@ def main():
     img = Image.load(a.images)
     layout = {name: (shape, regs) for name, shape, regs in img.shared["state"]}
     n_of = img.shared["spaces"]
+    fl = img.shared["flags"]
+    G["ell_order"] = ell_mod.slot_order(fl.get("layout"), fl.get("order"))   # phi in the images' slot order
     case, tdir = Path(a.case), Path(a.tdir)
     fields = merged_fields(case, tdir)
     log("fields", list(fields), "from", tdir)
@@ -154,7 +156,7 @@ def main():
     assert not miss, ("state names the solver did not produce", miss)
     for name, (shape, regs) in layout.items():
         assert st[name].shape == (n_of[regs[0][0]],) + tuple(shape), (name, st[name].shape, shape, n_of[regs[0][0]])
-    np.savez(a.out, **{k: st[k] for k in layout})
+    np.savez(a.out, **{k: st[k] for k in layout}, ell_order=G["ell_order"])
     log("wrote", a.out, len(layout), "state arrays")
 
 

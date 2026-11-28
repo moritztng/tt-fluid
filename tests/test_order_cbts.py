@@ -3,6 +3,7 @@ import pathlib
 import subprocess
 import sys
 
+from ttfluid.solver.ell import slot_order
 from ttfluid.resident.tabstream import TSB_BYTES, _aligned_tile_bytes
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -26,7 +27,9 @@ def test_cb_ts_da64_alignment_bounds():
 def test_order_cache_key_includes_ell_order():
     """run_mesh.py --cache trace key must separate dir (box/boxu) from face (index/rcm) traces."""
     src = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text()
-    assert 'ell_order="dir" if a.layout == "lattice" or a.order in ("box", "boxu") else "face"' in src
+    assert src.count("ell_order=ELL_ORDER") >= 3 and "ELL_ORDER = slot_order(a.layout, a.order)" in src
+    assert [slot_order("rcb", o) for o in ("index", "rcm", "box", "boxu")] == ["face", "face", "dir", "dir"]
+    assert slot_order("lattice", "index") == "dir"
 
 
 def test_order_boxu_composes_with_s4p2_and_broken_arm_fails():
@@ -48,3 +51,24 @@ def test_order_boxu_composes_with_s4p2_and_broken_arm_fails():
     rb = subprocess.run(base + ["--tabdense-break", "8"], cwd=ROOT, capture_output=True, text=True)
     assert rb.returncode != 0
     assert "dense index differs" in (rb.stdout + rb.stderr)
+
+
+def test_state_order_moves_phi_between_slot_orders():
+    """lower/state_order.py: a face-order state's phi becomes the dir-order solver's phi bit for bit, and back."""
+    import numpy as np
+    from ttfluid.lower.state_order import reorder
+    from ttfluid.solver.simple import SimpleFoam
+    case = ROOT / "cases" / "pitzDaily"
+    sf, sd = (SimpleFoam(case, backend="ell", dtype=np.float32, log=lambda *x: None, ell_order=o) for o in ("face", "dir"))
+    rng = np.random.default_rng(0)
+    for s in (sf, sd):   # a flux per face, seen from each side as the solver stores it
+        e = s.ops.e
+        v = rng.standard_normal(2 * (e.face.max() + 1 + e.nGhost)).astype(np.float32)
+        s.phi = np.where(e.mask, v[np.where(e.face >= 0, e.face, e.face.max() - e.face)] * e.side, 0).astype(np.float32)
+        rng = np.random.default_rng(0)
+    assert not np.array_equal(sf.phi, sd.phi)
+    st = {"p": np.zeros(3, np.float32), "phi": sf.phi}
+    d = reorder(st, sf.mesh, "dir")
+    assert str(d["ell_order"]) == "dir" and np.array_equal(d["phi"], sd.phi) and d["p"] is st["p"]
+    f = reorder(d, sf.mesh, "face")
+    assert str(f["ell_order"]) == "face" and np.array_equal(f["phi"], sf.phi)
