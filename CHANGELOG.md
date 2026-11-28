@@ -37,8 +37,10 @@ All notable changes to this project are documented here. The format follows
 - On Blackhole with streamed tables a run shares the copies of a gather tile among the three processors of a core by
   default (`--bgts 6 --tgts 3`). The tutorial's line gave `--bgts 5 --tgts 2` before, which is 2 % slower on the
   device on the case above, and gives neither option now. `--bgts 0 --tgts 0` turns the sharing off.
-- Image upload and the state transfer read only the bytes an image stores. Host time around a Small run fell from
-  65 s to 18 s and its peak host memory from 29 GB to 11 GB.
+- Image upload and the state transfer read only the bytes an image stores (via `FIEMAP` when available), stage
+  constants and homes in bounded chunks, overlap host staging and state saves with device work, and allocate
+  write-only output buffers on the device. Host time around a Small two-chip run fell from 38.8 s quiet (65.5 s
+  loaded) to 9.2 s, and peak host memory fell from 32.5 GB to 3.7 GB (3.9 GB on four chips).
 - Lowering HPC_motorbike Small needs about 90 GB of host RAM (the docs said 220 GB).
 - A run whose residuals become NaN or infinite ends in that iteration: `run_mesh` prints `DIVERGED` with the
   iteration and the fields, saves the state and exits with status 4 (with `--cases`, after the last case). Before,
