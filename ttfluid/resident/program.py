@@ -132,7 +132,7 @@ PHASES = ("mom", "U_solve", "p_asm", "p_solve", "flux", "turb_asm", "omega_solve
 
 
 class Program:
-    def __init__(self, tr, cells, pspace, state, outs, perf_names):
+    def __init__(self, tr, cells, pspace, state, outs, perf_names, amg=False):
         self.code, self.space, self.dtype = tr.code, tr.space, tr.dtype
         self.src = tr.src               # trace.SRC: register -> solver source line (census only)
         self.slotfold = tr.slotfold     # register -> ELL slot k of a fold step (TracedOps._fold, machine.slot_extents)
@@ -142,6 +142,7 @@ class Program:
         self.perf_names = perf_names
         self.trips = tr.trips
         self.phase_at = getattr(tr, "phase_at", {})   # build(phase=True): label -> PHASES index (encode.py C_PH / B_PH)
+        self.amg = bool(amg)
 
 
 def amg_setup(ops, owner, log=print, kind="pairwise", shape=None, chip_cores=None):
@@ -341,7 +342,8 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     tr.jumpif((IT.t < float(max_outer)).c[()], OUTER)
     tr.label(END)
     tr.code.append(("keep", sorted(state_regs)))     # the state is the program's result: live at the end
-    return Program(tr, cells, pspace, state, outs, [k for k, _ in tops.perfs])
+    return Program(tr, cells, pspace, state, outs, [k for k, _ in tops.perfs],
+                   amg=bool(getattr(tops, "amg_levels", None)))
 
 
 def apply_state(solver, state, iterations):
