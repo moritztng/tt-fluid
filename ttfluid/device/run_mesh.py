@@ -229,6 +229,7 @@ ST = Stages(a.stages)
 with ST("imports"):
     import ttfluid.solver.simple, ttfluid.resident.machine, ttfluid.resident.memu, ttfluid.resident.program  # noqa: E401,E402
 from ttfluid.solver.simple import SimpleFoam  # noqa: E402
+from ttfluid.solver.ell import slot_order  # noqa: E402
 from ttfluid.resident.machine import Machine  # noqa: E402
 if a.owner:
     import ttfluid.resident.machine
@@ -272,6 +273,7 @@ LOWER.update({k: getattr(a, k) for k in ("cse", "dedup", "narrow", "amg", "amg_k
                                          "amg_lag_warm", "amg_depth", "amg_min_core", "amg_global", "hlate", "hre", "gtile", "vpre", "vpost", "vcoarse", "vgamma", "forces", "pseg", "lsplit", "span", "hpack", "gsmin", "gbatch", "order") if getattr(a, k) != ap.get_default(k)})
 assert a.pseg < 3 or a.tabstream, "--pseg 3, 4 patch many pages per stream: the reader does that with --tabstream only"
 assert not a.amg_global or a.emuonly or a.plan, "--amg-global: a CPU reference (the gateway carries the cell plan only)"
+ELL_ORDER = slot_order(a.layout, a.order)   # of every per-slot array: the trace, the images, a state's phi
 IMG = None
 
 def diverged(rows):
@@ -353,7 +355,7 @@ else:
         def trace():   # case read, one SIMPLE iteration traced: all the solver's work, none of the machine's
             with ST("case"):
                 s = SimpleFoam(a.case, backend="ell", dtype=np.float32, log=lambda *x: None,
-                               ell_order="dir" if a.layout == "lattice" or a.order in ("box", "boxu") else "face")
+                               ell_order=ELL_ORDER)
             if a.layout == "rcb" and K > 1:
                 placed(s.mesh)   # before the trace: an unplaceable partition used to surface at plan(), an hour in
             if a.forces:
@@ -378,7 +380,7 @@ else:
             TRACE_FLAGS = ("what", "n", "layout", "mesh", "strips", "arch", "cores", "phase", "amg", "amg_kind", "amg_smoothed", "amg_stack", "amg_lag", "amg_lag_warm",
                            "amg_global", "amg_depth", "amg_min_core", "vpre", "vpost", "vcoarse", "vgamma", "jointred", "cg1", "bjoint", "hlate")
             with ST("cache key"):
-                key = dict({k: getattr(a, k) for k in TRACE_FLAGS}, ell_order="dir" if a.layout == "lattice" or a.order in ("box", "boxu") else "face",
+                key = dict({k: getattr(a, k) for k in TRACE_FLAGS}, ell_order=ELL_ORDER,
                            case=lcache.tree_digest(a.case),
                            forces=a.forces and [a.forces.rsplit(":", 1)[-1], ":" in a.forces and lcache.tree_digest(a.forces.rsplit(":", 1)[0])],
                            owner=a.owner and lcache.tree_digest(a.owner), env={k: v for k, v in os.environ.items() if k.startswith(("CFD_AMG", "WM_PROJECT"))},
@@ -696,6 +698,9 @@ if IMG is not None and not a.l1_check:
         global STATE
         if a.state_in:
             STATE = image_dev.load_state(a.state_in)
+            so = str(STATE.pop("ell_order", "face"))
+            assert so == ELL_ORDER, (f"--state-in: phi is in ELL slot order {so!r}, these images are in {ELL_ORDER!r}: "
+                                     f"convert it with ttfluid/lower/state_order.py --to {ELL_ORDER}")
             print("state from %s" % a.state_in, flush=True)
             stamp("state read")
         ar = image_dev.host_buffer(K, DEVBLK, *filled("arena"))
@@ -1329,7 +1334,7 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None):
             out.mkdir(parents=True)
             for d in ("0", "constant", "system"):
                 shutil.copytree(Path(a.case) / d, out / d)
-        s2 = SimpleFoam(a.case, backend="ell", dtype=np.float64, log=lambda *x: None)
+        s2 = SimpleFoam(a.case, backend="ell", dtype=np.float64, log=lambda *x: None, ell_order=ELL_ORDER)
         apply_state(s2, {kk: np.asarray(v, np.float64) for kk, v in dev_state.items()}, nrow)
         s2.write(out)
         res["written"] = f"{out}/{nrow}"
@@ -1350,7 +1355,7 @@ _SAVES = []
 
 
 def _save_state(path, state_dict, hist_json):
-    np.savez(path, **state_dict, hist=hist_json)
+    np.savez(path, **state_dict, hist=hist_json, ell_order=ELL_ORDER)
     stamp("state saved")
 
 
