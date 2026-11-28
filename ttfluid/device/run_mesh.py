@@ -490,7 +490,7 @@ else:
         pad = lambda n: -(-n // 16) * 64
         fixed = 4096 + 16384 + 8 * 64 * 32 + 32 + 4096 + -(-mm.hwords * 4 // 64) * 64
         rings = (a.ring * (4096 + DA) + a.ring * 4096 + 4096 + 32 * DA) if mm.ndram else 256
-        mesh = 8192 + 512 + 2 * K * (16 if mm.red2 else 12 * PP) + NSH * SHS * 4 + 512
+        mesh = (16384 if mm.red2 else 8192) + 512 + 2 * K * (16 if mm.red2 else 12 * PP) + NSH * SHS * 4 + 512
         code = (a.page * 1024 if a.page else pad(len(E.c))) + pad(len(E.b)) + (a.nwin * 4 if a.nwin else pad(len(E.n)))
         ts = 2 * (4096 + 2560) if E.tab_stream else 0
         ts += 4096 if E.tab_stream and (a.bpatch != 0 or any(gshare())) else 0      # cb_sync may grow a page for the mailboxes
@@ -823,7 +823,7 @@ CB_IN, CB_OUT, CB_RS, CB_BS, CB_GC, CB_XR, CB_SH, CB_FH, CB_TS, CB_H, CB_OH = ra
 RING = a.ring
 XB = 16 if m.red2 else 12 * PP   # all-gather block per chip (vm_brisc.cpp): its chip sum, or P partials per sum (up to 3)
 KW = -(-K * P // 4) * 4   # partials stride, 16-B aligned (vm_brisc.cpp KW)
-BW = 4 * (-(-max(K, P) // 4) * 4) + 16 if m.red2 else 8 * KW + 16   # broadcast region; room for a pair without red2
+BW = 12 * (-(-max(K, P) // 4) * 4) + 16 if m.red2 else 8 * KW + 16   # broadcast region; red2 packs up to 3 sums into bc
 GB = 1024 if 1024 + 32 * P <= 4000 else 4096   # vm_brisc.cpp gather slots: before the fixed words at 4000, or after
 RB = 4096 if GB == 1024 else GB + 32 * P       # reduction broadcast
 E0 = RB + 2 * BW    # mesh words to E0 + 1616
