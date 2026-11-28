@@ -96,7 +96,24 @@ def test_cli_accepts_bh12_with_bh_fabric_flags(monkeypatch):
     assert "--block2d" in argv and "--strips" in argv
     assert "--emuonly" in argv
     assert cli.GALAXY_BLOCK[8] == "0,1,2,3,4,5,6,7"
+    assert cli.GALAXY_BLOCK[16] == ",".join(str(i) for i in range(16))
+
+    # Galaxy 16-chip 4x4 mesh descriptor & default TT_VISIBLE_DEVICES.
+    monkeypatch.setattr(cli, "_galaxy", lambda: True)
+    monkeypatch.delenv("TT_MESH_GRAPH_DESC_PATH", raising=False)
+    monkeypatch.delenv("TT_VISIBLE_DEVICES", raising=False)
+    cli._mesh_descriptor(16)
+    desc_path = Path(os.environ["TT_MESH_GRAPH_DESC_PATH"])
+    try:
+        text = desc_path.read_text()
+        assert "dims: [ 4, 4 ]" in text and "arch: BLACKHOLE" in text
+        assert os.environ["TT_VISIBLE_DEVICES"] == cli.GALAXY_BLOCK[16]
+    finally:
+        desc_path.unlink(missing_ok=True)
 
     with pytest.raises(SystemExit) as exc:
         cli.main(["check", str(ROOT / "cases" / "pitzDaily"), "--arch", "bh99"])
     assert exc.value.code == 2
+    with pytest.raises(SystemExit) as exc2:
+        cli.main(["check", str(ROOT / "cases" / "pitzDaily"), "--arch", "bh12", "--chips", "12"])
+    assert exc2.value.code == 2

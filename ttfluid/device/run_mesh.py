@@ -430,6 +430,7 @@ else:
             mesh, prog = trace()
         if a.layout == "rcb" and K > 1:
             placed(mesh)   # a cached trace does not vouch for today's partition
+        ST.methods(ttfluid.resident.machine, ["cse"])
         ST.methods(Machine, ["_sliced", "_lower", "_fetches", "_split_gathers", "_halos", "_segments", "_scratch", "_allocate", "place"])
         ST.methods(ttfluid.resident.machine.Maps, ["finish"])
         ST.methods(ttfluid.resident.machine.Layout, ["__init__"])
@@ -694,18 +695,17 @@ if IMG is not None and not a.l1_check:
     # constants and homes are mostly zero pages: the host writes the pages that hold a value, the chips lay the array.
     # CFD_IMG_STAGE_MB: the most the host stages of an array at a time, over all chips (two such parts are alive)
     staged = {name: image_dev.Staged(DEVBLK, *filled(name), lambda k, name=name: image_dev.chip_pages(IMG, k, P, name, STATE),
-                                     int(os.environ.get("CFD_IMG_STAGE_MB", 1024)) << 20)
+                                     int(os.environ.get("CFD_IMG_STAGE_MB", 1536)) << 20)
               for name in ("consts", "home")}
 
-    def with_state():   # the arena and the homes carry the start state
+    def with_state():   # read start state and build arena; defer Ahead(home) until after torch/ttnn import to avoid GIL/page-fault contention
         global STATE
         if a.state_in:
             STATE = image_dev.load_state(a.state_in)
             print("state from %s" % a.state_in, flush=True)
             stamp("state read")
-        # arena is small (~60 MB/chip) and uploaded first: build it before home Ahead grabs _READERS
         ar = image_dev.host_buffer(K, DEVBLK, *filled("arena"))
-        return dict(arena=ar, home=image_dev.Ahead(staged["home"]))
+        return dict(arena=ar)
     early = ThreadPoolExecutor(1)
     ahead = dict(consts=image_dev.Ahead(staged["consts"]), state=early.submit(with_state))
     early.shutdown(wait=False)
@@ -889,21 +889,26 @@ elif IMG is not None:   # chip by chip: chip k's arrays are built from its image
     # the host tensors borrow the buffers built since the start; the blob's is built while the constants are written
     ahead.update(ahead.pop("state").result())
     host = lambda name, buf=None: image_dev.host_shards(md, K, DEVBLK, *filled(name), buf)
-    blob = ThreadPoolExecutor(1)
-    ahead["blob"] = blob.submit(host, "blob")
-    blob.shutdown(wait=False)
     t_arena = image_dev.upload(md, K, DEVBLK, *filled("arena"), "arena", lambda: host("arena", ahead.pop("arena")))
+    # start home as soon as consts finishes building its last part: zero _READERS contention during consts, overlapped with its final writes
+    ah_consts = ahead.pop("consts", None)
+    ahead["home"] = image_dev.Ahead(staged["home"], after=ah_consts.all_built if ah_consts is not None else None)
     # a later run of --runs / --cases updates t_home in place
     up = lambda name, out=None, ah=None: image_dev.upload_placed(
         md, cells, grid, cores, DEVBLK, staged[name], name, ah, out=out)
-    t_const = up("consts", ah=ahead.pop("consts", None))
+    t_const = up("consts", ah=ah_consts)
+    blob = ThreadPoolExecutor(1)
+    ahead["blob"] = blob.submit(host, "blob")
+    blob.shutdown(wait=False)
     t_home = up("home", ah=ahead.pop("home", None))
     t_blob = image_dev.upload(md, K, DEVBLK, *filled("blob"), "blob", ahead.pop("blob").result)
     t_tab = image_dev.upload(md, K, DEVBLK, (P, L), lambda k, out: np.copyto(out, chip_tab(k)), "tab")
     stamp("images uploaded (arena, consts, home, blob, tab)")
     t_c, t_b, t_n = (to_dev(np.tile(code[k], (K, 1))) for k in "cbn")
     t_hist = to_dev(np.zeros((K * H, 16), np.uint32))
-    t_out = to_dev(np.zeros((K * P, 1024 + nv * 1024), np.uint32))
+    # vm_brisc.cpp unconditionally writes every core's full CFD_HDRB + abytes row of t_out at END
+    t_out = ttnn.allocate_tensor_on_device(
+        ttnn.Shape([P, 1024 + nv * 1024]), ttnn.uint32, ttnn.ROW_MAJOR_LAYOUT, md, ttnn.DRAM_MEMORY_CONFIG)
 else:
     arena = pad16(E.arena.reshape(K * P, -1))
     tabp = pad16(tabarr)
