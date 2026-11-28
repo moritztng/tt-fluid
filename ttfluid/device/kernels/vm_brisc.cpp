@@ -393,8 +393,12 @@ void kernel_main() {
     constexpr uint32_t RB = 1024 + 32 * P;
 #endif
     constexpr uint32_t E0 = RB + 2 * BW;
+#ifndef CFD_MGW
+#define CFD_MGW 1
+#endif
+    constexpr uint32_t MESH_END = E0 + 1600 + 16 * CFD_MGW;
 #ifdef CFD_MESH
-    static_assert(KF <= 1024 && GB + 32 * P <= (GB == 1024 ? 4 * W_NDONE : RB) && E0 + 1616 <= SYNCB, "sync region");
+    static_assert(KF <= 1024 && GB + 32 * P <= (GB == 1024 ? 4 * W_NDONE : RB) && MESH_END <= SYNCB, "sync region");
 #else
     static_assert(KF <= 1024 && 1024 + 32 * P <= 4 * W_NDONE && E0 <= 4 * W_NDONE, "sync region");
 #endif
@@ -457,13 +461,13 @@ void kernel_main() {
     const uint32_t* B = reinterpret_cast<const uint32_t*>(bwl1);
     uint32_t pc = 0, bwb = 0;   // B window: words [bwb, bwb + BWIN) of the b stream (the first one loaded below)
 #ifdef CFD_DMP
-    static_assert(E0 + 1616 <= SYNCB - 576, "D-gather mailbox past every sync word");
+    static_assert(MESH_END <= SYNCB - 576, "D-gather mailbox past every sync word");
 #endif
 #if defined(CFD_BMBOX)
     // B-patch mailbox (the last 256 B of cb_sync, past every sync word): NCRISC posts the upper parts of a patched page's L1-source residue sections
     // (src, entries, n, page) and bumps SEQ; BRISC scatters them from inside its waits and answers DONE = SEQ
     constexpr uint32_t MB = SYNCB / 4 - 64;
-    static_assert((K > 1 ? E0 + 1616 : 4096u) <= 4 * MB, "B-patch mailbox past every sync word");
+    static_assert((K > 1 ? MESH_END : 4096u) <= 4 * MB, "B-patch mailbox past every sync word");
     CfdBCtx ctx{S, hdr, limit, sync, xy0, core, P, 0, MB, 0};
 #else
     CfdBCtx ctx{S, hdr, limit, sync, xy0, core, P, 0};
@@ -506,6 +510,40 @@ void kernel_main() {
     const uint32_t xr = get_write_ptr(cb_xr), shadow = get_write_ptr(cb_sh), fh = get_write_ptr(cb_fh);
     auto pkt = [&](uint32_t i) { return reinterpret_cast<volatile PACKET_HEADER_TYPE*>(fh + 64 * i); };
     const bool gw = tab_gw != 0;
+#ifdef CFD_GW_MULTI
+    // multi-plan gateways (--amg-global): plan q's table at tab_gw + T[tab_gw + 3 + q]; union member list at
+    // tab_gw + T[tab_gw + 2]; per-gateway shadow-free credits at E0 + 1600 + 16 * gi (gi < ngw <= CFD_MGW),
+    // preset to CFD_NSH and incremented by +1 per gateway after every exchange nh0
+    const uint32_t rgw = gw ? T[tab_gw] : 0;
+    static_assert(CFD_GW_MULTI <= 32, "multi-plan gateway limit");
+    uint16_t nrem_q[CFD_GW_MULTI];
+    uint16_t seen_gw[CFD_MGW];
+    uint32_t ngw = 0;
+    {
+        for (uint32_t q = 0; q < CFD_GW_MULTI; ++q) {
+            const uint32_t hb_q = tab_halo + (q ? T[tab_halo - NH - q] : 0);
+            uint32_t nr = 0, p = hb_q + 1;
+            for (uint32_t r = 0, n = T[hb_q]; r < n; ++r) {
+                const uint32_t rc = T[p];
+                if (rc >> 31) {
+                    ++nr;
+                    const uint16_t gl = rc & 0xffff;
+                    bool found = false;
+                    for (uint32_t u = 0; u < ngw; ++u)
+                        if (seen_gw[u] == gl) {
+                            found = true;
+                            break;
+                        }
+                    if (!found && ngw < CFD_MGW) seen_gw[ngw++] = gl;
+                }
+                p += 3 + T[p + 2];
+            }
+            nrem_q[q] = nr;
+        }
+        for (uint32_t q = 0; q < NH; ++q) S[(512 + 16 * q) / 4] = 0;
+        for (uint32_t gi = 0; gi < ngw; ++gi) S[(E0 + 1600 + 16 * gi) / 4] = CFD_NSH;
+    }
+#else
     const uint32_t gR = gw ? T[tab_gw] : 0, gP = gw ? T[tab_gw + 1] : 0, rgw = gw ? T[tab_gw + 2] : 0;
     const uint32_t nrcv = gw ? T[tab_gw + 3] : 0;
     // a member's remote pairs: the gateways' shadows are shared by every exchange in program order, CFD_NSH regions
@@ -518,10 +556,9 @@ void kernel_main() {
             p += 3 + T[p + 2];
         }
         for (uint32_t q = 0; q < NH; ++q) S[(512 + 16 * q) / 4] = 0;
-#ifdef CFD_MESH
         S[(E0 + 1600) / 4] = CFD_NSH * nrem;
-#endif
     }
+#endif
     size_t cidx = 9 + K;
     const bool fab = core == 0;
     const bool hasd[4] = {fab && mx > 0, fab && mx + 1 < mw, fab && my > 0, fab && my + 1 < mh};
@@ -615,6 +652,18 @@ void kernel_main() {
     // chips: a mesh build's coarse plans are chip-local (run_mesh asserts it), so the gateway path and the shadow
     // round-robin count plan-0 exchanges only (nh0)
     uint32_t hcnt[NH], hb[NH], hoff[NH];
+#if defined(CFD_MESH) && defined(CFD_GW_MULTI)
+    uint8_t hp[NH];
+    uint16_t nrem[NH];
+    for (uint32_t s = 0; s < NH; ++s) {
+        hcnt[s] = 0;
+        const uint32_t dw = hdir ? T[tab_halo - 1 - s] : 0, q = dw & 0xff;
+        hp[s] = q;
+        hb[s] = tab_halo + (q ? T[tab_halo - NH - q] : 0);
+        hoff[s] = hdir ? dw >> 8 : s * hmax;
+        nrem[s] = q < CFD_GW_MULTI ? nrem_q[q] : 0;
+    }
+#else
     bool hp0[NH];
     for (uint32_t s = 0; s < NH; ++s) {
         hcnt[s] = 0;
@@ -623,6 +672,7 @@ void kernel_main() {
         hoff[s] = hdir ? dw >> 8 : s * hmax;
         hp0[s] = q == 0;
     }
+#endif
     uint32_t nh0 = 0;   // plan-0 halo exchanges (mesh shadow rounds)
     uint32_t nxg = 0;   // chip all-gathers (mesh)
     uint32_t nred = 0, nrow = 0, nfetch = 0, nhalo = 0, nops = 0, nsink = 0;
@@ -710,6 +760,23 @@ void kernel_main() {
                 ++nhalo;
                 MESH_T(th0);
 #ifdef CFD_MESH
+#ifdef CFD_GW_MULTI
+                ++nh0;
+                const uint32_t gpo = (gw && hp[s] < T[tab_gw + 1]) ? T[tab_gw + 3 + hp[s]] : 0;
+                const uint32_t gR_ = gpo ? T[tab_gw + gpo] : 0;
+                const uint32_t gP_ = gpo ? T[tab_gw + gpo + 1] : 0;
+                if (gw && gR_) {
+                    if (!WAIT_GE(&S[(E0 + 512 + 16 * s) / 4], k * gR_, 30)) { run = false; break; }
+                    auto* ph = pkt(0);
+                    fabric_set_unicast_route<false>((LowLatencyPacketHeader*)ph, 1);
+                    ph->to_noc_unicast_atomic_inc(NocUnicastAtomicIncCommandHeader{
+                        get_noc_addr(rgw & 0xffff, rgw >> 16, sync + E0 + 1024 + 16 * s), 1, true});
+                    if (!slot(gconn, 44)) { run = false; break; }
+                    gconn.send_payload_flush_blocking_from_address((uint32_t)ph, HDR);
+                }
+                MESH_ACC(50, th0);
+                const uint32_t nr = nrem[s];
+#else
                 if (hp0[s]) ++nh0;
                 // gateway, receiving side: this chip's receivers have credited round k for the senders behind
                 // this gateway; pass it on to the remote gateway as one increment of its rcred[s]
@@ -724,6 +791,7 @@ void kernel_main() {
                 }
                 MESH_ACC(50, th0);
                 const uint32_t nr = hp0[s] ? nrem : 0;
+#endif
 #else
                 constexpr uint32_t nr = 0;
 #endif
@@ -733,8 +801,16 @@ void kernel_main() {
                     PSUB(12, okc = WAIT_GE(&S[(512 + 16 * s) / 4], k * (nrecv - nr), 7));
                     if (!okc) { run = false; break; }
 #ifdef CFD_MESH
+#ifdef CFD_GW_MULTI
+                    if (nr) {
+                        for (uint32_t gi = 0; gi < ngw; ++gi)
+                            if (!WAIT_GE(&S[(E0 + 1600 + 16 * gi) / 4], nh0, 33)) { run = false; break; }
+                        if (!run) break;
+                    }
+#else
                     // the gateways have sent exchange nh0 - NSH, so this exchange's shadow region is free
                     if (nr && !WAIT_GE(&S[(E0 + 1600) / 4], nh0 * nr, 33)) { run = false; break; }
+#endif
 #endif
                     // the source: an L1 tile, or (descriptor kind 1 / 2) a DRAM home / constant read word by word
                     const volatile tt_l1_ptr uint32_t* x = A + (tile & 0xfffffff) * 1024;
@@ -848,6 +924,48 @@ void kernel_main() {
                 MESH_T(th1);
                 // gateway, sending side: every member's values for the remote receivers are in the shadow and the
                 // remote side has freed round k; one packet per receiver, then the members may refill
+#ifdef CFD_GW_MULTI
+                if (gw) {
+                    if (gP_) {
+                        if (!WAIT_GE(&S[(E0 + 16 * s) / 4], k * gP_, 31)) { run = false; break; }
+                        MESH_ACC(51, th1);
+                        if (!WAIT_GE(&S[(E0 + 1024 + 16 * s) / 4], k, 32)) { run = false; break; }
+                        MESH_ACC(52, th1);
+                        const uint32_t nrcv_ = T[tab_gw + gpo + 2];
+                        uint32_t q = tab_gw + gpo + 3;
+                        for (uint32_t r = 0; r < nrcv_ && run; ++r, q += 5) {
+                            const uint32_t rxy = T[q], sq = T[q + 1], lo = T[q + 2], n = T[q + 3], cnt = T[q + 4];
+                            const uint32_t w0 = hoff[s] + lo;
+                            uint32_t src = shadow + (nh0 % CFD_NSH * SHS + sq) * 4, dst = halo + w0 * 4, left = n * 4;
+                            while (left) {
+                                const uint32_t b = left > MAXPAY ? MAXPAY : left;
+                                left -= b;
+                                auto* ph = pkt(0);
+                                fabric_set_unicast_route<false>((LowLatencyPacketHeader*)ph, 1);
+                                const uint64_t na = get_noc_addr(rxy & 0xffff, rxy >> 16, dst);
+                                if (left)
+                                    ph->to_noc_unicast_write(NocUnicastCommandHeader{na}, b);
+                                else
+                                    ph->to_noc_fused_unicast_write_atomic_inc(NocUnicastAtomicIncFusedCommandHeader{
+                                        na, get_noc_addr(rxy & 0xffff, rxy >> 16, sync + 16 * s), cnt, true}, b);
+                                if (!slot(gconn, 45)) { run = false; break; }
+                                gconn.send_payload_without_header_non_blocking_from_address(src, b);
+                                gconn.send_payload_flush_blocking_from_address((uint32_t)ph, HDR);
+                                src += b;
+                                dst += b;
+                            }
+                        }
+                        if (!run) break;
+                        noc_async_writes_flushed();
+                    }
+                    uint32_t mq = tab_gw + T[tab_gw + 2];
+                    for (uint32_t r = 0, nm = T[mq++]; r < nm; ++r, mq += 2) {
+                        const uint32_t xy = get_common_arg_val<uint32_t>(xy0 + T[mq]);
+                        cfd_sem_inc(xy, sync + E0 + 1600 + 16 * T[mq + 1], 1);
+                    }
+                    MESH_ACC(53, th1);
+                }
+#else
                 if (gw && gP && hp0[s]) {
                     if (!WAIT_GE(&S[(E0 + 16 * s) / 4], k * gP, 31)) { run = false; break; }
                     MESH_ACC(51, th1);
@@ -883,6 +1001,7 @@ void kernel_main() {
                     }
                     MESH_ACC(53, th1);
                 }
+#endif
                 MESH_ACC(54, th0);
 #endif
 #if defined(CFD_STOP) && CFD_STOP == 3
