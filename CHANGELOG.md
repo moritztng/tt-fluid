@@ -17,7 +17,8 @@ All notable changes to this project are documented here. The format follows
 - `--cse 2` at lowering: gathers whose index arrays have the same content are computed once. `--cse 1` compares the
   arrays by identity, so every caller of an interpolation or a gradient of one field gathered it again.
 - `--tabdense N` at lowering: gathers that read one L1 vector use a dense 16-bit index table (6.4 cycles a value on
-  Blackhole against 12.1). `--span 1|2`: a gather from a DRAM-homed vector reads an L1 copy of it through those tables.
+  Blackhole against 12.1). `--span 1|2|3`: a gather from a DRAM-homed vector reads an L1 copy of it through those tables
+  (`3` shares colour 0 with the Krylov loops instead of taking an extra L1 slot).
   Both keep the state bit-identical and are off by default; `--tscheck` decodes every dense table back to its map
   (`tests/test_dense_span.py`). `ttfluid.tools.gbench`, `spancensus` and `regcensus` measure the gather loop forms and
   count what the tables reach.
