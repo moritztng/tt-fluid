@@ -415,6 +415,7 @@ else:
             mesh, prog = trace()
         if a.layout == "rcb" and K > 1:
             placed(mesh)   # a cached trace does not vouch for today's partition
+        ST.methods(ttfluid.resident.machine, ["cse"])
         ST.methods(Machine, ["_sliced", "_lower", "_fetches", "_split_gathers", "_halos", "_segments", "_scratch", "_allocate", "place"])
         ST.methods(ttfluid.resident.machine.Maps, ["finish"])
         ST.methods(ttfluid.resident.machine.Layout, ["__init__"])
