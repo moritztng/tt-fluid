@@ -1218,7 +1218,11 @@ void kernel_main() {
                                     cnt[12] += 3;
 #endif
                                     flush();
-                                    cb_push_back(cb_in, 3);
+                                    // dataflow_api.h cb_push_back only wraps when fifo_wr_ptr == fifo_limit,
+                                    // never when a multi-page push crosses fifo_limit; push one page at a time.
+                                    cb_push_back(cb_in, 1);
+                                    cb_push_back(cb_in, 1);
+                                    cb_push_back(cb_in, 1);
                                     npages += 3;
                                     nvals += 3;
                                     p += 12;
