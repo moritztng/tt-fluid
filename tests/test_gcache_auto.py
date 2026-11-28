@@ -82,3 +82,16 @@ def test_l1_auto_runs_tabdense_and_tscheck_after_shrink():
     pos_tscheck = out.find("tabstream check:")
     assert pos_auto >= 0 and pos_dense > pos_auto and pos_tscheck > pos_auto, out[-2000:]
 
+
+
+def test_l1_auto_raises_page_to_hold_the_longest_tile_loop():
+    # The synth plan's longest tile loop spans 1 code page, so --page 1 cannot hold it (the ring needs one more).
+    rc, out = _plan("--l1", "auto", "--l1-bytes", 260000, "--page", 1, "--plan")
+    assert rc == 0 and "l1 auto: --page raised to 2 (a tile loop spans 1 code pages)" in out, out[-2000:]
+    # Same lowering as asking for the raised ring: the shrink lands on the same slots and bytes.
+    rc2, out2 = _plan("--l1", "auto", "--l1-bytes", 260000, "--page", 2, "--plan")
+    assert rc2 == 0 and "--page raised" not in out2, out2[-2000:]
+    assert _last_l1_auto(out) == _last_l1_auto(out2)
+    # A fixed --l1 keeps the refusal.
+    rc_fix, out_fix = _plan("--l1", 3, "--page", 1, "--plan")
+    assert rc_fix != 0 and "--page must exceed it" in out_fix, out_fix[-2000:]

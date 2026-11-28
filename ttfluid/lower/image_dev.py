@@ -59,6 +59,8 @@ def setup(d, LOWER, K, P, R, C):
     img = Image.load(d)
     s, sh = img.s, img.shared
     flags = dict(sh["flags"])
+    if LOWER.get("l1") == "auto" and flags.get("page", 0) > LOWER["page"] > 0:   # --l1 auto raised --page at the lowering
+        LOWER["page"] = flags["page"]
     # the case directory may sit elsewhere on the device host: the images carry everything the run reads from it
     diff = {k: (flags.get(k), LOWER[k]) for k in LOWER
             if k not in ("case", "n") and flag_value(k, flags.get(k)) != flag_value(k, LOWER[k])}
