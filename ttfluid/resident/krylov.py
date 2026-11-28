@@ -621,16 +621,20 @@ def pbicgstab_multi(As, xs, bs, c, split_x=False):
         zs.append(rDs[k] * s_k)
 
     Nzs = off_matvec_multi(As[0], zs)
-    ts = [Nzs[k] + As[k].d * zs[k] for k in range(m)]
-    abs_ss = [np.abs(s) for s in ss]
-    tt_prods = [t * t for t in ts]
-    ts_prods = [t * s for t, s in zip(ts, ss)]
-    # 1 joint reduction per group of 3 (|s|, t.t, t.s)
-    sa_s = [a.sum() for a in abs_ss]
-    tts = [g.sum() for g in tt_prods]
-    tss = [g.sum() for g in ts_prods]
+    # Group per component (|s_k|, t_k.t_k, t_k.s_k) = 3 adjacent sums -> 1 red2 per component, keeping t_k and the
+    # products in scratch with 0 DRAM spills for |s|, t*t, t*s (100% bitwise identical to sequential pbicgstab).
+    ts, sa_s, tts, tss = [], [], [], []
+    for k in range(m):
+        tk = Nzs[k] + As[k].d * zs[k]
+        ts.append(tk)
+        abs_sk = np.abs(ss[k])
+        tt_k = tk * tk
+        ts_k = tk * ss[k]
+        sa_s.append(abs_sk.sum())
+        tts.append(tt_k.sum())
+        tss.append(ts_k.sum())
 
-    act2s, exit_ss, res_ss, r_news = [], [], [], []
+    act2s, exit_ss, res_ss, sa_r, rho_ns = [], [], [], [], []
     for k in range(m):
         act_k = act1s[k]
         res_s = sa_s[k] / nfs[k]
@@ -653,12 +657,11 @@ def pbicgstab_multi(As, xs, bs, c, split_x=False):
             X[k].set(np.where(act_k > 0.5, X[k].t + dx_k, X[k].t))
         rn = np.where(act2 > 0.5, ss[k] - omega_eff * ts[k], ss[k])
         R[k].set(rn)
-        r_news.append(rn)
-
-    abs_rn = [np.abs(rn) for rn in r_news]
-    rho_prods = [r0s[k] * r_news[k] for k in range(m)]
-    sa_r = [a.sum() for a in abs_rn]
-    rho_ns = [g.sum() for g in rho_prods]
+        # Fold |rn| and r0*rn into one red2 while rn is in scratch (0 DRAM spills for r0*rn).
+        abs_rnk = np.abs(rn)
+        rho_pk = r0s[k] * rn
+        sa_r.append(abs_rnk.sum())
+        rho_ns.append(rho_pk.sum())
 
     all_done = None
     for k in range(m):
@@ -821,11 +824,14 @@ def mr_multi(As, xs, bs, c):
     tr.label(LOOP)
     zs = [R[k].t / As[k].d for k in range(m)]
     Nzs = off_matvec_multi(As[0], zs)
-    qs = [Nzs[k] + As[k].d * zs[k] for k in range(m)]
-    qq_prods = [q * q for q in qs]
-    rq_prods = [R[k].t * qs[k] for k in range(m)]
-    qqs = [g.sum() for g in qq_prods]
-    rqs = [g.sum() for g in rq_prods]   # 1 joint reduction for all 2m dots
+    qs, qqs, rqs = [], [], []
+    for k in range(m):
+        qk = Nzs[k] + As[k].d * zs[k]
+        qs.append(qk)
+        qq_k = qk * qk
+        rq_k = R[k].t * qk
+        qqs.append(qq_k.sum())
+        rqs.append(rq_k.sum())   # 1 red2 per component while qk is in scratch (0 DRAM spills for q*q, r*q)
 
     act1s, r_news, it_ks = [], [], []
     for k in range(m):

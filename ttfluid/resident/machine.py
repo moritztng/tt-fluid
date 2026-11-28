@@ -1989,12 +1989,13 @@ class Machine:
             for j, b in enumerate(blks):
                 uops = [(u[0], u[1], ren.get(u[2], u[2])) + u[3:] if u[0] in ("ld", "rvf") else u for u in b[1]]
                 later = {r for x in blks[j + 1:] for r in _mir_uses(x)}
+                later_def = {r for x in blks[j + 1:] for _, r in x[2]}
                 sts = []
                 for slot, r in b[2]:
                     ren.pop(r, None)
                     if not self.is_vec(r):
                         sts.append((slot, r))
-                    elif r not in after:
+                    elif r not in after or r in later_def:
                         ren[r] = self._tmp(SCRATCH)
                         self.stiles[ren[r]] = self.size(r)
                         sts.append((slot, ren[r]))
@@ -2041,11 +2042,28 @@ class Machine:
                                 # from it; apart, the gather patches its residue onto a zero page and drops the local half)
                                 assert s not in _mir_defs(out[-1])
                                 pos -= 1
+                            if self.hlate:
+                                # Keep multi-component same-map gathers adjacent (e.g. off_matvec_multi band 0) by
+                                # hoisting their halos together ahead of the first gather in the same-map run.
+                                floor = last_def.get(s, seg_start)
+                                while pos > floor:
+                                    if pos >= floor + 2 and out[pos - 1][0] == "gather" and out[pos - 1][2] == ins[2] and \
+                                            out[pos - 2][0] == "blk" and any(x == out[pos - 1][1] for _, x in out[pos - 2][2]) and \
+                                            s not in _mir_defs(out[pos - 1]) and s not in _mir_defs(out[pos - 2]):
+                                        pos -= 2
+                                    elif out[pos - 1][0] == "gather" and out[pos - 1][2] == ins[2] and \
+                                            s not in _mir_defs(out[pos - 1]):
+                                        pos -= 1
+                                    else:
+                                        break
                             out.insert(pos, ("halo", h, s))
                             # positions after pos moved by one
                             for y in last_def:
                                 if last_def[y] >= pos and y != s:
                                     last_def[y] += 1
+                            for y in lastrd:
+                                if lastrd[y] >= pos:
+                                    lastrd[y] += 1
                             pushed[s] = h
                         h = pushed[s]
                         lastrd[s] = len(out)
@@ -2759,6 +2777,11 @@ class Machine:
         for r, p in self.phys.items():
             if base <= p < DBASE:
                 self.phys[r] = p + K
+        self.vslots = [(b + K, n) for b, n in self.vslots]
+        if self.ovl:
+            self.ovl = {r: v + K for r, v in self.ovl.items()}
+            self.ovdev = {v + K: o for v, o in self.ovdev.items()}
+            self.ovwid = {v + K: w for v, w in self.ovwid.items()}
         self.nsmall += K
         self.ntiles += K
         for i, dup, col in segs:
