@@ -244,11 +244,14 @@ def install_machine(C, sub, own_of, state):
             cnt[hi:] = 0
         spaces = [prog.cells] + list(prog.pspace.values())
         amg_vec = kw.get("amg_vec", False)
+        pvec = kw.get("pvec", False)
         self.wide = {sp.name for sp in spaces if sp is prog.cells or (amg_vec and sp.name.startswith("amg"))
+                     or (pvec and sp.name.startswith("patch:"))
                      or C("any", bool(self.count[sp.name].max() > LANES))}
         self.T = C("max", -(-max(int(self.count[nm].max()) for nm in self.wide) // LANES))
-        # multigrid (and with ptiles patch) spaces' own tile counts (Layout.Ts), over the mesh
-        ownt = lambda nm: nm.startswith("amg") or (kw.get("ptiles", False) and nm != prog.cells.name)
+        # multigrid (and with ptiles/pvec patch) spaces' own tile counts (Layout.Ts), over the mesh
+        ownt = lambda nm: nm.startswith("amg") or (kw.get("ptiles", False) and nm != prog.cells.name) or (pvec and nm.startswith("patch:"))
+        self.ownt = {nm for nm in self.wide if ownt(nm)}
         self.Ts = {nm: max(1, -(-C("max", int(self.count[nm].max())) // LANES)) if ownt(nm) else self.T
                    for nm in sorted(self.wide)}
 

@@ -22,6 +22,9 @@ All notable changes to this project are documented here. The format follows
   Both keep the state bit-identical and are off by default; `--tscheck` decodes every dense table back to its map
   (`tests/test_dense_span.py`). `ttfluid.tools.gbench`, `spancensus` and `regcensus` measure the gather loop forms and
   count what the tables reach.
+- `--pvec` at lowering: boundary patch spaces (including one-tile patches) join `Layout.wide` with their own tile count
+  so they leave the permanent one-tile SRAM pool (`nsmall`) without claiming a `T`-tile L1 colour or the `T`-tile L1
+  span, freeing L1 SRAM for vector colours and the gather cache (`tests/test_pvec.py`). Bit-identical and off by default.
 - Images record the residue counts `--bpatch` needs, so a run from images chooses it by itself, as it already sized
   the gather cache.
 - Packed GPU baseline: `bench/nvidia/pack_plan.sh` runs several SPUMA cases at once on one GPU under MPS. The measured

@@ -175,7 +175,7 @@ def quarter_lanes(owner, P, Q):
 class Layout:
     """Owner core and lane of every element of every space."""
 
-    def __init__(self, prog, cell_owner, P, cell_lane=None, amg_vec=False, ptiles=False, follow=False):
+    def __init__(self, prog, cell_owner, P, cell_lane=None, amg_vec=False, ptiles=False, pvec=False, follow=False):
         self.P = P
         self.owner, self.lane, self.count = {}, {}, {}
         spaces = [prog.cells] + list(prog.pspace.values())
@@ -203,12 +203,14 @@ class Layout:
         # vector spaces: the cells, and any patch space with more than a tile's elements on one core (motorBike's
         # surface); each takes T tiles per core, T from the widest
         # amg_vec: every multigrid space is a vector register too (one tile or more), so --l1 can home it in DRAM
+        # pvec: every patch space (including one-tile patches) joins wide with its own tile count, leaving nsmall
         self.wide = {sp.name for sp in spaces if sp is prog.cells or self.count[sp.name].max() > LANES
-                     or (amg_vec and sp.name.startswith("amg"))}
+                     or (amg_vec and sp.name.startswith("amg")) or (pvec and sp.name.startswith("patch:"))}
         self.T = -(-max(int(self.count[n].max()) for n in self.wide) // LANES)
-        # multigrid spaces (amg<l>, amg<l>f) take their own tile count, and with ptiles the wide patch spaces too (a
-        # body surface is a few tiles a core, not the cells' T); otherwise the widest one's, so a program lowers as before
-        ownt = lambda n: n.startswith("amg") or (ptiles and n != prog.cells.name)
+        # multigrid spaces (amg<l>, amg<l>f) take their own tile count, and with ptiles/pvec patch spaces too (a
+        # body surface is a few tiles a core, a small boundary one tile, not the cells' T)
+        ownt = lambda n: n.startswith("amg") or (ptiles and n != prog.cells.name) or (pvec and n.startswith("patch:"))
+        self.ownt = {n for n in self.wide if ownt(n)}
         self.Ts = {n: max(1, -(-int(self.count[n].max()) // LANES)) if ownt(n) else self.T for n in self.wide}
 
     def scatter(self, space, values, T=1):
@@ -1464,7 +1466,7 @@ def slot_extents(code, space, cells, slotfold, L, T, extra=None):
 
 class Machine:
     def __init__(self, prog, mesh, P, nslot=NSLOT, log=print, layout="rcb", tiles=None, l1_vec=None, fuse=False, scratch_cap=32,
-                 span_homes=False, hoist=False, cap_min=False, sched=False, amg_vec=False, ptiles=False, bcast_run=False, joint_red=False, fold1=False,
+                 span_homes=False, hoist=False, cap_min=False, sched=False, amg_vec=False, ptiles=False, pvec=False, bcast_run=False, joint_red=False, fold1=False,
                  gsplit=False, fusepart=False, bgather=False, wplace=False, mad=False, bscal=False, hsplit=False, bloc=0, hrun=False, chip_cores=None, red2=None, chip_line=False, redm=False, pseg=False, dedup=False, narrow=False, lsched=False, sliced=False, cse_ir=False, hlate=False, hre=0, span=0, lsplit=False, order="index", hpack=False, gsmin=0.0, gbatch=False):
         # two-stage reductions: fold the chip's partials, then the K chip sums; no joint reductions then. Needed when
         # K * P partials do not fit one fold tile, and the default from 8 chips (r13 2x4: 520.3 vs 546.9 ms/it)
@@ -1476,6 +1478,7 @@ class Machine:
         self.fold1, self.gsplit, self.fusepart, self._log = fold1, gsplit, fusepart, log
         self.bgather, self.bloc, self.hrun = bgather, bloc, hrun
         self.bscal = bscal
+        self.pvec = bool(pvec)
         self.hsplit = hsplit   # NCRISC copies and sends the second half of each halo (vm_ncrisc N_HALO)
         assert not (hsplit and chip_cores), "hsplit is single-chip only (the gateway path sends from BRISC)"
         self.wplace = wplace
@@ -1538,16 +1541,16 @@ class Machine:
                 log("grid layout: grid %s, axes %s, box %s" % (self.grid + (self.box,)))
             else:
                 own, lane, self.box = lattice_lanes(X, P, chips=P // chip_cores if chip_cores and chip_line else None)
-            self.lay = Layout(prog, own, P, lane, amg_vec=amg_vec, ptiles=ptiles)
+            self.lay = Layout(prog, own, P, lane, amg_vec=amg_vec, ptiles=ptiles, pvec=pvec)
         elif layout.startswith("rows"):   # rows<K>: K x strips cut along y, one row width on every core (lattice.row_lanes)
             from .lattice import lattice_coords, strip_owner, row_lanes
             X = lattice_coords(mesh)
             assert X is not None, "mesh is not a lattice"
             own = strip_owner(X, P, int(layout[4:] or 1))
-            self.lay = Layout(prog, own, P, row_lanes(X, own, P), amg_vec=amg_vec, ptiles=ptiles)
+            self.lay = Layout(prog, own, P, row_lanes(X, own, P), amg_vec=amg_vec, ptiles=ptiles, pvec=pvec)
         elif layout.startswith("rcbq") and not sliced:   # rcbq<Q>: rcb cores, quarter-interleaved lanes (quarter_lanes)
             own = rcb(mesh.C, P, faces=mesh_faces(mesh))
-            self.lay = Layout(prog, own, P, quarter_lanes(own, P, int(layout[4:])), amg_vec=amg_vec, ptiles=ptiles)
+            self.lay = Layout(prog, own, P, quarter_lanes(own, P, int(layout[4:])), amg_vec=amg_vec, ptiles=ptiles, pvec=pvec)
         else:
             own = self._own if sliced else rcb(mesh.C, P, chips=P // chip_cores if chip_cores and chip_line else None, faces=mesh_faces(mesh))
             Q = int(layout[4:]) if layout.startswith("rcbq") else LANES // 4 if order == "box" else 0
@@ -1557,10 +1560,11 @@ class Machine:
                 self.slotL,
                 rcm_rank(own, mesh_faces(mesh), P) if order == "rcm" else box_rank(own, mesh, P, per_piece=(order == "boxu")),
             )
-            self.lay = Layout(prog, own, P, sliced_lanes(own, face_counts(mesh), P, Q, banded, hkey) if sliced else None, amg_vec=amg_vec, ptiles=ptiles,
+            self.lay = Layout(prog, own, P, sliced_lanes(own, face_counts(mesh), P, Q, banded, hkey) if sliced else None, amg_vec=amg_vec, ptiles=ptiles, pvec=pvec,
                               follow=order != "index")
         self.T = max(self.lay.T, tiles or 1)   # tiles: force more tiles per vector than needed (testing)
-        self.Ts = {n: (self.T if t == self.lay.T else t) for n, t in self.lay.Ts.items()}   # T: the slot stride
+        ownt = getattr(self.lay, "ownt", ())
+        self.Ts = {n: (self.T if t == self.lay.T and n not in ownt else t) for n, t in self.lay.Ts.items()}   # T: the slot stride
         assert not sliced or layout == "rcb" or layout.startswith("rcbq"), "--sliced sorts rcb lanes"
         assert order == "index" or sliced and layout == "rcb", "--order orders the lanes of --layout rcb --sliced"
         if sliced:      # the prefix property every narrow register relies on (spmd: lanes come from prep --sliced)
@@ -1706,6 +1710,11 @@ class Machine:
         if not self.is_vec(r):
             return 1
         return max(1, self.ext[r]) if r in self.ext else self.Ts[self.space[r].name]
+
+    def _narrow_patch(self, r):
+        """pvec: a patch vector narrower than T tiles stays in its own Ts-tile DRAM home (or nsmall overlay),
+        never claiming a T-tile L1 colour or the T-tile L1 span."""
+        return self.pvec and isinstance(r, int) and self.space[r].name.startswith("patch:") and self.size(r) < self.T
 
     def tiles(self, blks):
         """Tile-loop count of a block or of a fused segment's blocks: every vector it touches has the same tile count."""
@@ -2436,18 +2445,39 @@ class Machine:
             elif self.sched == 3:
                 # sched 3: sched 2's three orders, each cut where the fewest values cross (min-store cut points under
                 # the same cap rule, not the first boundary over it), the order whose cuts store the fewest
+                key = (lambda q: (self._crossing(q), len(q), self._peak_scratch(q))) if self.pvec else \
+                      (lambda q: (self._crossing(q), len(q)))
                 pieces = min((self._cut_dp(o, cap) for o in (self._schedule(ins[1]), _dfs_order(ins[1]),
-                                                             _dfs_order(ins[1], rev=True))),
-                             key=lambda q: (self._crossing(q), len(q)))
+                                                             _dfs_order(ins[1], rev=True))), key=key)
             else:
                 # sched 2: of the greedy order and the two depth-first orders, the one whose cuts store the fewest
                 # values (each crossing value is a vector store plus a re-read per later piece that reads it)
+                key = (lambda q: (self._crossing(q), len(q), self._peak_scratch(q))) if self.pvec else \
+                      (lambda q: (self._crossing(q), len(q)))
                 pieces = min((self._cut(o, cap) for o in (self._schedule(ins[1]), _dfs_order(ins[1]),
-                                                          _dfs_order(ins[1], rev=True))),
-                             key=lambda q: (self._crossing(q), len(q)))
+                                                          _dfs_order(ins[1], rev=True))), key=key)
             self.cuts["cap"] += len(pieces) - 1
             out += [("seg", q) if len(q) > 1 else q[0] for q in pieces]
         self.mir = out
+
+    def _peak_scratch(self, pieces):
+        """Max simultaneously live in-piece vector values across any block boundary (tie-breaker under --pvec)."""
+        best = 0
+        for blks in pieces:
+            last = {}
+            for j, b in enumerate(blks):
+                for r in _mir_uses(b):
+                    last[r] = j
+            bylast, live = Counter(), 0
+            for k, b in enumerate(blks, 1):
+                for _, r in b[2]:
+                    if self.is_vec(r) and last.get(r, -1) >= k:
+                        bylast[last[r]] += 1
+                        live += 1
+                if live > best:
+                    best = live
+                live -= bylast.pop(k, 0)
+        return best
 
     def _cut(self, blks, cap):
         """Split an ordered run into pieces where more than cap scratch values would be live across a boundary."""
@@ -2827,6 +2857,17 @@ class Machine:
                 c += 1
             slot[r] = c
         nsmall = 1 + max((c for r, c in slot.items() if not pool(r)), default=-1)
+        # fixed tiles: the anchor and the two zeroed fold tiles per parity. The anchor's value is never used: a
+        # one-tile preloaded register nothing writes (a vector, a mask included, may move to DRAM in _place; a
+        # written tile would add sync waits). When pvec moves all preloaded patches into wide, ro may be empty:
+        # reserve a dedicated read-only small slot so the anchor never aliases fold[0] (slot 0)
+        wr = {r for ins in mir for r in _mir_defs(ins)}
+        ro = sorted(slot[r] for r in self.pre if r in slot and not pool(r) and r not in wr and r not in self.fold)
+        if ro:
+            anchor = ro[0]
+        else:
+            anchor = nsmall
+            nsmall += 1
         sizes = sorted({cls(r) for r in slot if pool(r)}, reverse=True)
         gid, self.vsize0 = {}, []
         for n in sizes:
@@ -2840,13 +2881,8 @@ class Machine:
         self.ntiles = nsmall + int(voff[-1])
         self.nsmall, self.nvec = nsmall, len(self.vsize0)
         self.vslots = [(nsmall + int(o), n) for o, n in zip(voff, self.vsize0)]
-        # fixed tiles: the anchor and the two zeroed fold tiles per parity. The anchor's value is never used: a
-        # one-tile preloaded register nothing writes (a vector, a mask included, may move to DRAM in _place; a
-        # written tile would add sync waits)
-        wr = {r for ins in mir for r in _mir_defs(ins)}
-        ro = sorted(phys[r] for r in self.pre if r in phys and not pool(r) and r not in wr and r not in self.fold)
         assert nsmall > 0
-        phys["__anchor__"] = ro[0] if ro else 0
+        phys["__anchor__"] = anchor
         # halo slots, colored per plan into disjoint ranges: a slot's credit and data counters assume one sender set
         plan = {h: self.maps.plan_of[self.space[self.halo_regs[h[1]]].name] for h in halos}
         hphys, base = {}, 0
@@ -3019,7 +3055,8 @@ class Machine:
             for c in range(ncol):
                 lo, hi = ns + c * T, ns + (c + 1) * T
                 touch = [r for r, o in ovl.items() if o < hi and o + min(self.size(r), T) > lo]
-                if touch and all(ovl[r] == lo and ovl[r] + min(self.size(r), T) <= hi for r in touch):
+                if touch and all(ovl[r] == lo and ovl[r] + min(self.size(r), T) <= hi and not self._narrow_patch(r)
+                                 for r in touch):
                     pure.add(c)
             for r in list(ovl):
                 o = ovl[r]
@@ -3046,8 +3083,13 @@ class Machine:
                 if r in ovl:
                     vslot[r] = ("ovl", ovl[r])
                     continue
-                used = {col[y] for y in self.adj[r] if y in col}
-                c = next((c for c in range(l1_vec) if c not in used), None)
+                if self._narrow_patch(r):
+                    # pvec: a narrow patch space (typically 1 tile) never takes a T-tile L1 colour (it overlays on
+                    # free nsmall slots above when non-interfering, or lives in a Ts-tile DRAM home)
+                    c = None
+                else:
+                    used = {col[y] for y in self.adj[r] if y in col}
+                    c = next((c for c in range(l1_vec) if c not in used), None)
                 if c is not None:
                     col[r] = vslot[r] = c
                 else:
@@ -3335,7 +3377,7 @@ class Machine:
                 u = ins[1][-1]
                 if u[0] == "lds" and u[2] in D and (len(ins[1]) == 1 or (len(ins[1]) == 2 and ins[1][0][2] == "__anchor__")):
                     why = "constant" if u[2] in alias else "parts" if any(x != u[2] for x, h in nxt[3]) \
-                        else "self" if nxt[1] == u[2] else None
+                        else "self" if nxt[1] == u[2] else "patch" if self._narrow_patch(u[2]) else None
                     if why is None:
                         src = u[2]
                     else:
@@ -3366,7 +3408,8 @@ class Machine:
                         if u[0] == "ldr" and u[4] is not None and u[2] is not None and u[2] in D:
                             s = u[2]
                             why = "constant" if s in alias else "parts" if any(x != s for x, _ in u[5]) \
-                                else "self" if s in sdefs else "nobase" if u[4] not in self.base else None
+                                else "self" if s in sdefs else "nobase" if u[4] not in self.base \
+                                else "patch" if self._narrow_patch(s) else None
                             if why is None:
                                 cands[s] += 1
                             else:
@@ -3483,7 +3526,7 @@ class Machine:
                 continue
             if ins[0] == "halo":
                 h, s = ins[1], ins[2]
-                if s in D and s not in alias:
+                if s in D and s not in alias and not self._narrow_patch(s):
                     if cur == s:
                         out.append(("halo", h, held))
                         l1_halos += 1
@@ -3506,7 +3549,7 @@ class Machine:
                             srcs = {x for x, _ in u[5]} | ({u[2]} if u[2] is not None else set())
                             if len(srcs) == 1:
                                 s0 = next(iter(srcs))
-                                if s0 in D and s0 not in alias and s0 not in seg_defs:
+                                if s0 in D and s0 not in alias and s0 not in seg_defs and not self._narrow_patch(s0):
                                     cand[s0] += 1
                 if cand:
                     src = cur if cur in cand else cand.most_common(1)[0][0]
@@ -3555,7 +3598,7 @@ class Machine:
                 u = ins[1][-1]
                 if u[0] == "lds" and u[2] in D and (len(ins[1]) == 1 or (len(ins[1]) == 2 and ins[1][0][2] == "__anchor__")):
                     why = "constant" if u[2] in alias else "parts" if any(x != u[2] for x, h in nxt[3]) \
-                        else "self" if nxt[1] == u[2] else None
+                        else "self" if nxt[1] == u[2] else "patch" if self._narrow_patch(u[2]) else None
                     if why is None:
                         src, kind = u[2], "lds"
                     else:
@@ -3564,20 +3607,20 @@ class Machine:
                     srcs = {x for x, _ in nxt[3]}
                     if len(srcs) == 1:
                         s0 = next(iter(srcs))
-                        if s0 in D and s0 not in alias and nxt[1] != s0 and (cur == s0 or s0 in pending_halo):
+                        if s0 in D and s0 not in alias and not self._narrow_patch(s0) and nxt[1] != s0 and (cur == s0 or s0 in pending_halo):
                             src, kind = s0, "fill"
             elif ins[0] == "blk" and len(ins[1]) == 1 and ins[1][0][0] == "ldr" and ins[1][0][4] is not None:
                 u = ins[1][0]
                 srcs = {x for x, _ in u[5]} | ({u[2]} if u[2] is not None else set())
                 if len(srcs) == 1:
                     s0 = next(iter(srcs))
-                    if s0 in D and s0 not in alias and s0 not in _mir_defs(ins):
+                    if s0 in D and s0 not in alias and not self._narrow_patch(s0) and s0 not in _mir_defs(ins):
                         src, kind = s0, "ldr_blk"
             elif ins[0] == "gather":
                 srcs = {x for x, _ in ins[3]}
                 if len(srcs) == 1:
                     s0 = next(iter(srcs))
-                    if s0 in D and s0 not in alias and ins[1] != s0 and (cur == s0 or s0 in pending_halo):
+                    if s0 in D and s0 not in alias and not self._narrow_patch(s0) and ins[1] != s0 and (cur == s0 or s0 in pending_halo):
                         src, kind = s0, "unsplit"
             if src is not None:
                 ensure_span(src)
