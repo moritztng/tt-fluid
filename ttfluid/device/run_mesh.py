@@ -320,6 +320,9 @@ if a.from_images:   # the device run from per-chip images (lower/image_dev.py): 
     assert a.noemu or a.ref, "--from-images: no lowering to emulate (--noemu, or --ref a saved reference)"
     IMG, m, E, gtab, info, cells, place, SHS, NSH = image_dev.setup(a.from_images, LOWER, K, P, R, C)
     ttfluid.resident.encode.WIDE = a.wide or m.T > 64   # the images were lowered so (below)
+    if LOWER["page"] != a.page:   # --l1 auto raised --page at the lowering (setup took the images' value)
+        a.page = LOWER["page"]
+        print("images lowered with --page %d: code ring raised" % a.page, flush=True)
     if IMG.shared["flags"].get("phase") and not a.phase:   # images lowered with --phase carry the markers: run with CFD_PHASE
         a.phase = True
         print("images lowered with --phase: CFD_PHASE on", flush=True)
@@ -508,11 +511,21 @@ else:
         ST.methods(ttfluid.resident.tabstream, ["stream"])
         with ST("encode"):
             E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips)
+
+        def fit_page(E):   # --l1 auto sizes the code ring too: it must hold the longest tile loop at once
+            if a.l1 == "auto" and a.page and E.loop_pages >= a.page:
+                while E.loop_pages >= a.page:
+                    a.page *= 2
+                LOWER["page"] = a.page   # the images carry the ring they need
+                print("l1 auto: --page raised to %d (a tile loop spans %d code pages)" % (a.page, E.loop_pages), flush=True)
+
+        fit_page(E)
         if a.l1 == "auto" and cb_bytes(E, full_gcache=True) > a.l1_bytes:   # as run_vm.py: as many vector slots in L1 as fit
             k = max(0, int((a.l1_bytes - (cb_bytes(E, full_gcache=True) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
             while True:
                 m.place(k, print)
                 E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips)
+                fit_page(E)
                 cb = cb_bytes(E, full_gcache=True)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
                 if cb <= a.l1_bytes or k == 0:
