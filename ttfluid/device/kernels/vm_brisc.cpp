@@ -370,16 +370,20 @@ void kernel_main() {
     constexpr uint32_t KW = (KP + 3) & ~3u;       // their stride in words, so every block starts 16-B aligned
     constexpr uint32_t PP = (P + 3) & ~3u;        // one chip's P partials, padded the same way
 #if defined(CFD_MESH) && defined(CFD_RED2)
-    // two-stage reductions only (K * P > 1024): a fold tile gets this chip's P partials or the K chip sums, no pairs
+    // two-stage reductions (K * P > 1024 or >= 8 chips): a fold tile gets this chip's P partials or the K chip sums;
+    // up to 3 joint sums share one B_RED (broadcast via bc; scope 2 packs words 0..2 into the existing 16-B XB block)
     constexpr uint32_t KF = K > P ? K : P;
-    constexpr uint32_t BW = 4 * ((KF + 3) & ~3u) + 16;
-    constexpr uint32_t XB = 16;                   // all-gather block per chip: its chip sum
+    constexpr uint32_t RW = (KF + 3) & ~3u;
+    constexpr uint32_t BW = 12 * RW + 16;
+    constexpr uint32_t XB = 16;                   // all-gather block per chip: up to 3 chip sums (words 0..2)
 #elif defined(CFD_MESH)
     constexpr uint32_t KF = KP;
+    constexpr uint32_t RW = KW;
     constexpr uint32_t BW = 8 * KW + 16;          // {K * P partials, seq last} (the sync layout run_mesh.py assumes)
     constexpr uint32_t XB = 12 * PP;              // all-gather block per chip: P partials per sum, up to 3 sums
 #else
     constexpr uint32_t KF = KP;
+    constexpr uint32_t RW = KW;
     constexpr uint32_t BW = 4 * KW + 16;
 #endif
     // reduction broadcast base: after core 0's gather slots, or on a mesh (BW grows with K * P) past the fixed words
@@ -394,9 +398,9 @@ void kernel_main() {
 #endif
     constexpr uint32_t E0 = RB + 2 * BW;
 #ifdef CFD_MESH
-    static_assert(KF <= 1024 && GB + 32 * P <= (GB == 1024 ? 4 * W_NDONE : RB) && E0 + 1616 <= SYNCB, "sync region");
+    static_assert(KF <= 1024 && 3 * RW <= 4096 - 8 && GB + 32 * P <= (GB == 1024 ? 4 * W_NDONE : RB) && E0 + 1616 <= SYNCB, "sync region");
 #else
-    static_assert(KF <= 1024 && 1024 + 32 * P <= 4 * W_NDONE && E0 <= 4 * W_NDONE, "sync region");
+    static_assert(KF <= 1024 && 3 * RW <= 4096 - 8 && 1024 + 32 * P <= 4 * W_NDONE && E0 <= 4 * W_NDONE, "sync region");
 #endif
     constexpr auto a_arena = TensorAccessorArgs<21>();
     constexpr auto a_c = TensorAccessorArgs<a_arena.next_compile_time_args_offset()>();
@@ -930,8 +934,8 @@ void kernel_main() {
                         for (uint32_t k = 0; k < P && run; ++k) {
                             if (!WAIT_EQ(&R[4 * k + 1], nred, 8)) run = false;
                             ST[k] = R[4 * k];
-                            ST[KW + k] = R[4 * k + 2];
-                            ST[2 * KW + k] = R[4 * k + 3];
+                            ST[RW + k] = R[4 * k + 2];
+                            ST[2 * RW + k] = R[4 * k + 3];
                         }
                         if (!run) break;
                     }
@@ -945,23 +949,31 @@ void kernel_main() {
                         const uint32_t blk = xr + 512 + (nxg & 1) * K * XB, u = (nxg + 1) >> 1;
                         const uint32_t crow = E0 + 1536 + 16 * (2 * (nxg & 1)), ccol = crow + 16;   // sync offsets
                         volatile tt_l1_ptr uint32_t* own = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(blk + pid * bs);
-                        if (scope == 2)
+                        if (scope == 2) {
                             own[0] = A[part * 1024];
-                        else
+                            if (more) own[1] = A[part2 * 1024];
+                            if (more > 1) own[2] = A[part3 * 1024];
+                        } else {
                             for (uint32_t j = 0; j <= more; ++j)
-                                for (uint32_t k = 0; k < P; ++k) own[j * PP + k] = ST[j * KW + k];
+                                for (uint32_t k = 0; k < P; ++k) own[j * PP + k] = ST[j * RW + k];
+                        }
                         mcast(0, blk + pid * bs, bs, sync + crow);
                         if (!WAIT_GE(&S[crow / 4], u * (mw - 1), 35)) { run = false; break; }
                         for (uint32_t c = 0; c < mw; ++c)
                             mcast(1, blk + get_arg_val<uint32_t>(9 + my * mw + c) * bs, bs, sync + ccol);
                         if (!WAIT_GE(&S[ccol / 4], u * (mh - 1) * mw, 36)) { run = false; break; }
                         const volatile tt_l1_ptr uint32_t* all = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(blk);
-                        if (scope == 2)
-                            for (uint32_t k = 0; k < K; ++k) ST[k] = all[4 * k];
-                        else
+                        if (scope == 2) {
+                            for (uint32_t k = 0; k < K; ++k) {
+                                ST[k] = all[4 * k];
+                                if (more) ST[RW + k] = all[4 * k + 1];
+                                if (more > 1) ST[2 * RW + k] = all[4 * k + 2];
+                            }
+                        } else {
                             for (uint32_t c = 0; c < K; ++c)
                                 for (uint32_t j = 0; j <= more; ++j)
-                                    for (uint32_t k = 0; k < P; ++k) ST[j * KW + c * P + k] = all[((1 + more) * c + j) * PP + k];
+                                    for (uint32_t k = 0; k < P; ++k) ST[j * RW + c * P + k] = all[((1 + more) * c + j) * PP + k];
+                        }
                         MESH_ACC(48, tr);
                         ++hdr[49];
 #if defined(CFD_STOP) && CFD_STOP == 2
@@ -973,11 +985,17 @@ void kernel_main() {
 #endif
                     volatile tt_l1_ptr uint32_t* seqw = ST + 4096 - 8;
                     *seqw = nred;
+#if defined(CFD_MESH) && defined(CFD_RED2)
+                    // broadcast all 1..3 sums via bc (1 multicast) so every core writes fold2/fold3 locally
+                    // after its own B_WAITC (scope 2 has no per-core gather barrier before core 0 multicasts)
+                    noc_async_write_multicast_loopback_src(stage, mc_base | bc, 4 * (more * RW + nb), P, true);
+#else
                     noc_async_write_multicast_loopback_src(stage, mc_base | bc, 4 * nb, P, true);
                     if (more)
-                        noc_async_write_multicast_loopback_src(stage + 4 * KW, mc_base | (arena + fold2 * 4096), 4 * nb, P, true);
+                        noc_async_write_multicast_loopback_src(stage + 4 * RW, mc_base | (arena + fold2 * 4096), 4 * nb, P, true);
                     if (more > 1)
-                        noc_async_write_multicast_loopback_src(stage + 8 * KW, mc_base | (arena + fold3 * 4096), 4 * nb, P, true);
+                        noc_async_write_multicast_loopback_src(stage + 8 * RW, mc_base | (arena + fold3 * 4096), 4 * nb, P, true);
+#endif
                     noc_semaphore_set_multicast_loopback_src(stage + (4096 - 8) * 4, mc_base | (bc + BW - 16), P);
                     if (!wbar(26)) { run = false; break; }
                 }
@@ -985,6 +1003,16 @@ void kernel_main() {
                 if (!WAIT_EQ(&Bc[(BW - 16) / 4], nred, 8)) { run = false; break; }
                 volatile tt_l1_ptr uint32_t* F = A + fold * 1024;
                 for (uint32_t k = 0; k < nb; ++k) F[k] = Bc[k];
+#if defined(CFD_MESH) && defined(CFD_RED2)
+                if (more) {
+                    volatile tt_l1_ptr uint32_t* F2 = A + fold2 * 1024;
+                    for (uint32_t k = 0; k < nb; ++k) F2[k] = Bc[RW + k];
+                }
+                if (more > 1) {
+                    volatile tt_l1_ptr uint32_t* F3 = A + fold3 * 1024;
+                    for (uint32_t k = 0; k < nb; ++k) F3[k] = Bc[2 * RW + k];
+                }
+#endif
                 break;
             }
             case B_GATHER: {

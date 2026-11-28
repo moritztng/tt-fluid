@@ -296,8 +296,15 @@ class MachineEmu:
                     rc, rp, sc, sl = self.hplan[m.halo_plan[hs]]
                     H[hs][rc, rp] = A[phys[ins[2]]][sc, sl]
                 elif op in ("red", "red2"):
-                    scope, G = (ins[3] if op == "red" and len(ins) > 3 else 0), m.maps.group
-                    for fr, pr in zip(ins[1::2], ins[2::2]) if op == "red2" else [(ins[1], ins[2])]:
+                    G = m.maps.group
+                    if op == "red2":
+                        scope = ins[-1] if len(ins) % 2 == 0 else 0
+                        body = ins[1:-1] if len(ins) % 2 == 0 else ins[1:]
+                        pairs = list(zip(body[0::2], body[1::2]))
+                    else:
+                        scope = ins[3] if len(ins) > 3 else 0
+                        pairs = [(ins[1], ins[2])]
+                    for fr, pr in pairs:
                         self._chk(pr, pc)
                         f = A[phys[fr]]
                         x = A[phys[pr]][:, 0]

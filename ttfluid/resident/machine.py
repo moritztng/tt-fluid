@@ -1452,11 +1452,12 @@ class Machine:
     def __init__(self, prog, mesh, P, nslot=NSLOT, log=print, layout="rcb", tiles=None, l1_vec=None, fuse=False, scratch_cap=32,
                  span_homes=False, hoist=False, cap_min=False, sched=False, amg_vec=False, ptiles=False, bcast_run=False, joint_red=False, fold1=False,
                  gsplit=False, fusepart=False, bgather=False, wplace=False, mad=False, bscal=False, hsplit=False, bloc=0, hrun=False, chip_cores=None, red2=None, chip_line=False, redm=False, pseg=False, dedup=False, narrow=False, lsched=False, sliced=False, cse_ir=False, hlate=False, hre=0, span=0, lsplit=False, order="index", hpack=False, gsmin=0.0, gbatch=False):
-        # two-stage reductions: fold the chip's partials, then the K chip sums; no joint reductions then. Needed when
-        # K * P partials do not fit one fold tile, and the default from 8 chips (r13 2x4: 520.3 vs 546.9 ms/it)
+        # two-stage reductions: fold the chip's partials, then the K chip sums. Needed when K * P partials do not fit
+        # one fold tile, and the default from 8 chips (r13 2x4: 520.3 vs 546.9 ms/it). Joint reductions (redm/joint_red)
+        # pack up to 3 sums into both stages (scope 1 via bc, scope 2 in the 16-B XB chip block: 0 extra fabric bytes).
         self.red2 = bool(chip_cores) and ((P > LANES or P >= 8 * chip_cores) if red2 is None else red2)
         # redm: move independent sums next to each other first (_adjacent_reduces), then joint_red groups them
-        joint_red = (joint_red or redm) and not self.red2
+        joint_red = bool(joint_red or redm)
         self.redm = joint_red
         self.prog, self.P, self.nslot, self.bcast_run, self.joint_red = prog, P, nslot, bcast_run, joint_red
         self.fold1, self.gsplit, self.fusepart, self._log = fold1, gsplit, fusepart, log
@@ -1559,7 +1560,8 @@ class Machine:
         assert not self.red2 or (chip_cores <= LANES and P // chip_cores <= LANES)
         assert self.red2 or P <= LANES, "K * P partials exceed one fold tile"
         # fixed zeroed tiles, alternating per reduction (triples under joint_red, a second stage under red2)
-        self.fold = [self._tmp(SCALAR) for _ in range(6 if joint_red else 4 if self.red2 else 2)]
+        # fold tiles: 2 parities x (3 joint sums if joint_red else 1) x (2 stages if red2 else 1)
+        self.fold = [self._tmp(SCALAR) for _ in range((12 if self.red2 else 6) if joint_red else 4 if self.red2 else 2)]
         for r in self.fold:
             self.pre[r] = None
         self.nred = 0
@@ -1815,14 +1817,21 @@ class Machine:
                     mir.append(("blk", partial, [(0, part)]))
                     parts.append(part)
                     tmps.append(self._tmp(SCALAR))
-                if pair:
+                if self.red2:   # scope 1: this chip's partials; scope 2: the K chip sums (1..3 sums jointly)
+                    if pair:
+                        mir.append(("red2",) + tuple(x for f, p in zip(folds, parts) for x in (f, p)) + (1,))
+                    else:
+                        mir.append(("red", folds[0], parts[0], 1))
+                    mir.append(("blk", [u for i in range(len(group)) for u in (("ld", i, folds[i]), ("fold", i))],
+                                [(i, tmps[i]) for i in range(len(group))]))
+                    folds = self.fold[6 + 3 * k:6 + 3 * k + 3] if self.joint_red else [self.fold[2 + k]]
+                    if pair:
+                        mir.append(("red2",) + tuple(x for f, p in zip(folds, tmps) for x in (f, p)) + (2,))
+                    else:
+                        mir.append(("red", folds[0], tmps[0], 2))
+                    tmps = [self._tmp(SCALAR) for _ in group]
+                elif pair:
                     mir.append(("red2",) + tuple(x for f, p in zip(folds, parts) for x in (f, p)))
-                elif self.red2:   # scope 1: this chip's partials; scope 2: the K chip sums
-                    mir.append(("red", folds[0], parts[0], 1))
-                    mir.append(("blk", [("ld", 0, folds[0]), ("fold", 0)], [(0, tmps[0])]))
-                    folds = [self.fold[2 + k]]
-                    mir.append(("red", folds[0], tmps[0], 2))
-                    tmps = [self._tmp(SCALAR)]
                 else:
                     mir.append(("red", folds[0], parts[0]))
                 mir.append(("blk", [u for i in range(len(group)) for u in (("ld", i, folds[i]), ("fold", i))],
@@ -3774,8 +3783,10 @@ class Machine:
                 elif x[0] == "seg":
                     for b in x[1]:
                         nonu |= blk_nonu(b)
-                elif x[0] in ("red", "red2"):
-                    nonu |= set(x[1::2])
+                elif x[0] == "red":
+                    nonu.add(x[1])
+                elif x[0] == "red2":
+                    nonu |= set(_red2_split(x)[0])
                 elif x[0] in ("gather", "fetch"):
                     nonu.add(x[1])
             if len(nonu) == n0:
@@ -3919,6 +3930,14 @@ class Machine:
 
 
 # ---- MIR helpers
+def _red2_split(ins):
+    """("red2", f1, p1, f2, p2[, f3, p3][, scope]) -> (folds, parts, scope)."""
+    has_scope = len(ins) % 2 == 0
+    scope = ins[-1] if has_scope else 0
+    body = ins[1:-1] if has_scope else ins[1:]
+    return body[0::2], body[1::2], scope
+
+
 def _mir_uses(ins):
     op = ins[0]
     if op == "seg":       # the values the run reads before writing them
@@ -3943,7 +3962,7 @@ def _mir_uses(ins):
     if op == "red":
         return [ins[2]]
     if op == "red2":
-        return list(ins[2::2])
+        return list(_red2_split(ins)[1])
     if op in ("out",):
         return [ins[2]]
     if op == "jumpif":
@@ -3966,7 +3985,7 @@ def _mir_defs(ins):
     if op == "red":
         return [ins[1]]
     if op == "red2":
-        return list(ins[1::2])
+        return list(_red2_split(ins)[0])
     if op == "fetch":
         return [ins[1]]
     return []
@@ -3986,7 +4005,9 @@ def _rename_uses(ins, ren):
     if op in ("red", "out"):
         return (op, ins[1], f(ins[2])) + tuple(ins[3:])
     if op == "red2":
-        return (op,) + tuple(x if i % 2 == 0 else f(x) for i, x in enumerate(ins[1:]))
+        folds, parts, scope = _red2_split(ins)
+        tail = (scope,) if len(ins) % 2 == 0 else ()
+        return (op,) + tuple(x for fl, pt in zip(folds, parts) for x in (fl, f(pt))) + tail
     if op == "keep":
         return ("keep", [f(r) for r in ins[1]])
     return ins
@@ -4112,7 +4133,8 @@ def _mir_access(ins, phys):
         a.append(("B", phys[ins[2]], "R"))
         a.append(("B", phys[ins[1]], "W"))
     elif op == "red2":
-        a += [("B", phys[r], "R") for r in ins[2::2]] + [("B", phys[r], "W") for r in ins[1::2]]
+        folds, parts, _ = _red2_split(ins)
+        a += [("B", phys[r], "R") for r in parts] + [("B", phys[r], "W") for r in folds]
     elif op == "out":
         a.append(("B", phys[ins[2]], "R"))
     elif op == "fetch":
