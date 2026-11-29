@@ -68,8 +68,8 @@ are what the convergence criterion leaves open, not what the arithmetic adds.
 
 k-epsilon, realizable k-epsilon and Spalart-Allmaras are tested the way k-omega SST is: SIMPLE iterations 2 and 3
 started from OpenFOAM v2412's own iteration-1 fields agree with OpenFOAM to better than 1e-9 in every field
-(`tests/test_vs_openfoam.py`), and one model constant off by about 1 % fails that test by more than five orders of magnitude or
-so. For Spalart-Allmaras and realizable k-epsilon the reference is OpenFOAM restarted from its iteration 1, because
+(`tests/test_vs_openfoam.py`), and one model constant off by about 1 % fails that test by more than five orders of
+magnitude. For Spalart-Allmaras and realizable k-epsilon the reference is OpenFOAM restarted from its iteration 1, because
 OpenFOAM recomputes the eddy viscosity at start-up and its continuous run differs from its own restart by 1e-5.
 
 k-epsilon, Spalart-Allmaras and laminar flow run on the device. Converged pitzDaily on one Blackhole chip (AICLK
