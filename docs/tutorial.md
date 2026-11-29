@@ -78,7 +78,8 @@ The case is `incompressible/simpleFoam/HPC_motorbike/Small` of the OpenFOAM HPC 
 ```bash
 FLAGS="--arch bh --mesh 1,2 --layout rcb --wplace 3 --gw 1 --nsh 1 --page 32 --nwin 2560 --tabstream --lsched --phase \
   --sliced --fuse --cse 4 --gbatch 1 --hlate 1 --strips --tsort 1 --l1 3 --l1-bytes 1461760 --lsplit 1 --tabdense 530 \
-  --span 3 --span-homes 1 --pseg 4 --dedup 2 --tdefer 1 --amg --amg-kind matched --amg-stack --amg-chunk 3 \
+  --span 3 --span-homes 1 --pseg 4 --dedup 2 --tdefer 1 --deadpass 1 --kfold 1 --gcache 4 \
+  --amg --amg-kind matched --amg-stack --amg-chunk 3 \
   --amg-shape agg=4,fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.35 \
   --forces motorbike/system/controlDict:forceCoeffsAll"
 PYTHONHASHSEED=0 python -m ttfluid.device.run_mesh case 800 --case motorbike $FLAGS --images img_k2
@@ -121,7 +122,11 @@ free at that point, `--wplace 3` ranks the vectors for L1 by how often their byt
 by their passes, `--tdefer 1` moves short vector blocks behind the full-width ones so that they do not cut a fused
 run, and `--page 32` is the code ring those programs need. These
 four take the first 100 iterations from 49.4 s to 43.2 s on the same build and end on the same state (legs `MG5c` and
-`S5`). [architecture.md](architecture.md) describes the options. The first 100 iterations took 161 s on the device with
+`S5`). `--deadpass 1` skips the tile passes of a core that cannot change a live value there, and `--kfold 1` does
+not stream a constant page that holds one value in every lane: the kernel fills it from a three-entry palette. Each
+keeps a table in one L1 tile per core, so `--gcache 4` leaves them two of the six gather cache slots. The two take
+the 43.2 s to 40.5 s, again on the same state (legs `L6c` and `L6`). [architecture.md](architecture.md) describes the
+options. The first 100 iterations took 161 s on the device with
 v0.1.0's line and 108 s with the line this tutorial gave before; the raw logs of all these legs are in
 `results/tenstorrent/galaxy-blackhole-pair/`.
 
@@ -141,9 +146,9 @@ python -m ttfluid.device.run_mesh case 800 --case motorbike $FLAGS --from-images
   --noemu --runs 1 --links 0 --rlink 1 --dshare 13,13,13,12,13 --out motorbike.jsonl
 ```
 
-On two Blackhole chips at 1350 MHz the first 100 iterations take 43.2 s of device time (measured on two chips of a
+On two Blackhole chips at 1350 MHz the first 100 iterations take 40.5 s of device time (measured on two chips of a
 Blackhole Galaxy). A QuietBox 2 runs two such cases at once, one per board (`TT_VISIBLE_DEVICES=2,3` for the second).
-The run sizes its gather cache to the L1 memory that is left and chooses `--bpatch` from counts stored in the images.
+The run chooses `--bpatch` from counts stored in the images.
 `--dshare 13,13,13,12,13` spreads the dense gathers over all five processors of a core; without it the run uses four.
 It prints each choice.
 
