@@ -159,7 +159,7 @@ def prof(hdr, log=print):
     BN = ["SCAL", "SIGC", "WAITC", "SIGN", "WAITN", "HALO", "RED", "OUT", "FETCH", "JMP", "BRT", "SINK"]
     NN = ["END", "SIGC", "WAITC", "SIGB", "WAITB", "GATHER", "HALO", "JMP", "BRT", "STREAM"]
     h = hdr.astype(np.float64)
-    for lo, hi in ((64, 80), (96, 112), (128, 248), (288, 296)):   # cycle words are stored in 16-cycle units
+    for lo, hi in ((64, 80), (96, 112), (128, 248), (288, 296), (304, 312)):   # cycle words are stored in 16-cycle units
         h[:, lo:hi] *= 16
     def tab(base, cbase, names):
         cyc, cnt = h[:, base:base + len(names)].mean(0), h[:, cbase:cbase + len(names)].mean(0)
@@ -178,6 +178,12 @@ def prof(hdr, log=print):
     c["n_stream"]["patch_entries"] = dict(cyc=0, n=part(1)["cyc"])
     c["n_gather"] = dict(halo_wait=part(2), scatter=part(3))
     c["n_stream"].update(ent_l1=part(4), ent_dram=part(5), ent_halo=part(6), ent_zero=part(7))
+    # parts 24..31 (hdr 304 / 312), outside STREAM's waits: a page's window reads, its slot checks and reservation,
+    # the reader's own share of the dense tiles (n: dense tiles, 1,024 lanes each) and its wait for the helpers, the
+    # prefetch after a patched page's barrier, the --bpatch jobs, the op's prologue, 1,024 empty timers
+    part2 = lambda i: dict(cyc=round(float(h[:, 304 + i].mean())), n=round(float(h[:, 312 + i].mean())))
+    c["n_stream"].update({nm: part2(i) for i, nm in enumerate(
+        ("window", "reserve", "dense_own", "dense_wait", "prefetch", "bjobs", "prologue", "timer_x1024"))})
     c["b_halo"] = {nm: dict(cyc=round(float(h[:, 76 + i].mean())), n=round(float(h[:, 92 + i].mean())))
                                for i, nm in enumerate(("credit_wait", "copy", "wbar"))}
     log("census parts", json.dumps(dict(n_gather=c["n_gather"], b_halo=c["b_halo"])), flush=True)

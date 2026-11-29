@@ -560,6 +560,10 @@ void kernel_main() {
         }                                                                        \
         ok_;                                                                     \
     })
+#if defined(CFD_DENSE) && defined(CFD_PROF)
+    uint64_t dcyc[2] = {0, 0};   // --prof: this core's own share of the dense tiles, its wait for the helpers
+    uint32_t dcnt = 0;
+#endif
 #ifdef CFD_DENSE
     // Dispatch a 1,024-lane dense gather across up to 5 RISCs (NCRISC, BRISC, UNPACK, MATH, PACK) with disjoint
     // contiguous lane slices; waits for every active helper before returning so halo/zero overlays stay bit-exact.
@@ -614,7 +618,16 @@ void kernel_main() {
 #ifdef CFD_TMBOX
         if (nU) S[T_SEQ] = ++tseq;
 #endif
+#ifdef CFD_PROF
+        const uint32_t td0_ = get_timestamp_32b();
+#endif
         if (nN) cfd_gather16(gs, ix, nN, o);
+#ifdef CFD_PROF
+        const uint32_t td1_ = get_timestamp_32b();
+        dcyc[0] += td1_ - td0_;
+        ++dcnt;
+        struct DW_ { uint64_t& a; uint32_t t; ~DW_() { a += get_timestamp_32b() - t; } } dw_{dcyc[1], td1_};
+#endif
 #ifdef CFD_BMBOX
         if (nB && !WAIT_UNTIL(S[M_DONE] == bseq, 21)) return false;
 #endif
@@ -664,9 +677,9 @@ void kernel_main() {
     auto hbuf = [&](uint32_t s) -> const uint32_t* { return H + (s < NH ? hoff[s] : 0); };
     uint32_t nops = 0, ngather = 0, nvals = 0, npages = 0;
 #ifdef CFD_PROF
-    uint64_t cyc[24];   // stored in 16-cycle units (>> 4), as BRISC
-    uint32_t cnt[24];   // census: cycles and counts per op, to hdr 96 + op / 112 + op; parts 16.. to 288 / 296
-    for (uint32_t i = 0; i < 24; ++i) cyc[i] = cnt[i] = 0;
+    uint64_t cyc[32];   // stored in 16-cycle units (>> 4), as BRISC
+    uint32_t cnt[32];   // census: cycles and counts per op, to hdr 96 + op / 112 + op; parts 16.. to 288 / 296, 24.. to 304 / 312
+    for (uint32_t i = 0; i < 32; ++i) cyc[i] = cnt[i] = 0;
     uint32_t tprev = get_timestamp_32b();
     // inside STREAM (hdr 96 + 10..12): waiting for a free cb_in slot, read barriers, the patch; parts 16..17: the
     // patch's barrier and residue entries; inside GATHER (parts 18..19): waiting for the halo, the local and halo scatters
@@ -677,6 +690,10 @@ void kernel_main() {
         cyc[i] += get_timestamp_32b() - t0_;           \
         ++cnt[i];                                      \
     }
+    // parts 24..31 (STREAM, outside its waits): the window reads of a page, its slot checks and reservation, this
+    // core's share of the dense tiles, its wait for the helpers, the prefetch after a patched page's barrier, the
+    // --bpatch jobs, the op's prologue, and 1,024 empty timers (what one PSUB costs)
+    for (uint32_t i = 0; i < 1024; ++i) PSUB(31, asm volatile("" ::: "memory"));
 #else
 #define PSUB(i, x) x
 #endif
@@ -934,6 +951,9 @@ void kernel_main() {
                 break;
             }
             case N_STREAM: {
+#ifdef CFD_PROF
+                const uint32_t tpro_ = get_timestamp_32b();
+#endif
                 ginv();
                 // entries: src, shift << SS | (map + 1) << 4 | nparts (map + 1 = 0: no patch), then (part src, halo
                 // slot) per part
@@ -1080,6 +1100,10 @@ void kernel_main() {
                     pend = 0;
                 };
 #endif
+#ifdef CFD_PROF
+                cyc[30] += get_timestamp_32b() - tpro_;
+                ++cnt[30];
+#endif
                 for (uint32_t t = 0; t < tn && run; ++t) {
                     const uint32_t lo = t * 1024, hi = lo + 1024;
                     p = e0;
@@ -1097,12 +1121,24 @@ void kernel_main() {
 #ifdef CFD_TRID
                         if (pend && !cb_pages_reservable_at_back(cb_in, pend + 1)) retire(true);
 #else
+#ifdef CFD_PROF
+                        bool full_;
+                        PSUB(25, full_ = pend && !cb_pages_reservable_at_back(cb_in, pend + 1));
+                        if (full_) drain();
+#else
                         if (pend && !cb_pages_reservable_at_back(cb_in, pend + 1)) drain();
+#endif
 #endif
                         bool ok = true;
                         PSUB(10, ok = WAIT_UNTIL(cb_pages_reservable_at_back(cb_in, pend + 1), 17));
                         if (!ok) { run = false; break; }
+#ifdef CFD_PROF
+                        const uint32_t trs_p = get_timestamp_32b();
+#endif
                         cb_reserve_back(cb_in, pend + 1);
+#ifdef CFD_PROF
+                        cyc[25] += get_timestamp_32b() - trs_p;
+#endif
 #ifdef CFD_TRID
                         uint32_t pg = get_write_ptr(cb_in) + pend * PS;
                         if (pg >= in1) pg -= RING * PS;
@@ -1116,9 +1152,9 @@ void kernel_main() {
                         // a dense twin's tile (header word 1 bit 31, tabstream.py): gathered below, no window read
                         const uint32_t mq_ = (N[p + 1] >> 4) & SM ? T[(N[p + 1] >> 4) & SM] : 0;
                         const bool dn = mq_ && (T[(mq_ & 0xfffff) + 1] >> 31) && t < (mq_ >> 20);
-                        if (!dn) window(d, t, sh, pg);
+                        if (!dn) PSUB(24, window(d, t, sh, pg));
 #else
-                        window(d, t, sh, pg);
+                        PSUB(24, window(d, t, sh, pg));
 #endif
 #endif
                         ++pend;
@@ -1145,6 +1181,9 @@ void kernel_main() {
                             const uint32_t cur_b = pbuf;
                             np_ = N[p + 1] & 0xf;
                             sp = sp_[cur_b], sn = sn_[cur_b];
+#ifdef CFD_PROF
+                            const uint32_t tpf_ = get_timestamp_32b();
+#endif
                             if (pend > 1) {
                                 cb_push_back(cb_in, pend - 1);
                                 npages += pend - 1;
@@ -1164,6 +1203,10 @@ void kernel_main() {
                                     pf_load(pp_pf, nt_pf, pbuf);
                                 }
                             }
+#ifdef CFD_PROF
+                            cyc[28] += get_timestamp_32b() - tpf_;
+                            ++cnt[28];
+#endif
 #else
 #ifdef CFD_TABSTREAM
                             np_ = N[p + 1] & 0xf;
@@ -1206,6 +1249,9 @@ void kernel_main() {
                             // BRISC scatters the upper (8 - CFD_BPATCH) / 8 of every L1-source local section (vm_brisc.cpp
                             // bsvc); this core does the rest, then waits for its DONE before the page is pushed
                             uint32_t nj = 0, nkeep[8];
+#ifdef CFD_PROF
+                            const uint32_t tbj_ = get_timestamp_32b();
+#endif
 #ifdef CFD_TPAT
                             // compute's UNPACK is a third thread on the page: it takes CFD_TPAT / 8 of every share BRISC
                             // gets a part of, out of what is left to this core (the T mailbox of CFD_TGTS; UNPACK waits for
@@ -1247,6 +1293,10 @@ void kernel_main() {
                                 asm volatile("" ::: "memory");
                                 S[T_SEQ] = ++tseq;
                             }
+#endif
+#ifdef CFD_PROF
+                            cyc[29] += get_timestamp_32b() - tbj_;
+                            cnt[29] += nj;
 #endif
 #endif
                             for (uint32_t k = 0; k < np_; ++k) {
@@ -1501,6 +1551,13 @@ void kernel_main() {
     for (uint32_t i = 0; i < 8; ++i) {
         hdr[288 + i] = static_cast<uint32_t>(cyc[16 + i] >> 4);
         hdr[296 + i] = cnt[16 + i];
+    }
+#ifdef CFD_DENSE
+    cyc[26] = dcyc[0], cyc[27] = dcyc[1], cnt[26] = cnt[27] = dcnt;
+#endif
+    for (uint32_t i = 0; i < 8; ++i) {
+        hdr[304 + i] = static_cast<uint32_t>(cyc[24 + i] >> 4);
+        hdr[312 + i] = cnt[24 + i];
     }
 #endif
     // drain until BRISC reports compute done: feed compute's and BRISC's waits, swallow their signals
