@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import fvc, linsolve
+from . import fvc, linsolve, supported
 from .fields import InletOutlet, VolField
 from .foamio import read_dict
 from .mesh import Mesh
@@ -69,21 +69,14 @@ class Case:
 
     def div_scheme(self, key):
         divs = self.schemes["divSchemes"]
-        return _scheme(divs[key], divs)
+        return _scheme(supported.lookup(divs, key), divs)
 
     def velocity_damping(self):
         """(UMax, C) of each velocityDampingConstraint in fvOptions/fvConstraints (selectionMode all only)."""
         out = []
-        for f in ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints"):
-            if not (self.path / f).exists():
-                continue
-            for name, d in _dict(self.path / f).items():
-                if not isinstance(d, dict) or d.get("type", [None])[0] != "velocityDampingConstraint":
-                    continue
-                c = d.get(f"{d['type'][0]}Coeffs", d)
-                if c.get("selectionMode", d.get("selectionMode", ["all"]))[0] != "all":
-                    raise NotImplementedError(f"{name}: velocityDampingConstraint on a cell subset")
-                out.append((_scalar(c["UMax"]), _scalar(c.get("C"), 1.0)))
+        for _, _, typ, d in supported.fv_options(self.path):      # supported.check has refused every other option
+            c = d.get(f"{typ}Coeffs", d)
+            out.append((_scalar(c["UMax"]), _scalar(c.get("C"), 1.0)))
         return out
 
     def residual_control(self):
@@ -125,6 +118,9 @@ class SimpleFoam:
     def __init__(self, case, turbulence=True, backend="face", dtype=np.float64, log=print, ell_order="face",
                  merge_patches=True, chunk=1 << 16, host_solver=None):
         self.case = Case(case)
+        model = turbulence_model(self.case.path) if turbulence else "laminar"
+        supported.check(self.case.path, transported=("U",) + supported.TRANSPORTED.get(model, ()),
+                        turbulence=turbulence, backend=backend)
         self.mesh = m = case_mesh(self.case.path, merge_patches)
         self.log = log
         self.matrix_hook = None
@@ -133,13 +129,8 @@ class SimpleFoam:
             assert host_solver == "amg" and backend == "ell", (host_solver, backend)
             self.ops.krylov = linsolve.host_krylov
         for key, v in self.case.schemes.get("gradSchemes", {}).items():
-            t = v if isinstance(v, list) else [v]
-            if t and t[0] == "cellLimited":
-                assert t[1:3] == ["Gauss", "linear"] and float(t[3]) == 1.0, (key, t)
-                assert key.startswith("grad(") and backend == "ell", (key, backend)
+            if v[0] == "cellLimited":
                 self.ops.grad_limit.add(key[5:-1])
-            elif key != "default":
-                assert t[:2] == ["Gauss", "linear"], (key, t)
         self.U = VolField.read(m, self.case.path / "0/U")
         self.p = VolField.read(m, self.case.path / "0/p")
         self.U.name, self.p.name = "U", "p"
@@ -147,7 +138,6 @@ class SimpleFoam:
         self.nu = float(nu[-1]) if isinstance(nu, list) else float(nu)
         self.turb = None
         if turbulence:
-            model = turbulence_model(self.case.path)
             if model != "kOmegaSST":
                 raise ValueError(f"{self.case.path}: constant/turbulenceProperties asks for {model}; tt-fluid implements "
                                  "RAS kOmegaSST only (set RASModel kOmegaSST, with 0/k, 0/omega and 0/nut)")

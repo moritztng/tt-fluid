@@ -86,7 +86,8 @@ By default `run` uses cards `0..chips-1`. Set `TT_VISIBLE_DEVICES` to choose oth
 Any steady simpleFoam case with k-omega SST and supported boundary conditions (see the README's limitations) should
 run as it is: `constant/polyMesh` from blockMesh or snappyHexMesh, `0/` with U, p, k, omega, nut, and the usual
 `system/` dictionaries. The schemes and solver tolerances come from `fvSchemes` and `fvSolution`. The SIMPLE loop,
-relaxation factors and residualControl run as in simpleFoam.
+relaxation factors and residualControl run as in simpleFoam. An entry tt-fluid does not implement stops the run with
+an error that names the file, the key and the value; nothing is read past.
 
 The defaults keep every vector in the cores' SRAM. pitzDaily needs 664 KB of each Blackhole core's 1.5 MB at 112 cells
 per core, so one chip holds a few tens of thousands of cells this way. Larger cases need the DRAM-streamed lowering; see
