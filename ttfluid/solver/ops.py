@@ -53,6 +53,9 @@ class FaceOps:
         self.V = mesh.V
         self.magSf = Surf(mesh.magSf, {p.name: p.magSf for p in mesh.patches if p.type not in NO_BC})
 
+    def patch_flux(self, phi, name):
+        return phi.b[name]
+
     def cells_on(self, x):
         """Patch dict of the face-cell values of x (extrapolated patch values)."""
         return {p.name: x[p.faceCells] for p in self.mesh.patches if p.type not in NO_BC}
@@ -199,6 +202,21 @@ class EllOps:
             if k in d:
                 g[s.start - e.nCells:s.stop - e.nCells] = d[k]
         return g
+
+    def patch_slots(self, name):
+        """(cells, slots, face positions) of patch `name`'s boundary slots."""
+        e = self.e
+        s = e.ghost[name]
+        lo = s.start - e.nCells
+        cells, slots = np.nonzero(e.boundary & (self.gk >= lo) & (self.gk < s.stop - e.nCells))
+        return cells, slots, self.gk[cells, slots] - lo
+
+    def patch_flux(self, phi, name):
+        """The flux through every face of patch `name`, out of the domain positive."""
+        cells, slots, pos = self.patch_slots(name)
+        out = np.empty(len(pos), phi.dtype)
+        out[pos] = phi[cells, slots]
+        return out
 
     def bslots(self, d, like):
         """Per-slot array (zero off the boundary slots) from a patch dict."""

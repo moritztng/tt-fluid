@@ -102,6 +102,12 @@ class TracedOps(EllOps):
             return perfs
         return run_multi
 
+    def patch_flux(self, phi, name):
+        """EllOps.patch_flux as one gather into the patch's space."""
+        cells, slots, pos = self.patch_slots(name)
+        parts = [(phi.c[j], pos[slots == j], cells[slots == j]) for j in range(self.e.S) if (slots == j).any()]
+        return T(self.tr, self.pspace[name], np.array(self.tr.gather(self.pspace[name], parts), object))
+
     def bslots(self, d, like):
         """Per-slot array, patch values on each patch's boundary slots, 0 elsewhere."""
         e, tr = self.e, self.tr
