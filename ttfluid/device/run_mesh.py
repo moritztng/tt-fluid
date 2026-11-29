@@ -265,7 +265,7 @@ from ttfluid.lower.stages import Stages  # noqa: E402
 ST = Stages(a.stages)
 with ST("imports"):
     import ttfluid.solver.simple, ttfluid.resident.machine, ttfluid.resident.memu, ttfluid.resident.program  # noqa: E401,E402
-from ttfluid.solver.simple import SimpleFoam  # noqa: E402
+from ttfluid.solver.pimple import open_case as SimpleFoam  # noqa: E402
 from ttfluid.solver.ell import slot_order  # noqa: E402
 from ttfluid.resident.machine import Machine  # noqa: E402
 if a.owner:

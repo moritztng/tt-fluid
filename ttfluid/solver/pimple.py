@@ -1,0 +1,91 @@
+"""Transient incompressible flow: OpenFOAM's icoFoam, pisoFoam and pimpleFoam on the operators of simple.py.
+
+A time step is the momentum equation with the time derivative, then PISO pressure correctors on that one matrix;
+PIMPLE repeats the pair nOuterCorrectors times. The momentum assembly and the pressure corrector are SimpleFoam's.
+"""
+
+from .simple import SimpleFoam, _scalar
+
+GREAT = 1e15
+
+
+class PimpleFoam(SimpleFoam):
+    """The solver controlDict's `application` names (icoFoam, pisoFoam or pimpleFoam), one `step()` per time step."""
+
+    def __init__(self, case, application=None, **kw):
+        from .simple import Case
+        c = Case(case)
+        self.application = application or c.control["application"][0]
+        if self.application not in ("icoFoam", "pisoFoam", "pimpleFoam"):
+            raise ValueError(f"{case}: application {self.application} is not a transient incompressible solver")
+        self.algorithm = "PIMPLE" if self.application == "pimpleFoam" else "PISO"
+        if self.application == "icoFoam":     # laminar by definition: no turbulence model, no stress term
+            kw["turbulence"] = False
+        super().__init__(case, **kw)
+        alg = self.case.solution[self.algorithm]
+        self.nCorr = int(_scalar(alg.get("nCorrectors"), 1))
+        self.nOuter = int(_scalar(alg.get("nOuterCorrectors"), 1)) if self.algorithm == "PIMPLE" else 1
+        self.momentumPredictor = alg.get("momentumPredictor", ["yes"])[0] in ("yes", "true", "on")
+        self.ddt = self.case.schemes["ddtSchemes"]["default"][0]
+        if self.ddt not in ("Euler", "backward"):
+            raise NotImplementedError(f"ddtSchemes {self.ddt}")
+        self.deltaT = _scalar(self.case.control["deltaT"])
+        self.deltaT0 = GREAT             # backward's first step is Euler (backwardDdtScheme::deltaT0_)
+        self.t = _scalar(self.case.control.get("startTime"), 0.0)
+        self.old = None                  # (U, U patch values, phi) of the step before the last one, for backward
+
+    def _ddt_coeffs(self):
+        """(coefft, coefft0, coefft00) of backward at the current pair of time steps; Euler is (1, 1, 0)."""
+        if self.ddt == "Euler" or self.old is None:
+            return 1.0, 1.0, 0.0
+        dt, dt0 = self.deltaT, self.deltaT0
+        c = 1.0 + dt / (dt + dt0)
+        c00 = dt * dt / (dt0 * (dt + dt0))
+        return c, c + c00, c00
+
+    def step(self):
+        ops, U = self.ops, self.U
+        res = {}
+        rDeltaT = 1.0 / self.deltaT
+        c, c0, c00 = self._ddt_coeffs()
+        # the old-time level: U and its patch values, the flux
+        U0, U0b, phi0 = U.internal.copy(), {k: b.value.copy() for k, b in U.bc.items()}, self.phi
+        # fvc::ddtCorr(U, phi): the part of the old flux that the interpolated old velocity does not carry
+        phiCorr0 = phi0 - ops.flux(U0, U0b)
+        coupling = ops.ddt_coupling(phiCorr0, phi0, U)
+        Uold, phiCorr = c0 * U0, c0 * phiCorr0
+        if c00:
+            U00, U00b, phi00 = self.old
+            Uold = Uold - c00 * U00
+            phiCorr = phiCorr - c00 * (phi00 - ops.flux(U00, U00b))
+        ddt_corr = coupling * rDeltaT * phiCorr
+        ico = self.application == "icoFoam"
+        for outer in range(self.nOuter):
+            final = outer == self.nOuter - 1
+            self._phase("mom")
+            UEqn = self.momentum(res, stress=not ico)
+            UEqn += ops.ddt(U, rDeltaT, Uold, c)
+            if not ico:
+                UEqn.relax(self.case.relax("UFinal" if final and self.algorithm == "PIMPLE" else "U"))
+            if self.momentumPredictor:
+                self.solve_momentum(UEqn, res, "UFinal" if final and self.algorithm == "PIMPLE" else "U")
+            for corr in range(self.nCorr):
+                last = final and corr == self.nCorr - 1
+                self.correct_pressure(UEqn, res, ddt_corr, "pFinal" if last else "p")
+            if self.turb is not None and final:
+                self._phase("turb_asm")
+                res["omega"], res["k"] = self.turb.correct(self.phi, self._solve_turb)
+        self.old = (U0, U0b, phi0)
+        self.deltaT0 = self.deltaT
+        self.t += self.deltaT
+        self.time += 1
+        return res
+
+    iterate = step
+
+
+def open_case(case, **kw):
+    """The solver of a case: PimpleFoam when controlDict's application is a transient one, else SimpleFoam."""
+    from .simple import Case
+    app = Case(case).control.get("application", ["simpleFoam"])[0]
+    return (PimpleFoam if app in ("icoFoam", "pisoFoam", "pimpleFoam") else SimpleFoam)(case, **kw)

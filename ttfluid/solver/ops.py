@@ -104,6 +104,15 @@ class FaceOps:
     def laplacian(self, gamma, field):
         return FaceMatrix(fvm.laplacian(gamma.i, gamma.b, field))
 
+    def ddt(self, field, rDeltaT, old, c=1.0):
+        return FaceMatrix(fvm.ddt(field, rDeltaT, old, c))
+
+    def ddt_coupling(self, phiCorr, phi, U):
+        """ddtScheme::fvcDdtPhiCoeff: 1 - min(|phiCorr| / (|phi| + SMALL), 1), 0 on the patches where U fixes its value."""
+        c = lambda a, b: 1.0 - np.minimum(np.abs(a) / (np.abs(b) + fvm.SMALL), 1.0)
+        return Surf(c(phiCorr.i, phi.i), {k: 0.0 * v if U.bc[k].fixes_value else c(v, phi.b[k])
+                                          for k, v in phiCorr.b.items()})
+
     def Sp(self, coeff, field):
         return FaceMatrix(fvm.Sp(coeff, field))
 
@@ -150,6 +159,9 @@ class FaceMatrix:
 
     def setValues(self, cells, values=None):
         self.M.setValues(cells, values)
+
+    def setReference(self, cell, value):
+        self.M.setReference(cell, value)
 
     def solve(self, controls, symmetric=False):
         r, _ = linsolve.solve(self.M, controls, "pcg" if symmetric else "pbicgstab")
@@ -453,7 +465,7 @@ class EllOps:
     # ---- matrices ------------------------------------------------------------------------------------------------------
     def _scale_bc(self, s, ic, bc):
         """(s ic, -s bc) per slot; in place on numpy operands (s ic == ic s and -(s bc) == (-s) bc, bit for bit)."""
-        if hasattr(s, "space") or not isinstance(s, np.ndarray) or ic.dtype != np.result_type(s, ic):
+        if not (type(s) is type(ic) is type(bc) is np.ndarray) or ic.dtype != np.result_type(s, ic):
             return _b(s, ic) * ic, -_b(s, bc) * bc
         ic *= _b(s, ic)
         bc *= _b(s, bc)
@@ -624,6 +636,23 @@ class EllOps:
         lim = np.maximum(np.minimum((2.0 / max(k, 1e-15)) * r, 1.0), 0.0)
         return (lim * e.wown + (1 - lim) * (phiO >= 0)).astype(self.dtype)
 
+    def ddt(self, field, rDeltaT, old, c=1.0):
+        M = EllMatrix(self, field)
+        M.diag = M.diag + (c * rDeltaT) * self.V
+        M.source = M.source + _b(self.V, old) * (rDeltaT * old)
+        return M
+
+    def ddt_coupling(self, phiCorr, phi, U):
+        """ddtScheme::fvcDdtPhiCoeff per slot: 1 - min(|phiCorr| / (|phi| + SMALL), 1), 0 on the patches where U
+        fixes its value. |.| is the same from both sides of a face, so both copies of a face agree."""
+        if self._ddt_free is None:
+            free = {k: np.full(b.patch.size, 0.0 if b.fixes_value else 1.0) for k, b in U.bc.items()}
+            self._ddt_free = np.where(self.e.boundary, EllOps.bslots(self, free, self.V), 1).astype(self.dtype)
+        return (1.0 - np.minimum(np.abs(phiCorr) / (np.abs(phi) + fvm.SMALL), 1.0)) * self._ddt_free
+
+    _ddt_free = None
+    _ref_mask = None
+
     def Sp(self, coeff, field):
         M = EllMatrix(self, field)
         M.diag = M.diag + self.V * coeff
@@ -744,6 +773,16 @@ class EllMatrix:
         if self.fluxCorr is not None:
             f = f + self.fluxCorr
         return f
+
+    def setReference(self, cell, value):
+        """fvMatrix::setReference through a one-cell mask, so the traced program does it with plain arithmetic."""
+        if self.ops._ref_mask is None or self.ops._ref_mask[0] != cell:
+            one = np.zeros(self.e.nCells, self.ops.dtype)
+            one[cell] = 1
+            self.ops._ref_mask = cell, one
+        d = self.diag * self.ops._ref_mask[1]
+        self.source = self.source + d * value
+        self.diag = self.diag + d
 
     def setValues(self, cells, values=None):
         e = self.e
