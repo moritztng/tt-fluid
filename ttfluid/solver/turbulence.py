@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from .ops import FaceOps, add_source
-from .fields import VolField, FixedValue
+from .fields import FixedGradient, FixedValue, VolField
 
 SMALL = 1e-15
 SMALL_F32 = 1e-6    # floatScalarSMALL: what SMALL is in an OpenFOAM single-precision build
@@ -691,6 +691,8 @@ class KOmegaSST:
                 b.value = self.nutU_spalding(n, b.value)
             elif isinstance(b, FixedValue):
                 pass  # fixedValue patches ignore assignment
+            elif isinstance(b, FixedGradient):
+                b.evaluate()   # zeroGradient, and slip / symmetry on a scalar: the cell's nut (correctBoundaryConditions)
             else:
                 b.value = self.a1 * kb[n] / np.maximum(self.a1 * ob[n], self.b1 * F2_b[n] * np.sqrt(S2_b[n]))
 
