@@ -1,23 +1,27 @@
 #!/bin/bash
-# SPUMA simpleFoam on one GPU, or one rank per GPU, on a case initialised on the CPU.
-# Usage: spuma_run.sh <case-dir> <iters> <pool-GiB|dummy> [fvSolution-file] [function-objects 0|1] [writeInterval]
+# A SPUMA solver (APP env, default simpleFoam) on one GPU, or one rank per GPU, on a case initialised on the CPU.
+# Usage: spuma_run.sh <case-dir> <iters> <pool-GiB|dummy> [fvSolution-file] [function-objects 0|1|<name>|all] [writeInterval]
+# <iters> is solver steps: endTime becomes <iters> x the case's deltaT, so a transient case (icoFoam, pisoFoam,
+# pimpleFoam) runs that many time steps and a steady one that many SIMPLE its.
 # writeInterval = <iters> writes the final fields once, in binary: the counterpart of the state download a
 # Tenstorrent run is charged. The default (100000) writes nothing.
 # pool "dummy" = SPUMA's dummyMemoryPool (one cudaMallocManaged per allocation). The run starts from the latest time.
 # Expects a SPUMA runtime bundle under /opt (SPUMA env: spumaM = fp64, spumaS = SPDP mixed; plus /opt/nvrt) and its
 # bound() fix lib (BFX env, default libspumaBoundFix.so beside this script).
-# Function objects are off by default (-noFunctionObjects); with 1 the case's own set runs, as in the CPU reference,
-# and postProcessing/ carries the Cd history. Only forceCoeffsAll is kept (the case's coded wallClockTimeStatistics
+# Function objects are off by default (-noFunctionObjects). With 1 only forceCoeffsAll is kept, with <name> only that
+# one, with "all" the case's own set runs unchanged; postProcessing/ then carries the history the grade reads. On the
+# motorbike case only forceCoeffsAll is kept (the case's coded wallClockTimeStatistics
 # needs a compiler; probes/minMax/wallShearStress are extra work the GPU is spared, which flatters NVIDIA, not us). A NaN in the log stops the solver at once (SIGTERM).
 # NP (env, default 1) > 1 runs a decomposed case with one MPI rank per GPU (MPIRUN names the launcher).
-# WRAP (env) prefixes simpleFoam with a profiler command. Writes log.simpleFoam, gpu.csv (1 s nvidia-smi samples), start.tsv, iters.tsv and summary.txt in the case.
+# WRAP (env) prefixes the solver with a profiler command. Writes log.simpleFoam (whatever the solver), gpu.csv (1 s nvidia-smi samples), start.tsv, iters.tsv and summary.txt in the case.
 set -u
-C=$1; IT=$2; POOL=$3; FVS=${4:-}; FO=${5:-0}; WI=${6:-100000}
+C=$1; IT=$2; POOL=$3; FVS=${4:-}; FO=${5:-0}; WI=${6:-100000}; APP=${APP:-simpleFoam}
 BF=${BFX:-$(cd $(dirname $0) && pwd)/libspumaBoundFix.so}  # boundfix/: SPUMA's device min() misses negative cells
 S=/opt/${SPUMA:-spumaM}
 cd $C
 [ -n "$FVS" ] && cp $FVS system/fvSolution
-sed -i -E "s/^endTime .*/endTime $IT;/; s/^writeInterval .*/writeInterval $WI;/; s/^writeFormat .*/writeFormat binary;/" system/controlDict
+END=$(awk -v n=$IT '$1 == "deltaT" {gsub(";", "", $2); printf "%.10g", n * $2}' system/controlDict)
+sed -i -E "s/^endTime .*/endTime ${END:?no deltaT in controlDict};/; s/^writeControl .*/writeControl timeStep;/; s/^writeInterval .*/writeInterval $WI;/; s/^writeFormat .*/writeFormat binary;/" system/controlDict
 P=$(ls -d $S/platforms/linux64Nvidia*Int32Opt | head -1)
 set --  # OpenFOAM's bashrc reads positional arguments as config overrides
 set +u; export WM_COMPILER=Nvidia; source $S/etc/bashrc >/dev/null 2>&1; set -u
@@ -26,15 +30,17 @@ set +u; export WM_COMPILER=Nvidia; source $S/etc/bashrc >/dev/null 2>&1; set -u
 HV=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1); CV=$(ls /opt/nvrt/compat/libcuda.so.*.* | sed 's/.*libcuda.so.//')
 COMPAT=/opt/nvrt/compat:; [ "$(printf '%s\n' $HV $CV | sort -V | head -1)" = "$CV" ] && COMPAT=
 export PATH=$P/bin:$PATH LD_LIBRARY_PATH=$COMPAT/opt/nvrt:$P/lib/sys-openmpi:$P/lib:${LD_LIBRARY_PATH:-}
-which simpleFoam; ldd $P/bin/simpleFoam | grep "not found"
+which $APP || { echo "no $APP in the bundle (apps_build.sh adds a solver)"; exit 127; }; ldd $P/bin/$APP | grep "not found"
 nvidia-smi -i ${CUDA_VISIBLE_DEVICES:-0} --query-gpu=index,timestamp,power.draw,clocks.sm,clocks.mem,utilization.gpu,memory.used --format=csv,noheader \
   -lms 1000 > gpu.csv &
 SMI=$!
 NOFO=-noFunctionObjects
-[ "$FO" = 1 ] && NOFO= && python3 - <<'PY'
-import re
+[ "$FO" = 1 ] && FO=forceCoeffsAll
+[ "$FO" != 0 ] && NOFO=
+[ "$FO" != 0 ] && [ "$FO" != all ] && python3 - $FO <<'PY'
+import re, sys
 t = open("system/controlDict").read()
-i = t.index("\nfunctions"); blk = re.search(r"\n    forceCoeffsAll\n    \{.*?\n    \}\n", t, re.S).group(0)
+i = t.index("\nfunctions"); blk = re.search(r"\n    %s\n    \{.*?\n    \}\n" % re.escape(sys.argv[1]), t, re.S).group(0)
 open("system/controlDict", "w").write(t[:i] + "\nfunctions\n{" + blk + "}\n")
 PY
 t0=$(date +%s.%N)
@@ -44,11 +50,11 @@ NP=${NP:-1}
 if [ $NP -gt 1 ]; then
   # the fix lib goes to the ranks only (-x VAR=value), mpirun itself cannot load it
   ${MPIRUN:-mpirun} -np $NP --allow-run-as-root --bind-to none ${PRE:+-x LD_PRELOAD=$PRE} -x PATH -x LD_LIBRARY_PATH \
-    simpleFoam -parallel $NOFO $POOLOPT > log.simpleFoam 2>&1 &
+    $APP -parallel $NOFO $POOLOPT > log.simpleFoam 2>&1 &
 elif [ -n "${WRAP:-}" ]; then  # a profiler wrapper; the fix lib goes to simpleFoam only, not the profiler
-  $WRAP ${PRE:+-e LD_PRELOAD=$PRE} simpleFoam $NOFO $POOLOPT > log.simpleFoam 2>&1 &
+  $WRAP ${PRE:+-e LD_PRELOAD=$PRE} $APP $NOFO $POOLOPT > log.simpleFoam 2>&1 &
 else
-  LD_PRELOAD=$PRE simpleFoam $NOFO $POOLOPT > log.simpleFoam 2>&1 &
+  LD_PRELOAD=$PRE $APP $NOFO $POOLOPT > log.simpleFoam 2>&1 &
 fi
 SF=$!; trap 'kill -TERM $SF' TERM   # an outer timeout still gets the summary
 ( while sleep 10; do
@@ -63,7 +69,7 @@ NANW=$!
 STW=$!
 # The wall ends when the solver exits, not at the next poll (the poll used to add up to 10 s to every makespan).
 wait $SF; rc=$?; while kill -0 $SF 2>/dev/null; do wait $SF; rc=$?; done   # a trapped TERM returns from wait early
-echo "simpleFoam rc=$rc"
+echo "$APP rc=$rc"
 t1=$(date +%s.%N)
 kill $SMI $NANW $STW 2>/dev/null
 awk '/^Time = /{t=$3} /^ExecutionTime/{print t"\t"$3}' log.simpleFoam > iters.tsv
