@@ -6,7 +6,8 @@ TUTORIALS is a tree of case directories (OpenFOAM's tutorials/, or one case). Ev
 system/controlDict is a case. Per case the census records what it uses (solver, turbulence model, patch types,
 boundary conditions, fvOptions, schemes, mesh utilities of its Allrun) and a verdict:
 
-    PASS              ttfluid.solver.simple.SimpleFoam constructed from the directory
+    PASS              ttfluid.solver.simple.SimpleFoam constructed from the directory, on the backend the device
+                      program is traced from (ell, fp32)
     <kind>: <name>    the first feature the solver does not have, kinds in the order of CHECKS
     mesh: <tools>     nothing unsupported was found, but the directory has no constant/polyMesh or no 0/ yet: the
                       case's Allrun builds them with the OpenFOAM tools named
@@ -20,6 +21,8 @@ import json
 import re
 from collections import Counter
 from pathlib import Path
+
+import numpy as np
 
 from ttfluid.solver import fields, foamio, turbulence
 
@@ -207,7 +210,8 @@ def census(case):
     else:
         from ttfluid.solver.simple import SimpleFoam
         try:
-            SimpleFoam(case, turbulence=f["model"] != "laminar", log=lambda *a, **k: None)
+            SimpleFoam(case, turbulence=f["model"] != "laminar", backend="ell", dtype=np.float32,     # as the device
+                       log=lambda *a, **k: None)
             r["verdict"] = "PASS"
         except Exception as e:  # noqa: BLE001 - whatever the solver raises is the finding
             r["verdict"] = f"load: {type(e).__name__}: {str(e)[:120]}"
