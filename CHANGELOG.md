@@ -3,6 +3,91 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- A measured whole-Galaxy cost row: 16 HPC_motorbike Small cases at once on the 32 chips of a Blackhole Galaxy in
+  333.3 s, $0.0465 per case, 2.00x cheaper than an H100 server with eight cases per GPU ($0.0930). Raw logs, clocks,
+  power and eight graded histories (Cd -4.2 +- 4.7 counts against the 12.5 bar) are in
+  `results/tenstorrent/galaxy-blackhole/glx7c*`; `bench/per_dollar.py` prices it.
+- `run_mesh --cache DIR`: a lowering reads the case, the traced program and the partition back from DIR when their
+  flags, input files and source did not change. Images are byte-equal to an uncached lowering's.
+- `run_mesh --cache-keep-gb N`: after a stage is stored, the least recently used cache entries that no process has
+  mapped are dropped until the cache holds at most N GB. Off by default.
+- `run_mesh --stages FILE`: seconds and peak memory of every lowering stage.
+- `run_mesh --preflight`: lowers without writing and checks what a lowering can be refused for at its end: CB bytes
+  against `--l1-bytes`, the image against `--min-free-gb`, peak memory. With `--cache` the sizes of a line are kept and
+  the same line is refused, or accepted, in its first seconds from then on.
+- `--lsplit 1` at lowering: a vector that holds an L1 slot across a solver loop that does not use it is parked in DRAM
+  for the loop. `--lsplit 2` also parks the solution of a solve, which its loop touches once a pass.
+- `--cse 2` at lowering: gathers whose index arrays have the same content are computed once. `--cse 1` compares the
+  arrays by identity, so every caller of an interpolation or a gradient of one field gathered it again.
+- `--tabdense N` at lowering: gathers that read one L1 vector use a dense 16-bit index table (6.4 cycles a value on
+  Blackhole against 12.1). `--span 1|2|3`: a gather from a DRAM-homed vector reads an L1 copy of it through those tables
+  (`3` shares colour 0 with the Krylov loops instead of taking an extra L1 slot).
+  Both keep the state bit-identical and are off by default; `--tscheck` decodes every dense table back to its map
+  (`tests/test_dense_span.py`). `ttfluid.tools.gbench`, `spancensus` and `regcensus` measure the gather loop forms and
+  count what the tables reach.
+- Images record the residue counts `--bpatch` needs, so a run from images chooses it by itself, as it already sized
+  the gather cache.
+- Matched aggregation multigrid for the pressure solve on the device: `--amg --amg-kind matched --amg-stack`, with the
+  cycle set by `--amg-shape` and the stacked chunk bound by `--amg-chunk` (the `CFD_AMG_CHUNK` variable before). On
+  HPC_motorbike Small on two Blackhole chips the first 100 iterations take 51.6 s of device time against 74.1 s with
+  Jacobi-preconditioned CG on the same build, 1.44 times faster, and the pressure solve 11.2 s against 28.1 s. The
+  iterates change, so the state is not the Jacobi line's bit for bit. Legs `J` and `MG` in
+  `results/tenstorrent/galaxy-blackhole-pair/`.
+- `--dedup 2`, `--wplace 3` and `--tdefer 1` cut the DRAM pages the assembly reads: a fused run reads a page once
+  into an L1 tile that is free at that point, L1 slots go to the vectors whose bytes are read most often, and short
+  vector blocks move behind the full-width ones. With `--page 32` the multigrid line takes 43.2 s for the first 100 iterations
+  against 49.4 s, with the same final state. Legs `MG5c` and `S5` in `results/tenstorrent/galaxy-blackhole-pair/`.
+- `--deadpass 1` skips the tile passes of a core that cannot change a live value there, and `--kfold 1` does not
+  stream a constant page that holds one value in every lane. Both off by default, same final state. On the multigrid
+  line they take the first 100 iterations from 43.2 s to 40.5 s (legs `L6c` and `L6`); the images need `--gcache 4`.
+- `--usolve jacobi3` and `--tsolve jacobi`: OpenFOAM's `smoothSolver` (Jacobi sweeps) for U, k and omega, the three
+  momentum components in one loop that shares the matrix read, the gather stream and the reductions. `--ucad N` tests
+  the true residual every N sweeps. Off by default (BiCGStab); the iterates change, so the final state does too. With
+  `--ucad 2` the multigrid line takes 39.3 s for the first 100 iterations against 40.6 s on the same build and chips
+  (legs `J3c` and `J3`).
+- `bench/cdgrade.py --draws`: pools runs of the same images from starts one rounding step apart without the
+  iteration-5 check, which runs with the multigrid pressure solve cannot hold. Their grade of record is eight 2-chip
+  runs on a Blackhole Galaxy, Cd -8.0 +- 5.9 counts against the 12.5 bar ([accuracy.md](docs/accuracy.md)).
+- Packed GPU baseline: `bench/nvidia/pack_plan.sh` runs several SPUMA cases at once on one GPU under MPS. The measured
+  H100 cells (1, 2, 4 and 8 cases per GPU) and their raw data are in `results/nvidia/h100-packed/`, and
+  `bench/per_dollar.py` prices them.
+
+### Changed
+- Image files are written sparse in one pass and digested without a copy; the bytes are unchanged.
+- The tutorial's Part 2 runs the multigrid line above with `--dedup 2 --wplace 3 --tdefer 1 --page 32 --deadpass 1
+  --kfold 1 --gcache 4`: 40.5 s for the first 100 iterations. Against v0.1.0's `--l1 1 --gcache 14` (161 s) it is
+  3.98 times faster on the device.
+- HPC_motorbike Small on two Blackhole chips: the first 100 iterations take 108 s of device time with the line the
+  tutorial gave before (`--l1 1 --lsplit 2 --cse 2 --tabdense 530 --span 2` and the settings the run chooses itself), 1.49 times
+  faster than v0.1.0's `--l1 1 --gcache 14` (161 s), with a bit-identical state. The line in between
+  (`--l1 2 --lsplit 1`) took 136 s, and 1030 s for 800 iterations.
+- On Blackhole with streamed tables a run shares the copies of a gather tile among the three processors of a core by
+  default (`--bgts 6 --tgts 3`). The tutorial's line gave `--bgts 5 --tgts 2` before, which is 2 % slower on the
+  device on the case above, and gives neither option now. `--bgts 0 --tgts 0` turns the sharing off.
+- Image upload and the state transfer read only the bytes an image stores (via `FIEMAP` when available), stage
+  constants and homes in bounded chunks, overlap host staging and state saves with device work, and allocate
+  write-only output buffers on the device. Host time around a Small two-chip run fell from 38.8 s quiet (65.5 s
+  loaded) to 9.2 s, and peak host memory fell from 32.5 GB to 3.7 GB (3.9 GB on four chips).
+- Lowering HPC_motorbike Small needs about 90 GB of host RAM (the docs said 220 GB).
+- A run whose residuals become NaN or infinite ends in that iteration: `run_mesh` prints `DIVERGED` with the
+  iteration and the fields, saves the state and exits with status 4 (with `--cases`, after the last case). Before,
+  every linear solve of the remaining iterations ran to its cap.
+
+### Fixed
+- HPC_motorbike Small could go NaN in single precision: in iteration 337 of one of nine start states on four
+  Blackhole chips, and after about 2,200 iterations on two. omega was floored at OpenFOAM's double-precision `SMALL`
+  (1e-15). In fp32 it is now floored at 1e-6, the value OpenFOAM's own single-precision build uses; `omegaMin` and
+  `kMin` in the RAS dictionary override the defaults. The new floor moves the rounding of every fp32 run from its
+  first iterations, so earlier final states are not reproduced bit for bit
+  ([accuracy](docs/accuracy.md#a-known-behaviour-of-the-case)). Eight runs on the new floor, the start that went NaN
+  included, all end and pool to -5.7 +- 4.9 drag counts against OpenFOAM fp64 (bar 12.5); seven runs on the old floor
+  read -3.3 +- 4.9.
+- PBiCGStab's breakdown test compared against 1e-300, which is zero in fp32, so it could never stop a solve. It now
+  uses the smallest magnitude of the precision.
+
 ## [0.1.0] - 2026-10-19
 
 First public release.

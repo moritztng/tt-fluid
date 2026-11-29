@@ -77,6 +77,64 @@ on the chip exactly as OpenFOAM's `tolerance` and `relTol` would decide it.
    allocates SRAM. Small cases keep every vector in SRAM. Large cases home vectors in DRAM and stream them through SRAM
    pages (`--tabstream`, `--page`, `--nwin`).
 
+On a large case most of a core's time goes into gathers: every neighbour value of every cell passes through a map
+table. Two lowering options make a gathered value cheaper without changing a value or the order of a sum, so the state
+stays bit-identical. Both are off by default.
+
+- `--tabdense N` stores a map whose window and residue read one SRAM vector a second time as a dense table, one 16-bit
+  source index per lane, on every core where it has at least N residue entries per tile. The kernels gather such a tile
+  with eight loads followed by eight stores: 6.4 cycles a value on Blackhole, against 12.1 for the residue entry by
+  entry (`ttfluid.tools.gbench` measures both on a chip).
+- `--span 1` gives a gather whose source vector is homed in DRAM an SRAM copy of that vector to read. The copy lives
+  in the span, one reserved slot of T tiles, and is filled by a streamed copy unless the span already holds the
+  vector. The gather is then served by the dense tables, with no window read and no gather-cache miss. `--span 2`
+  also turns such a gather into a single reader page when its destination is in SRAM. `--span 3` drops the extra slot
+  and shares colour 0 with the Krylov loops: copies are inserted only outside innermost loops and coloured first into
+  colour 0, leaving all colours free inside the Krylov loops.
+
+Two more options, also value-preserving and off by default, keep work out of DRAM. `--lsplit 1` parks a vector that
+holds an SRAM slot across a solver loop that does not use it in DRAM for the duration of the loop, so the loop's own
+vectors get the slot. `--lsplit 2` does the same for the solution of the solve, which the loop touches once a pass.
+`--cse 2` recognises gathers whose index arrays have the same content, so an interpolation or a gradient that several
+callers ask for is computed and gathered once.
+
+Three options cut the DRAM pages the assembly reads, again without changing a value. `--dedup 2` reads a DRAM page
+once when several operations of a fused run use it, and keeps it in an L1 tile that is free at that point. `--wplace
+3` gives the L1 slots to the vectors whose bytes are read most often, with a solver loop counted by its passes.
+`--tdefer 1` moves short vector blocks behind the full-width ones so that they do not cut a fused run. The programs
+they produce need the larger code ring of `--page 32`. On HPC_motorbike Small on two Blackhole chips the four take the
+first 100 iterations of the multigrid line from 49.4 s to 43.2 s of device time and end on the same state (legs `MG5c`
+and `S5` in `results/tenstorrent/galaxy-blackhole-pair/`).
+
+The fields a run never changes (geometry, coefficients, masks) are DRAM constants, streamed like any DRAM-homed vector.
+Many of their 4 KB pages hold one value in every lane: zero where a stencil slot has no neighbour, one or a half
+elsewhere. `--kfold 1` never streams such a page. Each core gets a fold table in one SRAM tile: a 2-bit code per
+constant page and a palette of the three uniform values that cover the most pages on that core. The reader sends
+nothing for a coded page and the compute kernel fills the register from the palette, the same bits the page holds,
+emitting the table check only on constants that have at least one coded page. Off by default; the state stays
+bit-identical.
+
+`--deadpass 1` skips whole tile-passes that cannot change any live state on a given core. It splits `cell_mask` loops
+into full leading tiles (with the mask load and `where` removed) and the masked tail tile, and packs a per-core
+live-tile bitmap into one reserved SRAM tile that compute (`C_TBEGM`), NCRISC (`N_STREAM`), and BRISC (`B_SINK`) read
+together to jump over dead tiles. Under `--tabdense`, split-gather shifted loads that a dense gather overwrites on every
+core are omitted as well. Off by default; the state stays bit-identical.
+
+`--usolve jacobi3` solves the three momentum components with OpenFOAM's `smoothSolver` instead of BiCGStab: Jacobi
+sweeps on all three right-hand sides at once. The components share one read of the off-diagonal matrix, one gather
+table stream and one cross-core reduction per test, and only the three solution vectors live across a sweep, so the
+loop runs out of L1. `--tsolve jacobi` does the same for k and omega, one right-hand side each. A solve leaves on
+the true residual, tested every `--ucad` sweeps; `--uomega` is the relaxation weight (1.0, undamped). On
+HPC_motorbike Small on two Blackhole chips a sweep of one component costs 0.93 ms against 2.39 ms for a BiCGStab
+iteration, and the solve needs 1.8 times as many. The iterates differ from BiCGStab's, so a run does not end
+on the same bits and is graded on its own drag ([accuracy.md](accuracy.md)). `bicgstab3` and `mr3` (three
+right-hand sides in BiCGStab and in minimal residual) are there for comparison; `bicgstab3` is bit-identical to the
+default. Images lowered for `jacobi3` on the multigrid line use `--l1 2 --lsplit 2`.
+
+On HPC_motorbike Small on two Blackhole chips the two together take the first 100 iterations of the multigrid line
+from 43.2 s to 40.5 s of device time (legs `L6c` and `L6`). Their two tables need L1 memory the gather cache had, so
+that line is lowered with `--gcache 4`.
+
 `ttfluid.resident.encode` packs the result into three uint32 streams per core, one for each kernel:
 
 - `vm_brisc.cpp` (BRISC) loads the core's arena and code, then runs the B stream: signals and waits, halo pushes with
@@ -112,9 +170,12 @@ A case of millions of cells is lowered once on the host and written as per-chip 
 the device run never holds the whole program in memory and reads only its chips' bytes:
 
 1. `run_mesh case N ... --images DIR` lowers and writes the images, then exits. For HPC_motorbike Small this takes about
-   220 GB of RAM.
+   90 GB of RAM.
 2. `lower/of_state.py` turns an OpenFOAM time directory (for example the potentialFoam result) into a starting state.
-3. `run_mesh case N ... --from-images DIR --state-in STATE.npz` runs on the device.
+3. `run_mesh case N ... --from-images DIR --state-in STATE.npz` runs on the device. The launch reads only the bytes
+   the images store: four fifths of a Small image are zero pages, and they never reach host memory. Constants and
+   homes are staged in bounded chunks and cleared on the device. HPC_motorbike Small takes about 3.7 GB of host RAM
+   per run on two chips and 3.9 GB on four, so eight four-chip cases share a Galaxy host in roughly 31 GB.
 
 `lower/prep.py` and `lower/spmd.py` split the lowering into one process per chip for cases too large for one host
 process. That path is experimental in v0.1.0.

@@ -211,7 +211,7 @@ def r_split(xs):
     return None if cover < xs[0][2] else best
 
 
-REDUCE = {"const": r_const, "any": any, "max": max, "space": r_space, "eq": lambda xs: all(x == xs[0] for x in xs),
+REDUCE = {"const": r_const, "any": any, "all": all, "max": max, "min": min, "space": r_space, "eq": lambda xs: all(x == xs[0] for x in xs),
           "inter": r_inter, "first": lambda xs: min(set(xs[0]).intersection(*xs[1:]), default=None), "split": r_split, "union": lambda xs: sorted(set().union(*xs)),
           "cat": lambda xs: [y for x in xs for y in x]}
 
@@ -232,8 +232,10 @@ def install_machine(C, sub, own_of, state):
     P0, k = sub["cores"], sub["chip"]
     lo, hi = k * P0, (k + 1) * P0
     g = sub["g"]
-    mach.rcb = lambda C_, P_, chips=None: sub["owner"]
+    mach.rcb = lambda C_, P_, chips=None, faces=None: sub["owner"]
     mach.gmax = lambda x: C("max", x)
+    mach.gmin = lambda x: C("min", x)
+    mach.gall = lambda x: C("all", bool(x))
     lay0, fin0, nh0 = Layout.__init__, Maps.finish, Maps.needs_halo
 
     def lay_init(self, prog, cell_owner, P, cell_lane=None, **kw):
@@ -266,7 +268,7 @@ def install_machine(C, sub, own_of, state):
             if mk not in memo:
                 d_, p_ = np.asarray(d, np.int64), np.asarray(p, np.int64)
                 sel = o[d_]
-                memo[mk] = (d, p, self.prog.space[sr].name.encode() + b"|%d|" % int(sel.sum())
+                memo[mk] = (d, p, self.space[sr].name.encode() + b"|%d|" % int(sel.sum())
                             + hashlib.blake2b(d_[sel].tobytes() + p_[sel].tobytes(), digest_size=32).digest())
             h.update(memo[mk][2])
         okey = self.__dict__.setdefault("_okey", {})
@@ -277,7 +279,7 @@ def install_machine(C, sub, own_of, state):
         if got in cmap:
             return cmap[got]
         cmap[C.n] = len(self.maps)
-        self.maps.append((dst_space, [(self.prog.space[sr], np.asarray(d), np.asarray(p)) for sr, d, p in parts]))
+        self.maps.append((dst_space, [(self.space[sr], np.asarray(d), np.asarray(p)) for sr, d, p in parts]))
         self.lanes.append(lanes)
         return len(self.maps) - 1
 
@@ -624,6 +626,18 @@ def run_mesh_worker(sub_path, argv, conn, out, replay=None, ckpt=None):
         E0 = encode.Encoded
 
         class ChipEncoded(E0):
+            def _all_chips_and(self, v):
+                return C("all", bool(v))
+
+            def _all_chips_or(self, v):
+                return C("any", bool(v))
+
+            def _all_chips_max(self, v):
+                return C("max", int(v))
+
+            def _all_chips_union(self, s):
+                return set(C("union", sorted(s)))
+
             def _tables(self):
                 super()._tables()       # the cursor tables at the mesh's width: tabstream's L1 rows end in their zeros
                 W = C("max", int(self.tab.shape[1]))
@@ -656,6 +670,8 @@ def run_mesh_worker(sub_path, argv, conn, out, replay=None, ckpt=None):
             prog = m.prog
             L0 = max(len(t) for t in tab)
             info = dict(info, cells_per_chip=C("cat", [int(own_cell.sum())]))
+            if "loc" in info:      # this chip's cores -> the mesh's
+                info["loc"] = [sum(x) for x in zip(*C("cat", [tuple(info["loc"])]))]
             spaces = {sp.name: sp for sp in [prog.cells] + list(prog.pspace.values())}
             const_state = {}
             for name, cr in prog.state:          # state registers that stayed constants: assembled over the chips
@@ -681,7 +697,12 @@ def run_mesh_worker(sub_path, argv, conn, out, replay=None, ckpt=None):
             img = cls(shared, {k: cls.chip_of(E, tab, slice(0, P), L0, shared, members)})
             dig = img.digest(k)
             state["digest"] = dig
-            img.write = lambda d: (img.write_chip(d, k), k == 0 and img.write_shared(d))
+            def write(d, floor_gb=0):       # this chip's files; the floor is checked with this chip's exact size
+                image.check_free(d, sum(image._disk_bytes(v) for v in img.chip(k).values()), floor_gb)
+                img.write_chip(d, k)
+                if k == 0:
+                    img.write_shared(d)
+            img.write = write
             img.digest = lambda q: dig if q == k else None
             return img
         image.Image.from_lowering = classmethod(from_lowering)

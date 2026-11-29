@@ -24,6 +24,12 @@
 //   22-24 N ops/gathers/values, 30 B abort reason, 31 B abort pc, 32 N abort reason, 33 N abort pc, 34 ABORT seen,
 //   40-43 at a write barrier timeout: acks expected, acks received, writes issued, writes sent (NoC registers)
 #include "api/dataflow/dataflow_api.h"
+#if defined(CFD_BPATCH) || defined(CFD_BGTS) || defined(CFD_DB) || defined(CFD_PB)
+#define CFD_BMBOX 1
+#endif
+#if (defined(CFD_DENSE) && defined(CFD_BMBOX)) || !defined(CFD_WIDE)
+#include "vm_gather.h"
+#endif
 
 // gather entries dest << XS | src, halo send words runlen << HS | src (ttres/encode.py; CFD_WIDE: T > 64 tiles a core)
 #ifdef CFD_WIDE
@@ -103,6 +109,213 @@ static inline uint32_t hsplit_at(const uint32_t* t) {
     }
 #endif
 
+static inline void cfd_scatter_u32(
+    const uint32_t* src, const uint32_t* xs, uint32_t n, uint32_t* out) {
+#ifndef CFD_WIDE
+    cfd_scatter8(src, xs, n, out);
+#else
+    uint32_t e = 0;
+    for (; e + 4 <= n; e += 4) {
+        const uint32_t x0 = xs[e], x1 = xs[e + 1], x2 = xs[e + 2], x3 = xs[e + 3];
+        const uint32_t v0 = src[x0 & XI], v1 = src[x1 & XI], v2 = src[x2 & XI], v3 = src[x3 & XI];
+        out[x0 >> XS] = v0;
+        out[x1 >> XS] = v1;
+        out[x2 >> XS] = v2;
+        out[x3 >> XS] = v3;
+    }
+    for (; e < n; ++e) out[xs[e] >> XS] = src[xs[e] & XI];
+#endif
+}
+
+#if defined(CFD_BMBOX)
+
+// Out-of-line B-patch/gather worker at -O3 so wait loops only emit a 2-instruction sequence check
+// (keeps brisc.elf small and avoids -Os register serialization on the gather loop).
+static __attribute__((noinline, optimize("O3"))) void cfd_bsvc_run(volatile tt_l1_ptr uint32_t* mb, uint32_t q) {
+    for (uint32_t j = 0, nj = mb[8]; j < nj; ++j) {
+        const uint32_t* src = reinterpret_cast<const uint32_t*>(mb[12 + 4 * j]);
+        const uint32_t* xs = reinterpret_cast<const uint32_t*>(mb[12 + 4 * j + 1]);
+        const uint32_t n = mb[12 + 4 * j + 2];
+        uint32_t* out = reinterpret_cast<uint32_t*>(mb[12 + 4 * j + 3]);
+#ifdef CFD_DENSE
+        if (n >> 31) {   // lanes of a dense tile (vm_ncrisc.cpp): out[e] = src[ix[e]]
+            cfd_gather16(src, reinterpret_cast<const uint16_t*>(xs), n & 0x7fffffffu, out);
+            continue;
+        }
+#endif
+        cfd_scatter_u32(src, xs, n, out);
+    }
+    asm volatile("" ::: "memory");
+    invalidate_l1_cache();
+    mb[4] = q;
+}
+#endif
+
+static __attribute__((noinline)) void cfd_sem_inc(uint32_t xy, uint32_t l1_addr, uint32_t val) {
+    noc_semaphore_inc(get_noc_addr(xy & 0xffffu, xy >> 16, l1_addr), val);
+}
+
+template <typename TA>
+static __attribute__((noinline)) uint64_t cfd_ta_addr(const TA& ta, uint32_t pg, uint32_t off = 0) {
+    return ta.get_noc_addr(pg, off);
+}
+
+struct CfdBCtx {
+    volatile tt_l1_ptr uint32_t* S;
+    volatile tt_l1_ptr uint32_t* hdr;
+    uint32_t limit, sync, xy0, core, P, pc;
+#if defined(CFD_BMBOX)
+    uint32_t mb, bseen;
+#endif
+};
+
+static inline void cfd_bsvc(CfdBCtx& c) {
+#if defined(CFD_BMBOX)
+    const uint32_t q = c.S[c.mb];
+    if (q != c.bseen) {
+        cfd_bsvc_run(c.S + c.mb, q);
+        c.bseen = q;
+    }
+#else
+    (void)c;
+#endif
+}
+
+static __attribute__((noinline)) void cfd_fail(CfdBCtx& c, uint32_t why) {
+    if (c.hdr[30] == 0) {
+        c.hdr[30] = why;
+        c.hdr[31] = c.pc;
+    }
+    if (c.S[W_ABORT] == 0) {
+        c.S[W_ABORT] = 1;
+        for (uint32_t j = 0; j < c.P; ++j) {
+            if (j == c.core) continue;
+            cfd_sem_inc(get_common_arg_val<uint32_t>(c.xy0 + j), c.sync + 4 * W_ABORT, 1);
+        }
+    }
+}
+
+// mode: 0 = (*p >= target), 1 = (*p == target), 2 = (*p != 0)
+static __attribute__((noinline)) bool cfd_wait_u32(
+    CfdBCtx& c, volatile tt_l1_ptr uint32_t* p, uint32_t target, uint32_t mode, uint32_t why) {
+    const uint32_t s_ = get_timestamp_32b();
+    while (true) {
+        const uint32_t v = *p;
+        if (mode == 0u ? (v >= target) : mode == 1u ? (v == target) : (v != 0u)) return true;
+        invalidate_l1_cache();
+        cfd_bsvc(c);
+        if (c.S[W_ABORT] || get_timestamp_32b() - s_ > c.limit) {
+            cfd_fail(c, why);
+            return false;
+        }
+    }
+}
+
+static __attribute__((noinline)) bool cfd_wbar(CfdBCtx& c, uint32_t why) {
+    const uint32_t s_ = get_timestamp_32b();
+    while (!ncrisc_noc_nonposted_writes_flushed(noc_index)) {
+        invalidate_l1_cache();
+        cfd_bsvc(c);
+        if (get_timestamp_32b() - s_ > c.limit) {
+            c.hdr[40] = noc_nonposted_writes_acked[noc_index];
+            c.hdr[41] = NOC_STATUS_READ_REG(noc_index, NIU_MST_WR_ACK_RECEIVED);
+            c.hdr[42] = noc_nonposted_writes_num_issued[noc_index];
+            c.hdr[43] = NOC_STATUS_READ_REG(noc_index, NIU_MST_NONPOSTED_WR_REQ_SENT);
+            cfd_fail(c, why);
+            return false;
+        }
+    }
+    return true;
+}
+
+static __attribute__((noinline)) bool cfd_rbar(CfdBCtx& c, uint32_t why) {
+    const uint32_t s_ = get_timestamp_32b();
+    while (!ncrisc_noc_reads_flushed(noc_index)) {
+        invalidate_l1_cache();
+        cfd_bsvc(c);
+        if (get_timestamp_32b() - s_ > c.limit) {
+            cfd_fail(c, why);
+            return false;
+        }
+    }
+    return true;
+}
+
+static __attribute__((noinline)) bool cfd_wait_cb_front(CfdBCtx& c, uint32_t cb, uint32_t why) {
+    const uint32_t s_ = get_timestamp_32b();
+    while (!cb_pages_available_at_front(cb, 1)) {
+        invalidate_l1_cache();
+        cfd_bsvc(c);
+        if (c.S[W_ABORT] || get_timestamp_32b() - s_ > c.limit) {
+            cfd_fail(c, why);
+            return false;
+        }
+    }
+    return true;
+}
+
+static __attribute__((noinline)) bool cfd_tok_cb(CfdBCtx& c, uint32_t cb, uint32_t why, bool is_sig) {
+    if (is_sig) {
+        const uint32_t s_ = get_timestamp_32b();
+        while (!cb_pages_reservable_at_back(cb, 1)) {
+            invalidate_l1_cache();
+            cfd_bsvc(c);
+            if (c.S[W_ABORT] || get_timestamp_32b() - s_ > c.limit) {
+                cfd_fail(c, why);
+                return false;
+            }
+        }
+        cb_reserve_back(cb, 1);
+        cb_push_back(cb, 1);
+        return true;
+    }
+    if (!cfd_wait_cb_front(c, cb, why)) return false;
+    cb_wait_front(cb, 1);
+    cb_pop_front(cb, 1);
+    return true;
+}
+
+static __attribute__((noinline)) void cfd_try_drain_cb(uint32_t cb, bool is_front) {
+    if (is_front) {
+        if (cb_pages_available_at_front(cb, 1)) {
+            cb_wait_front(cb, 1);
+            cb_pop_front(cb, 1);
+        }
+    } else {
+        if (cb_pages_reservable_at_back(cb, 1)) {
+            cb_reserve_back(cb, 1);
+            cb_push_back(cb, 1);
+        }
+    }
+}
+
+#ifdef CFD_MESH
+static __attribute__((noinline)) bool cfd_fab_slot(CfdBCtx& c, WorkerToFabricEdmSender& conn, uint32_t why) {
+    const uint32_t s_ = get_timestamp_32b();
+    while (!conn.edm_has_space_for_packet<1>()) {
+        if (c.S[W_ABORT] || get_timestamp_32b() - s_ > c.limit) {
+            cfd_fail(c, why);
+            return false;
+        }
+    }
+    return true;
+}
+
+static __attribute__((noinline)) void cfd_fab_shut(CfdBCtx& c, WorkerToFabricEdmSender& conn, uint32_t why) {
+    conn.close_start();
+    const uint32_t s_ = get_timestamp_32b();
+    while (*conn.worker_teardown_addr != 1) {
+        invalidate_l1_cache();
+        if (get_timestamp_32b() - s_ > c.limit) {
+            cfd_fail(c, why);
+            return;
+        }
+    }
+    noc_async_write_barrier(get_fabric_worker_noc());
+    *conn.worker_teardown_addr = 0;
+}
+#endif
+
 void kernel_main() {
 #ifdef CFD_TRACE
     const uint32_t tre_ = get_timestamp_32b();   // kernel entry: compute starts after it, a stale start from the last run before it
@@ -151,7 +364,7 @@ void kernel_main() {
     constexpr uint32_t SYNCB = CFD_SYNCB;         // cb_sync bytes
 #else
     constexpr uint32_t K = 1;
-#if defined(CFD_BPATCH) || defined(CFD_BGTS)
+#if defined(CFD_BMBOX)
     constexpr uint32_t SYNCB = 8192;              // + the B-patch mailbox in the last 256 B
 #else
     constexpr uint32_t SYNCB = 4096;
@@ -247,107 +460,35 @@ void kernel_main() {
     const uint32_t bwl1 = get_write_ptr(cb_bcode);
     const uint32_t* B = reinterpret_cast<const uint32_t*>(bwl1);
     uint32_t pc = 0, bwb = 0;   // B window: words [bwb, bwb + BWIN) of the b stream (the first one loaded below)
-
-    // give up on a wait: record why and where, raise ABORT here and on every other core
-    auto fail = [&](uint32_t why) {
-        if (hdr[30] == 0) {
-            hdr[30] = why;
-            hdr[31] = pc;
-        }
-        if (S[W_ABORT] == 0) {
-            S[W_ABORT] = 1;
-            for (uint32_t j = 0; j < P; ++j) {
-                if (j == core) continue;
-                const uint32_t xy = get_common_arg_val<uint32_t>(xy0 + j);
-                noc_semaphore_inc(get_noc_addr(xy & 0xffff, xy >> 16, sync + 4 * W_ABORT), 1);
-            }
-        }
-    };
-#if defined(CFD_BPATCH) || defined(CFD_BGTS)
+#ifdef CFD_DMP
+    static_assert(E0 + 1616 <= SYNCB - 576, "D-gather mailbox past every sync word");
+#endif
+#if defined(CFD_BMBOX)
     // B-patch mailbox (the last 256 B of cb_sync, past every sync word): NCRISC posts the upper parts of a patched page's L1-source residue sections
     // (src, entries, n, page) and bumps SEQ; BRISC scatters them from inside its waits and answers DONE = SEQ
     constexpr uint32_t MB = SYNCB / 4 - 64;
     static_assert((K > 1 ? E0 + 1616 : 4096u) <= 4 * MB, "B-patch mailbox past every sync word");
-    enum : uint32_t { M_SEQ = MB, M_DONE = MB + 4, M_N = MB + 8, M_JOB = MB + 12 };
-    uint32_t bseen = 0;
-    auto bsvc = [&]() {
-        const uint32_t q = S[M_SEQ];
-        if (q == bseen) return;
-        for (uint32_t j = 0, nj = S[M_N]; j < nj; ++j) {
-            const uint32_t* src = reinterpret_cast<const uint32_t*>(S[M_JOB + 4 * j]);
-            const uint32_t* xs = reinterpret_cast<const uint32_t*>(S[M_JOB + 4 * j + 1]);
-            const uint32_t n = S[M_JOB + 4 * j + 2];
-            uint32_t* out = reinterpret_cast<uint32_t*>(S[M_JOB + 4 * j + 3]);
-            uint32_t e = 0;
-            for (; e + 4 <= n; e += 4) {
-                const uint32_t x0 = xs[e], x1 = xs[e + 1], x2 = xs[e + 2], x3 = xs[e + 3];
-                const uint32_t v0 = src[x0 & XI], v1 = src[x1 & XI], v2 = src[x2 & XI], v3 = src[x3 & XI];
-                out[x0 >> XS] = v0;
-                out[x1 >> XS] = v1;
-                out[x2 >> XS] = v2;
-                out[x3 >> XS] = v3;
-            }
-            for (; e < n; ++e) out[xs[e] >> XS] = src[xs[e] & XI];
-        }
-        asm volatile("" ::: "memory");
-        S[M_DONE] = q;
-        bseen = q;
-    };
-#define BSVC() bsvc()
+    CfdBCtx ctx{S, hdr, limit, sync, xy0, core, P, 0, MB, 0};
 #else
-#define BSVC()
+    CfdBCtx ctx{S, hdr, limit, sync, xy0, core, P, 0};
 #endif
-// true when the wait succeeded; on timeout or a raised ABORT it fails with `why` and is false
-#define WAIT_UNTIL(cond, why)                                                    \
-    ({                                                                           \
-        bool ok_ = true;                                                         \
-        const uint32_t s_ = get_timestamp_32b();                                 \
-        while (!(cond)) {                                                        \
-            invalidate_l1_cache();                                               \
-            BSVC();                                                              \
-            if (S[W_ABORT] || get_timestamp_32b() - s_ > limit) {                \
-                fail(why);                                                       \
-                ok_ = false;                                                     \
-                break;                                                           \
-            }                                                                    \
-        }                                                                        \
-        ok_;                                                                     \
-    })
-
-    // NoC barriers are bounded too: a transaction that never completes is reported, not waited on forever
-    auto wbar = [&](uint32_t why) {
-        const uint32_t s_ = get_timestamp_32b();
-        while (!ncrisc_noc_nonposted_writes_flushed(noc_index)) {
-            BSVC();
-            if (get_timestamp_32b() - s_ > limit) {
-                hdr[40] = noc_nonposted_writes_acked[noc_index];
-                hdr[41] = NOC_STATUS_READ_REG(noc_index, NIU_MST_WR_ACK_RECEIVED);
-                hdr[42] = noc_nonposted_writes_num_issued[noc_index];
-                hdr[43] = NOC_STATUS_READ_REG(noc_index, NIU_MST_NONPOSTED_WR_REQ_SENT);
-                fail(why);
-                return false;
-            }
-        }
-        return true;
-    };
-    auto rbar = [&](uint32_t why) {
-        const uint32_t s_ = get_timestamp_32b();
-        while (!ncrisc_noc_reads_flushed(noc_index)) {
-            BSVC();
-            if (get_timestamp_32b() - s_ > limit) { fail(why); return false; }
-        }
-        return true;
-    };
+    auto fail = [&](uint32_t why) { ctx.pc = pc; cfd_fail(ctx, why); };
+    auto wbar = [&](uint32_t why) { ctx.pc = pc; return cfd_wbar(ctx, why); };
+    auto rbar = [&](uint32_t why) { ctx.pc = pc; return cfd_rbar(ctx, why); };
+#define BSVC() cfd_bsvc(ctx)
+#define WAIT_GE(ptr, tgt, why) ((*(ptr) >= (tgt)) || (ctx.pc = pc, cfd_wait_u32(ctx, (ptr), (tgt), 0u, (why))))
+#define WAIT_EQ(ptr, tgt, why) ((*(ptr) == (tgt)) || (ctx.pc = pc, cfd_wait_u32(ctx, (ptr), (tgt), 1u, (why))))
+#define WAIT_NZ(ptr, why) ((*(ptr) != 0u) || (ctx.pc = pc, cfd_wait_u32(ctx, (ptr), 0u, 2u, (why))))
 
     for (uint32_t i = 0; i < SYNCB / 4; ++i) S[i] = 0;
     for (uint32_t i = 0; i < 1024; ++i) hdr[i] = 0;
     cb_reserve_back(cb_v, nv);
     if constexpr (CR == 0) cb_reserve_back(cb_ccode, 1);
-    noc_async_read(t_arena.get_noc_addr(core), arena, abytes);
-    if constexpr (CR == 0) noc_async_read(t_c.get_noc_addr(0), get_write_ptr(cb_ccode), cbytes);
-    noc_async_read(t_b.get_noc_addr(0), get_write_ptr(cb_bcode), bbytes);
-    noc_async_read(t_n.get_noc_addr(0), get_write_ptr(cb_ncode), nbytes);
-    noc_async_read(t_tab.get_noc_addr(core), get_write_ptr(cb_tab), tbytes);
+    noc_async_read(cfd_ta_addr(t_arena, core), arena, abytes);
+    if constexpr (CR == 0) noc_async_read(cfd_ta_addr(t_c, 0), get_write_ptr(cb_ccode), cbytes);
+    noc_async_read(cfd_ta_addr(t_b, 0), get_write_ptr(cb_bcode), bbytes);
+    noc_async_read(cfd_ta_addr(t_n, 0), get_write_ptr(cb_ncode), nbytes);
+    noc_async_read(cfd_ta_addr(t_tab, core), get_write_ptr(cb_tab), tbytes);
     rbar(20);
     if constexpr (CR == 0) cb_push_back(cb_ccode, 1);
     cb_push_back(cb_v, nv);
@@ -361,6 +502,7 @@ void kernel_main() {
     constexpr uint32_t SHS = get_compile_time_arg_val(xa + 8);     // words per shadow slot ([slot][run] layout)
     constexpr uint32_t cb_fh = get_compile_time_arg_val(xa + 9);   // packet headers
     constexpr uint32_t HDR = sizeof(PACKET_HEADER_TYPE);
+    static_assert(HDR <= 64, "cb_fh 8 packet headers");
     constexpr uint32_t MAXPAY = 2048;
     constexpr uint32_t CBS = 4 * PP;                               // one chip block of partials, 16-B aligned
     const uint32_t tab_gw = get_arg_val<uint32_t>(2), mrun = get_arg_val<uint32_t>(3), pid = get_arg_val<uint32_t>(4);
@@ -387,28 +529,27 @@ void kernel_main() {
     }
     size_t cidx = 9 + K;
     const bool fab = core == 0;
+    bool row_contig = fab && mw > 1 && mh > 1;
+    uint32_t row_p0 = 0;
+    if (row_contig) {
+        for (uint32_t r = 0; r < mh && row_contig; ++r) {
+            uint32_t pmin = K, pmax = 0;
+            for (uint32_t c = 0; c < mw; ++c) {
+                const uint32_t pv = get_arg_val<uint32_t>(9 + r * mw + c);
+                if (pv < pmin) pmin = pv;
+                if (pv > pmax) pmax = pv;
+            }
+            if (pmax - pmin + 1u != mw) row_contig = false;
+            if (r == my) row_p0 = pmin;
+        }
+    }
+    uint32_t ccol_exp[2] = {0, 0};
     const bool hasd[4] = {fab && mx > 0, fab && mx + 1 < mw, fab && my > 0, fab && my + 1 < mh};
     WorkerToFabricEdmSender conn[4], gconn;
     for (uint32_t d = 0; d < 4; ++d) if (hasd[d]) conn[d] = WorkerToFabricEdmSender::build_from_args<ProgrammableCoreType::TENSIX>(cidx);
     if (gw) gconn = WorkerToFabricEdmSender::build_from_args<ProgrammableCoreType::TENSIX>(cidx);
-    // the fabric API's own waits spin forever; these are bounded and fail with a code instead
-    auto slot = [&](WorkerToFabricEdmSender& c, uint32_t why) {
-        const uint32_t s_ = get_timestamp_32b();
-        while (!c.edm_has_space_for_packet<1>()) {
-            if (S[W_ABORT] || get_timestamp_32b() - s_ > limit) { fail(why); return false; }
-        }
-        return true;
-    };
-    auto shut = [&](WorkerToFabricEdmSender& c, uint32_t why) {
-        c.close_start();
-        const uint32_t s_ = get_timestamp_32b();
-        while (*c.worker_teardown_addr != 1) {
-            invalidate_l1_cache();
-            if (get_timestamp_32b() - s_ > limit) { fail(why); return; }
-        }
-        noc_async_write_barrier(get_fabric_worker_noc());
-        *c.worker_teardown_addr = 0;
-    };
+    auto slot = [&](WorkerToFabricEdmSender& c, uint32_t why) { ctx.pc = pc; return cfd_fab_slot(ctx, c, why); };
+    auto shut = [&](WorkerToFabricEdmSender& c, uint32_t why) { ctx.pc = pc; cfd_fab_shut(ctx, c, why); };
     for (uint32_t d = 0; d < 4; ++d) if (hasd[d]) conn[d].open_start();
     if (gw) gconn.open_start();
     for (uint32_t d = 0; d < 4; ++d) if (hasd[d]) conn[d].open_finish();
@@ -418,6 +559,7 @@ void kernel_main() {
     // with an increment of the count at `cnt` (0: no count)
     auto mcast = [&](uint32_t axis, uint32_t src, uint32_t bytes, uint32_t cnt) {
         const uint32_t pos = axis ? my : mx, len = axis ? mh : mw;
+        bool sent = false;
         for (uint32_t side = 0; side < 2; ++side) {
             const uint32_t d = 2 * axis + side, range = side ? len - 1 - pos : pos;
             if (!hasd[d] || range == 0) continue;
@@ -430,8 +572,10 @@ void kernel_main() {
                 ph->to_noc_unicast_write(NocUnicastCommandHeader{get_noc_addr(src)}, bytes);
             if (!slot(conn[d], 40 + d)) return;
             conn[d].send_payload_without_header_non_blocking_from_address(src, bytes);
-            conn[d].send_payload_flush_blocking_from_address((uint32_t)ph, HDR);
+            conn[d].send_payload_flush_non_blocking_from_address((uint32_t)ph, HDR);
+            sent = true;
         }
+        if (sent) noc_async_writes_flushed(get_fabric_worker_noc());
     };
 #else
     constexpr uint32_t nrem = 0;   // one chip: no remote halo pairs
@@ -441,13 +585,13 @@ void kernel_main() {
     volatile tt_l1_ptr uint32_t* go = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(sem_go);
     volatile tt_l1_ptr uint32_t* in = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(sem_in);
     const uint32_t x00 = get_common_arg_val<uint32_t>(xy0);
-    noc_semaphore_inc(get_noc_addr(x00 & 0xffff, x00 >> 16, sem_in), 1);
+    cfd_sem_inc(x00, sem_in, 1);
     // a multicast rectangle is given start -> end in the direction its NoC travels: NoC 1 runs the other way
     const uint64_t mc_base = noc_index == 0 ? get_noc_multicast_addr(mx0, my0, mx1, my1, 0)
                                             : get_noc_multicast_addr(mx1, my1, mx0, my0, 0);
     bool run = true;
     if (core == 0) {
-        bool ok = WAIT_UNTIL(*in >= P, 1);
+        bool ok = WAIT_GE(in, P, 1);
 #ifdef CFD_MESH
         // then every chip: run tags along the row, then the column (a chip's column tag says its row is ready)
         if (ok) {
@@ -456,11 +600,11 @@ void kernel_main() {
             const uint32_t tag = mrun << 8 | 0x5a;
             X[4 * mx] = tag;
             mcast(0, xr + 16 * mx, 16, 0);
-            for (uint32_t c = 0; c < mw && ok; ++c) ok = WAIT_UNTIL(X[4 * c] == tag, 33);
+            for (uint32_t c = 0; c < mw && ok; ++c) ok = WAIT_EQ(&X[4 * c], tag, 33);
             if (ok) {
                 X[64 + 4 * my] = tag;
                 mcast(1, xr + 256 + 16 * my, 16, 0);
-                for (uint32_t r = 0; r < mh && ok; ++r) ok = WAIT_UNTIL(X[64 + 4 * r] == tag, 34);
+                for (uint32_t r = 0; r < mh && ok; ++r) ok = WAIT_EQ(&X[64 + 4 * r], tag, 34);
             }
             MESH_ACC(56, tb);
         }
@@ -470,16 +614,14 @@ void kernel_main() {
             hdr[57] |= 2;
 #endif
             *go = 1;
-            for (uint32_t j = 1; j < P; ++j) {
-                const uint32_t xy = get_common_arg_val<uint32_t>(xy0 + j);
-                noc_semaphore_inc(get_noc_addr(xy & 0xffff, xy >> 16, sem_go), 1);
-            }
+            for (uint32_t j = 1; j < P; ++j)
+                cfd_sem_inc(get_common_arg_val<uint32_t>(xy0 + j), sem_go, 1);
         } else {
             *go = 2;   // releases this core's NCRISC into its drain
             run = false;
         }
     }
-    if (run && !WAIT_UNTIL(*go != 0, 2)) {
+    if (run && !WAIT_NZ(go, 2)) {
         *go = 2;
         run = false;
     }
@@ -508,6 +650,20 @@ void kernel_main() {
     uint32_t nxg = 0;   // chip all-gathers (mesh)
     uint32_t nred = 0, nrow = 0, nfetch = 0, nhalo = 0, nops = 0, nsink = 0;
     volatile tt_l1_ptr uint32_t* row = hdr + 992;   // history row staging, 16 words
+#ifdef CFD_DPT
+    // run_mesh --deadpass: whole-pass live-tile bitmap table in arena tile CFD_DPT (deadpass.dp_pack_core)
+    const uint32_t* DP = reinterpret_cast<const uint32_t*>(arena + CFD_DPT * 4096);
+    const uint32_t dp_hdr = DP[0];
+    const uint32_t dp_np = dp_hdr & 0xffff, dp_nw = (dp_hdr >> 16) & 0x7fff, dp_u16 = dp_hdr >> 31;
+    const uint32_t dp_ib = 1 + dp_np * dp_nw;
+    auto dp_live = [&](uint32_t id, uint32_t t) -> bool {
+        const uint32_t k = id - 1;
+        const uint32_t pi = dp_u16
+            ? ((DP[dp_ib + (k >> 1)] >> ((k & 1) << 4)) & 0xffff)
+            : ((DP[dp_ib + (k >> 2)] >> ((k & 3) << 3)) & 0xff);
+        return (DP[1 + pi * dp_nw + (t >> 5)] >> (t & 31)) & 1;
+    };
+#endif
 #ifdef CFD_PHASE
     // run_mesh --phase: per SIMPLE phase (B_PH opens phase id = w bits 8-11; id 15 = before the first marker), 64-bit
     // (low word at the even hdr word, high at the next): BRISC wall cycles at hdr 544 + 2 id, inside B_RED at 576 + 2 id,
@@ -560,30 +716,29 @@ void kernel_main() {
         }
 #endif
         hdr[16] = pc;
+#ifdef CFD_PROFW
+        hdr[956] = 1 + op;   // --prof 2: the op this agent is in, for MATH's polls while compute waits for its token
+#endif
 #ifdef CFD_PHASE
         const uint64_t pho = (op == B_RED || op == B_HALO || op == B_WAITC) ? get_timestamp() : 0;
 #endif
         switch (op) {
             case B_END: run = false; break;
             case B_SIGC:
-                if (!WAIT_UNTIL(cb_pages_reservable_at_back(cb_bc, 1), 3)) { run = false; break; }
-                cb_reserve_back(cb_bc, 1);
-                cb_push_back(cb_bc, 1);
+                ctx.pc = pc;
+                if (!cfd_tok_cb(ctx, cb_bc, 3, true)) run = false;
                 break;
             case B_WAITC:
-                if (!WAIT_UNTIL(cb_pages_available_at_front(cb_cb, 1), 4)) { run = false; break; }
-                cb_wait_front(cb_cb, 1);
-                cb_pop_front(cb_cb, 1);
+                ctx.pc = pc;
+                if (!cfd_tok_cb(ctx, cb_cb, 4, false)) run = false;
                 break;
             case B_SIGN:
-                if (!WAIT_UNTIL(cb_pages_reservable_at_back(cb_bn, 1), 5)) { run = false; break; }
-                cb_reserve_back(cb_bn, 1);
-                cb_push_back(cb_bn, 1);
+                ctx.pc = pc;
+                if (!cfd_tok_cb(ctx, cb_bn, 5, true)) run = false;
                 break;
             case B_WAITN:
-                if (!WAIT_UNTIL(cb_pages_available_at_front(cb_nb, 1), 6)) { run = false; break; }
-                cb_wait_front(cb_nb, 1);
-                cb_pop_front(cb_nb, 1);
+                ctx.pc = pc;
+                if (!cfd_tok_cb(ctx, cb_nb, 6, false)) run = false;
                 break;
             case B_HALO: {
                 const uint32_t s = B[pc], tile = B[pc + 1];
@@ -596,7 +751,7 @@ void kernel_main() {
                 // gateway, receiving side: this chip's receivers have credited round k for the senders behind
                 // this gateway; pass it on to the remote gateway as one increment of its rcred[s]
                 if (gw && gR && hp0[s]) {
-                    if (!WAIT_UNTIL(S[(E0 + 512 + 16 * s) / 4] >= k * gR, 30)) { run = false; break; }
+                    if (!WAIT_GE(&S[(E0 + 512 + 16 * s) / 4], k * gR, 30)) { run = false; break; }
                     auto* ph = pkt(0);
                     fabric_set_unicast_route<false>((LowLatencyPacketHeader*)ph, 1);
                     ph->to_noc_unicast_atomic_inc(NocUnicastAtomicIncCommandHeader{
@@ -612,11 +767,11 @@ void kernel_main() {
                 const uint32_t nrecv = T[hb[s]];
                 if (nrecv) {
                     bool okc;
-                    PSUB(12, okc = WAIT_UNTIL(S[(512 + 16 * s) / 4] >= k * (nrecv - nr), 7));
+                    PSUB(12, okc = WAIT_GE(&S[(512 + 16 * s) / 4], k * (nrecv - nr), 7));
                     if (!okc) { run = false; break; }
 #ifdef CFD_MESH
                     // the gateways have sent exchange nh0 - NSH, so this exchange's shadow region is free
-                    if (nr && !WAIT_UNTIL(S[(E0 + 1600) / 4] >= nh0 * nr, 33)) { run = false; break; }
+                    if (nr && !WAIT_GE(&S[(E0 + 1600) / 4], nh0 * nr, 33)) { run = false; break; }
 #endif
                     // the source: an L1 tile, or (descriptor kind 1 / 2) a DRAM home / constant read word by word
                     const volatile tt_l1_ptr uint32_t* x = A + (tile & 0xfffffff) * 1024;
@@ -643,6 +798,10 @@ void kernel_main() {
                             }
                             const uint32_t cn = n - c0 < HCAP - so ? n - c0 : HCAP - so;
                             if (kd == 0) {
+#ifndef CFD_WIDE
+                                PSUB(13, cfd_halo_gather16(const_cast<const uint32_t*>(x), ix + c0, cn,
+                                                           const_cast<uint32_t*>(ST) + so));
+#else
                                 // runs (a run's first lane carries its length << 16, the rest 0 there) copy word by
                                 // word, clipped at the chunk end (the rest of a cut run reads as lone values); four
                                 // lone values go in flight together (volatile pointers serialise: ~29 cyc each)
@@ -684,6 +843,7 @@ void kernel_main() {
                                     asm volatile("" ::: "memory");   // the stage is pushed by the NoC after this
                                 };
                                 PSUB(13, copy());
+#endif
                             } else {
                                 const uint32_t* L = ix + c0;
                                 for (uint32_t q0 = 0; q0 < cn; q0 += 16) {
@@ -691,7 +851,7 @@ void kernel_main() {
                                     for (uint32_t j = 0; j < m; ++j) {
                                         const uint32_t i = L[q0 + j] & HI, o = (i & 1023) * 4;
                                         const uint32_t pg = core * (kd == 1 ? HP : CP) + v + (i >> 10);
-                                        noc_async_read(kd == 1 ? t_home.get_noc_addr(pg, o) : t_const.get_noc_addr(pg, o),
+                                        noc_async_read(kd == 1 ? cfd_ta_addr(t_home, pg, o) : cfd_ta_addr(t_const, pg, o),
                                                        bscr + DA * j + (o & (DA - 1)), 4);
                                     }
                                     if (!rbar(27)) { run = false; break; }
@@ -723,7 +883,7 @@ void kernel_main() {
 #ifdef CFD_MESH
                         if (rc >> 31) sem = sync + E0 + 16 * s;   // the gateway's member count
 #endif
-                        noc_semaphore_inc(get_noc_addr(xy & 0xffff, xy >> 16, sem), 1);
+                        cfd_sem_inc(xy, sem, 1);
                     }
                 }
 #ifdef CFD_MESH
@@ -731,19 +891,23 @@ void kernel_main() {
                 // gateway, sending side: every member's values for the remote receivers are in the shadow and the
                 // remote side has freed round k; one packet per receiver, then the members may refill
                 if (gw && gP && hp0[s]) {
-                    if (!WAIT_UNTIL(S[(E0 + 16 * s) / 4] >= k * gP, 31)) { run = false; break; }
+                    if (!WAIT_GE(&S[(E0 + 16 * s) / 4], k * gP, 31)) { run = false; break; }
                     MESH_ACC(51, th1);
-                    if (!WAIT_UNTIL(S[(E0 + 1024 + 16 * s) / 4] >= k, 32)) { run = false; break; }
+                    if (!WAIT_GE(&S[(E0 + 1024 + 16 * s) / 4], k, 32)) { run = false; break; }
                     MESH_ACC(52, th1);
+                    const uint32_t maxpay = gconn.buffer_size_bytes >= 4096u + HDR ? 4096u : MAXPAY;
+                    uint32_t pi = 0;
                     uint32_t q = tab_gw + 4;
                     for (uint32_t r = 0; r < nrcv; ++r, q += 5) {
                         const uint32_t rxy = T[q], sq = T[q + 1], lo = T[q + 2], n = T[q + 3], cnt = T[q + 4];
                         const uint32_t w0 = hoff[s] + lo;
                         uint32_t src = shadow + (nh0 % CFD_NSH * SHS + sq) * 4, dst = halo + w0 * 4, left = n * 4;
                         while (left) {
-                            const uint32_t b = left > MAXPAY ? MAXPAY : left;
+                            if (pi >= 8u && (pi & 7u) == 0u) noc_async_writes_flushed(get_fabric_worker_noc());
+                            const uint32_t b = left > maxpay ? maxpay : left;
                             left -= b;
-                            auto* ph = pkt(0);
+                            auto* ph = pkt(pi & 7u);
+                            ++pi;
                             fabric_set_unicast_route<false>((LowLatencyPacketHeader*)ph, 1);
                             const uint64_t na = get_noc_addr(rxy & 0xffff, rxy >> 16, dst);
                             if (left)
@@ -753,15 +917,16 @@ void kernel_main() {
                                     na, get_noc_addr(rxy & 0xffff, rxy >> 16, sync + 16 * s), cnt, true}, b);
                             if (!slot(gconn, 45)) { run = false; break; }
                             gconn.send_payload_without_header_non_blocking_from_address(src, b);
-                            gconn.send_payload_flush_blocking_from_address((uint32_t)ph, HDR);
+                            gconn.send_payload_flush_non_blocking_from_address((uint32_t)ph, HDR);
                             src += b;
                             dst += b;
                         }
+                        if (!run) break;
                     }
-                    noc_async_writes_flushed();
+                    noc_async_writes_flushed(get_fabric_worker_noc());
                     for (uint32_t r = 0, nm = T[q++]; r < nm; ++r, q += 2) {
                         const uint32_t xy = get_common_arg_val<uint32_t>(xy0 + T[q]);
-                        noc_semaphore_inc(get_noc_addr(xy & 0xffff, xy >> 16, sync + E0 + 1600), T[q + 1]);
+                        cfd_sem_inc(xy, sync + E0 + 1600, T[q + 1]);
                     }
                     MESH_ACC(53, th1);
                 }
@@ -807,13 +972,14 @@ void kernel_main() {
                 }
                 const uint32_t bc = sync + RB + par * BW;
                 if (core == 0) {
+                    uint32_t* stp = const_cast<uint32_t*>(ST);
                     if (scope != 2) {
                         volatile tt_l1_ptr uint32_t* R = S + (GB + 16 * par * P) / 4;
                         for (uint32_t k = 0; k < P && run; ++k) {
-                            if (!WAIT_UNTIL(R[4 * k + 1] == nred, 8)) run = false;
-                            ST[k] = R[4 * k];
-                            ST[KW + k] = R[4 * k + 2];
-                            ST[2 * KW + k] = R[4 * k + 3];
+                            if (!WAIT_EQ(&R[4 * k + 1], nred, 8)) run = false;
+                            stp[k] = R[4 * k];
+                            if (more) stp[KW + k] = R[4 * k + 2];
+                            if (more > 1) stp[2 * KW + k] = R[4 * k + 3];
                         }
                         if (!run) break;
                     }
@@ -826,24 +992,32 @@ void kernel_main() {
                         const uint32_t bs = scope == 2 ? 16 : CBS * (1 + more);   // block bytes
                         const uint32_t blk = xr + 512 + (nxg & 1) * K * XB, u = (nxg + 1) >> 1;
                         const uint32_t crow = E0 + 1536 + 16 * (2 * (nxg & 1)), ccol = crow + 16;   // sync offsets
-                        volatile tt_l1_ptr uint32_t* own = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(blk + pid * bs);
+                        uint32_t* own = reinterpret_cast<uint32_t*>(blk + pid * bs);
                         if (scope == 2)
                             own[0] = A[part * 1024];
                         else
                             for (uint32_t j = 0; j <= more; ++j)
-                                for (uint32_t k = 0; k < P; ++k) own[j * PP + k] = ST[j * KW + k];
+                                for (uint32_t k = 0; k < P; ++k) own[j * PP + k] = stp[j * KW + k];
+                        asm volatile("" ::: "memory");
                         mcast(0, blk + pid * bs, bs, sync + crow);
-                        if (!WAIT_UNTIL(S[crow / 4] >= u * (mw - 1), 35)) { run = false; break; }
-                        for (uint32_t c = 0; c < mw; ++c)
-                            mcast(1, blk + get_arg_val<uint32_t>(9 + my * mw + c) * bs, bs, sync + ccol);
-                        if (!WAIT_UNTIL(S[ccol / 4] >= u * (mh - 1) * mw, 36)) { run = false; break; }
-                        const volatile tt_l1_ptr uint32_t* all = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(blk);
+                        if (!WAIT_GE(&S[crow / 4], u * (mw - 1), 35)) { run = false; break; }
+                        if (row_contig && mw * bs <= MAXPAY) {
+                            mcast(1, blk + row_p0 * bs, mw * bs, sync + ccol);
+                            ccol_exp[nxg & 1] += mh - 1;
+                        } else {
+                            for (uint32_t c = 0; c < mw; ++c)
+                                mcast(1, blk + get_arg_val<uint32_t>(9 + my * mw + c) * bs, bs, sync + ccol);
+                            ccol_exp[nxg & 1] += (mh - 1) * mw;
+                        }
+                        if (!WAIT_GE(&S[ccol / 4], ccol_exp[nxg & 1], 36)) { run = false; break; }
+                        invalidate_l1_cache();
+                        const uint32_t* all = reinterpret_cast<const uint32_t*>(blk);
                         if (scope == 2)
-                            for (uint32_t k = 0; k < K; ++k) ST[k] = all[4 * k];
+                            for (uint32_t k = 0; k < K; ++k) stp[k] = all[4 * k];
                         else
                             for (uint32_t c = 0; c < K; ++c)
                                 for (uint32_t j = 0; j <= more; ++j)
-                                    for (uint32_t k = 0; k < P; ++k) ST[j * KW + c * P + k] = all[((1 + more) * c + j) * PP + k];
+                                    for (uint32_t k = 0; k < P; ++k) stp[j * KW + c * P + k] = all[((1 + more) * c + j) * PP + k];
                         MESH_ACC(48, tr);
                         ++hdr[49];
 #if defined(CFD_STOP) && CFD_STOP == 2
@@ -855,7 +1029,11 @@ void kernel_main() {
 #endif
                     volatile tt_l1_ptr uint32_t* seqw = ST + 4096 - 8;
                     *seqw = nred;
-                    noc_async_write_multicast_loopback_src(stage, mc_base | bc, 4 * nb, P, true);
+                    asm volatile("" ::: "memory");
+                    // scope != 2 already passed every core's B_WAITC + partial barrier, so multicast straight to fold
+                    // (same invariant as fold2/fold3); scope == 2 has no per-core gather barrier and goes via bc.
+                    const uint32_t dst0 = scope == 2 ? bc : (arena + fold * 4096);
+                    noc_async_write_multicast_loopback_src(stage, mc_base | dst0, 4 * nb, P, true);
                     if (more)
                         noc_async_write_multicast_loopback_src(stage + 4 * KW, mc_base | (arena + fold2 * 4096), 4 * nb, P, true);
                     if (more > 1)
@@ -864,9 +1042,14 @@ void kernel_main() {
                     if (!wbar(26)) { run = false; break; }
                 }
                 volatile tt_l1_ptr uint32_t* Bc = S + (RB + par * BW) / 4;
-                if (!WAIT_UNTIL(Bc[(BW - 16) / 4] == nred, 8)) { run = false; break; }
-                volatile tt_l1_ptr uint32_t* F = A + fold * 1024;
-                for (uint32_t k = 0; k < nb; ++k) F[k] = Bc[k];
+                if (!WAIT_EQ(&Bc[(BW - 16) / 4], nred, 8)) { run = false; break; }
+                if (scope == 2) {
+                    invalidate_l1_cache();
+                    const uint32_t* bcp = const_cast<const uint32_t*>(Bc);
+                    uint32_t* F = const_cast<uint32_t*>(A + fold * 1024);
+                    for (uint32_t k = 0; k < nb; ++k) F[k] = bcp[k];
+                    asm volatile("" ::: "memory");
+                }
                 break;
             }
             case B_GATHER: {
@@ -880,18 +1063,7 @@ void kernel_main() {
                 for (uint32_t k = 0; k < nparts; ++k) {
                     const uint32_t nl = T[q], nh = T[q + 1];   // bloc: the halo entries stay with NCRISC (its mode 2)
                     q += 2;
-                    const uint32_t* src = const_cast<const uint32_t*>(A + srcs[k] * 1024);
-                    const uint32_t* xs = T + q;
-                    uint32_t e = 0;
-                    for (; e + 4 <= nl; e += 4) {
-                        const uint32_t x0 = xs[e], x1 = xs[e + 1], x2 = xs[e + 2], x3 = xs[e + 3];
-                        const uint32_t v0 = src[x0 & XI], v1 = src[x1 & XI], v2 = src[x2 & XI], v3 = src[x3 & XI];
-                        dst[x0 >> XS] = v0;
-                        dst[x1 >> XS] = v1;
-                        dst[x2 >> XS] = v2;
-                        dst[x3 >> XS] = v3;
-                    }
-                    for (; e < nl; ++e) dst[xs[e] >> XS] = src[xs[e] & XI];
+                    cfd_scatter_u32(const_cast<const uint32_t*>(A + srcs[k] * 1024), T + q, nl, dst);
                     q += nl + nh;
                 }
                 const uint32_t nz = T[q++];
@@ -908,7 +1080,7 @@ void kernel_main() {
                     if (outer) {
                         row[15] = nrow;
                         const uint32_t page = nrow < hist_rows ? nrow : hist_rows - 1;
-                        noc_async_write(get_write_ptr(cb_hdr) + 992 * 4, t_hist.get_noc_addr(page), 64);
+                        noc_async_write(get_write_ptr(cb_hdr) + 992 * 4, cfd_ta_addr(t_hist, page), 64);
                         if (!wbar(23)) { run = false; break; }
                     }
                 }
@@ -921,35 +1093,76 @@ void kernel_main() {
                 pc += 3;
                 ++nfetch;
                 for (uint32_t t = 0; t < n; ++t)
-                    noc_async_read(t_const.get_noc_addr(base + t), arena + (tile + t) * 4096, 4096);
+                    noc_async_read(cfd_ta_addr(t_const, base + t), arena + (tile + t) * 4096, 4096);
                 if (!rbar(24)) { run = false; break; }
                 break;
             }
             case B_SINK: {
-                // drain compute's stores of this block into their DRAM homes: per tile, per store
-                const uint32_t n = B[pc] & 0xffff, tn = B[pc] >> 16 ? B[pc] >> 16 : NT;   // tn: tiles per store
+                // drain compute's stores of this block into their DRAM homes: per live tile, per store
+                const uint32_t t0 = (w >> 8) & 0xff;
+#ifdef CFD_DPT
+                const uint32_t dpid = w >> 16;
+#endif
+                const uint32_t n = B[pc] & 0xffff, tn = B[pc] >> 16 ? B[pc] >> 16 : NT;   // tn: end tile
                 const uint32_t* dsc = B + pc + 1;
                 pc += 1 + n;
+                uint32_t rem = 0;
+#ifdef CFD_DPT
+                if (dpid) {
+                    for (uint32_t ti = t0; ti < tn; ++ti) rem += dp_live(dpid, ti);
+                    rem *= n;
+                } else
+#endif
+                {
+                    rem = (tn - t0) * n;
+                }
+                uint32_t t = t0, s = 0;
+#ifdef CFD_DPT
+                if (dpid) {
+                    while (t < tn && !dp_live(dpid, t)) ++t;
+                }
+#endif
                 // every page compute has ready, up to the fifo's end (a pop may land on it but not cross it), goes out
-                // before one flush (store i is tile i / n, store i % n)
-                for (uint32_t i = 0, ns = tn * n; i < ns && run;) {
-                    if (!WAIT_UNTIL(cb_pages_available_at_front(cb_out, 1), 28)) { run = false; break; }
+                // before one flush (store s of live tile t)
+                for (uint32_t i = 0; i < rem && run;) {
+                    if (!cb_pages_available_at_front(cb_out, 1)) {
+                        ctx.pc = pc;
+                        if (!cfd_wait_cb_front(ctx, cb_out, 28)) { run = false; break; }
+                    }
                     uint32_t rp = get_read_ptr(cb_out), k = 1;
                     const uint32_t km = (out1 - rp) / 4096;
-                    while (k < km && i + k < ns && cb_pages_available_at_front(cb_out, k + 1)) ++k;
+                    while (k < km && i + k < rem && cb_pages_available_at_front(cb_out, k + 1)) ++k;
                     cb_wait_front(cb_out, k);
                     for (uint32_t j = 0; j < k; ++j, ++i) {
                         // bit 27 (encode.NARROW): compute packed a bf16 page (C_STWH), its first 2048 B are the page
-                        const uint32_t dd = dsc[i % n];
-                        noc_async_write(rp, t_home.get_noc_addr(core * HP + (dd & 0x7ffffff) + i / n, 0),
+                        const uint32_t dd = dsc[s];
+                        noc_async_write(rp, cfd_ta_addr(t_home, core * HP + (dd & 0x7ffffff) + t, 0),
                                         (dd >> 27) & 1 ? 2048 : 4096);
                         rp += 4096;
+                        if (++s == n) {
+                            s = 0;
+                            ++t;
+#ifdef CFD_DPT
+                            if (dpid) {
+                                while (t < tn && !dp_live(dpid, t)) ++t;
+                            }
+#endif
+                        }
                     }
+#ifdef CFD_BMBOX
+                    while (!(noc_mode == DM_DYNAMIC_NOC ? ncrisc_dynamic_noc_nonposted_writes_sent(noc_index)
+                                                        : ncrisc_noc_nonposted_writes_sent(noc_index))) {
+                        invalidate_l1_cache();
+                        BSVC();
+                    }
+                    invalidate_l1_cache();
+#else
                     noc_async_writes_flushed();
+#endif
                     cb_pop_front(cb_out, k);
                     nsink += k;
                 }
-                if (run && !wbar(29)) run = false;
+                if (rem && run && !wbar(29)) run = false;
                 break;
             }
 #if !defined(CFD_MESH) || defined(CFD_BSCAL)   // a mesh build carries the soft-float only with --bscal 1 (kernel config buffer)
@@ -1054,11 +1267,11 @@ void kernel_main() {
         const uint32_t s0 = get_timestamp_32b();
         while (!cb_pages_available_at_front(cb_done, 1) && get_timestamp_32b() - s0 < 4 * limit) {
             BSVC();
-            if (cb_pages_available_at_front(cb_cb, 1)) { cb_wait_front(cb_cb, 1); cb_pop_front(cb_cb, 1); }
-            if (cb_pages_reservable_at_back(cb_bc, 1)) { cb_reserve_back(cb_bc, 1); cb_push_back(cb_bc, 1); }
-            if (cb_pages_available_at_front(cb_nb, 1)) { cb_wait_front(cb_nb, 1); cb_pop_front(cb_nb, 1); }
-            if (cb_pages_reservable_at_back(cb_bn, 1)) { cb_reserve_back(cb_bn, 1); cb_push_back(cb_bn, 1); }
-            if (cb_pages_available_at_front(cb_out, 1)) { cb_wait_front(cb_out, 1); cb_pop_front(cb_out, 1); }
+            cfd_try_drain_cb(cb_cb, true);
+            cfd_try_drain_cb(cb_bc, false);
+            cfd_try_drain_cb(cb_nb, true);
+            cfd_try_drain_cb(cb_bn, false);
+            cfd_try_drain_cb(cb_out, true);
         }
     }
     cb_wait_front(cb_done, 1);
@@ -1067,8 +1280,8 @@ void kernel_main() {
         const uint32_t s0 = get_timestamp_32b();
         while (S[W_NDONE] == 0 && get_timestamp_32b() - s0 < 4 * limit) {
             invalidate_l1_cache();
-            if (cb_pages_available_at_front(cb_nb, 1)) { cb_wait_front(cb_nb, 1); cb_pop_front(cb_nb, 1); }
-            if (cb_pages_reservable_at_back(cb_bn, 1)) { cb_reserve_back(cb_bn, 1); cb_push_back(cb_bn, 1); }
+            cfd_try_drain_cb(cb_nb, true);
+            cfd_try_drain_cb(cb_bn, false);
         }
     }
     const uint32_t t2 = get_timestamp_32b();
@@ -1092,7 +1305,7 @@ void kernel_main() {
     hdr[19] = nsink;
     hdr[18] = 0xB0DE0000u;
     hdr[34] = S[W_ABORT];
-    const uint64_t dst = t_out.get_noc_addr(core);
+    const uint64_t dst = cfd_ta_addr(t_out, core);
     noc_async_write(get_write_ptr(cb_hdr), dst, CFD_HDRB);
     noc_async_write(arena, dst + CFD_HDRB, abytes);
     wbar(25);

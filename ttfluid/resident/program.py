@@ -60,16 +60,46 @@ class TracedOps(EllOps):
         return self._fold(np.minimum, init, s, 0) if isinstance(s, T) else super().rowmin(s, init)
 
     def krylov(self, symmetric):
-        f = krylov.pcg if symmetric else krylov.pbicgstab
-        if symmetric and getattr(self, "amg_levels", None) is not None:   # an empty SALevels (--amg-depth 0) is falsy
-            levels = self.amg_levels
-            f = lambda A, x, b, c: krylov.amg_pcg(A, x, b, c, levels)
+        if symmetric:
+            kind, f = "pcg", krylov.pcg
+            if getattr(self, "amg_levels", None) is not None:   # an empty SALevels (--amg-depth 0) is falsy
+                levels = self.amg_levels
+                f = lambda A, x, b, c: krylov.amg_pcg(A, x, b, c, levels)
+        elif krylov.TSOLVE == "jacobi":
+            kind, f = "jacobi", lambda A, x, b, c: krylov.smooth_jacobi_multi([A], [x], [b], c)[0]
+        elif krylov.TSOLVE == "mr":
+            kind, f = "mr", lambda A, x, b, c: krylov.mr_multi([A], [x], [b], c)[0]
+        else:
+            kind, f = "pbicgstab", krylov.pbicgstab
 
         def run(A, x, b, c):
             perf = f(A, x, b, c)
-            self.perfs.append(("pcg" if symmetric else "pbicgstab", perf))
+            self.perfs.append((kind, perf))
             return perf
         return run
+
+    @property
+    def krylov_multi(self):
+        mode = krylov.USOLVE
+        if mode == "bicgstab":
+            return None
+        if mode == "bicgstab3":
+            fn = lambda As, xs, bs, c: krylov.pbicgstab_multi(As, xs, bs, c, split_x=False)
+        elif mode == "bicgstab3s":
+            fn = lambda As, xs, bs, c: krylov.pbicgstab_multi(As, xs, bs, c, split_x=True)
+        elif mode == "jacobi3":
+            fn = krylov.smooth_jacobi_multi
+        elif mode == "mr3":
+            fn = krylov.mr_multi
+        else:
+            raise ValueError(f"unknown USOLVE mode: {mode}")
+
+        def run_multi(As, xs, bs, c):
+            perfs = fn(As, xs, bs, c)
+            for p in perfs:
+                self.perfs.append((mode, p))
+            return perfs
+        return run_multi
 
     def bslots(self, d, like):
         """Per-slot array, patch values on each patch's boundary slots, 0 elsewhere."""
@@ -132,7 +162,7 @@ PHASES = ("mom", "U_solve", "p_asm", "p_solve", "flux", "turb_asm", "omega_solve
 
 
 class Program:
-    def __init__(self, tr, cells, pspace, state, outs, perf_names):
+    def __init__(self, tr, cells, pspace, state, outs, perf_names, amg=False):
         self.code, self.space, self.dtype = tr.code, tr.space, tr.dtype
         self.src = tr.src               # trace.SRC: register -> solver source line (census only)
         self.slotfold = tr.slotfold     # register -> ELL slot k of a fold step (TracedOps._fold, machine.slot_extents)
@@ -142,17 +172,26 @@ class Program:
         self.perf_names = perf_names
         self.trips = tr.trips
         self.phase_at = getattr(tr, "phase_at", {})   # build(phase=True): label -> PHASES index (encode.py C_PH / B_PH)
+        self.amg = bool(amg)
 
 
-def amg_setup(ops, owner, log=print):
+def amg_setup(ops, owner, log=print, kind="pairwise", shape=None, chip_cores=None):
     """Multigrid levels for the pressure PCG: pairwise aggregates on the face graph weighted by |Sf| deltaCoeffs
-    (the p Laplacian at uniform rAU), never across `owner` cores."""
+    (the p Laplacian at uniform rAU), never across `owner` cores. kind "matched": the handshake matching of the host
+    model (amg.matched, about 8 cells per aggregate and level, down to 18 rows a core), with the cycle `shape`;
+    chip_cores: its coarse levels drop the couplings between two chips."""
     from . import amg
     e = ops.e
     w = np.where(e.internal, np.asarray(e.magSf, np.float64) * np.asarray(e.dc, np.float64), 0.0)
-    aggs = amg.pairwise(ops.cnbr, e.internal, w, owner)
-    levels = amg.build(ops.cnbr, e.internal, aggs, w)
-    log(f"amg: levels {[e.nCells] + [L.nc for L in levels]}, coarse slots {[L.S for L in levels]}")
+    if kind == "matched":
+        passes = int(shape.get("agg", 3)) if shape else 3
+        aggs = amg.matched(ops.cnbr, e.internal, w, owner, passes=passes, max_coarse=18 * (int(np.max(owner)) + 1))
+    else:
+        aggs = amg.pairwise(ops.cnbr, e.internal, w, owner)
+    levels = amg.build(ops.cnbr, e.internal, aggs, w, shape=shape, owner=owner if kind == "matched" else None,
+                       chip_cores=chip_cores if kind == "matched" else None)
+    log(f"amg: levels {[e.nCells] + [L.nc for L in levels]}, coarse slots {[L.S for L in levels]}"
+        + (f", fine couplings cut at the chip boundary {[L.cut for L in levels]}" if any(L.cut for L in levels) else ""))
     return levels
 
 
@@ -212,12 +251,18 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
             for sp_ in ([L.space] + L.apc + L.acc + L.gspaces + [c[0] for c in L.mchunks] if L.gspaces else [L.space, L.apspace, L.acspace]):
                 pspace[sp_.name] = sp_
     elif amg_owner is not None:
-        assert amg_chip_cores is None, "chip-local multigrid: --amg-kind sa only"
+        # across chips the matched levels drop the coarse couplings between two chips (amg.Level); pairwise has no cut
+        assert amg_kind == "matched" or amg_chip_cores is None or int(np.max(amg_owner)) < amg_chip_cores, \
+            "multigrid cut at the chip boundary: --amg-kind sa or matched"
         from . import amg
-        tops.amg_levels = amg.attach(tr, amg_setup(ops, np.asarray(amg_owner)), cells)
+        tops.amg_levels = amg.attach(tr, amg_setup(ops, np.asarray(amg_owner), kind=amg_kind,
+                                                   shape=amg_vshape if amg_kind == "matched" else None,
+                                                   chip_cores=amg_chip_cores), cells,
+                                     stack=amg_stack and amg_kind == "matched", owner=np.asarray(amg_owner))
         for L in tops.amg_levels:          # Layout places every space the Program lists
             pspace[L.space.name] = L.space
-            pspace[L.fspace.name] = L.fspace
+            for sp_ in L.fspaces + [c[0] for c in (L.gchunks or []) + (L.mchunks or [])]:
+                pspace[sp_.name] = sp_
 
     # ---- the state: every field's cells and patch values, and the flux
     state = []
@@ -302,6 +347,18 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     IT.set(it)
     tr.out("outer", IT.c[()])
     outs.append("outer")
+    # A diverged run ends here, at the first outer iteration with a residual that is not finite, and its history row
+    # says which (run_mesh prints DIVERGED and exits 4). Without this exit no test of any loop is ever true again (a
+    # comparison with NaN is false), so every solve of every later iteration runs to its maxIter: a run that looks
+    # hung and costs the whole iteration budget at five times the healthy pace. x - x is 0 for a finite x and NaN for
+    # an infinite or NaN one, and "!= 0" reads NaN as true on the SFPU, in BRISC soft-float and in the emulators,
+    # where an ordered comparison with NaN does not agree between them. A finite run never takes this branch.
+    bad = None
+    for k, v in res.items():
+        nf = np.not_equal(v - v, 0.0)
+        bad = nf if bad is None else bad + nf
+    if bad is not None:
+        tr.jumpif(bad.c[()], END)
     rc = solver.case.residual_control()
     from ttfluid.solver.simple import _lookup
     conv = None
@@ -315,7 +372,8 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     tr.jumpif((IT.t < float(max_outer)).c[()], OUTER)
     tr.label(END)
     tr.code.append(("keep", sorted(state_regs)))     # the state is the program's result: live at the end
-    return Program(tr, cells, pspace, state, outs, [k for k, _ in tops.perfs])
+    return Program(tr, cells, pspace, state, outs, [k for k, _ in tops.perfs],
+                   amg=bool(getattr(tops, "amg_levels", None)))
 
 
 def apply_state(solver, state, iterations):

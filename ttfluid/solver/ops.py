@@ -148,7 +148,7 @@ class FaceMatrix:
     def flux(self):
         return Surf(*self.M.flux())
 
-    def setValues(self, cells, values):
+    def setValues(self, cells, values=None):
         self.M.setValues(cells, values)
 
     def solve(self, controls, symmetric=False):
@@ -234,7 +234,7 @@ class EllOps:
         return {p.name: x[p.faceCells] for p in self.mesh.patches if p.type != "empty"}
 
     # ---- face values ------------------------------------------------------------------------------------------------
-    def interp(self, x, xb=None):
+    def interp(self, x, xb=None, internal_only=False):
         """Linear interpolate per slot as OpenFOAM orders it: w_own (x_own - x_nei) + x_nei, the same operands from
         both sides of a face; boundary slots carry the patch value (default: the cell value)."""
         e = self.e
@@ -245,6 +245,8 @@ class EllOps:
         own = _b(e.side > 0, xo)
         xP, xN = np.where(own, xs, xo), np.where(own, xo, xs)
         f = _b(e.wown, xo) * (xP - xN) + xN
+        if internal_only:
+            return f
         xbd = self.cells_on(x) if xb is None else xb
         bv = self.bslots(xbd, x)
         f = np.where(_b(e.boundary, f), bv, f)
@@ -404,7 +406,7 @@ class EllOps:
     def nonorth_corr(self, g):
         e = self.e
         if hasattr(g, "space"):
-            gf = self.interp(g)
+            gf = self.interp(g, internal_only=True)
             c = _dot(e.corr, gf) if g.ndim == 2 else _vdot(e.corr, gf)
             return np.where(_b(e.internal, c), c, 0)
         g = np.asarray(g, self.dtype)
@@ -743,10 +745,13 @@ class EllMatrix:
             f = f + self.fluxCorr
         return f
 
-    def setValues(self, cells, values):
+    def setValues(self, cells, values=None):
         e = self.e
         x = self.psi.internal
-        x[cells] = values
+        if values is None:
+            values = x[cells]
+        else:
+            x[cells] = values
         fixed = np.zeros(e.nCells, bool)
         fixed[cells] = True
         nb_fixed = e.internal & fixed[self.ops.cnbr]
@@ -761,20 +766,32 @@ class EllMatrix:
         x = psi.internal
         bsrc = self.source + self._rs(self.bsrc)
         comps = [None] if psi.width == 1 else [c for c in range(psi.width) if self.ops.mesh.solutionD[c]]
-        perfs = []
-        for c in comps:
-            diag = self.diag + self.bdiag_c(0 if c is None else c)
-            b = bsrc if c is None else bsrc[:, c]
-            A = _EllOp(diag, self.off, self.ops.cnbr, self.ops.rowsum, self.ops.rowdot)
-            if self.ops.device is not None and (symmetric or self.ops.device_all):   # SpMV on the chip
-                A = _DeviceOp(A, self.ops.device)
-            xc = (x if c is None else x[:, c]).copy()
-            perf = self.ops.krylov(symmetric)(A, xc, b, controls)
-            if c is None:
-                x[:] = xc
-            else:
+        km = None if symmetric else getattr(self.ops, "krylov_multi", None)
+        if km is not None and len(comps) > 1 and self.ops.device is None:
+            As, xcs, bs = [], [], []
+            for c in comps:
+                diag = self.diag + self.bdiag_c(c)
+                As.append(_EllOp(diag, self.off, self.ops.cnbr, self.ops.rowsum, self.ops.rowdot))
+                xcs.append(x[:, c].copy())
+                bs.append(bsrc[:, c])
+            perfs = km(As, xcs, bs, controls)
+            for c, xc in zip(comps, xcs):
                 x[:, c] = xc
-            perfs.append(perf)
+        else:
+            perfs = []
+            for c in comps:
+                diag = self.diag + self.bdiag_c(0 if c is None else c)
+                b = bsrc if c is None else bsrc[:, c]
+                A = _EllOp(diag, self.off, self.ops.cnbr, self.ops.rowsum, self.ops.rowdot)
+                if self.ops.device is not None and (symmetric or self.ops.device_all):   # SpMV on the chip
+                    A = _DeviceOp(A, self.ops.device)
+                xc = (x if c is None else x[:, c]).copy()
+                perf = self.ops.krylov(symmetric)(A, xc, b, controls)
+                if c is None:
+                    x[:] = xc
+                else:
+                    x[:, c] = xc
+                perfs.append(perf)
         psi.correct_bc()
         return functools.reduce(np.maximum, [p.initial for p in perfs])
 

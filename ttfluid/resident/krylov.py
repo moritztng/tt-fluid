@@ -9,6 +9,7 @@ import os
 
 import numpy as np
 
+from ttfluid.solver import linsolve
 from ttfluid.solver.linsolve import Perf, SMALL
 
 from .trace import SCALAR, T, _obj
@@ -41,6 +42,12 @@ def _scalar(tr, v):
     return T(tr, SCALAR, np.array(tr.imm(v), object))
 
 
+def _vsmall(tr):
+    """SolverPerformance::vsmall_ (the singularity test of PBiCGStab's rho): VSMALL of the program's precision. The
+    double value 1e-300 is 0.0 as an fp32 constant, and `|rho| < 0` is never true: the test was dead on the device."""
+    return linsolve.vsmall(tr.dtype)
+
+
 def _converged(r, r0, c):
     """r < tolerance or (relTol > 0 and r < relTol r0), as a 0/1 scalar."""
     hit = r < c.tolerance
@@ -57,6 +64,11 @@ def _norm_factor(A, x, b, Ax):
 JOINT = False   # pcg, amg_pcg: the residual norm and the next iteration's rho leave in one cross-core reduction
 CG1 = False     # pcg, amg_pcg as _pcg_cg1 (one reduction per iteration; needs Machine(joint_red=True) to pay)
 BJOINT = False  # pbicgstab as _pbicgstab_joint (three cross-core reductions per iteration, not five)
+USOLVE = "bicgstab"  # multi-component asymmetric U solve: bicgstab | bicgstab3 | bicgstab3s | jacobi3 | mr3
+TSOLVE = "bicgstab"  # single-component asymmetric k/omega solve: bicgstab | jacobi | mr
+UCAD = 1             # exit-test cadence for jacobi3/jacobi (sweeps per residual check; exit always tests true residual)
+UOMEGA = 1.0         # Jacobi relaxation weight for jacobi3/jacobi (1.0 = undamped)
+UBREAK = False       # broken-arm gate toggle: corrupts Uy slot-0 gather in off_matvec_multi (must FAIL parity/residual)
 
 
 def pcg(A, x, b, c):
@@ -87,17 +99,19 @@ def pcg(A, x, b, c):
     q = A(p)
     alpha = rho / (p @ q)
     X.set(X.t + alpha * p)
-    R.set(r - alpha * q)
+    rn = r - alpha * q
+    R.set(rn)
     P.set(p)
     RHO_OLD.set(rho)
     it = IT.t + 1.0
     IT.set(it)
-    rn = R.t
-    res = np.abs(rn).sum() / nf
-    RES.set(res)
     wn = rD * rn
     W.set(wn)
-    RHO.set(rn @ wn)
+    a, g = np.abs(rn), rn * wn
+    sa, sg = a.sum(), g.sum()
+    res = sa / nf
+    RES.set(res)
+    RHO.set(sg)
     done = _converged(res, r0, c)
     if c.minIter > 0:
         done = done * (it >= float(c.minIter))
@@ -244,6 +258,8 @@ def amg_pcg(A, x, b, c, levels):
     else:
         ops = amg.Ops(levels, A.d, A.off, A.nbr, tr.dtype.type)
     maxit = min(c.maxIter, int(os.environ.get("CFD_AMG_MAXIT", 10 ** 9)))
+    if isinstance(getattr(ops, "shape", None), dict) and ops.shape.get("outer") == "fcg1":
+        return _amg_fcg1(A, x, b, c, ops.vcycle, maxit)
     if CG1:
         return _pcg_cg1(A, x, b, c, ops.vcycle, maxit)
     if JOINT:
@@ -333,6 +349,57 @@ def _amg_joint(A, x, b, c, M, maxit):
     return Perf(r0, RES.t, IT.t)
 
 
+def _amg_fcg1(A, x, b, c, M, maxit):
+    """Notay FCG(1) (truncated flexible CG, m=1) for nonsymmetric cycles (fine=post, l1=post, coarse=post):
+    A-orthogonalises each preconditioned direction against the previous search direction using only 4 loop-carried
+    vectors (X, R, P, W — q is consumed in the same iteration before M finishes) and 2 joint reductions per iteration
+    ((p.q, p.r) and (|r|, w.q), fused as red2 under Machine(joint_red=True)). Exact for SPD M and avoids orthogonality
+    loss when M is nonsymmetric."""
+    tr = x.tr
+    Ax = A(x)
+    nf = _norm_factor(A, x, b, Ax)
+    r = b - Ax
+    r0 = np.abs(r).sum() / nf
+    END, LOOP = tr.new_label(), tr.new_label()
+    X, R = Var(x), Var(r)
+    P, D_OLD, IT, RES = Var(np.zeros_like(x)), Var(_scalar(tr, 1.0)), Var(_scalar(tr, 0.0)), Var(r0)
+    if c.minIter <= 0:
+        tr.jumpif(_converged(r0, r0, c).c[()], END)
+    if maxit <= 0:
+        tr.jump(END)
+    w0 = M(r)
+    W, WQ = Var(w0), Var(_scalar(tr, 0.0))
+    tr.trips[LOOP] = 10
+    tr.label(LOOP)
+    p = W.t - (WQ.t / D_OLD.t) * P.t
+    q = A(p)
+    a_pq, a_pr = p * q, p * R.t
+    pq, pr = a_pq.sum(), a_pr.sum()
+    alpha = pr / pq
+    X.set(X.t + alpha * p)
+    rn = R.t - alpha * q
+    R.set(rn)
+    P.set(p)
+    D_OLD.set(pq)
+    it = IT.t + 1.0
+    IT.set(it)
+    wn = M(rn)
+    a_abs, a_wq = np.abs(rn), wn * q
+    sa, swq = a_abs.sum(), a_wq.sum()
+    res = sa / nf
+    RES.set(res)
+    W.set(wn)
+    WQ.set(swq)
+    done = _converged(res, r0, c)
+    if c.minIter > 0:
+        done = done * (it >= float(c.minIter))
+    tr.jumpif((done + (it >= float(maxit))).c[()], END)
+    tr.jump(LOOP)
+    tr.label(END)
+    x[...] = X.t
+    return Perf(r0, RES.t, IT.t)
+
+
 def pbicgstab(A, x, b, c):
     if BJOINT:
         return _pbicgstab_joint(A, x, b, c)
@@ -352,13 +419,16 @@ def pbicgstab(A, x, b, c):
         tr.jumpif(_converged(r0n, r0n, c).c[()], END)
     rD = 1.0 / A.d
     r0 = r.copy()
+    # rho = r0.r of the next pass sits beside |r| at the end of the loop (and t.t beside t.s), so --redm pairs each
+    # into one reduction and reuses r / t without re-reading DRAM; same values, same order
+    RHO_NEXT = Var(r0 @ r)
     tr.trips[LOOP] = 5
     tr.label(LOOP)
     tr.jumpif((IT.t >= float(c.maxIter)).c[()], END)
-    rho = r0 @ R.t
+    rho = RHO_NEXT.t
     beta = (rho / RHO.t) * (ALPHA.t / OMEGA.t)
     RHO.set(rho)
-    tr.jumpif((np.abs(rho) < 1e-300).c[()], END)
+    tr.jumpif((np.abs(rho) < _vsmall(tr)).c[()], END)
     p = R.t + beta * (P.t - OMEGA.t * V.t)
     P.set(p)
     y = rD * p
@@ -377,13 +447,18 @@ def pbicgstab(A, x, b, c):
     tr.jumpif(done.c[()], EXIT_S)        # converged on s: x += alpha y, r = s, stop
     z = rD * s
     t = A(z)
-    tt = t @ t
-    omega = np.where(tt > 0, (t @ s) / tt, 0.0)
+    tt_, ts_ = t * t, t * s
+    tt, ts = tt_.sum(), ts_.sum()
+    omega = np.where(tt > 0, ts / tt, 0.0)
     OMEGA.set(omega)
     X.set(X.t + (alpha * y + omega * z))
-    R.set(s - omega * t)
-    res = np.abs(R.t).sum() / nf
+    rn = s - omega * t
+    R.set(rn)
+    a, g = np.abs(rn), r0 * rn
+    sa, rho_n = a.sum(), g.sum()
+    res = sa / nf
     RES.set(res)
+    RHO_NEXT.set(rho_n)
     done = _converged(res, r0n, c)
     done = done if gate is None else done * gate
     tr.jumpif(done.c[()], END)
@@ -422,7 +497,7 @@ def _pbicgstab_joint(A, x, b, c):
     rD = 1.0 / A.d
     r0 = r.copy()
     RHO = Var(r0 @ r)
-    tr.jumpif((np.abs(RHO.t) < 1e-300).c[()], END)
+    tr.jumpif((np.abs(RHO.t) < _vsmall(tr)).c[()], END)
     tr.trips[LOOP] = 5
     tr.label(LOOP)
     rho = RHO.t
@@ -460,7 +535,7 @@ def _pbicgstab_joint(A, x, b, c):
     RHO.set(rho_n)
     done = _converged(res, r0n, c)
     done = done if gate is None else done * gate
-    tr.jumpif((done + (it >= float(c.maxIter)) + (np.abs(rho_n) < 1e-300)).c[()], END)
+    tr.jumpif((done + (it >= float(c.maxIter)) + (np.abs(rho_n) < _vsmall(tr))).c[()], END)
     tr.jump(LOOP)
     tr.label(EXIT_S)
     X.set(X.t + alpha * y)
@@ -468,3 +543,392 @@ def _pbicgstab_joint(A, x, b, c):
     tr.label(END)
     x[...] = X.t
     return Perf(r0n, RES.t, IT.t)
+
+
+def off_matvec_multi(A0, xs):
+    """Shared off-diagonal SpMV [N @ x_k for x_k in xs] sharing A0.off and A0.nbr.
+    Emits slot-interleaved gathers g_0, ..., g_{m-1} consecutively per ELL slot j, so --dedup 1 streams off[:, j]
+    and the gather table once for all components.
+    Keeps live scratch in the fused segment at m + 4 tiles and tags slotfold[out] = j for --sliced."""
+    m = len(xs)
+    nbr = A0.nbr
+    off = A0.off
+    S = nbr.shape[1]
+    if not isinstance(xs[0], T):
+        outs = [None] * m
+        for j in range(S):
+            nb_j = nbr[:, j]
+            aj = off[:, j]
+            for k in range(m):
+                xk = xs[0] if (UBREAK and j == 0 and k == 1 and m >= 2) else xs[k]
+                term = aj * xk[nb_j]
+                outs[k] = term if j == 0 else (outs[k] + term)
+        return outs
+    tr = xs[0].tr
+    cells = xs[0].space
+    dst = tr.arange(nbr.shape[0])
+    outs = [None] * m
+    for j in range(S):
+        nb_j = nbr[:, j]
+        gs = []
+        for k in range(m):
+            xk = xs[0] if (UBREAK and j == 0 and k == 1 and m >= 2) else xs[k]
+            gs.append(T(tr, cells, np.array(tr.gather(cells, [(xk.c[()], dst, nb_j)]), object)))
+        aj = off[:, j]
+        for k in range(m):
+            term = aj * gs[k]
+            if j == 0:
+                outs[k] = term
+            else:
+                outs[k] = outs[k] + term
+                tr.slotfold[outs[k].c[()]] = j
+    return outs
+
+
+def _norm_factor_multi(As, xs, bs, Axs):
+    """OpenFOAM normFactor for m components sharing off-diagonal A0.off: computes rowsum(off) once and groups the
+    component sums adjacently so --jointred 1 sends them in two joint cross-core reductions. Bit-exact vs _norm_factor."""
+    rs_off = As[0].rowsum(As[0].off)
+    xsums = [x.sum() for x in xs]
+    means = [s / float(x.size) for s, x in zip(xsums, xs)]
+    ts = [(A.d + rs_off) * mu for A, mu in zip(As, means)]
+    da = [np.abs(Ax - t) for Ax, t in zip(Axs, ts)]
+    db = [np.abs(b - t) for b, t in zip(bs, ts)]
+    sa = [u.sum() for u in da]
+    sb = [u.sum() for u in db]
+    return [a + b + SMALL for a, b in zip(sa, sb)]
+
+
+def pbicgstab_multi(As, xs, bs, c, split_x=False):
+    """Coupled multi-component BiCGStab sharing off-diagonal matrix reads, gather tables, and joint reductions.
+    Each component keeps its own scalars, residual norm, and sticky freeze mask (exact np.where, never + 0*dx)
+    so it stops at its own exact exit iteration. With split_x=False (bicgstab3), recomputes y_k = rD_k * P_k at
+    the X update so y[0..m-1] die before z[0..m-1] are born (only m L1 gather colours needed) while staying 100%
+    bitwise equal to sequential pbicgstab; split_x=True (bicgstab3s) updates X += alpha*y before z."""
+    m = len(xs)
+    tr = xs[0].tr
+    vsm = _vsmall(tr)
+    Nxs = off_matvec_multi(As[0], xs)
+    Axs = [Nxs[k] + As[k].d * xs[k] for k in range(m)]
+    nfs = _norm_factor_multi(As, xs, bs, Axs)
+    rs = [bs[k] - Axs[k] for k in range(m)]
+    r0s = [r.copy() for r in rs]
+    abs_rs = [np.abs(r) for r in rs]
+    r0rs = [r0 * r for r0, r in zip(r0s, rs)]
+    sa0 = [a.sum() for a in abs_rs]
+    rho0s = [g.sum() for g in r0rs]
+    r0ns = [sa0[k] / nfs[k] for k in range(m)]
+
+    END, LOOP = tr.new_label(), tr.new_label()
+    X = [Var(x) for x in xs]
+    R = [Var(r) for r in rs]
+    P = [Var(0.0 * r) for r in rs]
+    V = [Var(0.0 * r) for r in rs]
+    RHO = [Var(rho0) for rho0 in rho0s]
+    RHO_OLD = [Var(_scalar(tr, 1.0)) for _ in range(m)]
+    ALPHA = [Var(_scalar(tr, 1.0)) for _ in range(m)]
+    OMEGA = [Var(_scalar(tr, 1.0)) for _ in range(m)]
+    IT = [Var(_scalar(tr, 0.0)) for _ in range(m)]
+    RES = [Var(r0n) for r0n in r0ns]
+    IT_LOOP = Var(_scalar(tr, 0.0))
+
+    done0, all_done0 = [], None
+    for k in range(m):
+        dk = _converged(r0ns[k], r0ns[k], c) if c.minIter <= 0 else _scalar(tr, 0.0)
+        dk = np.maximum(dk, np.abs(rho0s[k]) < vsm)
+        done0.append(dk)
+        all_done0 = dk if all_done0 is None else all_done0 * dk
+    DONE = [Var(dk) for dk in done0]
+
+    tr.jumpif(all_done0.c[()], END)
+    if c.maxIter <= 0:
+        tr.jump(END)
+    rDs = [1.0 / A.d for A in As]
+    tr.trips[LOOP] = 10
+    tr.label(LOOP)
+
+    act1s, rhos, ys = [], [], []
+    for k in range(m):
+        act_k = 1.0 - DONE[k].t
+        act1s.append(act_k)
+        rho_k = RHO[k].t
+        rhos.append(rho_k)
+        beta_raw = (rho_k / RHO_OLD[k].t) * (ALPHA[k].t / OMEGA[k].t)
+        beta_k = np.where(act_k > 0.5, beta_raw, 0.0)
+        RHO_OLD[k].set(np.where(act_k > 0.5, rho_k, RHO_OLD[k].t))
+        p_k = R[k].t + beta_k * (P[k].t - OMEGA[k].t * V[k].t)
+        P[k].set(p_k)
+        ys.append(rDs[k] * p_k)
+
+    Nys = off_matvec_multi(As[0], ys)
+    vs = [Nys[k] + As[k].d * ys[k] for k in range(m)]
+    for k in range(m):
+        V[k].set(vs[k])
+    r0v_prods = [r0s[k] * vs[k] for k in range(m)]
+    r0vs = [g.sum() for g in r0v_prods]   # 1 joint reduction for all m components
+
+    alphas, ss, zs, it_ks = [], [], [], []
+    for k in range(m):
+        act_k = act1s[k]
+        rv_safe = np.where(act_k > 0.5, r0vs[k], 1.0)
+        alpha_k = np.where(act_k > 0.5, rhos[k] / rv_safe, 0.0)
+        ALPHA[k].set(np.where(act_k > 0.5, alpha_k, ALPHA[k].t))
+        alphas.append(alpha_k)
+        s_k = R[k].t - alpha_k * vs[k]
+        ss.append(s_k)
+        it_k = IT[k].t + act_k
+        IT[k].set(it_k)
+        it_ks.append(it_k)
+        if split_x:
+            X[k].set(np.where(act_k > 0.5, X[k].t + alpha_k * ys[k], X[k].t))
+        zs.append(rDs[k] * s_k)
+
+    Nzs = off_matvec_multi(As[0], zs)
+    # Group per component (|s_k|, t_k.t_k, t_k.s_k) = 3 adjacent sums -> 1 red2 per component, keeping t_k and the
+    # products in scratch with 0 DRAM spills for |s|, t*t, t*s (100% bitwise identical to sequential pbicgstab).
+    ts, sa_s, tts, tss = [], [], [], []
+    for k in range(m):
+        tk = Nzs[k] + As[k].d * zs[k]
+        ts.append(tk)
+        abs_sk = np.abs(ss[k])
+        tt_k = tk * tk
+        ts_k = tk * ss[k]
+        sa_s.append(abs_sk.sum())
+        tts.append(tt_k.sum())
+        tss.append(ts_k.sum())
+
+    act2s, exit_ss, res_ss, sa_r, rho_ns = [], [], [], [], []
+    for k in range(m):
+        act_k = act1s[k]
+        res_s = sa_s[k] / nfs[k]
+        res_ss.append(res_s)
+        gate_k = (it_ks[k] >= float(c.minIter)) if c.minIter > 0 else None
+        ds = _converged(res_s, r0ns[k], c)
+        ds = ds if gate_k is None else ds * gate_k
+        exit_s = act_k * ds
+        act2 = act_k * (1.0 - ds)
+        exit_ss.append(exit_s)
+        act2s.append(act2)
+        omega_raw = np.where(tts[k] > 0.0, tss[k] / tts[k], 0.0)
+        OMEGA[k].set(np.where(act2 > 0.5, omega_raw, OMEGA[k].t))
+        omega_eff = np.where(act2 > 0.5, omega_raw, 0.0)
+        if split_x:
+            X[k].set(np.where(act2 > 0.5, X[k].t + omega_eff * zs[k], X[k].t))
+        else:
+            y_k = rDs[k] * P[k].t   # recompute y_k (identical bits) so ys die before zs -> m L1 colours
+            dx_k = np.where(exit_s > 0.5, alphas[k] * y_k, alphas[k] * y_k + omega_eff * zs[k])
+            X[k].set(np.where(act_k > 0.5, X[k].t + dx_k, X[k].t))
+        rn = np.where(act2 > 0.5, ss[k] - omega_eff * ts[k], ss[k])
+        R[k].set(rn)
+        # Fold |rn| and r0*rn into one red2 while rn is in scratch (0 DRAM spills for r0*rn).
+        abs_rnk = np.abs(rn)
+        rho_pk = r0s[k] * rn
+        sa_r.append(abs_rnk.sum())
+        rho_ns.append(rho_pk.sum())
+
+    all_done = None
+    for k in range(m):
+        act2 = act2s[k]
+        res_r = sa_r[k] / nfs[k]
+        RES[k].set(np.where(act2 > 0.5, res_r, np.where(exit_ss[k] > 0.5, res_ss[k], RES[k].t)))
+        gate_k = (it_ks[k] >= float(c.minIter)) if c.minIter > 0 else None
+        dr = _converged(res_r, r0ns[k], c)
+        dr = dr if gate_k is None else dr * gate_k
+        d_rho = (np.abs(rho_ns[k]) < vsm)
+        still_k = act2 * (1.0 - np.maximum(dr, d_rho))
+        done_k = 1.0 - still_k
+        DONE[k].set(done_k)
+        RHO[k].set(np.where(still_k > 0.5, rho_ns[k], RHO[k].t))
+        all_done = done_k if all_done is None else all_done * done_k
+
+    it_l = IT_LOOP.t + 1.0
+    IT_LOOP.set(it_l)
+    tr.jumpif((all_done + (it_l >= float(c.maxIter))).c[()], END)
+    tr.jump(LOOP)
+    tr.label(END)
+    for k in range(m):
+        xs[k][...] = X[k].t
+    return [Perf(r0ns[k], RES[k].t, IT[k].t) for k in range(m)]
+
+
+def smooth_jacobi_multi(As, xs, bs, c, omega=None, cad=None):
+    """Coupled multi-component smoothSolver (Jacobi, omega=1.0 undamped default) sharing off-diagonal matrix reads,
+    gather tables, and joint reductions. Works for both m=3 (U) and m=1 (k, omega).
+    Only m loop-carried vectors (X[0..m-1]) stay live across the sweep, fitting 100% in L1 even at Small k2.
+    In-place update fuses rk, |rk| partial sum, and X[k] update into one block with zero dxs/rks DRAM traffic;
+    converged components freeze bit-exact via np.where. Exit always tests the exact true residual |b - A x|_1 / nf."""
+    m = len(xs)
+    tr = xs[0].tr
+    w = float(UOMEGA if omega is None else omega)
+    cad = max(1, int(UCAD if cad is None else cad))
+
+    Nxs = off_matvec_multi(As[0], xs)
+    Axs = [Nxs[k] + As[k].d * xs[k] for k in range(m)]
+    nfs = _norm_factor_multi(As, xs, bs, Axs)
+    rs = [bs[k] - Axs[k] for k in range(m)]
+    abs_rs = [np.abs(r) for r in rs]
+    sa0 = [a.sum() for a in abs_rs]
+    r0ns = [sa0[k] / nfs[k] for k in range(m)]
+
+    END, LOOP_END, LOOP = tr.new_label(), tr.new_label(), tr.new_label()
+    IT = [Var(_scalar(tr, 0.0)) for _ in range(m)]
+    RES = [Var(r0n) for r0n in r0ns]
+
+    done0, all_done0 = [], None
+    for k in range(m):
+        dk = _converged(r0ns[k], r0ns[k], c) if c.minIter <= 0 else _scalar(tr, 0.0)
+        done0.append(dk)
+        all_done0 = dk if all_done0 is None else all_done0 * dk
+    DONE = [Var(dk) for dk in done0]
+    tr.jumpif(all_done0.c[()], END)
+    if c.maxIter <= 0:
+        tr.jump(END)
+
+    # First sweep reuses rs already computed above (zero wasted SpMV; rs dies before LOOP).
+    # X is born here (after all_done0 -> END) so it stays loop-local and never aliases the outer state
+    # register across --span 3 colour-0 copies or the p solve: all m components get L1 colours 0..m-1.
+    X = []
+    for k in range(m):
+        act0 = 1.0 - DONE[k].t
+        step0 = rs[k] / As[k].d if w == 1.0 else (w * (rs[k] / As[k].d))
+        X.append(Var(np.where(act0 > 0.5, xs[k] + step0, xs[k])))
+        IT[k].set(IT[k].t + act0)
+    IT_LOOP = Var(_scalar(tr, 1.0))
+
+    tr.trips[LOOP] = 20
+    tr.label(LOOP)
+    Nxs = off_matvec_multi(As[0], [X[k].t for k in range(m)])
+    # In-place update fused with residual computation: rk, |rk| partial sum, and X[k] update stay in SFPU
+    # scratch (0 DRAM traffic for rk/dx); active components take one contraction step, converged ones stay frozen.
+    abs_rs, act1s = [], []
+    for k in range(m):
+        act_k = 1.0 - DONE[k].t
+        act1s.append(act_k)
+        rk = (bs[k] - Nxs[k]) - As[k].d * X[k].t
+        abs_rs.append(np.abs(rk))
+        dxk = rk / As[k].d
+        step_k = dxk if w == 1.0 else (w * dxk)
+        X[k].set(np.where(act_k > 0.5, X[k].t + step_k, X[k].t))
+        IT[k].set(IT[k].t + act_k)
+    sums = [a.sum() for a in abs_rs]   # 1 joint reduction for all m true residuals
+
+    acts, all_done = [], None
+    for k in range(m):
+        act_k = act1s[k]
+        res_k = sums[k] / nfs[k]
+        RES[k].set(np.where(act_k > 0.5, res_k, RES[k].t))
+        gate_k = (IT[k].t >= float(c.minIter)) if c.minIter > 0 else None
+        dk = _converged(res_k, r0ns[k], c)
+        dk = dk if gate_k is None else dk * gate_k
+        done_k = np.maximum(DONE[k].t, dk)
+        DONE[k].set(done_k)
+        acts.append(1.0 - done_k)
+        all_done = done_k if all_done is None else all_done * done_k
+
+    it_l = IT_LOOP.t + 1.0
+    IT_LOOP.set(it_l)
+    tr.jumpif((all_done + (it_l >= float(c.maxIter))).c[()], LOOP_END)
+
+    for _ in range(cad - 1):
+        step_ok = (IT_LOOP.t < float(c.maxIter))
+        Nxs2 = off_matvec_multi(As[0], [X[k].t for k in range(m)])
+        for k in range(m):
+            a2 = acts[k] * step_ok
+            if w == 1.0:
+                x_new = (bs[k] - Nxs2[k]) / As[k].d
+            else:
+                rk2 = (bs[k] - Nxs2[k]) - As[k].d * X[k].t
+                x_new = X[k].t + (w * rk2) / As[k].d
+            X[k].set(np.where(a2 > 0.5, x_new, X[k].t))
+            IT[k].set(IT[k].t + a2)
+        IT_LOOP.set(IT_LOOP.t + step_ok)
+
+    tr.jump(LOOP)
+    tr.label(LOOP_END)
+    for k in range(m):
+        # all_done0 is 0 here; referencing xs[k] keeps X[k] from coalescing into the outer state register
+        # so X[0..m-1] stay loop-local and can take L1 colour 0 alongside --span 3.
+        xs[k][...] = np.where(all_done0 > 0.5, xs[k], X[k].t)
+    tr.label(END)
+    return [Perf(r0ns[k], RES[k].t, IT[k].t) for k in range(m)]
+
+
+def mr_multi(As, xs, bs, c):
+    """Coupled multi-component Minimum Residual (GMRES(1) + Jacobi), parameter-free 1-SpMV/it solver.
+    Works for both m=3 (U) and m=1 (k, omega); z[0..m-1] are the sole SpMV inputs (m L1 colours)."""
+    m = len(xs)
+    tr = xs[0].tr
+    Nxs = off_matvec_multi(As[0], xs)
+    Axs = [Nxs[k] + As[k].d * xs[k] for k in range(m)]
+    nfs = _norm_factor_multi(As, xs, bs, Axs)
+    rs = [bs[k] - Axs[k] for k in range(m)]
+    abs_rs = [np.abs(r) for r in rs]
+    sa0 = [a.sum() for a in abs_rs]
+    r0ns = [sa0[k] / nfs[k] for k in range(m)]
+
+    END, LOOP = tr.new_label(), tr.new_label()
+    X = [Var(x) for x in xs]
+    R = [Var(r) for r in rs]
+    IT = [Var(_scalar(tr, 0.0)) for _ in range(m)]
+    RES = [Var(r0n) for r0n in r0ns]
+    IT_LOOP = Var(_scalar(tr, 0.0))
+
+    done0, all_done0 = [], None
+    for k in range(m):
+        dk = _converged(r0ns[k], r0ns[k], c) if c.minIter <= 0 else _scalar(tr, 0.0)
+        done0.append(dk)
+        all_done0 = dk if all_done0 is None else all_done0 * dk
+    DONE = [Var(dk) for dk in done0]
+    tr.jumpif(all_done0.c[()], END)
+    if c.maxIter <= 0:
+        tr.jump(END)
+
+    tr.trips[LOOP] = 18
+    tr.label(LOOP)
+    zs = [R[k].t / As[k].d for k in range(m)]
+    Nzs = off_matvec_multi(As[0], zs)
+    qs, qqs, rqs = [], [], []
+    for k in range(m):
+        qk = Nzs[k] + As[k].d * zs[k]
+        qs.append(qk)
+        qq_k = qk * qk
+        rq_k = R[k].t * qk
+        qqs.append(qq_k.sum())
+        rqs.append(rq_k.sum())   # 1 red2 per component while qk is in scratch (0 DRAM spills for q*q, r*q)
+
+    act1s, r_news, it_ks = [], [], []
+    for k in range(m):
+        act_k = 1.0 - DONE[k].t
+        act1s.append(act_k)
+        alpha_k = np.where((act_k > 0.5) * (qqs[k] > 0.0), rqs[k] / qqs[k], 0.0)
+        X[k].set(np.where(act_k > 0.5, X[k].t + alpha_k * zs[k], X[k].t))
+        rn = np.where(act_k > 0.5, R[k].t - alpha_k * qs[k], R[k].t)
+        R[k].set(rn)
+        r_news.append(rn)
+        it_k = IT[k].t + act_k
+        IT[k].set(it_k)
+        it_ks.append(it_k)
+
+    abs_rn = [np.abs(rn) for rn in r_news]
+    sa_r = [a.sum() for a in abs_rn]    # 1 joint reduction for all m residual norms
+
+    all_done = None
+    for k in range(m):
+        act_k = act1s[k]
+        res_k = sa_r[k] / nfs[k]
+        RES[k].set(np.where(act_k > 0.5, res_k, RES[k].t))
+        gate_k = (it_ks[k] >= float(c.minIter)) if c.minIter > 0 else None
+        dk = _converged(res_k, r0ns[k], c)
+        dk = dk if gate_k is None else dk * gate_k
+        done_k = np.maximum(DONE[k].t, dk)
+        DONE[k].set(done_k)
+        all_done = done_k if all_done is None else all_done * done_k
+
+    it_l = IT_LOOP.t + 1.0
+    IT_LOOP.set(it_l)
+    tr.jumpif((all_done + (it_l >= float(c.maxIter))).c[()], END)
+    tr.jump(LOOP)
+    tr.label(END)
+    for k in range(m):
+        xs[k][...] = X[k].t
+    return [Perf(r0ns[k], RES[k].t, IT[k].t) for k in range(m)]

@@ -62,6 +62,12 @@ class MachineEmu:
     def __init__(self, m, dtype=None):
         self.m = m
         self._bsc_seen = set()
+        self.kfold = None   # --kfold: Encoded.kfold, the fold tables (P, words); None: every constant page is streamed
+        self.kfold_regs = None
+        self.dp = None      # --deadpass: Encoded.dp, per-core live-tile bitmap tables (P, words)
+        self.dp_map = {}    # --deadpass: MIR index -> 1-based dpid
+        self.dp_skipped = np.zeros(m.P, np.int64)
+        self.dp_total = np.zeros(m.P, np.int64)
         self.F = np.dtype(dtype or m.prog.dtype).type
         P = m.P
         T = m.T
@@ -103,17 +109,24 @@ class MachineEmu:
                 _put(tile, m.lay, sp, widen_bf16(m.pre_h[c]))
                 self.A[b] = tile
             self.A.setdefault(b, self.ctile[c].copy())
+        for b0, n0 in m.vslots:
+            for t in range(b0 + 1, b0 + n0):
+                self.A.setdefault(t, self.A[b0][:, (t - b0) * LANES:(t - b0 + 1) * LANES])
         self._page = {}
         self.lds_adjacent = False   # offset loads read past the tile as NaN (strict) or into the next tile (device)
         self.howner = {}    # halo buffer slot -> halo whose values it holds
         self._ovt = {r: tuple(range(m.phys[r], m.phys[r] + min(m.size(r), T))) for r in getattr(m, "ovl", {})}
-        self.owner = _Owner(getattr(m, "ovdev", {}), getattr(m, "ovwid", {}), lambda r: min(m.size(r), T))     # physical tile -> register whose value it holds (checking the allocation)
+        ovdev = {**getattr(m, "ovdev", {}), **{b0: b0 for b0, _ in m.vslots}}
+        ovwid = {**getattr(m, "ovwid", {}), **{b0: n0 for b0, n0 in m.vslots}}
+        self._rng_old = None
+        self.owner = _Owner(ovdev, ovwid, lambda r: min(m.size(r), T))     # physical tile -> register whose value it holds (checking the allocation)
         for r, t in self.phys.items():
             if r in m.pre:
                 self.owner[t] = r
         self.check = True
         self.labels = {ins[1]: i for i, ins in enumerate(m.mir) if ins[0] == "label"}
         self.history, self.counts = [], Counter()
+        self.kcoded = np.zeros(m.P, np.int64)     # --kfold: constant pages the fold table served, per core
         self.pcc = Counter()     # executions per MIR index (region census)
         self.optiles = Counter()  # executed tile ops: "op" compute uops, "ld" loads (a --sliced A/B weighted by trips)
         # the same per SIMPLE phase (program.PHASES, from the phase markers of build(phase=True)), plus "ldr" DRAM page
@@ -150,6 +163,8 @@ class MachineEmu:
                 ins = mir[pc]
                 pc += 1
                 op = ins[0]
+                if not (op == "range" and ins[1] > 0):
+                    self._rng_old = None
                 self.counts[op] += 1
                 self.pcc[pc - 1] += 1
                 if op == "label" and ins[1] in self.phase_at:
@@ -158,13 +173,23 @@ class MachineEmu:
                 pt = self.phtiles[self.phase]
                 if op in ("gather", "red", "red2", "sync", "halo"):
                     pt[op] += 1
-                if op in ("blk", "seg"):
+                if op in ("blk", "seg", "range"):
                     # a fused segment runs all its blocks tile by tile; ownership is checked in program order
-                    blks = [ins] if op == "blk" else [x for x in ins[1] if x[0] == "blk"]
+                    if op == "range":
+                        t0, t1, inner = ins[1], ins[2], ins[3]
+                        # a segment split by tile (dead-pass cell_mask split): the tiles of the later range still
+                        # hold what the first range found, also where a store reuses the slot of a register it
+                        # reads (tile t is read before tile t is written). The later range checks against that.
+                        if t0 == 0:
+                            self._rng_old = {}
+                        blks = [inner] if inner[0] == "blk" else [x for x in inner[1] if x[0] == "blk"]
+                    else:
+                        t0, t1 = 0, None
+                        blks = [ins] if op == "blk" else [x for x in ins[1] if x[0] == "blk"]
                     vec = False
                     for x in blks:
                         regs = [u[2] for u in x[1] if u[0] in ("ld", "lds", "rvf")] + [r for _, r in x[2]]
-                        vec |= any(phys[r] >= m.nsmall for r in regs if r != "__anchor__")
+                        vec |= any(phys[r] >= m.nsmall and m.is_vec(r) for r in regs if r != "__anchor__")
                         for u in x[1]:
                             if u[0] in ("ld", "lds", "rvf"):
                                 self._chk(u[2], pc)
@@ -173,24 +198,44 @@ class MachineEmu:
                                 for y in ([u[2]] if u[2] is not None else []) + [y for y, _ in u[5]]:
                                     self._chk(y, pc)
                         for _, r in x[2]:
+                            if op == "range" and self._rng_old is not None:
+                                self._rng_old.setdefault(phys[r], self.owner.get(phys[r]))
                             self.owner[phys[r]] = r
                     self._bt = m.tiles(blks)
-                    nt = self._bt if vec else 1
+                    if t1 is None:
+                        t1 = self._bt if vec else 1
+                    nt = t1 - t0
                     if self.check and vec and self._ovt:
                         self._ovl_loop(blks, pc)
+                    dpid = self.dp_map.get(pc - 1, 0) if self.dp is not None else 0
+                    if dpid:
+                        from .deadpass import dp_live_vec
+                        nt_eff = 0.0
+                    else:
+                        nt_eff = float(nt)
+                    for t in range(t0, t1):
+                        mask = None
+                        if dpid:
+                            live = dp_live_vec(self.dp, dpid, t)
+                            self.dp_total += 1
+                            self.dp_skipped += ~live
+                            nt_eff += float(live.mean())
+                            if not live.any():
+                                continue
+                            if not live.all():
+                                mask = live
+                        for x in blks:
+                            self._block(x, t, mask=mask)
                     for x in blks:
                         for u in x[1]:
-                            self.optiles["ld" if u[0] in ("ld", "lds", "rvf", "ldr") else "op"] += nt
-                            pt["ld" if u[0] in ("ld", "lds", "rvf", "ldr") else "op"] += nt
+                            self.optiles["ld" if u[0] in ("ld", "lds", "rvf", "ldr") else "op"] += nt_eff
+                            pt["ld" if u[0] in ("ld", "lds", "rvf", "ldr") else "op"] += nt_eff
                             if u[0] == "ldr":   # by source: a constant, a gather page the reader builds, a vector home
-                                pt["ldr"] += nt
-                                pt["ldr:" + ("gather" if u[2] is None else "const" if u[2] in m.const_regs else "vec")] += nt
-                        pt["st"] += nt * sum(1 for _, r in x[2] if r != "__anchor__" and phys[r] >= DBASE)
+                                pt["ldr"] += nt_eff
+                                pt["ldr:" + ("gather" if u[2] is None else "const" if u[2] in m.const_regs else "vec")] += nt_eff
+                        pt["st"] += nt_eff * sum(1 for _, r in x[2] if r != "__anchor__" and phys[r] >= DBASE)
                     pt["blk"] += len(blks)
-                    for t in range(self._bt if vec else 1):
-                        for x in blks:
-                            self._block(x, t)
-                    self._page.clear()      # ldr pages are rebuilt at t == 0 of each run; kept, they grew to GBs
+                    self._page.clear()      # ldr pages are rebuilt at first tile of each run; kept, they grew to GBs
                     for x in blks:
                         for _, r in x[2]:
                             if self.record is not None and len(self.history) >= self.record_from and \
@@ -331,7 +376,7 @@ class MachineEmu:
         """View of tile t of register r (a one-tile register: its only tile)."""
         b = self.phys[r]
         a = self.A[b]
-        return a[:, t * LANES:(t + 1) * LANES] if b >= self.m.nsmall else a
+        return a[:, t * LANES:(t + 1) * LANES] if b >= self.m.nsmall and self.m.is_vec(r) else a[:, :LANES]
 
     def _shifted(self, r, t, d):
         """Tile t of r read at lane offset d: lanes outside the vector are NaN, or (lds_adjacent, as the device) the
@@ -380,7 +425,7 @@ class MachineEmu:
         out[t["zc"], t["zl"]] = 0
         self.counts["g:values"] += (len(t["core"]) + len(t["zc"])) / m.P
 
-    def _block(self, ins, t):
+    def _block(self, ins, t, mask=None):
         m, F = self.m, self.F
         D = [None] * m.nslot
         for u in ins[1]:
@@ -390,9 +435,19 @@ class MachineEmu:
             if k == "ld":
                 D[u[1]] = self._tile(u[2], t).copy()
             elif k == "ldr":
-                if t == 0:
+                if id(u) not in self._page:
                     self._page[id(u)] = self._ldr_vector(u)
                 D[u[1]] = self._page[id(u)][:, t * LANES:(t + 1) * LANES].copy()
+                if u[2] is not None and m.phys[u[2]] >= KBASE:
+                    self.counts["ldr:const"] += 1 if mask is None else float(mask.mean())   # ring pages built from a DRAM constant, per core
+                if self.kfold is not None and m.kfolds(u) and (self.kfold_regs is None or u[2] in self.kfold_regs):
+                    # --kfold: where the fold table codes page coff + t the device fills the slot from the palette and
+                    # no page comes. Read from the table words the device gets, so a wrong table shows here
+                    from .encode import kfold_codes
+                    code = kfold_codes(self.kfold, np.full((m.P, 1), m.phys[u[2]] - KBASE + t))[:, 0]
+                    sel = code > 0
+                    D[u[1]][sel] = self.kfold[sel, code[sel] - 1].view(np.float32).astype(F)[:, None]
+                    self.kcoded += sel if mask is None else (sel & mask)   # of those, the pages this core never streams
             elif k == "lds":
                 D[u[1]] = self._shifted(u[2], t, u[3])
             elif k == "fill":
@@ -420,7 +475,11 @@ class MachineEmu:
             else:
                 raise NotImplementedError(k)
         for s_, r in ins[2]:
-            self._tile(r, t)[...] = bf16_rne(D[s_]) if r in m.narrow_home else D[s_]
+            v = bf16_rne(D[s_]) if r in m.narrow_home else D[s_]
+            if mask is None:
+                self._tile(r, t)[...] = v
+            else:
+                self._tile(r, t)[mask] = v[mask]
 
     def _ovl_loop(self, blks, pc):
         """wplace 2: a tile loop runs pass t over tile t of every vector, so an overlaid register and a one-tile value
@@ -451,6 +510,8 @@ class MachineEmu:
         if self.check and r != "__anchor__":
             t = self.phys[r]
             if t >= KBASE:      # a constant read in place (several fetch registers alias it)
+                return
+            if self._rng_old is not None and t in self._rng_old and self._rng_old[t] == r:
                 return
             assert self.owner.get(t) == r, f"MIR {pc - 1}: tile {t} holds {self.owner.get(t)}, read as {r}"
 

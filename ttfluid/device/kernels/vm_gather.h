@@ -1,0 +1,122 @@
+#pragma once
+// Hand-scheduled Zba RISC-V gather/scatter helpers compiled noinline at -O3 so -Os / outer register pressure
+// cannot collapse them to a single scratch reg:
+//  - cfd_gather16:      16-wide dense gather (lane e = src[ix[e]], uint16_t ix)
+//  - cfd_halo_gather16: 16-wide halo gather (lane e = src[iq[e] & 0xffff], uint32_t iq; !CFD_WIDE)
+//  - cfd_scatter8:       8-wide residue/halo scatter (out[x >> 16] = src[x & 0xffff], uint32_t xs; !CFD_WIDE)
+#include <cstdint>
+
+#if defined(__riscv_zba)
+#define CFD_LHU(r, k)    "lhu " #r ", 2*" #k "(%[ix])\n"
+#define CFD_LHU4(r, k)   "lhu " #r ", 4*" #k "(%[ix])\n"
+#define CFD_ADR(r, k)    "sh2add " #r ", " #r ", %[src]\n"
+#define CFD_LDV(r, k)    "lw " #r ", 0(" #r ")\n"
+#define CFD_STV(r, k)    "sw " #r ", 4*" #k "(%[out])\n"
+#define CFD_SL_SRC(r, k) "lhu " #r ", 4*" #k "(%[xs])\n"
+#define CFD_SL_DST(r, k) "lhu " #r ", 4*" #k "+2(%[xs])\n"
+#define CFD_DADR(r, k)   "sh2add " #r ", " #r ", %[out]\n"
+#define CFD_R4(F)  F(t0, 0) F(t1, 1) F(t2, 2) F(t3, 3)
+#define CFD_R16(F) \
+    F(t0, 0) F(t1, 1) F(t2, 2) F(t3, 3) F(t4, 4) F(t5, 5) F(t6, 6) F(s2, 7) F(s3, 8) \
+    F(s4, 9) F(s5, 10) F(s6, 11) F(s7, 12) F(s8, 13) F(s9, 14) F(s10, 15)
+#define CFD_S8_V(F) F(t0, 0) F(t1, 1) F(t2, 2) F(t3, 3) F(t4, 4) F(t5, 5) F(t6, 6) F(s2, 7)
+#define CFD_S8_D(F) F(s3, 0) F(s4, 1) F(s5, 2) F(s6, 3) F(s7, 4) F(s8, 5) F(s9, 6) F(s10, 7)
+#define CFD_S8_ST \
+    "sw t0, 0(s3)\nsw t1, 0(s4)\nsw t2, 0(s5)\nsw t3, 0(s6)\n" \
+    "sw t4, 0(s7)\nsw t5, 0(s8)\nsw t6, 0(s9)\nsw s2, 0(s10)\n"
+#define CFD_S4_V(F) F(t0, 0) F(t1, 1) F(t2, 2) F(t3, 3)
+#define CFD_S4_D(F) F(t4, 0) F(t5, 1) F(t6, 2) F(s2, 3)
+#define CFD_S4_ST "sw t0, 0(t4)\nsw t1, 0(t5)\nsw t2, 0(t6)\nsw t3, 0(s2)\n"
+#define CFD_CLOB "t0", "t1", "t2", "t3", "t4", "t5", "t6", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "memory"
+#endif
+
+#ifdef CFD_DENSE
+static __attribute__((noinline, optimize("O3"))) void cfd_gather16(
+    const uint32_t* src, const uint16_t* ix, uint32_t n, uint32_t* out) {
+#if defined(__riscv_zba)
+    const uint16_t* const end = ix + (n & ~15u);
+    if (ix != end)
+        asm volatile("1:\n" CFD_R16(CFD_LHU) CFD_R16(CFD_ADR) CFD_R16(CFD_LDV) CFD_R16(CFD_STV)
+                     "addi %[ix], %[ix], 32\naddi %[out], %[out], 64\nbne %[ix], %[end], 1b\n"
+                     : [ix] "+r"(ix), [out] "+r"(out) : [src] "r"(src), [end] "r"(end) : CFD_CLOB);
+    const uint16_t* const e4 = ix + ((n & 15u) & ~3u);
+    if (ix != e4)
+        asm volatile("1:\n" CFD_R4(CFD_LHU) CFD_R4(CFD_ADR) CFD_R4(CFD_LDV) CFD_R4(CFD_STV)
+                     "addi %[ix], %[ix], 8\naddi %[out], %[out], 16\nbne %[ix], %[e4], 1b\n"
+                     : [ix] "+r"(ix), [out] "+r"(out) : [src] "r"(src), [e4] "r"(e4) : "t0", "t1", "t2", "t3", "memory");
+    for (uint32_t e = n & ~3u; e < n; ++e) *out++ = src[*ix++];
+#else
+    uint32_t e = 0;
+    for (; e + 8 <= n; e += 8) {
+        const uint32_t i0 = ix[e], i1 = ix[e + 1], i2 = ix[e + 2], i3 = ix[e + 3];
+        const uint32_t i4 = ix[e + 4], i5 = ix[e + 5], i6 = ix[e + 6], i7 = ix[e + 7];
+        const uint32_t v0 = src[i0], v1 = src[i1], v2 = src[i2], v3 = src[i3];
+        const uint32_t v4 = src[i4], v5 = src[i5], v6 = src[i6], v7 = src[i7];
+        out[e] = v0, out[e + 1] = v1, out[e + 2] = v2, out[e + 3] = v3;
+        out[e + 4] = v4, out[e + 5] = v5, out[e + 6] = v6, out[e + 7] = v7;
+    }
+    for (; e < n; ++e) out[e] = src[ix[e]];
+#endif
+    asm volatile("" ::: "memory");
+}
+#endif
+
+#ifndef CFD_WIDE
+static __attribute__((noinline, optimize("O3"))) void cfd_halo_gather16(
+    const uint32_t* src, const uint32_t* ix, uint32_t n, uint32_t* out) {
+#if defined(__riscv_zba)
+    const uint32_t* const end = ix + (n & ~15u);
+    if (ix != end)
+        asm volatile("1:\n" CFD_R16(CFD_LHU4) CFD_R16(CFD_ADR) CFD_R16(CFD_LDV) CFD_R16(CFD_STV)
+                     "addi %[ix], %[ix], 64\naddi %[out], %[out], 64\nbne %[ix], %[end], 1b\n"
+                     : [ix] "+r"(ix), [out] "+r"(out) : [src] "r"(src), [end] "r"(end) : CFD_CLOB);
+    const uint32_t* const e4 = ix + ((n & 15u) & ~3u);
+    if (ix != e4)
+        asm volatile("1:\n" CFD_R4(CFD_LHU4) CFD_R4(CFD_ADR) CFD_R4(CFD_LDV) CFD_R4(CFD_STV)
+                     "addi %[ix], %[ix], 16\naddi %[out], %[out], 16\nbne %[ix], %[e4], 1b\n"
+                     : [ix] "+r"(ix), [out] "+r"(out) : [src] "r"(src), [e4] "r"(e4) : "t0", "t1", "t2", "t3", "memory");
+    for (uint32_t e = n & ~3u; e < n; ++e) *out++ = src[*ix++ & 0xffffu];
+#else
+    uint32_t e = 0;
+    for (; e + 4 <= n; e += 4) {
+        const uint32_t v0 = src[ix[e] & 0xffffu], v1 = src[ix[e + 1] & 0xffffu],
+                       v2 = src[ix[e + 2] & 0xffffu], v3 = src[ix[e + 3] & 0xffffu];
+        out[e] = v0, out[e + 1] = v1, out[e + 2] = v2, out[e + 3] = v3;
+    }
+    for (; e < n; ++e) out[e] = src[ix[e] & 0xffffu];
+#endif
+    asm volatile("" ::: "memory");
+}
+
+static __attribute__((noinline, optimize("O3"))) void cfd_scatter8(
+    const uint32_t* src, const uint32_t* xs, uint32_t n, uint32_t* out) {
+#if defined(__riscv_zba)
+    const uint32_t* const end = xs + (n & ~7u);
+    if (xs != end)
+        asm volatile("1:\n" CFD_S8_V(CFD_SL_SRC) CFD_S8_D(CFD_SL_DST) CFD_S8_V(CFD_ADR) CFD_S8_V(CFD_LDV)
+                     CFD_S8_D(CFD_DADR) CFD_S8_ST
+                     "addi %[xs], %[xs], 32\nbne %[xs], %[end], 1b\n"
+                     : [xs] "+r"(xs) : [src] "r"(src), [out] "r"(out), [end] "r"(end) : CFD_CLOB);
+    const uint32_t* const e4 = xs + ((n & 7u) & ~3u);
+    if (xs != e4)
+        asm volatile("1:\n" CFD_S4_V(CFD_SL_SRC) CFD_S4_D(CFD_SL_DST) CFD_S4_V(CFD_ADR) CFD_S4_V(CFD_LDV)
+                     CFD_S4_D(CFD_DADR) CFD_S4_ST
+                     "addi %[xs], %[xs], 16\nbne %[xs], %[e4], 1b\n"
+                     : [xs] "+r"(xs) : [src] "r"(src), [out] "r"(out), [e4] "r"(e4)
+                     : "t0", "t1", "t2", "t3", "t4", "t5", "t6", "s2", "memory");
+    for (uint32_t e = n & ~3u; e < n; ++e) {
+        const uint32_t x = *xs++;
+        out[x >> 16] = src[x & 0xffffu];
+    }
+#else
+    uint32_t e = 0;
+    for (; e + 4 <= n; e += 4) {
+        const uint32_t x0 = xs[e], x1 = xs[e + 1], x2 = xs[e + 2], x3 = xs[e + 3];
+        const uint32_t v0 = src[x0 & 0xffffu], v1 = src[x1 & 0xffffu], v2 = src[x2 & 0xffffu], v3 = src[x3 & 0xffffu];
+        out[x0 >> 16] = v0, out[x1 >> 16] = v1, out[x2 >> 16] = v2, out[x3 >> 16] = v3;
+    }
+    for (; e < n; ++e) out[xs[e] >> 16] = src[xs[e] & 0xffffu];
+#endif
+    asm volatile("" ::: "memory");
+}
+#endif

@@ -59,11 +59,12 @@ differs from the one-chip run in the low bits, because fp32 sums are taken in a 
 
 ## Part 2: HPC_motorbike Small on a QuietBox 2
 
-This is the run behind the README's cost table. It needs a host with about 220 GB of RAM for the one-time lowering and a
-QuietBox 2 (or any machine with p300 boards) for the run. Each step below is the step that produced the published
-numbers, and the logs in `results/tenstorrent/quietbox2-p300x4/` hold the exact flags of those runs (the `jsonl` rows
-record every option). Unlike everything else in these docs, Part 2 was not re-run from a clean clone for v0.1.0: it
-needs the big-memory host and several hours. If a step does not work as written, please open an issue.
+This is the largest case in the README's cost table. It needs a host with about 90 GB of RAM for the one-time lowering
+(it peaks at 84 GB) and a QuietBox 2, or any machine with p300 boards, for the run. The steps below are the fastest
+line measured so far. The README's table was made with the v0.1.0 line, and the logs in
+`results/tenstorrent/quietbox2-p300x4/` hold the exact flags of those runs (the `jsonl` rows record every option).
+Part 2 was not re-run from a clean clone: it needs the big-memory host and about an hour. If a step does not work as
+written, please open an issue.
 
 ### 1. Get the case
 
@@ -75,18 +76,59 @@ The case is `incompressible/simpleFoam/HPC_motorbike/Small` of the OpenFOAM HPC 
 ### 2. Lower once, write per-chip images
 
 ```bash
-FLAGS="--arch bh --mesh 1,2 --layout rcb --l1 0 --wplace 2 --gw 1 --nsh 1 --page 16 --nwin 1024 --tabstream \
-  --amg --amg-stack --amg-vec --amg-smoothed 0 --amg-min-core 10 --amg-depth 0 --vcoarse 8 \
-  --lsched --phase --sliced --fuse --cse 1 --hlate 1 --vpre 1 --vpost 1 --strips"
-python -m ttfluid.device.run_mesh case 800 --case motorbike $FLAGS --images img_k2
+FLAGS="--arch bh --mesh 1,2 --layout rcb --wplace 3 --gw 1 --nsh 1 --page 32 --nwin 2560 --tabstream --lsched --phase \
+  --sliced --fuse --cse 4 --gbatch 1 --hlate 1 --strips --tsort 1 --l1 3 --l1-bytes 1461760 --lsplit 1 --tabdense 530 \
+  --span 3 --span-homes 1 --pseg 4 --dedup 2 --tdefer 1 --deadpass 1 --kfold 1 --gcache 4 \
+  --amg --amg-kind matched --amg-stack --amg-chunk 3 \
+  --amg-shape agg=4,fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.35 \
+  --forces motorbike/system/controlDict:forceCoeffsAll"
+PYTHONHASHSEED=0 python -m ttfluid.device.run_mesh case 800 --case motorbike $FLAGS --images img_k2
 ```
 
 This traces one SIMPLE iteration of the full case, partitions it over the two chips of one board, schedules and encodes
-it, and writes one image per chip. It runs on the CPU only. It refuses to start if the write would leave the disk with
-less than 200 GB free (`--min-free-gb`).
+it, and writes one image per chip. It runs on the CPU only and takes about half an hour. It refuses to start if the
+write would leave the disk with less than 200 GB free (`--min-free-gb`). `PYTHONHASHSEED=0` fixes the order of the
+reductions, so two lowerings give the same images.
 
-The pressure solve is Jacobi-preconditioned CG (`--amg-depth 0` builds no coarse level). On Blackhole that is faster
-than an aggregation V-cycle: it needs about six times as many iterations, but each costs a twentieth.
+If you lower the same case again with other flags or after a code change, add `--cache DIR` and set `PYTHONHASHSEED`
+to a fixed value. The case read, the traced program and the partition are kept in DIR and read back when nothing they
+depend on has changed. The images are byte for byte the ones an uncached lowering writes. `--stages FILE` records the
+seconds and peak memory of every stage of the lowering. A traced Small case is 16 to 18 GB in the cache, one entry per
+set of trace flags, so give a shared cache a budget: `--cache-keep-gb N` drops the least recently used entries after a
+store until DIR holds at most N GB, and leaves alone any entry a running lowering has open.
+
+A lowering can be refused at its very end: the per-core buffers do not fit `--l1-bytes`, or the image does not fit the
+disk. `--preflight` runs the lowering up to that point, writes nothing and exits 0 when the line would lower. With
+`--cache` the sizes a line came to are kept, so a second attempt at a refused line stops in its first seconds, and so
+does a lowering whose peak memory the host no longer has.
+
+The pressure solve is CG preconditioned by an aggregation multigrid (`--amg --amg-kind matched --amg-stack`). Four
+matching passes pair cells into aggregates of up to 16 (`agg=4`), level by level inside each chip, and one V-cycle
+with Chebyshev smoothing runs per CG iteration. `--amg-shape` sets the smoothers and the weight of the coarse
+correction, and `--amg-chunk 3` bounds a stacked coarse operator's chunk at three tiles, so that its products fit the
+core's working tile. On this case the pressure solve takes 11.2 s of the first 100 iterations against 28.1 s with
+Jacobi-preconditioned CG, the default when `--amg` is not given, and the whole run is 1.44 times faster on the device
+(51.6 s against 74.1 s, both without the four assembly options named below). Multigrid changes the iterates, so the state is not bit for bit the one of the Jacobi line;
+its drag is graded on its own runs in [accuracy.md](accuracy.md). Smoothed aggregation (`--amg-kind sa`, the kind
+`--amg` alone selects) measured slower than Jacobi on Blackhole.
+
+The other options move data, not values. `--tabdense 530` stores the larger gather maps as dense index tables. `--span
+3` gives a gather from a vector that lives in DRAM a copy in L1 memory to read, `--span-homes 1` lets two vectors that
+are never live together share a slot, `--pseg 4` makes a split gather one patched page of the stream it reads and
+`--gbatch 1` groups gathers by their source. `--lsplit 1` moves a vector out of L1 for the duration of a solver loop
+that does not use it, and `--cse 4` computes an interpolation or a gradient of a field once when several terms ask for
+it. `--dedup 2` reads a DRAM page once when several operations of a fused run use it and keeps it in an L1 tile that is
+free at that point, `--wplace 3` ranks the vectors for L1 by how often their bytes are read, solver loops counted
+by their passes, `--tdefer 1` moves short vector blocks behind the full-width ones so that they do not cut a fused
+run, and `--page 32` is the code ring those programs need. These
+four take the first 100 iterations from 49.4 s to 43.2 s on the same build and end on the same state (legs `MG5c` and
+`S5`). `--deadpass 1` skips the tile passes of a core that cannot change a live value there, and `--kfold 1` does
+not stream a constant page that holds one value in every lane: the kernel fills it from a three-entry palette. Each
+keeps a table in one L1 tile per core, so `--gcache 4` leaves them two of the six gather cache slots. The two take
+the 43.2 s to 40.5 s, again on the same state (legs `L6c` and `L6`). [architecture.md](architecture.md) describes the
+options. The first 100 iterations took 161 s on the device with
+v0.1.0's line and 108 s with the line this tutorial gave before; the raw logs of all these legs are in
+`results/tenstorrent/galaxy-blackhole-pair/`.
 
 ### 3. Starting state from potentialFoam
 
@@ -100,29 +142,26 @@ python -m ttfluid.lower.of_state img_k2 motorbike motorbike/0 state0.npz
 export TT_VISIBLE_DEVICES=0,1
 export TT_MESH_GRAPH_DESC_PATH=$(python -c "import ttnn, pathlib; print(pathlib.Path(ttnn.__file__).parent / \
   'tt_metal/fabric/mesh_graph_descriptors/p300_mesh_graph_descriptor.textproto')")
-python -m ttfluid.device.run_mesh case 800 $FLAGS --from-images img_k2 --state-in state0.npz --noemu --runs 1 \
-  --links 0 --rlink 1 --os 1 --tsort 1 --gcache 14 --bgts 5 --tgts 2 --l1 1 \
-  --forces motorbike/system/controlDict:forceCoeffsAll --out motorbike.jsonl
+python -m ttfluid.device.run_mesh case 800 --case motorbike $FLAGS --from-images img_k2 --state-in state0.npz \
+  --noemu --runs 1 --links 0 --rlink 1 --dshare 13,13,13,12,13 --out motorbike.jsonl
 ```
 
-On one p300c board at 1350 MHz this takes about 1250 s of device time for 800 iterations. A QuietBox 2 runs two such
-cases at once, one per board (`TT_VISIBLE_DEVICES=2,3` for the second).
+On two Blackhole chips at 1350 MHz the first 100 iterations take 40.5 s of device time (measured on two chips of a
+Blackhole Galaxy). A QuietBox 2 runs two such cases at once, one per board (`TT_VISIBLE_DEVICES=2,3` for the second).
+The run chooses `--bpatch` from counts stored in the images.
+`--dshare 13,13,13,12,13` spreads the dense gathers over all five processors of a core; without it the run uses four.
+It prints each choice.
 
 `--forces` evaluates the case's `forceCoeffs` function object on the state each iteration starts from and stores Cd
-and Cl in the history, which is saved with the final state in `motorbike_case_1x2_state.npz` (key `hist`). Extract it
-for the grader:
-
-```bash
-python -c "import numpy as np; open('motorbike.hist.json', 'w').write(str(np.load('motorbike_case_1x2_state.npz')['hist']))"
-```
+and Cl in the history, which is saved with the final state in `motorbike_case_1x2_state.npz`.
 
 ### 5. Grade and price it
 
 ```bash
-python3 bench/nvidia/cdwindow.py --dev motorbike.hist.json:0 --of coefficient.dat --from 101 --to 799
+python3 bench/cdgrade.py --run motorbike_case_1x2_state.npz:0
 python3 bench/per_dollar.py
 ```
 
-`coefficient.dat` is OpenFOAM's `postProcessing/forceCoeffsAll/0/coefficient.dat` from a CPU run of the same case,
-from the same potentialFoam start. [accuracy.md](accuracy.md) explains the windowed comparison, and
-[performance.md](performance.md) the cost model.
+`cdgrade.py` compares the mean drag over iterations 201-799 with OpenFOAM v2412 in fp64 (`results/openfoam/`, a CPU run
+of the same case from the same potentialFoam start) and exits 0 on a pass. [accuracy.md](accuracy.md) explains the
+windowed comparison, and [performance.md](performance.md) the cost model.
