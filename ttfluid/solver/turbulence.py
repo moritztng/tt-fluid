@@ -933,6 +933,74 @@ class KEpsilon(RAS):
         return res
 
 
+def _rke_invariants(g):
+    """Of a velocity gradient, with S = devSymm(g): S2 = 2 |S|^2, (S & S) && S, |skew(g)|^2."""
+    S = [[0.5 * (g[..., i, j] + g[..., j, i]) for j in range(3)] for i in range(3)]
+    tr3 = (g[..., 0, 0] + g[..., 1, 1] + g[..., 2, 2]) / 3.0
+    for i in range(3):
+        S[i][i] = S[i][i] - tr3
+    S2 = 2.0 * sum(S[i][j] * S[i][j] for i in range(3) for j in range(3))
+    SS = [[sum(S[i][m] * S[m][j] for m in range(3)) for j in range(3)] for i in range(3)]
+    S3 = sum(SS[i][j] * S[i][j] for i in range(3) for j in range(3))
+    W2 = sum((0.5 * (g[..., i, j] - g[..., j, i])) ** 2 for i in range(3) for j in range(3))
+    return S2, S3, W2
+
+
+class RealizableKE(KEpsilon):
+    """Realizable k-epsilon (RAS/realizableKE/realizableKE.C, default coefficients): Cmu is a function of the strain
+    and rotation rates, the epsilon source is C1 |S| epsilon with C1 from eta = |S| k / epsilon."""
+    A0, C2 = 4.0, 1.9
+    sigmak, sigmaEps = 1.0, 1.2
+
+    def _nut(self, g, k, epsilon):
+        S2, S3, W2 = _rke_invariants(g)
+        W = (2.0 * np.sqrt(2.0)) * S3 / (np.sqrt(S2) * S2 + self._small())
+        phis = (1.0 / 3.0) * np.arccos(np.minimum(np.maximum(np.sqrt(6.0) * W, -1.0), 1.0))
+        As = np.sqrt(6.0) * np.cos(phis)
+        Us = np.sqrt(S2 / 2.0 + W2)
+        return 1.0 / (self.A0 + As * Us * k / epsilon) * (k * k) / epsilon
+
+    def correctNut(self, g=None, gb=None):
+        if g is None:
+            g, gb = self.ops.grad(self.U)
+        kb, eb = self._bvals(self.k), self._bvals(self.epsilon)
+        self.nut.internal[:] = self._nut(g, self.k.internal, self.epsilon.internal)
+        self.nut_patches(lambda n: self._nut(gb[n], kb[n], eb[n]))
+
+    def correct(self, phi, solver):
+        ops, k, epsilon = self.ops, self.k, self.epsilon
+        divU = ops.surface_integrate(phi)
+        gU, gUb = ops.grad(self.U)
+        magS = np.sqrt(_rke_invariants(gU)[0])
+        eta = magS * k.internal / epsilon.internal
+        C1 = np.maximum(eta / (5.0 + eta), 0.43)
+        G = self.nut.internal * _gbynu0(gU)
+        self.wall_update(epsilon, self.ewf, self.cornerWeights, G,
+                         lambda w, y, k, sk: w * self.Cmu75 * (k * sk) / (self.kappa * y))
+
+        eq = self._eq(phi, epsilon, self.sigmaEps)
+        eq.source += ops.V * (C1 * magS * epsilon.internal)
+        eq += ops.Sp(self.C2 * epsilon.internal / (k.internal + np.sqrt(self.nu * epsilon.internal)), epsilon)
+        eq.relax(self.relax["epsilon"])
+        for n in self.ewf:   # boundaryManipulate: epsilonWallFunction::manipulateMatrix
+            eq.setValues(self.mesh.patch[n].faceCells)
+        res = {"epsilon": solver(eq, "epsilon")}
+        epsilon.correct_bc()
+        self.bound(epsilon, self.epsilonMin)
+
+        eq = self._eq(phi, k, self.sigmak)
+        eq.source += ops.V * G
+        eq += ops.SuSp((2.0 / 3.0) * divU, k)
+        eq += ops.Sp(epsilon.internal / k.internal, k)
+        eq.relax(self.relax["k"])
+        res["k"] = solver(eq, "k")
+        k.correct_bc()
+        self.bound(k, self.kMin)
+
+        self.correctNut(gU, gUb)
+        return res
+
+
 class SpalartAllmaras(RAS):
     """Spalart-Allmaras one-equation model (Base/SpalartAllmaras/SpalartAllmarasBase.C, default coefficients, no ft2
     term): nuTilda transported, d = the wall distance."""
@@ -983,4 +1051,4 @@ class SpalartAllmaras(RAS):
         return res
 
 
-MODELS = {"kOmegaSST": KOmegaSST, "kEpsilon": KEpsilon, "SpalartAllmaras": SpalartAllmaras}
+MODELS = {"kOmegaSST": KOmegaSST, "kEpsilon": KEpsilon, "realizableKE": RealizableKE, "SpalartAllmaras": SpalartAllmaras}
