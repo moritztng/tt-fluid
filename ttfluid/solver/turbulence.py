@@ -946,6 +946,20 @@ def _rke_invariants(g):
     return S2, S3, W2
 
 
+def _cos_third_acos(x, steps=5):
+    """cos(acos(x) / 3) for x in [-1, 1] from + - * / sqrt alone, so it traces to the device without a trigonometric
+    kernel. c = cos(acos(a) / 3) is the largest root of 4 c^3 - 3 c = a; for a = |x| it lies in [cos(pi/6), 1], where
+    Newton on d = 1 - c from d = 0 descends monotonically and five steps reach fp64 rounding. For x < 0 the root
+    wanted is the larger root of the quadratic left after dividing out -c, (c + sqrt(3 d (2 - d))) / 2."""
+    a = np.abs(x)
+    r = 1.0 - a
+    d = 0.0 * a
+    for _ in range(steps):
+        d = d - (r - d * (9.0 - d * (12.0 - 4.0 * d))) / (-9.0 + d * (24.0 - 12.0 * d))
+    c = 1.0 - d
+    return np.where(x >= 0.0, c, 0.5 * (c + np.sqrt(3.0 * d * (2.0 - d))))
+
+
 class RealizableKE(KEpsilon):
     """Realizable k-epsilon (RAS/realizableKE/realizableKE.C, default coefficients): Cmu is a function of the strain
     and rotation rates, the epsilon source is C1 |S| epsilon with C1 from eta = |S| k / epsilon."""
@@ -955,8 +969,7 @@ class RealizableKE(KEpsilon):
     def _nut(self, g, k, epsilon):
         S2, S3, W2 = _rke_invariants(g)
         W = (2.0 * np.sqrt(2.0)) * S3 / (np.sqrt(S2) * S2 + self._small())
-        phis = (1.0 / 3.0) * np.arccos(np.minimum(np.maximum(np.sqrt(6.0) * W, -1.0), 1.0))
-        As = np.sqrt(6.0) * np.cos(phis)
+        As = np.sqrt(6.0) * _cos_third_acos(np.minimum(np.maximum(np.sqrt(6.0) * W, -1.0), 1.0))   # sqrt 6 cos(phis)
         Us = np.sqrt(S2 / 2.0 + W2)
         return 1.0 / (self.A0 + As * Us * k / epsilon) * (k * k) / epsilon
 

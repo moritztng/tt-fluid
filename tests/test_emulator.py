@@ -35,6 +35,8 @@ def test_emulator_pitzdaily(tmp_path, monkeypatch, chips):
 # models, 3 from the tutorial's 0/ for laminar
 LAST_MODEL = {"kEpsilon": (2, {"U": 0.21006041765213013, "p": 0.23029622435569763, "epsilon": 0.11481098085641861,
                                "k": 0.17001596093177795}),
+              "realizableKE": (2, {"U": 0.277046799659729, "p": 0.2439122051000595, "epsilon": 0.0631764754652977,
+                                   "k": 0.1781209260225296}),
               "SpalartAllmaras": (2, {"U": 0.27417731285095215, "p": 0.12889143824577332,
                                       "nuTilda": 0.1671525090932846}),
               "laminar": (3, {"U": 0.30053475499153137, "p": 0.26782500743865967})}
