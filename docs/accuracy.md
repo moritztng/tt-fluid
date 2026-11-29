@@ -161,6 +161,8 @@ What the runs in `results/` grade as:
 | the eight one by one | 201-799 | -21.6 to +10.2 | 17.8 | 7 pass, 1 fails (-21.6, by 3.8) |
 | tt-fluid with the multigrid pressure solve, Blackhole Galaxy, eight 2-chip runs pooled | 201-799 | -8.0 +- 5.9 | 12.5 | pass |
 | the eight one by one | 201-799 | -33.7 to +9.1 | 17.8 | 7 pass, 1 fails (-33.7) |
+| tt-fluid with the multigrid pressure solve and `--usolve jacobi3 --tsolve jacobi`, Blackhole Galaxy, eight 2-chip runs pooled | 201-799 | -4.2 +- 4.7 | 12.5 | pass |
+| the eight one by one | 201-799 | -10.0 to +3.7 | 17.8 | 8 pass |
 | the build before the fp32 omega floor, seven 4-chip runs pooled | 201-799 | -3.3 +- 4.9 | 12.5 | pass |
 | the seven one by one | 201-799 | -17.8 to +7.0 | 17.8 | 6 pass, 1 fails (-17.8, by 0.03) |
 | that build, Blackhole Galaxy, 2 chips | 201-3499 | -3.1 | 17.8 | pass |
@@ -194,10 +196,16 @@ without that check and prints the distance. It is the caller's statement that th
 with runs whose image digests are equal, as these are. Changes that leave the final state bitwise equal to these runs
 (the later assembly and kernel changes were accepted on that test) carry this grade.
 
+`--usolve jacobi3 --tsolve jacobi` replaces the Krylov solves of U, k and omega with Jacobi sweeps and changes the
+trajectory again. The Galaxy batch behind the cost table (`glx7c`) ran it: sixteen cases, the same eight starts
+twice, each start ending in the same final state on both of its chip pairs. One history per start is in the
+repository (`glx7c_*.hist.json`), and the eight pool to -4.2 +- 4.7 counts against the 12.5 bar.
+
 ```bash
 G=results/tenstorrent/galaxy-blackhole; Q=results/tenstorrent/quietbox2-p300x4
 python3 bench/cdgrade.py --run $G/glx3_2_0-1-4-5.hist.json:0 $(for f in $G/glx3_2_[1-9]*.hist.json; do echo --pool $f:0; done)
 python3 bench/cdgrade.py --draws --run $G/glx5k_0-1.hist.json:0 $(for f in $G/glx5k_[1-9]*.hist.json; do echo --pool $f:0; done)
+python3 bench/cdgrade.py --draws --run $G/glx7c_0-1.hist.json:0 $(for f in $G/glx7c_[1-9]*.hist.json; do echo --pool $f:0; done)
 # the build before the fp32 omega floor: its seven Galaxy runs, then all nine
 python3 bench/cdgrade.py --run $G/d_l0_b0.hist.json:0 $(for f in $G/glx1_*.hist.json; do echo --pool $f:0; done)
 python3 bench/cdgrade.py --run $G/d_l0_b0.hist.json:0 $(for f in $G/glx1_*.hist.json; do echo --pool $f:0; done) \

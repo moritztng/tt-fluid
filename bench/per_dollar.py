@@ -9,11 +9,11 @@ Method (the same formula for every system):
     $/case = s/case x $/h / 3600 / cases the box runs at once
 
 s/case is the wall time of a batch that fills the box (8 cases, one per GPU, on 8 GPUs; one case per p300c board on a
-QuietBox 2), taken from the slowest member. The packed GPU rows run k cases at once on each GPU under NVIDIA MPS: one
+QuietBox 2; 16 cases, one per pair of chips, on a Blackhole Galaxy), taken from the slowest member. The packed GPU rows run k cases at once on each GPU under NVIDIA MPS: one
 H100 was measured with k cases (results/nvidia/h100-packed, bench/nvidia/pack_plan.sh) and the box is taken as 8 such
 GPUs, so their batch is 8 x k cases in the measured batch wall. GPU wall power is the measured mean board power while the GPUs were busy,
 divided by a 0.94 power supply efficiency, plus 0.15 kW of host per GPU. The QuietBox 2 is charged its full 1.3 kW
-rating, not a measurement. NVIDIA gets the cheapest documented price for each system; see docs/performance.md.
+rating and the Galaxy the top of its rated 8-10 kW average, not measurements. NVIDIA gets the cheapest documented price for each system; see docs/performance.md.
 """
 import argparse
 import glob
@@ -54,6 +54,11 @@ def process_wall(log):
     return float(re.search(r"process wall ([\d.]+) s", Path(log).read_text()).group(1))
 
 
+def batch_wall(status, tag):
+    """Batch wall of a Galaxy window: first launch to last exit, as its driver logged it."""
+    return float(re.search(rf"batch {tag} done: \d+ cases, batch wall ([\d.]+) s", Path(status).read_text()).group(1))
+
+
 def systems(r):
     r = Path(r)
     h100_kw = busy_board_kw(str(r / "nvidia/dgx-h100/A_SPDP_g*/gpu.csv"))
@@ -73,6 +78,10 @@ def systems(r):
              s_batch=max(process_wall(qb / "vq3_A.log"), process_wall(qb / "vq3_B.log")),
              how="measured: one case per board, both boards at once, slower board's process wall",
              price="Tenstorrent store, host included"),
+        dict(name="Tenstorrent Blackhole Galaxy (32 Blackhole chips)", capex=160_000, kw=10.0, cases=16,
+             s_batch=batch_wall(r / "tenstorrent/galaxy-blackhole/glx7c.status", "glx7c"),
+             how="measured: 16 cases at once, one per pair of chips, first launch to last exit",
+             price="Tenstorrent list price (starting at)"),
         dict(name="8x H100 SXM (HGX)", capex=249_200, kw=8 * (h100_kw / PSU + GPU_HOST_KW), cases=8,
              s_batch=makespan(r / "nvidia/dgx-h100/plan.out", "A SPDP"), board_kw=h100_kw,
              how="measured: 8 cases, one per GPU, SPUMA SPDP, makespan", price="cheapest documented HGX H100 listing"),
@@ -95,13 +104,14 @@ def main():
         s["usd_h"] = tco_h(s["capex"], s["kw"])
         s["s_case"] = s["s_batch"] / s["cases"]
         s["usd_case"] = s["s_batch"] / 3600 * s["usd_h"] / s["cases"]
-    tt = rows[0]["usd_case"]
-    print("| system | capex $ | wall kW | $/h | cases at once | batch wall s | s/case | $/case | Tenstorrent per $ advantage | how |")
-    print("|---|---|---|---|---|---|---|---|---|---|")
+    qb, glx = rows[0]["usd_case"], rows[1]["usd_case"]
+    print("| system | capex $ | wall kW | $/h | cases at once | batch wall s | s/case | $/case | QuietBox 2 per $ advantage "
+          "| Galaxy per $ advantage | how |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
     for s in rows:
-        s["tt_advantage"] = s["usd_case"] / tt
+        s["tt_advantage"], s["galaxy_advantage"] = s["usd_case"] / qb, s["usd_case"] / glx
         print(f"| {s['name']} | {s['capex']:,} | {s['kw']:.2f} | {s['usd_h']:.3f} | {s['cases']} | {s['s_batch']:.1f} | "
-              f"{s['s_case']:.1f} | {s['usd_case']:.4f} | {s['tt_advantage']:.2f}x | {s['how']} |")
+              f"{s['s_case']:.1f} | {s['usd_case']:.4f} | {s['tt_advantage']:.2f}x | {s['galaxy_advantage']:.2f}x | {s['how']} |")
     if a.json:
         Path(a.json).write_text(json.dumps(rows, indent=1) + "\n")
 

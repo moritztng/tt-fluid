@@ -22,7 +22,8 @@ $/h    = capex / (3 x 8760 h)  +  wall kW x PUE 1.3 x $0.15 per kWh
 $/case = batch wall time x $/h / 3600 / cases in the batch
 ```
 
-A batch fills the box with independent cases: one case per p300c board (2 chips) on a QuietBox 2; on an 8-GPU server
+A batch fills the box with independent cases: one case per p300c board (2 chips) on a QuietBox 2, one per pair of
+chips (16 cases) on a Blackhole Galaxy; on an 8-GPU server
 one case per GPU or, packed under NVIDIA MPS, up to eight per GPU ("Packed GPUs" below). The batch wall time is that of the slowest member, so the box is charged for every second any part of
 it is busy.
 
@@ -37,6 +38,35 @@ it is busy.
 | batch wall | 1310.3 s (slower board, process wall) | 771.5 s (makespan of 8 concurrent runs) | 690.5 s (one GPU; 8x assumed) |
 | $/case | **0.1154** | 0.2704 | 0.3678 |
 | QuietBox 2 advantage per $ | | **2.34x** | **3.19x** |
+
+### Blackhole Galaxy
+
+| | Blackhole Galaxy |
+|---|---|
+| capex | $160,000 |
+| price source | Tenstorrent list price ("starting at"), tenstorrent.com/hardware/galaxy, 2026-10-16 |
+| wall kW | 10.00 (top of the rated 8-10 kW average, not measured) |
+| $/h | 8.038 |
+| cases in the batch | 16 |
+| batch wall | 333.3 s (first launch to last exit) |
+| $/case | **0.0465** |
+| Galaxy advantage per $ over the packed H100 server ($0.0930) | **2.00x** |
+
+Sixteen cases started together, one on each pair of chips, on all 32 chips of one Galaxy
+(`results/tenstorrent/galaxy-blackhole/glx7c.status`: flags, chips, commit, process wall, device wall and final state
+of every case). All sixteen finished; the slowest process took 331.0 s and the device walls lie between 310.9 and
+313.8 s. AICLK was sampled every 10 s on every chip during the batch and never read below 1343 MHz
+(`glx7c_*.aiclk`); host load peaked at 17.9 on 64 cores. The power supplies read 8.37 kW on average over the batch
+(`glx7c_power.log`), so the 10 kW charged is above what the box drew; at 8.37 kW the ratio would be 2.08x. The sixteen
+cases are eight starts run twice (the potentialFoam start and seven with the velocity scaled by 1 +- k x 1e-7), and
+each start ended in the same final state on both of its chip pairs. Their drag grade is in
+[accuracy.md](accuracy.md): -4.2 +- 4.7 counts against the 12.5 bar.
+
+The Galaxy ran a later program than the QuietBox 2 row: the multigrid pressure solve and the assembly changes of the
+[tutorial](tutorial.md)'s Part 2 line, with `--usolve jacobi3 --tsolve jacobi`. On two chips that line takes 39.3 s
+for the first 100 iterations against 161 s for the v0.1.0 line. The QuietBox 2 has not run it as a whole box yet, so
+its row stays the v0.1.0 run. The multigrid pressure solve is an algorithm a GPU can use too; SPUMA's GAMG already is
+one, with the settings its authors tuned for GPUs.
 
 The B200 row is derived. One case ran on one B200; the 8-GPU batch is assumed to take the same time, which flatters
 the B200 (the measured H100 batch of 8 took 4 % longer than its fastest member).
@@ -101,10 +131,11 @@ Build and run scripts: `bench/nvidia/spuma_build.sh`, `spdp_build.sh`, `spuma_pa
 
 ## What the number is not
 
-- It is not a speed record. One H100 finishes a case in about 750 s; one p300c board takes about 1300 s. Per dollar
-  the QuietBox 2 is ahead of a GPU server that runs one case per GPU, because of the price of the box, and behind a
-  packed one.
+- It is not a speed record. One H100 alone finishes a case in about 750 s, a pair of Blackhole chips in about 330 s
+  on the current program, and one p300c board took about 1300 s on the v0.1.0 one. Per dollar the QuietBox 2 row is
+  ahead of a GPU server that runs one case per GPU and behind a packed one; the Galaxy is ahead of both.
 - It is one case. HPC_motorbike Small is a realistic snappyHexMesh external-aerodynamics mesh, but other meshes and models will land
   elsewhere.
-- Larger Tenstorrent systems (the 32-chip Galaxy) and the 65 M-cell occDrivAer car case are on the roadmap. We do not
-  quote numbers for them here because their raw data is not in this release.
+- The Galaxy number is one batch (n=1), and the packed GPU rows are one GPU measured and eight assumed.
+- The 65 M-cell occDrivAer car case is on the roadmap. We do not quote numbers for it here because its raw data is
+  not in this release.

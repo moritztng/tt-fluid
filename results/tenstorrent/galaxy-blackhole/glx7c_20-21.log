@@ -1,0 +1,99 @@
+[t     0.0 s] python imports done
+outer-iteration cap 1000 -> 800 (compute word 100101)
+images /dev/shm/flx-galaxy/img_k2_s7: {"K": 2, "mesh": [1, 2], "place": {"0": [0, 0], "1": [0, 1]}, "T": 39, "hmax": 7380, "nhalo": 6, "shs": 20432, "nsh": 1, "cross_pairs": {"1->0": 85, "0->1": 85}, "gateways": {"0->1": 50, "1->0": 111}, "shadow_kb": 79.8125, "gw_load": {"50": [85, 85, 31], "111": [85, 85, 29]}, "cells_per_chip": [4331154, 4331155], "loc": [140423449, 406845]}
+[t     0.0 s] images set up
+[t     0.0 s] host tables built
+state from /home/ttuser/flx/galaxy/st_small_pf_k4_p2.npz
+[t     0.0 s] state read
+2026-11-29 10:12:57.262 +00:00 | DEBUG    | ttnn:<module>:77 - Initial ttnn.CONFIG:
+Config{cache_path=/home/ttuser/.cache/ttnn,model_cache_path=/home/ttuser/.cache/ttnn/models,tmp_dir=/tmp/ttnn,enable_model_cache=false,enable_fast_runtime_mode=true,throw_exception_on_fallback=false,enable_logging=false,enable_graph_report=false,enable_detailed_buffer_report=false,enable_detailed_tensor_report=false,enable_comparison_mode=false,comparison_mode_should_raise_exception=false,comparison_mode_pcc=0.9999,root_report_path=generated/ttnn/reports,report_name=std::nullopt,std::nullopt}
+2026-11-29 10:12:57.475 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-11-29 10:12:57.579 | info     |             UMD | Established firmware bundle version: 19.13.1 (topology_discovery.cpp:471)
+2026-11-29 10:12:57.579 | info     |             UMD | Firmware bundle version 19.13.1 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-11-29 10:12:57.586 | warning  |             UMD | Board 0x47331831011 has 2 chips, but expected 32 chips for board type ubb_blackhole. (cluster_descriptor.cpp:1229)
+2026-11-29 10:12:57.636 | info     |          Device | Opening user mode device driver (tt_cluster.cpp:224)
+2026-11-29 10:12:57.689 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-11-29 10:12:57.742 | info     |             UMD | Established firmware bundle version: 19.13.1 (topology_discovery.cpp:471)
+2026-11-29 10:12:57.742 | info     |             UMD | Firmware bundle version 19.13.1 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-11-29 10:12:57.749 | warning  |             UMD | Board 0x47331831011 has 2 chips, but expected 32 chips for board type ubb_blackhole. (cluster_descriptor.cpp:1229)
+2026-11-29 10:12:57.805 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-11-29 10:12:57.855 | info     |             UMD | Established firmware bundle version: 19.13.1 (topology_discovery.cpp:471)
+2026-11-29 10:12:57.855 | info     |             UMD | Firmware bundle version 19.13.1 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-11-29 10:12:57.879 | warning  |             UMD | Board 0x47331831011 has 2 chips, but expected 32 chips for board type ubb_blackhole. (cluster_descriptor.cpp:1229)
+2026-11-29 10:12:57.882 | info     |             UMD | Harvesting masks for chip 0 tensix: 0x800 dram: 0x0 eth: 0x120 pcie: 0x1 l2cpu: 0x0 (cluster.cpp:325)
+2026-11-29 10:12:57.958 | info     |             UMD | Harvesting masks for chip 1 tensix: 0x200 dram: 0x0 eth: 0x120 pcie: 0x1 l2cpu: 0x0 (cluster.cpp:325)
+2026-11-29 10:12:57.971 | info     |             UMD | Opening local chip ids/PCIe ids: {0, 1}/[28, 29] and remote chip ids {} (cluster.cpp:180)
+2026-11-29 10:12:57.971 | info     |             UMD | IOMMU: disabled (cluster.cpp:155)
+2026-11-29 10:12:57.971 | info     |             UMD | KMD version: 2.10.0 (cluster.cpp:158)
+2026-11-29 10:12:57.973 | info     |             UMD | Starting devices in cluster (cluster.cpp:951)
+2026-11-29 10:12:57.973 | info     |             UMD | Mapped hugepage 0x2c0000000 to NOC address 0x1000000000000000 (silicon_sysmem_manager.cpp:215)
+2026-11-29 10:12:57.974 | info     |             UMD | Mapped hugepage 0x480000000 to NOC address 0x1000000000000000 (silicon_sysmem_manager.cpp:215)
+[t     2.5 s] python up, opening the mesh
+2026-11-29 10:12:58.386 +00:00 | DEBUG    | ttnn.device:__init__:149 - Using default dispatch core type for this system: DispatchCoreType.WORKER
+2026-11-29 10:12:58.386 +00:00 | DEBUG    | ttnn.device:__init__:151 - Using default dispatch core axis for this system: DispatchCoreAxis.COL
+2026-11-29 10:12:58.387 | info     |     Distributed | Using custom mesh graph descriptor: /home/ttuser/flx/galaxy/glx_1x2.textproto (metal_env.cpp:326)
+2026-11-29 10:12:58.423 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-11-29 10:12:58.468 | info     |             UMD | Established firmware bundle version: 19.13.1 (topology_discovery.cpp:471)
+2026-11-29 10:12:58.468 | info     |             UMD | Firmware bundle version 19.13.1 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-11-29 10:12:58.473 | warning  |             UMD | Board 0x47331831011 has 2 chips, but expected 32 chips for board type ubb_blackhole. (cluster_descriptor.cpp:1229)
+2026-11-29 10:12:58.475 | info     |          Fabric | TopologyMapper: Logical Multi-Mesh Adjacency Map: (topology_mapper.cpp:1474)
+2026-11-29 10:12:58.475 | info     |          Fabric | 
+=== Logical Mesh-Level Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-11-29 10:12:58.475 | info     |          Fabric | 
+=== Logical Mesh 0 Internal Graph Adjacency Map ===
+Total nodes: 2
+Degree histogram: {1:2}
+ (topology_solver.tpp:91)
+2026-11-29 10:12:58.475 | info     |          Fabric | TopologyMapper: Physical Multi-Mesh Adjacency Map: (topology_mapper.cpp:1485)
+2026-11-29 10:12:58.475 | info     |          Fabric | 
+=== Physical Mesh-Level Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-11-29 10:12:58.475 | info     |          Fabric | 
+=== Physical Mesh 0 Internal Graph Adjacency Map ===
+Total nodes: 2
+Degree histogram: {1:2}
+ (topology_solver.tpp:91)
+2026-11-29 10:12:58.475 | info     |          Fabric | Starting multi-mesh mapping: 1 logical mesh(es) to 1 physical mesh(es) (topology_mapper_utils.cpp:1117)
+2026-11-29 10:12:58.475 | info     |          Fabric | Multi-mesh mapping attempt 1/2: Trying inter-mesh mapping (topology_mapper_utils.cpp:1158)
+2026-11-29 10:12:58.475 | info     |          Fabric | Attempt 1: Inter-mesh mapping succeeded, found 1 mesh pair(s) (topology_mapper_utils.cpp:1187)
+2026-11-29 10:12:58.475 | info     |          Fabric | Multi-mesh mapping succeeded after 1 attempt(s): 1 mesh pair(s) mapped (topology_mapper_utils.cpp:1326)
+2026-11-29 10:12:58.477 | warning  |       Inspector | Failed to start Inspector RPC server: ::bind(sockfd, &addr.generic, addrlen): Address already in use; toString() = 127.0.0.1:50051 (data.cpp:65)
+2026-11-29 10:12:58.481 | info     |    BuildKernels | Using pre-compiled firmware from: /home/ttuser/fleet/env/lib/python3.10/site-packages/ttnn/tt_metal/pre-compiled/13811537282831396106/ (build_env_manager.cpp:259)
+2026-11-29 10:12:58.483 | info     |    BuildKernels | Using pre-compiled firmware from: /home/ttuser/fleet/env/lib/python3.10/site-packages/ttnn/tt_metal/pre-compiled/13811537282831396106/ (build_env_manager.cpp:259)
+2026-11-29 10:12:58.524 | info     |           Metal | Initializing Fabric (fabric_firmware_initializer.cpp:45)
+2026-11-29 10:12:58.554 | info     |           Metal | Fabric initialized on Device 0 (device.cpp:400)
+2026-11-29 10:12:58.555 | info     |           Metal | Fabric initialized on Device 1 (device.cpp:400)
+2026-11-29 10:12:58.555 | info     |           Metal | Fabric initialized on 2 devices (fabric_firmware_initializer.cpp:173)
+2026-11-29 10:12:58.555 | info     |           Metal | Fabric Initialized with config FabricConfig::FABRIC_1D (fabric_firmware_initializer.cpp:48)
+[t     2.8 s] mesh + fabric up
+--bpatch auto: 345.2 local residue entries per patched map tile (min 64) -> 4
+--bgts / --tgts auto: 6 / 3
+gcache 28 slots (T 39)
+L1 bytes per core 1460064 of 1461760 (sync 16384, shadow 81728)
+[t    12.6 s] images uploaded (arena, consts, home, blob, tab)
+run 0: program built, launching
+run 0: enqueued after 0.0 s (compile included), waiting for the device
+run 0 wall 312.926 s core0 ticks [422190496875, 422258194865] aiclk {'min': 1350, 'max': 1350, 'n': 2}
+[t   326.0 s] run 0 done, dump read
+state: 1638 of 19320 home pages read, ranges [(663, 741), (780, 819), (975, 1092), (1209, 1560), (3081, 3120), (3237, 3276), (4680, 4719), (9204, 9672), (9750, 9828), (9867, 9906), (10140, 10179), (10257, 10296), (10647, 10803), (18330, 18447)]
+[t   327.3 s] state downloaded
+phase mom          math s min 65.2019 med 75.9822 max 78.7741 share  24.3% | brisc red med 0.2432 halo med 3.8360 waitc med 0.3834
+phase U_solve      math s min 41.5876 med 44.5159 max 55.6356 share  14.2% | brisc red med 4.1559 halo med 1.7884 waitc med 6.1660
+phase p_asm        math s min 30.5433 med 33.0811 max 34.0645 share  10.6% | brisc red med 0.0000 halo med 3.8398 waitc med 0.1335
+phase p_solve      math s min 81.7073 med 82.6730 max 85.0746 share  26.4% | brisc red med 9.1272 halo med 1.5637 waitc med 13.0663
+phase flux         math s min 6.0035 med 7.1708 max 7.6350 share   2.3% | brisc red med 0.0000 halo med 0.0910 waitc med 0.0156
+phase turb_asm     math s min 49.4787 med 57.4116 max 59.6208 share  18.4% | brisc red med 0.1733 halo med 3.6047 waitc med 0.3415
+phase omega_solve  math s min 4.0172 med 6.0041 max 12.3173 share   1.9% | brisc red med 1.9563 halo med 0.1163 waitc med 3.1296
+phase k_solve      math s min 5.2859 med 5.9458 max 8.5279 share   1.9% | brisc red med 0.5796 halo med 0.1683 waitc med 4.2489
+phase tail         math s min 0.0067 med 0.0087 max 0.0159 share   0.0% | brisc red med 0.0000 halo med 0.0000 waitc med 0.0051
+phase init         math s min 0.0000 med 0.0002 max 0.0005 share   0.0% | brisc red med 0.0000 halo med 0.0000 waitc med 0.0000
+{"jointred": 0, "cg1": 0, "fold1": 0, "fusepart": 0, "gsplit": 0, "wplace": 3, "bcast": 0, "ring": 4, "page": 32, "nwin": 2560, "sched": 3, "dedup": 2, "tsort": 1, "bpatch": 4, "bgts": 6, "tgts": 3, "tpat": 0, "dshare": "13,13,13,12,13", "pshare": "", "sprefetch": 1, "usolve": "jacobi3", "tsolve": "jacobi", "ucad": 2, "uomega": 1.0, "gtile": 0, "amg": true, "amg_kind": "matched", "amg_shape": "agg=4,fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.35", "amg_depth": null, "amg_min_core": 0, "hoist": 0, "tabstream": true, "state_in": "/home/ttuser/flx/galaxy/st_small_pf_k4_p2.npz", "gcache": 28, "icache": 1, "red2": false, "redm": true, "fuse": true, "what": "case", "n": 800, "chips": [20, 21], "mesh": [1, 2], "K": 2, "layout": "rcb", "T": 39, "l1_vec": "2", "ndram": 885, "narrow": 0, "case": "/home/ttuser/flx/galaxy/small_tt", "plan": {"K": 2, "mesh": [1, 2], "place": {"0": [0, 0], "1": [0, 1]}, "T": 39, "hmax": 7380, "nhalo": 6, "shs": 20432, "nsh": 1, "cross_pairs": {"1->0": 85, "0->1": 85}, "gateways": {"0->1": 50, "1->0": 111}, "shadow_kb": 79.8125, "gw_load": {"50": [85, 85, 31], "111": [85, 85, 29]}, "cells_per_chip": [4331154, 4331155], "loc": [140423449, 406845]}, "sizes": {"page": true, "loop_pages": 17, "c_words": 100608, "b_words": 5702, "n_words": 38508, "tab_words": 28370, "arena_kb": 864, "home_mb": 16603.125, "const_mb": 12359.53125, "halo": [6, 7380, 22140], "consts": 518}, "l1": 1460064, "rows": 800, "walls": [312.92578506469727], "ticks": [[422190496875, 422258194865]], "ms_device": [312783.84804814815], "aiclk": [{"min": 1350, "max": 1350, "n": 2}], "same_history_all_chips": true, "all_cores_done": true, "abort": {"cores": 0, "brisc": [], "ncrisc": [], "chips": {"0": [{}, {}], "1": [{}, {}]}, "gw": {"50": 0, "111": 0}}, "counts": {"red": 95997, "halo": 270975, "rows": 800}, "stage": {"root": [7, 7], "gw": {"50": 5, "111": 5}}, "mesh_cyc": {"barrier": [3186, 684], "xred": [1037316678, 4412015135], "xred_n": [95997, 95997], "halo_all_max": 50662289347, "halo_all_med": 20832976265.5, "gw": {"50": {"relay": 11791906307, "members": 1714093698, "rcred": 1719641291, "send": 5574141081}, "111": {"relay": 26236362890, "members": 1303087984, "rcred": 11999526370, "send": 13493103066}}}, "last": {"Cd_in": 0.4235366880893707, "Cl_in": 0.08604234457015991, "U": 0.03725263103842735, "p": 0.009557288140058517, "omega": 7.724317401880398e-05, "k": 0.0022690596524626017, "its0": 20.0, "its1": 20.0, "its2": 20.0, "its3": 30.0, "its4": 6.0, "its5": 8.0, "outer": 800.0}, "diverged": null, "phase": {"mom": {"min": 65.20188442074074, "med": 75.98220994222223, "max": 78.77410509925926, "share": 0.24292229462526777, "brisc": {"min": 65.20307992814814, "med": 75.98429763259259, "max": 78.77793612296297}, "red": {"min": 0.021771562962962964, "med": 0.24315027666666666, "max": 1.3535526333333334}, "halo": {"min": 0.2744643014814815, "med": 3.836044713333333, "max": 12.280446404444444}, "waitc": {"min": 0.19846535185185185, "med": 0.38339144407407405, "max": 0.5297077103703703}}, "U_solve": {"min": 41.58760175407407, "med": 44.51586156740741, "max": 55.63562262, "share": 0.14233279105701785, "brisc": {"min": 41.58092876148148, "med": 44.509190752962965, "max": 55.600485454074075}, "red": {"min": 0.9316451903703704, "med": 4.155931669259259, "max": 18.40165034074074}, "halo": {"min": 1.223594, "med": 1.7883689196296295, "max": 3.610072937777778}, "waitc": {"min": 5.415814668888889, "med": 6.1659871729629625, "max": 7.057447653333333}}, "p_asm": {"min": 30.543309762962963, "med": 33.08111098777778, "max": 34.064453451851854, "share": 0.10577189470438912, "brisc": {"min": 30.577788435555554, "med": 33.08964863296296, "max": 34.06995340444445}, "red": {"min": 0.0, "med": 0.0, "max": 0.0}, "halo": {"min": 0.2951291740740741, "med": 3.8397699403703704, "max": 9.418528891851851}, "waitc": {"min": 0.08899753111111111, "med": 0.13351137703703703, "max": 0.18515548370370372}}, "p_solve": {"min": 81.70728303111112, "med": 82.67295213703704, "max": 85.074559, "share": 0.264317530554694, "brisc": {"min": 81.71026473703704, "med": 82.67560952814814, "max": 85.075812}, "red": {"min": 3.777386053333333, "med": 9.127187558148147, "max": 18.306273837037036}, "halo": {"min": 1.0570198096296297, "med": 1.5636628118518519, "max": 5.022604842222222}, "waitc": {"min": 12.013505376296296, "med": 13.066286453703704, "max": 13.546865162222222}}, "flux": {"min": 6.003457840740741, "med": 7.1707767907407405, "max": 7.635026404444444, "share": 0.022927474341757178, "brisc": {"min": 5.999386440740741, "med": 7.166529272962963, "max": 7.630968311851852}, "red": {"min": 0.0, "med": 0.0, "max": 0.0}, "halo": {"min": 0.015421367407407408, "med": 0.09102972592592593, "max": 0.31780407185185183}, "waitc": {"min": 0.00732624962962963, "med": 0.01564148222222222, "max": 0.07081750518518519}}, "turb_asm": {"min": 49.47872716, "med": 57.41156690444444, "max": 59.620831762222224, "share": 0.18357955182959323, "brisc": {"min": 49.45378717037037, "med": 57.334005314074076, "max": 59.564409077037034}, "red": {"min": 0.013510356296296296, "med": 0.17328963703703704, "max": 0.3044296888888889}, "halo": {"min": 0.38387823259259257, "med": 3.604666509259259, "max": 10.797914972592592}, "waitc": {"min": 0.2862514088888889, "med": 0.3414781403703704, "max": 0.5126459985185186}}, "omega_solve": {"min": 4.017170443703704, "med": 6.00405291962963, "max": 12.317298634814815, "share": 0.019198601247119793, "brisc": {"min": 4.077901051111111, "med": 6.084511777407407, "max": 12.345094008148148}, "red": {"min": 0.10493181851851852, "med": 1.9562770766666666, "max": 8.492902328148148}, "halo": {"min": 0.06782542740740741, "med": 0.11629274037037038, "max": 0.19969051185185185}, "waitc": {"min": 2.952775217037037, "med": 3.129586585555556, "max": 3.230919636296296}}, "k_solve": {"min": 5.285904659259259, "med": 5.945790595555556, "max": 8.527868228888888, "share": 0.019010778278205083, "brisc": {"min": 5.286410654814815, "med": 5.9466025881481475, "max": 8.528081880740741}, "red": {"min": 0.1084028037037037, "med": 0.5796358625925926, "max": 3.48146728}, "halo": {"min": 0.1004469725925926, "med": 0.16833496, "max": 0.2943578}, "waitc": {"min": 4.023145311851851, "med": 4.248935541481481, "max": 4.378757051111111}}, "tail": {"min": 0.006709593333333333, "med": 0.008656557407407409, "max": 0.015936522962962964, "share": 2.7675839364470363e-05, "brisc": {"min": 0.005753205185185185, "med": 0.006247118518518518, "max": 0.007574647407407408}, "red": {"min": 0.0, "med": 0.0, "max": 0.0}, "halo": {"min": 0.0, "med": 0.0, "max": 0.0}, "waitc": {"min": 0.004578963703703704, "med": 0.005071921111111112, "max": 0.0064054407407407405}}, "init": {"min": 1.3505185185185185e-05, "med": 0.00018840444444444444, "max": 0.0004625711111111111, "share": 6.023947178339572e-07, "brisc": {"min": 2.933333333333333e-07, "med": 2.9555555555555557e-07, "max": 3e-07}, "red": {"min": 0.0, "med": 0.0, "max": 0.0}, "halo": {"min": 0.0, "med": 0.0, "max": 0.0}, "waitc": {"min": 0.0, "med": 0.0, "max": 0.0}}}}
+[t   328.6 s] state saved
+2026-11-29 10:18:24.972 | info     |          Device | Closing user mode device drivers (tt_cluster.cpp:478)
+2026-11-29 10:18:24.972 | info     |             UMD | Closing devices in cluster (cluster.cpp:962)
+process wall 329.73 s maxrss 3919160 KB

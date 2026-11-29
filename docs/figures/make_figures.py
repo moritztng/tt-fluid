@@ -54,12 +54,13 @@ def bar_path(x0, y, w, h, r=4):
 
 def svg(rows, cd):
     # left: $/case, one bar per system named here (per_dollar.py prices more rows than the figure shows)
-    names = {"Tenstorrent QuietBox 2 (2x p300c, 4 Blackhole chips)": "QuietBox 2 (4 Blackhole chips)",
+    names = {"Tenstorrent Blackhole Galaxy (32 Blackhole chips)": "Blackhole Galaxy (32 chips)",
+             "Tenstorrent QuietBox 2 (2x p300c, 4 Blackhole chips)": "QuietBox 2, v0.1.0 program",
              "8x H100 SXM (HGX)": "8x H100 SXM, 1 case per GPU",
              "8x H100 SXM (HGX), 8 cases per GPU, Richardson smoother": "8x H100, 8 cases/GPU (derived)",
              "8x B200 (HGX)": "8x B200 (derived)"}
-    bars = [(s, names[s["name"]]) for s in rows if s["name"] in names]
-    assert len(bars) == len(names), [s["name"] for s in rows]
+    by = {s["name"]: s for s in rows}
+    bars = [(by[k], n) for k, n in names.items()]
     W, H = 1040, 162 + 56 * len(bars)
     o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" '
          'aria-label="Cost per case and drag coefficient versus OpenFOAM">', STYLE, '<g class="s">',
@@ -77,7 +78,7 @@ def svg(rows, cd):
         w = (x1 - x0) * s["usd_case"] / vmax
         o.append(f'<text class="l" x="{x0 - 10}" y="{y + 15}" text-anchor="end">{n}</text>')
         o.append(f'<path d="{bar_path(x0, y, w, 22)}" fill="var(--{"c1" if i == 0 else "c2"})"/>')
-        lab = f'${s["usd_case"]:.3f}' + ("" if i == 0 else f'  ({s["usd_case"] / rows[0]["usd_case"]:.2f}x the cost)')
+        lab = f'${s["usd_case"]:.3f}' + ("" if i == 0 else f'  ({s["usd_case"] / bars[0][0]["usd_case"]:.2f}x the cost)')
         o.append(f'<text class="v" x="{x0 + w + 8:.1f}" y="{y + 15}">{lab}</text>')
     o.append(f'<text class="ax" x="24" y="{H - 40}">bench/per_dollar.py on results/: batch wall x $/h / cases per batch.</text>')
     o.append(f'<text class="ax" x="24" y="{H - 24}">Blue: Tenstorrent, fp32. Orange: NVIDIA, SPUMA mixed precision.</text>')
