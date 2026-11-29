@@ -313,4 +313,5 @@ first pressure field is 1.8e5, and its rounding error reaches nut through the st
 The HPC cavity is a benchmark that fixes the pressure solver at 67 PCG iterations, which does not converge it (the
 residual falls from 0.20 to 0.029), so its fields depend on the preconditioner. tt-fluid instead solves the pressure
 to the residual OpenFOAM's 67 iterations reach, and is compared with a converged OpenFOAM run of the same case. The
-bar is how far OpenFOAM's own 67-iteration run is from that converged run.
+bar is how far OpenFOAM's own 67-iteration run is from that converged run. `bench/fieldgrade.py RUN REF --bar U=1.24e-3 --bar p=9.1e-3`
+prints the grade for a device state or an OpenFOAM time directory.

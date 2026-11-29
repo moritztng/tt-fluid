@@ -63,7 +63,7 @@ Each run appends one JSON row to `ttfluid_runs.jsonl` (`--out` to change). Usefu
 | key | meaning |
 |---|---|
 | `last` | residuals and solver iterations of the final iteration |
-| `rows` | number of SIMPLE iterations run (residualControl in `system/fvSolution` can stop the run before `-n`) |
+| `rows` | number of SIMPLE iterations or time steps run (residualControl in `system/fvSolution` can stop the run before `-n`) |
 | `abort` | `cores`: how many cores gave up on a bounded wait (0 on a good run); a run with aborts exits with status 3 |
 | `written` | where `--write` put the fields |
 | `walls` | wall time of the device run, seconds |
