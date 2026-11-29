@@ -1,6 +1,7 @@
 #!/bin/bash
 # Stop SPUMA's full Allwmake and build only what simpleFoam (+ forces/field function objects) needs.
-# Usage: spuma_min.sh [stop]   SPUMA_DIR/SPUMA_CC select the tree (default /opt/spuma, 80).
+# Usage: spuma_min.sh [stop]   SPUMA_DIR/SPUMA_CC select the tree (default /opt/spuma, 80). SPUMA_APPS adds solvers
+#        as paths under applications, e.g. "solvers/incompressible/icoFoam solvers/incompressible/pimpleFoam".
 D=${SPUMA_DIR:-/opt/spuma}
 if [ "${1:-}" = stop ]; then
   for p in $(pgrep -f "spuma.sh|Allwmake|wmake|make -j|make --no-print"); do [ $p != $$ ] && kill -INT $p 2>/dev/null; done
@@ -15,7 +16,7 @@ for t in TurbulenceModels/schemes overset fvOptions atmosphericModels conversion
   echo "== $t +$(( $(date +%s) - t0 ))s"; wmake -j ${NP:-46} -s -q libso $t 2>&1 | grep -E "Error|error:" | head -5
 done
 cd $D/applications
-for t in solvers/incompressible/simpleFoam solvers/basic/potentialFoam; do
+for t in solvers/incompressible/simpleFoam solvers/basic/potentialFoam ${SPUMA_APPS:-}; do
   echo "== $t +$(( $(date +%s) - t0 ))s"; wmake -j ${NP:-46} -s -q $t 2>&1 | grep -E "Error|error:" | head -5
 done
 ls -la $FOAM_APPBIN; echo "done +$(( $(date +%s) - t0 ))s"

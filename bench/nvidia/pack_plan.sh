@@ -17,6 +17,7 @@
 #        REPS (1): every full-length cell runs REPS times, runs two and up tagged _r2, _r3 (three runs a side)
 #        CASE (mbs_np1), APP (simpleFoam), DICT (mbs), FO (1): another case directory, solver, fvSolution.spuma.<DICT>
 #        family and function object (spuma_run.sh). DICT=- keeps the case's own fvSolution and allows no variant.
+#        BRAE=1 runs every cell with brae (spuma_run.sh); SPUMA and BFX name another bundle under /opt and its fix lib
 #        pack_plan.sh --check                            checks CELLS and exits (rc 1 and a PLAN-FAILED line on a bad cell)
 # GPUS="0 1 ... 7" fills a whole box: a cell then runs k cases on EACH listed GPU in one batch (cases _c0.. in GPU
 # order), so the makespan carries the shared host; per_case stays makespan / k, the per-GPU figure the price uses. One
@@ -29,7 +30,7 @@
 set -u
 W=$1; DL=${2:-0}; T0=$(date +%s); H=$(cd $(dirname $0) && pwd)
 IT=${IT:-800}; GS=${GPUS:-${GPU:-0}}; NG=$(echo $GS | wc -w); CELLS=${CELLS:-1:off 2:mps 4:mps auto 2:off}
-CASE=${CASE:-mbs_np1}; export APP=${APP:-simpleFoam}; DICT=${DICT:-mbs}; FO=${FO:-1}; REPS=${REPS:-1}
+CASE=${CASE:-mbs_np1}; export APP=${APP:-simpleFoam}; PSN=$APP; [ -n "${BRAE:-}" ] && PSN=brae; DICT=${DICT:-mbs}; FO=${FO:-1}; REPS=${REPS:-1}
 dict() { [ $DICT = - ] && { [ -z "$1" ] && echo; return; }; echo $H/fvSolution.spuma.$DICT${1:+.$1}; }   # "" = the case's own
 stamp() { echo "[$(date -u +%FT%TZ)] $*"; }
 # Every cell is checked before the first one runs, and `pack_plan.sh --check` (env CELLS) lets a session driver check
@@ -80,12 +81,12 @@ cell() {
   clone() { R=$W/${tag}_c$j; rm -rf $R; mkdir -p $R; cp -r $W/$cs/system $R/; for f in $W/$cs/*; do [ ${f##*/} = system ] || cp -al $f $R/; done; }
   if [ $mode = mpi ]; then   # one case, k ranks; SPUMA spreads the ranks over the visible GPUs
     clone
-    CUDA_VISIBLE_DEVICES=${GS// /,} NP=$k SPUMA=spumaS BFX=$W/libspumaBoundFix_spdp.so timeout -s TERM $L \
+    CUDA_VISIBLE_DEVICES=${GS// /,} NP=$k SPUMA=${SPUMA:-spumaS} BFX=${BFX:-$W/libspumaBoundFix_spdp.so} timeout -s TERM $L \
       bash $H/spuma_run.sh $R $it $pool "$fvs" $FO ${WRITE:+$it} > $W/run_${tag}_c$j.out 2>&1 &
     pids+=($!)
   else for g in $GS; do gi=$((gi+1)); for i in $(seq 1 $k); do
     clone
-    CUDA_VISIBLE_DEVICES=$g SPUMA=spumaS BFX=$W/libspumaBoundFix_spdp.so ${PIN[$gi]:+taskset -c ${PIN[$gi]}} timeout -s TERM $L \
+    CUDA_VISIBLE_DEVICES=$g SPUMA=${SPUMA:-spumaS} BFX=${BFX:-$W/libspumaBoundFix_spdp.so} ${PIN[$gi]:+taskset -c ${PIN[$gi]}} timeout -s TERM $L \
       bash $H/spuma_run.sh $R $it $pool "$fvs" $FO ${WRITE:+$it} > $W/run_${tag}_c$j.out 2>&1 &
     pids+=($!); j=$((j+1))
   done; done; fi
@@ -95,7 +96,7 @@ cell() {
     -lms 1000 > $W/gpu_$tag.csv &
   local smi=$!
   # host RAM high-water of all solver processes, and one mid-run look at who is on the GPU (MPS clients show as M+C)
-  ( m=0; while sleep 5; do r=$(ps -C $APP -o rss= | awk '{s+=$1} END{print int(s/1024)}'); [ ${r:-0} -gt $m ] && m=$r && echo $m > $W/rss_$tag.txt; done ) &
+  ( m=0; while sleep 5; do r=$(ps -C $PSN -o rss= | awk '{s+=$1} END{print int(s/1024)}'); [ ${r:-0} -gt $m ] && m=$r && echo $m > $W/rss_$tag.txt; done ) &
   local rss=$!
   ( sleep 180; { nvidia-smi; nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv
       pgrep -a nvidia-cuda-mps; [ $mode = mps ] && echo get_server_list | nvidia-cuda-mps-control; free -g | head -2; uptime; } > $W/smi_$tag.txt 2>&1 ) &

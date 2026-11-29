@@ -13,6 +13,9 @@
 # motorbike case only forceCoeffsAll is kept (the case's coded wallClockTimeStatistics
 # needs a compiler; probes/minMax/wallShearStress are extra work the GPU is spared, which flatters NVIDIA, not us). A NaN in the log stops the solver at once (SIGTERM).
 # NP (env, default 1) > 1 runs a decomposed case with one MPI rank per GPU (MPIRUN names the launcher).
+# BRAE=1 (env) runs the same case with brae instead (github.com/simd-ai/brae, the bundle brae_build.sh packs, unpacked
+# under /opt/brae): one GPU, no pool, no fix lib; brae always solves p with its own AMG-preconditioned CG, so the
+# fvSolution file only sets the other equations. With function objects off the case's functions block is emptied.
 # WRAP (env) prefixes the solver with a profiler command. Writes log.simpleFoam (whatever the solver), gpu.csv (1 s nvidia-smi samples), start.tsv, iters.tsv and summary.txt in the case.
 set -u
 C=$1; IT=$2; POOL=$3; FVS=${4:-}; FO=${5:-0}; WI=${6:-100000}; APP=${APP:-simpleFoam}
@@ -22,6 +25,10 @@ cd $C
 [ -n "$FVS" ] && cp $FVS system/fvSolution
 END=$(awk -v n=$IT '$1 == "deltaT" {gsub(";", "", $2); printf "%.10g", n * $2}' system/controlDict)
 sed -i -E "s/^endTime .*/endTime ${END:?no deltaT in controlDict};/; s/^writeControl .*/writeControl timeStep;/; s/^writeInterval .*/writeInterval $WI;/; s/^writeFormat .*/writeFormat binary;/" system/controlDict
+if [ -n "${BRAE:-}" ]; then
+  APP=brae; export PATH=/opt/brae/bin:$PATH LD_LIBRARY_PATH=/opt/brae/lib:${LD_LIBRARY_PATH:-}
+  which brae || { echo "no brae under /opt/brae (brae_build.sh packs it)"; exit 127; }; ldd /opt/brae/bin/brae | grep "not found"
+else
 P=$(ls -d $S/platforms/linux64Nvidia*Int32Opt | head -1)
 set --  # OpenFOAM's bashrc reads positional arguments as config overrides
 set +u; export WM_COMPILER=Nvidia; source $S/etc/bashrc >/dev/null 2>&1; set -u
@@ -31,23 +38,28 @@ HV=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1); CV=
 COMPAT=/opt/nvrt/compat:; [ "$(printf '%s\n' $HV $CV | sort -V | head -1)" = "$CV" ] && COMPAT=
 export PATH=$P/bin:$PATH LD_LIBRARY_PATH=$COMPAT/opt/nvrt:$P/lib/sys-openmpi:$P/lib:${LD_LIBRARY_PATH:-}
 which $APP || { echo "no $APP in the bundle (apps_build.sh adds a solver)"; exit 127; }; ldd $P/bin/$APP | grep "not found"
+fi
 nvidia-smi -i ${CUDA_VISIBLE_DEVICES:-0} --query-gpu=index,timestamp,power.draw,clocks.sm,clocks.mem,utilization.gpu,memory.used --format=csv,noheader \
   -lms 1000 > gpu.csv &
 SMI=$!
 NOFO=-noFunctionObjects
 [ "$FO" = 1 ] && FO=forceCoeffsAll
 [ "$FO" != 0 ] && NOFO=
+[ -n "${BRAE:-}" ] && [ "$FO" = 0 ] && FO=-   # brae has no -noFunctionObjects: keep none
 [ "$FO" != 0 ] && [ "$FO" != all ] && python3 - $FO <<'PY'
 import re, sys
 t = open("system/controlDict").read()
-i = t.index("\nfunctions"); blk = re.search(r"\n    %s\n    \{.*?\n    \}\n" % re.escape(sys.argv[1]), t, re.S).group(0)
+i = t.index("\nfunctions"); blk = "\n" if sys.argv[1] == "-" else re.search(r"\n    %s\n    \{.*?\n    \}\n" % re.escape(sys.argv[1]), t, re.S).group(0)
 open("system/controlDict", "w").write(t[:i] + "\nfunctions\n{" + blk + "}\n")
 PY
 t0=$(date +%s.%N)
 POOLOPT="-pool fixedSizeMemoryPool -poolSize $POOL"; [ "$POOL" = dummy ] && POOLOPT="-pool dummyMemoryPool"
 PRE=""; [ -f $BF ] && PRE=$BF && echo "LD_PRELOAD $BF"
 NP=${NP:-1}
-if [ $NP -gt 1 ]; then
+if [ -n "${BRAE:-}" ]; then
+  [ $NP = 1 ] || { echo "brae runs one case on one GPU, NP=$NP refused"; exit 2; }
+  brae -case . > log.simpleFoam 2>&1 &
+elif [ $NP -gt 1 ]; then
   # the fix lib goes to the ranks only (-x VAR=value), mpirun itself cannot load it
   ${MPIRUN:-mpirun} -np $NP --allow-run-as-root --bind-to none ${PRE:+-x LD_PRELOAD=$PRE} -x PATH -x LD_LIBRARY_PATH \
     $APP -parallel $NOFO $POOLOPT > log.simpleFoam 2>&1 &
