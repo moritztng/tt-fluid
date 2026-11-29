@@ -92,3 +92,34 @@ def test_no_reference_refuses(case):
     f.write_text(f.read_text().replace("pRefCell", "//pRefCell"))
     with pytest.raises(NotImplementedError, match="pRefCell"):
         SimpleFoam(case, turbulence=False, backend="ell", log=lambda *a, **k: None)
+
+
+@pytest.fixture
+def sst(case):
+    """The same mesh and zone with k-omega SST (wall functions on both walls), started from OpenFOAM's own state after
+    its first iteration; k and omega solved by 2000 sweeps, since omega spans five decades and a residual tolerance
+    leaves the interior's eddy viscosity 1e-6 loose in either code."""
+    shutil.copytree(DATA / "rotatingCylindersSST", case, dirs_exist_ok=True)
+    return case
+
+
+def worst_sst(case):
+    ref = np.load(DATA / "rotatingCylindersSST_v2412.npz")
+    s = SimpleFoam(case, backend="ell", log=lambda *a, **k: None)
+    err = 0.0
+    for it in (2, 3):
+        s.iterate()
+        for name, f in (("U", s.U), ("p", s.p), ("k", s.turb.k), ("omega", s.turb.omega), ("nut", s.turb.nut)):
+            r = ref[f"{it}/{name}"]
+            err = max(err, np.abs(f.internal - r).max() / np.abs(r).max())
+    return err
+
+
+def test_rotating_cylinders_sst(sst):
+    assert worst_sst(sst) < 1e-9
+
+
+@pytest.mark.parametrize("breakage", [_no_coriolis, _absolute_flux, _wall_at_rest])
+def test_broken_mrf_fails_sst(sst, breakage, monkeypatch):
+    breakage(monkeypatch)
+    assert worst_sst(sst) > 1e-6
