@@ -286,3 +286,31 @@ on the motorbike and does not carry over to another case.
 
 The device run was split into checkpointed segments on two chips; a second chip run with different segment lengths
 is bitwise identical to it through iteration 3199, so restarts are exact.
+
+## 5. Transient solvers against OpenFOAM v2412 (icoFoam, pisoFoam, pimpleFoam)
+
+Error is the largest difference over the internal field divided by the largest reference value. Every reference is
+OpenFOAM v2412 in double precision.
+
+The numpy solver in fp64, started from OpenFOAM's own state and solved to 1e-14, reproduces single time steps to
+rounding: icoFoam on the cavity tutorial 2.1e-14 (Euler and backward), pisoFoam and pimpleFoam with k-omega SST on
+pitzDaily 6.3e-13. These are tests (`tests/test_transient.py`, bar 1e-9), and so are their controls: with the old-time
+velocity dropped from the time derivative the same step is 0.43 off, and it fails.
+
+On one Blackhole chip (fp32):
+
+| case | compared at | error | bar |
+|---|---|---|---|
+| icoFoam, cavity tutorial, 400 cells | t = 0.5 s, 100 steps | U 3.7e-7, p 1.9e-6 | 5e-6 |
+| pimpleFoam and pisoFoam, pitzDaily with k-omega SST, 12,225 cells, from the tutorial's initial fields | t = 1e-3 s, 100 steps of 1e-5 s | U 1.5e-5, p 5.6e-5, k 1.1e-4, omega 8.8e-6, nut 2.7e-4 | 5e-4 |
+| icoFoam, HPC lid-driven cavity 3D, 1 M cells | 15 steps | U 9.1e-5, p 7.7e-4 | U 1.2e-3, p 9.1e-3 |
+| control: the device program without the old-time value, cavity / pitzDaily | as above | U 0.41 / U 1.35 | fails, as it must |
+
+The pitzDaily bar is five times what OpenFOAM itself moves between solver tolerances of 1e-13 and the case's 1e-6 to
+1e-7. In the first steps of that case fp32 is further off (nut 3e-3 after 5 steps): the flow starts impulsively, the
+first pressure field is 1.8e5, and its rounding error reaches nut through the strain rate. It decays as the start-up does.
+
+The HPC cavity is a benchmark that fixes the pressure solver at 67 PCG iterations, which does not converge it (the
+residual falls from 0.20 to 0.029), so its fields depend on the preconditioner. tt-fluid instead solves the pressure
+to the residual OpenFOAM's 67 iterations reach, and is compared with a converged OpenFOAM run of the same case. The
+bar is how far OpenFOAM's own 67-iteration run is from that converged run.
