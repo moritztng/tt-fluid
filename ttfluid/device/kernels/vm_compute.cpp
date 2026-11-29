@@ -731,7 +731,7 @@ void kernel_main() {
     // census: per-op wall-clock cycles of this thread (time from one op's issue to the next's) and op counts
     uint64_t cyc_[2][40];   // stored in 16-cycle units (>> 4): a 100-it mesh run is ~2^35 cycles
     uint32_t cnt_[2][40];   // [1]: ops outside the --prof-pc window, not reported
-    for (uint32_t i = 0; i < 80; ++i) cyc_[0][i] = cnt_[0][i] = 0;
+    for (uint32_t i = 0; i < 40; ++i) cyc_[0][i] = cyc_[1][i] = cnt_[0][i] = cnt_[1][i] = 0;
     uint64_t* cyc = cyc_[0];
     uint32_t* cnt = cnt_[0];
     uint32_t tprev = static_cast<uint32_t>(ckernel::read_wall_clock());
