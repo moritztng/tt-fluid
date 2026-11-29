@@ -159,8 +159,11 @@ with `ruff` and a full-history `gitleaks` scan.
 
 - Steady incompressible flow only: simpleFoam with k-omega SST on the device. The laminar path runs on the CPU solver.
 - Boundary conditions: fixedValue, uniformFixedValue, zeroGradient, fixedGradient, inletOutlet, noSlip, slip,
-  symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions. Cyclic and wedge
-  patches are not supported yet.
+  symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions.
+- Cyclic patches, translational and rotational, with matching faces on the two sides. cyclicAMI and wedge patches are
+  not supported yet.
+- `constant/MRFProperties` zones (constant omega) and a pressure pinned by `pRefCell` run on the CPU solver.
+- `relaxationFactors { fields { p } }` is applied, as are the equation factors.
 - The device works in fp32. Results differ from OpenFOAM's fp64 at the level shown in the accuracy table, and a
   one-chip run differs from a two-chip run by about 1 % in residuals after 3 iterations because the partition changes
   the order of fp32 sums. Each partition is deterministic.
@@ -175,7 +178,7 @@ with `ruff` and a full-history `gitleaks` scan.
 - A whole QuietBox 2 run of the program the Galaxy ran, and the larger occDrivAer meshes (up to 65 M cells).
 - Lower large cases in parallel across chips (`ttfluid/lower/spmd.py`) so host RAM stops being the limit.
 - Close the first-iteration SST gap on pitzDaily.
-- More boundary conditions and the simpleFoam variants that keep the same structure (e.g. porosity, MRF).
+- More boundary conditions, porosity, and MRF zones on the device.
 
 ## Repository layout
 
