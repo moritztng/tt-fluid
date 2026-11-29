@@ -49,6 +49,8 @@ class FaceOps:
         self.mesh, self.dtype = mesh, dtype
         self.V = mesh.V
         self.magSf = Surf(mesh.magSf, {p.name: p.magSf for p in mesh.patches if p.type != "empty"})
+        self.lap_limit = {}       # field name -> coefficient of its `limited corrected` laplacian (None: corrected)
+        self.sn_limit = {}        # the same for its snGrad (snGradSchemes)
 
     def cells_on(self, x):
         """Patch dict of the face-cell values of x (extrapolated patch values)."""
@@ -77,7 +79,7 @@ class FaceOps:
         m = self.mesh
         x = field.internal
         o, n = m.owner[:m.nInternalFaces], m.neighbour
-        i = m.nonOrthDeltaCoeffs * (x[n] - x[o]) + fvm.nonorth_correction(field, g)
+        i = m.nonOrthDeltaCoeffs * (x[n] - x[o]) + fvm.nonorth_correction(field, g, self.sn_limit.get(field.name))
         return Surf(i, {k: b.snGrad() for k, b in field.bc.items()})
 
     def surface_integrate(self, s):
@@ -102,7 +104,7 @@ class FaceOps:
         return FaceMatrix(fvm.div(phi.i, phi.b, field, scheme, bounded=bounded))
 
     def laplacian(self, gamma, field):
-        return FaceMatrix(fvm.laplacian(gamma.i, gamma.b, field))
+        return FaceMatrix(fvm.laplacian(gamma.i, gamma.b, field, limit=self.lap_limit.get(getattr(field, "name", None))))
 
     def Sp(self, coeff, field):
         return FaceMatrix(fvm.Sp(coeff, field))
@@ -182,6 +184,8 @@ class EllOps:
         self.device = None        # a device.DeviceSpmv: the pressure solve's SpMV runs on it, and with
         self.device_all = False   # device_all every linear solve's SpMV (U, k, omega BiCGStab too)
         self.grad_limit = set()   # fields whose grad is cellLimited Gauss linear 1 (fvSchemes gradSchemes)
+        self.lap_limit = {}       # field name -> coefficient of its `limited corrected` laplacian (None: corrected)
+        self.sn_limit = {}        # the same for its snGrad (snGradSchemes)
 
     @staticmethod
     def krylov(symmetric):
@@ -404,11 +408,16 @@ class EllOps:
         lim = self.rowmin(q, np.ones_like(xr))
         return gr * lim[:, None] if x.ndim == 1 else gr * lim[:, None, :]
 
-    def nonorth_corr(self, g):
+    def nonorth_corr(self, g, field=None, limit=None):
+        """The non-orthogonal correction of snGrad(field) per slot from the cell gradient g; with `limit` the one of
+        `limited corrected <limit>` (fvm.limit_correction; needs the field for the uncorrected part)."""
         e = self.e
+        x = None if limit is None else field.internal
         if hasattr(g, "space"):
             gf = self.interp(g, internal_only=True)
             c = _dot(e.corr, gf) if g.ndim == 2 else _vdot(e.corr, gf)
+            if limit is not None:
+                c = fvm.limit_correction(_b(e.dc, c) * (x[self.cnbr] - x[:, None]), c, limit, vector=g.ndim == 3)
             return np.where(_b(e.internal, c), c, 0)
         g = np.asarray(g, self.dtype)
         gh = self._host_ghosts(g, None)
@@ -417,6 +426,9 @@ class EllOps:
             gf = self._interp_host(g, None, r, gh)
             cr = e.slot_corr(r)
             c = _dot(cr, gf) if g.ndim == 2 else _vdot(cr, gf)
+            if limit is not None:
+                c = fvm.limit_correction(_b(e.dc[r], c) * (x[self.cnbr[r]] - x[r][:, None]), c, limit,
+                                         vector=g.ndim == 3)
             out[r] = np.where(_b(e.internal[r], c), c, 0)
         return out
 
@@ -426,7 +438,7 @@ class EllOps:
         bvd = {k: b.snGrad() for k, b in field.bc.items()}
         if hasattr(x, "space") or hasattr(g, "space"):
             xo = x[self.cnbr]
-            i = e.dc * (xo - x[:, None]) + self.nonorth_corr(g)
+            i = e.dc * (xo - x[:, None]) + self.nonorth_corr(g, field, self.sn_limit.get(field.name))
             bv = self.bslots(bvd, x)
             return np.where(e.boundary, bv, np.where(e.internal, i, 0))
         g = np.asarray(g, self.dtype)
@@ -438,9 +450,12 @@ class EllOps:
             cr = e.slot_corr(r)
             c = _dot(cr, gf) if g.ndim == 2 else _vdot(cr, gf)
             del gf, cr
+            orth = e.dc[r] * (x[self.cnbr[r]] - x[r, None])
+            if self.sn_limit.get(field.name) is not None:
+                c = fvm.limit_correction(orth, c, self.sn_limit[field.name], vector=False)
             c = np.where(_b(e.internal[r], c), c, 0)
-            i = e.dc[r] * (x[self.cnbr[r]] - x[r, None]) + c
-            del c
+            i = orth + c
+            del c, orth
             out[r] = np.where(e.boundary[r], self._bslots_rows(gb, r), np.where(e.internal[r], i, 0))
         return out
 
@@ -479,7 +494,7 @@ class EllOps:
         ic, bc = self._bc_coeffs(field, "gradient")
         M.bdiag, M.bsrc = self._scale_bc(gms, ic, bc)
         g, _ = self.grad(field)
-        corr = self.nonorth_corr(g)
+        corr = self.nonorth_corr(g, field, self.lap_limit.get(field.name))
         if type(corr) is np.ndarray and type(gms) is np.ndarray and corr.dtype == np.result_type(gms, corr):
             corr *= _b(gms, corr)                    # gms corr == corr gms, in place on the host
             fc = corr
@@ -512,7 +527,7 @@ class EllOps:
         M._sub("bsrc", bsrc)
         del bsrc
         g, _ = self.grad(field)
-        corr = self.nonorth_corr(g)
+        corr = self.nonorth_corr(g, field, self.lap_limit.get(field.name))
         del g
         if corr.dtype == np.result_type(gms, corr):
             corr *= _b(gms, corr)

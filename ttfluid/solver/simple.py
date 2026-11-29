@@ -131,6 +131,8 @@ class SimpleFoam:
         for key, v in self.case.schemes.get("gradSchemes", {}).items():
             if v[0] == "cellLimited":
                 self.ops.grad_limit.add(key[5:-1])
+        for name in ("U", "p") + supported.TRANSPORTED.get(model, ()):
+            self.ops.lap_limit[name], self.ops.sn_limit[name] = supported.correction(self.case.schemes, name)
         self.U = VolField.read(m, self.case.path / "0/U")
         self.p = VolField.read(m, self.case.path / "0/p")
         self.U.name, self.p.name = "U", "p"
