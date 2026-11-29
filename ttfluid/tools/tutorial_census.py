@@ -161,7 +161,7 @@ def features(case):
     """What a case directory uses, read from its dictionaries only."""
     case = Path(case)
     app = re.search(r"^\s*application\s+(\w+)\s*;", _text(case / "system/controlDict"), re.M)
-    zero = _first(case, "0", "0.orig", "0.org")
+    zero = _first(case, "0", "0.orig", "0.org", "0_orig")
     files = sorted(f for f in [*zero.iterdir(), *zero.glob("*/*")] if f.is_file()) if zero else []    # 0/<region>/T
     bcs = {str(f.relative_to(zero)): sorted(_bcs(f)) for f in files}
     north = re.search(r"\bnNonOrthogonalCorrectors\s+(\d+)", _text(case / "system/fvSolution"))

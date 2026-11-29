@@ -57,6 +57,14 @@ def test_unbuilt_mesh_is_not_a_pass(case):
     assert tc.census(case)["verdict"] == "mesh: blockMesh"
 
 
+@pytest.mark.parametrize("name", ["0.orig", "0.org", "0_orig"])
+def test_fields_are_read_from_the_unbuilt_zero_directory(case, name):
+    """A case that keeps its fields in 0.orig, 0.org or 0_orig until Allrun copies them still has them checked."""
+    (case / "0").rename(case / name)
+    _sub(case / name / "U", r"type(\s+)fixedValue;", r"type\1flowRateInletVelocity;")
+    assert tc.census(case)["verdict"] == "bc: flowRateInletVelocity"
+
+
 def test_a_feature_the_census_misses_still_fails_the_load(case, monkeypatch):
     """With the patch check switched off, a cyclic case must still not pass: the solver itself refuses it."""
     _sub(case / "constant/polyMesh/boundary", r"type(\s+)patch;", r"type\1cyclic;")
