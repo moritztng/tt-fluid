@@ -1,4 +1,5 @@
-"""icoFoam (PISO, Euler) against OpenFOAM v2412 on the cavity tutorial, every linear solve to 1e-14."""
+"""icoFoam (PISO; Euler and backward) against OpenFOAM v2412 on the cavity tutorial: single steps with every linear
+solve to 1e-14, and the stock tutorial run to its end time."""
 import shutil
 from pathlib import Path
 
@@ -51,6 +52,29 @@ def test_icofoam_from_rest(cavity, ref, backend):
 @pytest.mark.parametrize("backend", ["face", "ell"])
 def test_icofoam_from_openfoam_state(cavity_t01, ref, backend):
     assert max(_steps(PimpleFoam(cavity_t01, backend=backend, **QUIET), ref, ("0.105", "0.11"))) < 1e-9
+
+
+@pytest.mark.parametrize("backend", ["face", "ell"])
+def test_icofoam_backward(cavity, backend):
+    """backward: the first step is Euler, then two old levels of U and of the flux."""
+    f = cavity / "system" / "fvSchemes"
+    f.write_text(f.read_text().replace("Euler", "backward"))
+    ref = np.load(DATA / "cavity_backward_v2412.npz")
+    s = PimpleFoam(cavity, backend=backend, **QUIET)
+    assert max(_steps(s, ref, ("0.005", "0.01", "0.015", "0.02", "0.025"))) < 1e-9
+
+
+@pytest.mark.parametrize("dtype,bar", [(np.float64, 2e-6), (np.float32, 5e-6)])
+def test_icofoam_cavity_end_time(dtype, bar):
+    """The stock tutorial (PCG and smoothSolver tolerances as shipped) at t = 0.5 against OpenFOAM's own stock run.
+    The two sides stop their linear solves at different iterates, so the bar is the solver tolerance, not round-off."""
+    ref = np.load(DATA / "cavity_t0.5_v2412.npz")
+    s = PimpleFoam(ROOT / "cases" / "cavity", backend="ell", dtype=dtype, **QUIET)
+    for _ in range(100):
+        s.step()
+    assert abs(s.t - 0.5) < 1e-12
+    assert maxrel(np.asarray(s.U.internal, float), ref["U"]) < bar
+    assert maxrel(np.asarray(s.p.internal, float), ref["p"]) < bar
 
 
 @pytest.mark.parametrize("drop", ["ddt", "ddt_corr"])
