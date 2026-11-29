@@ -116,17 +116,23 @@ def test_prune_keeps_the_entry_just_used(tmp_path):
         return c
 
     c = fill(tmp_path / "a", hit=True)
-    c.keep = 2.2e-3   # room for two entries of 1 MB
+    def later(root):   # the next lowering: room for two entries of 1 MB
+        return Cache(root, keep_gb=2.2e-3, log=lambda *a, **k: None)
+
+    c = later(fill(tmp_path / "a", hit=True).root)
     c.get("s3", dict(i=3), lambda: mb(3))
     assert names(c) == {"s0", "s3"}
-    c = fill(tmp_path / "b", hit=False)
-    c.keep = 2.2e-3
+    c = later(fill(tmp_path / "b", hit=False).root)
     c.get("s3", dict(i=3), lambda: mb(3))
     assert names(c) == {"s2", "s3"}
-    held = Cache(c.root).get("s2", dict(i=2), None)   # mapped by this process
-    os.utime(c.root / ("s2-%s" % c.key("s2", dict(i=2))[0]), (0, 0))
     c.get("s4", dict(i=4), lambda: mb(4))
-    assert names(c) == {"s2", "s3", "s4"} and held[0] == 3
+    c.get("s5", dict(i=5), lambda: mb(5))     # three entries over a budget of two, all three this lowering's
+    assert names(c) == {"s3", "s4", "s5"}
+    held = Cache(c.root).get("s3", dict(i=3), None)   # mapped by this process, last use long ago
+    os.utime(c.root / ("s3-%s" % c.key("s3", dict(i=3))[0]), (0, 0))
+    c = later(c.root)
+    c.get("s6", dict(i=6), lambda: mb(6))
+    assert names(c) == {"s3", "s5", "s6"} and held[0] == 4
     del held
     gc.collect()
-    assert c.prune(1.1e-3) and len(names(c)) == 1
+    assert later(c.root).prune(1.1e-3) and len(names(c)) == 1
