@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from conftest import set_model
 from ttfluid.solver.mesh import Mesh
 from ttfluid.solver.simple import SimpleFoam
 
@@ -53,14 +54,7 @@ def _model_steps(pitz, ref, model, backend, its=(2, 3)):
     (tests/data/<model>_t1), against OpenFOAM's. Not from 0/: there the transported fields are uniform, the
     limitedLinear limiter of a face is 0 or 1 by the sign of the round-off in a zero gradient, and OpenFOAM's first
     step is not reproducible by anyone summing in another order."""
-    for name, old, new in (("constant/turbulenceProperties", "kOmegaSST", model),
-                           ("system/fvSchemes", "div(phi,omega)", "div(phi,nuTilda) $turbulence;\n    div(phi,omega)"),
-                           ("system/fvSolution", "|omega|", "|omega|nuTilda|")):
-        text = (pitz / name).read_text()
-        assert old in text, (name, old)
-        (pitz / name).write_text(text.replace(old, new))
-    for f in (DATA / f"{model}_t1").iterdir():
-        shutil.copy(f, pitz / "0" / f.name)
+    set_model(pitz, model)
     s = SimpleFoam(pitz, backend=backend, log=lambda *a, **k: None)
     worst = {}
     for it in its:

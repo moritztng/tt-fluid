@@ -28,3 +28,20 @@ def pitz(tmp_path):
     shutil.copy(DATA / "fvSolution.tight", case / "system" / "fvSolution")
     shutil.copy(DATA / "controlDict.3its", case / "system" / "controlDict")
     return case
+
+
+def set_model(case, model):
+    """Switch a copy of cases/pitzDaily (k-omega SST) to another turbulence model. A RAS model starts from OpenFOAM's
+    own iteration-1 fields of that model (tests/data/<model>_t1, which carry its patch types)."""
+    if model == "laminar":
+        edits = [("constant/turbulenceProperties", "simulationType      RAS", "simulationType      laminar")]
+    else:
+        edits = [("constant/turbulenceProperties", "kOmegaSST", model),
+                 ("system/fvSchemes", "div(phi,omega)", "div(phi,nuTilda) $turbulence;\n    div(phi,omega)"),
+                 ("system/fvSolution", "|omega|", "|omega|nuTilda|")]
+        for f in (DATA / f"{model}_t1").iterdir():
+            shutil.copy(f, case / "0" / f.name)
+    for name, old, new in edits:
+        text = (case / name).read_text()
+        assert old in text, (name, old)
+        (case / name).write_text(text.replace(old, new))
