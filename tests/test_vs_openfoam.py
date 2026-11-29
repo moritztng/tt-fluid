@@ -71,16 +71,19 @@ def _model_steps(pitz, ref, model, backend, its=(2, 3)):
 
 
 @pytest.mark.parametrize("backend", ["face", "ell"])
-@pytest.mark.parametrize("model", ["kEpsilon", "SpalartAllmaras"])
+@pytest.mark.parametrize("model", ["kEpsilon", "realizableKE", "SpalartAllmaras"])
 def test_model_from_openfoam_state(pitz, models_ref, model, backend):
     """The pitzDaily tutorial with each RAS model: SIMPLEC iterations 2 and 3 against OpenFOAM v2412. The tutorial
     ships kEpsilon; for SpalartAllmaras its 0/nuTilda is 1e-4 at the inlet and inside, 0 on the walls, and nut takes
-    nutUSpaldingWallFunction there (tests/data/SpalartAllmaras_t1 carries the patch types)."""
+    nutUSpaldingWallFunction there (tests/data/SpalartAllmaras_t1 carries the patch types). The reference of
+    realizableKE and SpalartAllmaras is OpenFOAM restarted from its own time 1, not its continuous run: start-up
+    recomputes nut (validate()), which moves it by 1e-5 where it depends on its own previous value (the Spalding
+    Newton stops at tolerance 0.01) or on a gradient of U taken at another point of the iteration."""
     worst = _model_steps(pitz, models_ref, model, backend)
     assert max(worst.values()) < 1e-9, worst
 
 
-@pytest.mark.parametrize("model,const,wrong", [("kEpsilon", "C2", 1.90), ("SpalartAllmaras", "Cb1", 0.134)])
+@pytest.mark.parametrize("model,const,wrong", [("kEpsilon", "C2", 1.90), ("realizableKE", "A0", 4.1), ("SpalartAllmaras", "Cb1", 0.134)])
 def test_model_constant_is_graded(pitz, models_ref, monkeypatch, model, const, wrong):
     """The gate can fail: one model constant off by about 1 % puts iteration 2 far outside the tolerance."""
     from ttfluid.solver import turbulence
