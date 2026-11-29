@@ -758,6 +758,8 @@ class KOmegaSST:
         return self.ops.interp(self.nut.internal + self.nu, {n: b.value + self.nu for n, b in self.nut.bc.items()})
 
     # ---- kOmegaSSTBase::correct ------------------------------------------------------------------------------------
+    ddt = None   # a transient solver sets it: field -> its fvm::ddt matrix (pimple.PimpleFoam.step)
+
     def correct(self, phi, solver):
         m = self.mesh
         k, omega, nut = self.k, self.omega, self.nut
@@ -792,6 +794,8 @@ class KOmegaSST:
         D_b = {n: aO_b[n] * nut.bc[n].value + nu for n in aO_b}
 
         eq = ops.div(phi, omega, self.div["omega"][1], bounded=self.div["omega"][0])
+        if self.ddt is not None:
+            eq += self.ddt(omega)
         if hasattr(ops, "sub_laplacian"):
             ops.sub_laplacian(eq, ops.interp(D, D_b), omega)                 # eq -= laplacian, never whole
         else:
@@ -815,6 +819,8 @@ class KOmegaSST:
         D_b = {n: aK_b[n] * nut.bc[n].value + nu for n in aK_b}
         om = omega.internal
         eq = ops.div(phi, k, self.div["k"][1], bounded=self.div["k"][0])
+        if self.ddt is not None:
+            eq += self.ddt(k)
         if hasattr(ops, "sub_laplacian"):
             ops.sub_laplacian(eq, ops.interp(D, D_b), k)                 # eq -= laplacian, never whole
         else:
