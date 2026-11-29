@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 386" width="1040" height="386" role="img" aria-label="Cost per case and drag coefficient versus OpenFOAM">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 442" width="1040" height="442" role="img" aria-label="Cost per case and drag coefficient versus OpenFOAM">
 <style>
   .s { --bg:#fcfcfb; --t1:#0b0b0b; --t2:#52514e; --t3:#8a8984; --grid:#e4e3df; --band:#ecebe7; --c1:#2a78d6; --c2:#eb6834; }
   @media (prefers-color-scheme: dark) {
@@ -9,33 +9,36 @@
   .l { font-size: 12px; } .v { font-size: 12px; font-weight: 600; } .ax { font-size: 11px; fill: var(--t3) !important; }
 </style>
 <g class="s">
-<rect width="1040" height="386" rx="8" fill="var(--bg)"/>
+<rect width="1040" height="442" rx="8" fill="var(--bg)"/>
 <text class="h" x="24" y="34">Cost per case, HPC_motorbike Small (8.66 M cells)</text>
 <text class="sub" x="24" y="54">US$ per 800-iteration case, 3-year TCO; lower is better</text>
-<line x1="210.0" y1="78" x2="210.0" y2="290" stroke="var(--grid)"/>
-<text class="ax" x="210.0" y="306" text-anchor="middle">0.0</text>
-<line x1="270.0" y1="78" x2="270.0" y2="290" stroke="var(--grid)"/>
-<text class="ax" x="270.0" y="306" text-anchor="middle">0.1</text>
-<line x1="330.0" y1="78" x2="330.0" y2="290" stroke="var(--grid)"/>
-<text class="ax" x="330.0" y="306" text-anchor="middle">0.2</text>
-<line x1="390.0" y1="78" x2="390.0" y2="290" stroke="var(--grid)"/>
-<text class="ax" x="390.0" y="306" text-anchor="middle">0.3</text>
-<line x1="450.0" y1="78" x2="450.0" y2="290" stroke="var(--grid)"/>
-<text class="ax" x="450.0" y="306" text-anchor="middle">0.4</text>
-<text class="l" x="200" y="107" text-anchor="end">QuietBox 2 (4 Blackhole chips)</text>
-<path d="M210.0,92.0 H275.2 Q279.2,92.0 279.2,96.0 V110.0 Q279.2,114.0 275.2,114.0 H210.0 Z" fill="var(--c1)"/>
-<text class="v" x="287.2" y="107">$0.115</text>
-<text class="l" x="200" y="163" text-anchor="end">8x H100 SXM, 1 case per GPU</text>
-<path d="M210.0,148.0 H368.2 Q372.2,148.0 372.2,152.0 V166.0 Q372.2,170.0 368.2,170.0 H210.0 Z" fill="var(--c2)"/>
-<text class="v" x="380.2" y="163">$0.270  (2.34x the cost)</text>
-<text class="l" x="200" y="219" text-anchor="end">8x H100, 8 cases/GPU (derived)</text>
-<path d="M210.0,204.0 H261.8 Q265.8,204.0 265.8,208.0 V222.0 Q265.8,226.0 261.8,226.0 H210.0 Z" fill="var(--c2)"/>
-<text class="v" x="273.8" y="219">$0.093  (0.81x the cost)</text>
-<text class="l" x="200" y="275" text-anchor="end">8x B200 (derived)</text>
-<path d="M210.0,260.0 H426.7 Q430.7,260.0 430.7,264.0 V278.0 Q430.7,282.0 426.7,282.0 H210.0 Z" fill="var(--c2)"/>
-<text class="v" x="438.7" y="275">$0.368  (3.19x the cost)</text>
-<text class="ax" x="24" y="346">bench/per_dollar.py on results/: batch wall x $/h / cases per batch.</text>
-<text class="ax" x="24" y="362">Blue: Tenstorrent, fp32. Orange: NVIDIA, SPUMA mixed precision.</text>
+<line x1="210.0" y1="78" x2="210.0" y2="346" stroke="var(--grid)"/>
+<text class="ax" x="210.0" y="362" text-anchor="middle">0.0</text>
+<line x1="270.0" y1="78" x2="270.0" y2="346" stroke="var(--grid)"/>
+<text class="ax" x="270.0" y="362" text-anchor="middle">0.1</text>
+<line x1="330.0" y1="78" x2="330.0" y2="346" stroke="var(--grid)"/>
+<text class="ax" x="330.0" y="362" text-anchor="middle">0.2</text>
+<line x1="390.0" y1="78" x2="390.0" y2="346" stroke="var(--grid)"/>
+<text class="ax" x="390.0" y="362" text-anchor="middle">0.3</text>
+<line x1="450.0" y1="78" x2="450.0" y2="346" stroke="var(--grid)"/>
+<text class="ax" x="450.0" y="362" text-anchor="middle">0.4</text>
+<text class="l" x="200" y="107" text-anchor="end">Blackhole Galaxy (32 chips)</text>
+<path d="M210.0,92.0 H233.9 Q237.9,92.0 237.9,96.0 V110.0 Q237.9,114.0 233.9,114.0 H210.0 Z" fill="var(--c1)"/>
+<text class="v" x="245.9" y="107">$0.047</text>
+<text class="l" x="200" y="163" text-anchor="end">QuietBox 2, v0.1.0 program</text>
+<path d="M210.0,148.0 H275.2 Q279.2,148.0 279.2,152.0 V166.0 Q279.2,170.0 275.2,170.0 H210.0 Z" fill="var(--c2)"/>
+<text class="v" x="287.2" y="163">$0.115  (2.48x the cost)</text>
+<text class="l" x="200" y="219" text-anchor="end">8x H100 SXM, 1 case per GPU</text>
+<path d="M210.0,204.0 H368.2 Q372.2,204.0 372.2,208.0 V222.0 Q372.2,226.0 368.2,226.0 H210.0 Z" fill="var(--c2)"/>
+<text class="v" x="380.2" y="219">$0.270  (5.81x the cost)</text>
+<text class="l" x="200" y="275" text-anchor="end">8x H100, 8 cases/GPU (derived)</text>
+<path d="M210.0,260.0 H261.8 Q265.8,260.0 265.8,264.0 V278.0 Q265.8,282.0 261.8,282.0 H210.0 Z" fill="var(--c2)"/>
+<text class="v" x="273.8" y="275">$0.093  (2.00x the cost)</text>
+<text class="l" x="200" y="331" text-anchor="end">8x B200 (derived)</text>
+<path d="M210.0,316.0 H426.7 Q430.7,316.0 430.7,320.0 V334.0 Q430.7,338.0 426.7,338.0 H210.0 Z" fill="var(--c2)"/>
+<text class="v" x="438.7" y="331">$0.368  (7.91x the cost)</text>
+<text class="ax" x="24" y="402">bench/per_dollar.py on results/: batch wall x $/h / cases per batch.</text>
+<text class="ax" x="24" y="418">Blue: Tenstorrent, fp32. Orange: NVIDIA, SPUMA mixed precision.</text>
 <text class="h" x="540" y="34">Drag coefficient vs OpenFOAM fp64</text>
 <text class="sub" x="540" y="54">mean over iterations 201-800, drag counts (0.0001)</text>
 <rect x="755.5" y="80" width="88.9" height="160" fill="var(--band)"/>
@@ -51,7 +54,7 @@
 <text class="ax" x="900.0" y="256" text-anchor="middle">+40</text>
 <line x1="800.0" y1="80" x2="800.0" y2="240" stroke="var(--t3)" stroke-width="1.5"/>
 <text class="ax" x="804.0" y="92">OpenFOAM</text>
-<text class="l" x="690" y="118" text-anchor="end">tt-fluid, 9 runs</text>
+<text class="l" x="690" y="118" text-anchor="end">tt-fluid, 33 runs</text>
 <circle cx="743.0" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
 <circle cx="824.1" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
 <circle cx="789.1" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
@@ -61,7 +64,31 @@
 <circle cx="817.4" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
 <circle cx="774.7" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
 <circle cx="804.6" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
-<text class="v" x="912" y="118">-22.8 to +9.7</text>
+<circle cx="825.4" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="770.7" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="794.2" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="745.9" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="806.0" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="783.4" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="772.4" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="787.4" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="781.3" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="815.5" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="768.1" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="764.7" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="715.7" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="794.3" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="822.9" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="777.0" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="809.3" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="794.0" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="789.2" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="774.9" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="800.8" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="778.9" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="787.8" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<circle cx="780.2" cy="114" r="5" fill="var(--c1)" stroke="var(--bg)" stroke-width="2"/>
+<text class="v" x="912" y="118">-33.7 to +10.2</text>
 <text class="l" x="690" y="164" text-anchor="end">8x H100, 8 runs</text>
 <circle cx="867.6" cy="160" r="5" fill="var(--c2)" stroke="var(--bg)" stroke-width="2"/>
 <circle cx="809.4" cy="160" r="5" fill="var(--c2)" stroke="var(--bg)" stroke-width="2"/>
@@ -75,6 +102,6 @@
 <text class="l" x="690" y="210" text-anchor="end">B200</text>
 <circle cx="825.1" cy="206" r="5" fill="var(--c2)" stroke="var(--bg)" stroke-width="2"/>
 <text class="v" x="912" y="210">+10.0</text>
-<text class="ax" x="540" y="346">bench/cdgrade.py on results/; 0 is OpenFOAM's long-run mean, same start.</text>
-<text class="ax" x="540" y="362">Shaded: +-17.8 counts, the band for one run (12.5 for four or more pooled).</text>
+<text class="ax" x="540" y="402">bench/cdgrade.py on results/; 0 is OpenFOAM's long-run mean, same start.</text>
+<text class="ax" x="540" y="418">Shaded: +-17.8 counts, the band for one run (12.5 for four or more pooled).</text>
 </g></svg>

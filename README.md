@@ -9,11 +9,13 @@ turbulence model, all four linear solves and the flux correction. It writes the 
 OpenFOAM is not needed at run time. The same program also runs on a CPU emulator, which needs no hardware and follows the
 device closely but not bit for bit.
 
-On the OpenFOAM HPC benchmark's motorbike case (HPC_motorbike Small: 8.66 M cells, 800 SIMPLE iterations), a $9,999 Tenstorrent QuietBox 2
-costs **$0.115 per case**. An 8x H100 SXM server running the GPU port of OpenFOAM (SPUMA) at its cheapest documented
-price costs $0.270 per case with one case per GPU and **$0.093 with eight cases per GPU under NVIDIA MPS: a GPU packed
-with cases is cheaper per case than the QuietBox 2 today, by 1.24x.** Mean drag over eight runs on a Blackhole Galaxy is 6 drag counts (0.1 %) below OpenFOAM's
-fp64 CPU result, against a bar of 12.5; nine SPUMA runs average 8 counts above it.
+On the OpenFOAM HPC benchmark's motorbike case (HPC_motorbike Small: 8.66 M cells, 800 SIMPLE iterations), a
+32-chip Tenstorrent Blackhole Galaxy runs 16 cases at once in 333 s, **$0.047 per case**. An 8x H100 SXM server running
+the GPU port of OpenFOAM (SPUMA) at its cheapest documented price costs $0.270 per case with one case per GPU and
+**$0.093 with eight cases per GPU under NVIDIA MPS, so the Galaxy is 2.00x cheaper per case than the packed GPU
+server.** A $9,999 QuietBox 2 costs $0.115 per case on the older v0.1.0 program; its run of the current one is
+pending. Mean drag over the Galaxy's runs is 4 drag counts (0.1 %) below OpenFOAM's fp64 CPU result, against a bar of
+12.5; nine SPUMA runs average 8 counts above it.
 
 ![Cost per case and drag coefficient vs OpenFOAM](docs/figures/headline.svg)
 
@@ -26,8 +28,8 @@ Steady RANS is still most of the CFD that engineering teams run, and GPU ports o
 bandwidth. A Tenstorrent chip is a grid of more than a hundred small cores, each with its own SRAM, linked by a network on chip,
 and chips link to each other over Ethernet. tt-fluid keeps the whole iteration resident on that grid: each core owns a
 block of cells, exchanges halos with its neighbours directly, and never returns to the host inside a run. The result is
-a $9,999 box doing the same job at 1.24x the cost per case of a fully packed GPU server, with its accuracy
-checked against OpenFOAM.
+a Galaxy doing the same job at half the cost per case of a fully packed GPU server, with its accuracy checked against
+OpenFOAM.
 
 ## Results
 
@@ -37,32 +39,37 @@ potentialFoam start on both sides. Cost per case uses one formula for every syst
 1.3 x $0.15/kWh`, then `$/case = batch wall time x $/h / cases in the batch` ([method](docs/performance.md)). Every
 number in this README is printed by a script in this repository from raw data in this repository.
 
-| system | price | cases at once | batch wall | $/case | per $ vs this system | how | raw data |
-|---|---|---|---|---|---|---|---|
-| Tenstorrent QuietBox 2 (2x p300c, 4 Blackhole chips) | $9,999 | 2 (one per board) | 1310.3 s | **$0.1154** | 1.00x | measured, both boards at once, AICLK 1350 MHz on all 4 chips | [logs](results/tenstorrent/quietbox2-p300x4) |
-| 8x H100 SXM (HGX), SPUMA, mixed precision | $249,200 | 8 (one per GPU) | 771.5 s | $0.2704 | **2.34x** | measured, 8 cases at once | [runs](results/nvidia/dgx-h100) |
-| same server, 2 cases per GPU under NVIDIA MPS | $249,200 | 16 | 891.3 s | $0.1579 | 1.37x | one H100 measured with 2 cases, 8x derived | [cells](results/nvidia/h100-packed) |
-| same server, 4 cases per GPU | $249,200 | 32 | 1331.6 s | $0.1192 | 1.03x | one H100 measured with 4 cases, 8x derived | [cells](results/nvidia/h100-packed) |
-| same server, 8 cases per GPU | $249,200 | 64 | 2122.3 s | $0.0958 | 0.83x | one H100 measured with 8 cases, 8x derived | [cells](results/nvidia/h100-packed) |
-| same server, 8 cases per GPU, Richardson smoother | $249,200 | 64 | 2062.2 s | **$0.0930** | **0.81x** | one H100 measured with 8 cases, 8x derived | [cells](results/nvidia/h100-packed) |
-| 8x B200 (HGX), SPUMA, mixed precision | $384,228 | 8 (one per GPU) | 690.5 s | $0.3678 | **3.19x** | one B200 measured, 8x derived | [run](results/nvidia/b200) |
+| system | price | cases at once | batch wall | $/case | $/case over the Galaxy's | $/case over the QuietBox 2's | how | raw data |
+|---|---|---|---|---|---|---|---|---|
+| Tenstorrent Blackhole Galaxy (32 Blackhole chips) | $160,000 | 16 (one per pair of chips) | 333.3 s | **$0.0465** | 1.00x | 0.40x | measured, all 32 chips at once, AICLK 1343 MHz or more on every chip | [logs](results/tenstorrent/galaxy-blackhole) |
+| Tenstorrent QuietBox 2 (2x p300c, 4 Blackhole chips), v0.1.0 program | $9,999 | 2 (one per board) | 1310.3 s | $0.1154 | 2.48x | 1.00x | measured, both boards at once, AICLK 1350 MHz on all 4 chips | [logs](results/tenstorrent/quietbox2-p300x4) |
+| 8x H100 SXM (HGX), SPUMA, mixed precision | $249,200 | 8 (one per GPU) | 771.5 s | $0.2704 | 5.81x | 2.34x | measured, 8 cases at once | [runs](results/nvidia/dgx-h100) |
+| same server, 2 cases per GPU under NVIDIA MPS | $249,200 | 16 | 891.3 s | $0.1579 | 3.40x | 1.37x | one H100 measured with 2 cases, 8x derived | [cells](results/nvidia/h100-packed) |
+| same server, 4 cases per GPU | $249,200 | 32 | 1331.6 s | $0.1192 | 2.56x | 1.03x | one H100 measured with 4 cases, 8x derived | [cells](results/nvidia/h100-packed) |
+| same server, 8 cases per GPU | $249,200 | 64 | 2122.3 s | $0.0958 | 2.06x | 0.83x | one H100 measured with 8 cases, 8x derived | [cells](results/nvidia/h100-packed) |
+| same server, 8 cases per GPU, Richardson smoother | $249,200 | 64 | 2062.2 s | **$0.0930** | **2.00x** | **0.81x** | one H100 measured with 8 cases, 8x derived | [cells](results/nvidia/h100-packed) |
+| 8x B200 (HGX), SPUMA, mixed precision | $384,228 | 8 (one per GPU) | 690.5 s | $0.3678 | 7.91x | 3.19x | one B200 measured, 8x derived | [run](results/nvidia/b200) |
 
-Reproduce the table: `python3 bench/per_dollar.py`. The column "per $ vs this system" is that system's cost per case
-over the QuietBox 2's: below 1.00x the GPU server is the cheaper one.
+Reproduce the table: `python3 bench/per_dollar.py`. The two ratio columns are a system's cost per case over the
+Galaxy's and over the QuietBox 2's: above 1.00x the Tenstorrent system is the cheaper one, below it the other.
 
-A single H100 finishes a case faster than a p300c board (771.5 s vs 1310 s). With one case per GPU the QuietBox 2 wins
-per dollar because it costs 4 % of the H100 server. Packing the GPUs reverses that. One case uses 6 GiB of an H100's
-80, and with eight cases on each GPU under NVIDIA MPS the server is 1.20x cheaper per case than the QuietBox 2, 1.24x
-with the pressure smoother the SPUMA paper reports fastest on a GPU (Richardson). The packed rows are derived: one
+The Galaxy row is one batch: 16 cases started together, one on each pair of chips, and the box is charged from the
+first launch to the last exit (333.3 s). It runs the multigrid line of the
+[tutorial](docs/tutorial.md#part-2-hpc_motorbike-small-on-a-quietbox-2) with `--usolve jacobi3 --tsolve jacobi`
+(`glx7c.status` has every case's flags, chips, commit and final state). The Galaxy is priced at its $160,000 list price and at 10 kW, the top of its rated average; its power supplies read
+8.4 kW on average during the batch.
+
+The GPU rows are packed until the GPU is full. One case uses 6 GiB of an H100's 80, so the server is priced with 2, 4
+and 8 cases on each GPU under NVIDIA MPS, the last also with the pressure smoother the SPUMA paper reports fastest on
+a GPU (Richardson). That row, $0.0930 per case, is the one the Galaxy is 2.00x cheaper than. The packed rows are derived: one
 H100 was measured with 2, 4 and 8 cases at once, every case passing the drag check, and the server is taken as eight
 such GPUs. A whole 8-GPU server with eight cases per GPU (64 busy host cores) has not been measured.
 
 GPU power is the measured board power while busy, plus a host share. The QuietBox 2 is charged its full 1.3 kW system
-rating (not a measurement). NVIDIA gets its cheapest documented price and its fastest measured precision mode (SPDP:
-fp32 fields with fp64 solver sums). The QuietBox 2 row is the v0.1.0 run. The run line in the
-[tutorial](docs/tutorial.md#part-2-hpc_motorbike-small-on-a-quietbox-2) is faster on the device (40.5 s for the
-first 100 iterations on two chips against 161 s for the v0.1.0 line), and its run on a whole QuietBox 2 is not in this
-table yet.
+rating and the Galaxy 10 kW (ratings, not measurements). NVIDIA gets its cheapest documented price and its fastest measured precision mode (SPDP:
+fp32 fields with fp64 solver sums). The QuietBox 2 row is the v0.1.0 run, which the packed H100 server beats by
+1.24x. The line the Galaxy ran is four times faster on the device (39.3 s for the first 100 iterations on two chips
+against 161 s for the v0.1.0 line), and its run on a whole QuietBox 2 is not in this table yet.
 
 **Accuracy.** On this case Cd keeps moving under SIMPLE (standard deviation 42 drag counts from iteration to
 iteration in OpenFOAM's own run; 1 count = 0.0001), so runs are compared on window means. `bench/cdgrade.py` grades the
@@ -73,6 +80,7 @@ start. One run is a screen with a band of 17.8 counts. The bar is 12.5 counts on
 | runs | Cd vs OpenFOAM fp64, counts | grade |
 |---|---|---|
 | tt-fluid fp32, 8 runs on one Blackhole Galaxy (4 chips each) | -21.6 to +10.2; pooled -5.7 +- 4.9 | pass, band 12.5 |
+| tt-fluid fp32, the program of the Galaxy row above, 8 of its runs (2 chips each) | -10.0 to +3.7; pooled -4.2 +- 4.7 | pass, band 12.5 |
 | SPUMA SPDP, 9 runs (8 on H100, 1 on B200) | -12.6 to +27.0; pooled +8.4 +- 5.0 | pass, band 12.5 |
 
 **occDrivAer.** The coarse occDrivAer car (1.6 M cells, [cases/occDrivAer](cases/occDrivAer)) ran iterations 1-3999 on
@@ -164,7 +172,7 @@ with `ruff` and a full-history `gitleaks` scan.
 
 ## Roadmap
 
-- A Blackhole Galaxy (32 chips) run of HPC_motorbike Small, and the larger occDrivAer meshes (up to 65 M cells).
+- A whole QuietBox 2 run of the program the Galaxy ran, and the larger occDrivAer meshes (up to 65 M cells).
 - Lower large cases in parallel across chips (`ttfluid/lower/spmd.py`) so host RAM stops being the limit.
 - Close the first-iteration SST gap on pitzDaily.
 - More boundary conditions and the simpleFoam variants that keep the same structure (e.g. porosity, MRF).

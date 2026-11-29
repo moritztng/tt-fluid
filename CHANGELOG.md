@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- A measured whole-Galaxy cost row: 16 HPC_motorbike Small cases at once on the 32 chips of a Blackhole Galaxy in
+  333.3 s, $0.0465 per case, 2.00x cheaper than an H100 server with eight cases per GPU ($0.0930). Raw logs, clocks,
+  power and eight graded histories (Cd -4.2 +- 4.7 counts against the 12.5 bar) are in
+  `results/tenstorrent/galaxy-blackhole/glx7c*`; `bench/per_dollar.py` prices it.
 - `run_mesh --cache DIR`: a lowering reads the case, the traced program and the partition back from DIR when their
   flags, input files and source did not change. Images are byte-equal to an uncached lowering's.
 - `run_mesh --cache-keep-gb N`: after a stage is stored, the least recently used cache entries that no process has
