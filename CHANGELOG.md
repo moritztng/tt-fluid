@@ -13,6 +13,13 @@ All notable changes to this project are documented here. The format follows
   were read past and the case ran as something else. An fvOption with `active no` is now skipped, and a convection
   scheme is found through `divSchemes default` as in OpenFOAM.
 
+### Fixed
+- k-omega SST beside a `slip`, `symmetry` or `zeroGradient` patch of `nut`: the patch value of nut is the cell's
+  value, as OpenFOAM's `correctBoundaryConditions` leaves it. tt-fluid computed it from the SST formula with the
+  patch's own strain rate, as on a calculated patch. On pitzDaily with its upper wall turned into a slip patch the
+  third iteration was off by 8e-2 in velocity and now agrees with OpenFOAM v2412 to 5e-11. This changes every SST case
+  with such a patch, HPC_motorbike's slip sides included; its published numbers have not been rerun with it.
+
 ### Added
 - Turbulence models beside k-omega SST: k-epsilon, realizable k-epsilon, Spalart-Allmaras and laminar flow, in the
   reference solver and on the device. `RASModel` or `simulationType laminar` in `constant/turbulenceProperties`
