@@ -666,7 +666,7 @@ void kernel_main() {
 #ifdef CFD_PROF
     uint64_t cyc_[2][24];   // stored in 16-cycle units (>> 4), as BRISC
     uint32_t cnt_[2][24];   // census: cycles and counts per op, to hdr 96 + op / 112 + op; parts 16.. to 288 / 296
-    for (uint32_t i = 0; i < 48; ++i) cyc_[0][i] = cnt_[0][i] = 0;   // [1]: outside the --prof-pc window
+    for (uint32_t i = 0; i < 24; ++i) cyc_[0][i] = cyc_[1][i] = cnt_[0][i] = cnt_[1][i] = 0;   // [1]: outside the --prof-pc window
     uint64_t* cyc = cyc_[0];
     uint32_t* cnt = cnt_[0];
     uint32_t tprev = get_timestamp_32b();

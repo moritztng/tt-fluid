@@ -661,7 +661,7 @@ void kernel_main() {
 #ifdef CFD_PROF
     uint64_t cyc_[2][16];        // census: cycles (64-bit, stored in 16-cycle units so a 100-it run fits a word)
     uint32_t cnt_[2][16];        // and counts per op, to hdr 64 + op / 80 + op; [1]: outside the --prof-pc window
-    for (uint32_t i = 0; i < 32; ++i) cyc_[0][i] = cnt_[0][i] = 0;
+    for (uint32_t i = 0; i < 16; ++i) cyc_[0][i] = cyc_[1][i] = cnt_[0][i] = cnt_[1][i] = 0;
     uint64_t* cyc = cyc_[0];
     uint32_t* cnt = cnt_[0];
     uint32_t tprev = get_timestamp_32b();
