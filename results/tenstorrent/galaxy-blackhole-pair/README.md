@@ -30,6 +30,10 @@ QuietBox 2: the cost table in the README does not use them.
 | `L6c.2` | `L6c.1` again | 100 | 43.19 s | 43.22 s | not recorded | not recorded |
 | `L6.1` | the tutorial's line: `S5.1` with `--deadpass 1 --kfold 1 --gcache 4`, same build and chips | 100 | 40.46 s | 40.50 s | not recorded | not recorded |
 | `L6.2` | `L6.1` again | 100 | 40.45 s | 40.50 s | not recorded | not recorded |
+| `J3c.1` | `L6.1`'s images on build 3118b32, chips 0 and 1 | 100 | 40.61 s | 40.64 s | not recorded | not recorded |
+| `J3c.2` | `J3c.1` again | 100 | 40.60 s | 40.64 s | not recorded | not recorded |
+| `J3.1` | `L6.1` with `--usolve jacobi3 --tsolve jacobi --ucad 2` on images lowered with `--l1 2 --lsplit 2` and the default gather cache, same build and chips | 100 | 39.33 s | 41.26 s | not recorded | not recorded |
+| `J3.2` | `J3.1` again | 100 | 39.33 s | 39.37 s | not recorded | not recorded |
 
 - Device time is core 0's cycle count over the iterations at 1350 MHz (`run 0 wall ... ticks [...]` in each log). The
   process wall includes the image upload, the state download and the save.
@@ -65,4 +69,11 @@ QuietBox 2: the cost table in the README does not use them.
   = 1.07, and 161.15 s / 40.45 s = 3.98 against `C.100`. Assembly takes 21.1 s of the 40.45 s against 23.4 s of the
   43.19 s. All four legs end on the residuals and forces of `S5` (`last` in each `jsonl`). The `L6` images keep four
   gather cache slots where `S5` has six: the two tables the options add take that L1 memory.
+- `J3c` and `J3` ran interleaved (`J3c.1`, `J3.1`, `J3.2`, `J3c.2`) on 2026-11-29, chips 0 and 1. 40.60 s / 39.33 s
+  = 1.03. The U solve takes 5.37 s of the 39.33 s against 7.66 s of the 40.60 s (`phase U_solve`), with 5,750 sweeps
+  where BiCGStab needs 3,206 iterations (`its0` to `its2` in each `hist.json`). `J3c` ends on the residuals and
+  forces of `L6`; `J3` solves U, k and omega with another method and ends elsewhere (`last` in each `jsonl`), the
+  same in both legs. The wall time of `J3.1` includes 2 s of kernel compilation, the first run of a new program. The
+  `*.clk` files have two samples a second (`node0`, `node1`), marked `in` while the device runs: every `in` sample
+  is 1343 or 1350.
 - Home paths in the logs are shortened to `~`. Nothing else is edited.
