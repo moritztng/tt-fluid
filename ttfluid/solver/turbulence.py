@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from .ops import FaceOps
-from .fields import VolField, FixedValue
+from .fields import FixedGradient, FixedValue, VolField
 
 SMALL = 1e-15
 SMALL_F32 = 1e-6    # floatScalarSMALL: what SMALL is in an OpenFOAM single-precision build
@@ -696,12 +696,15 @@ class RAS:
 
     def nut_patches(self, calc):
         """nut's patch values after the model assigned nut: the wall functions evaluate, fixedValue patches ignore
-        the assignment, every other patch takes the model's expression calc(patch name)."""
+        the assignment, a zero-gradient patch takes its cell's value, every other patch takes the model's expression
+        calc(patch name)."""
         for n, b in self.nut.bc.items():
             if isinstance(b, NutkWallFunction):
                 b.value = self.nutk_wall(n)
             elif isinstance(b, NutUSpaldingWallFunction):
                 b.value = self.nutU_spalding(n, b.value)
+            elif isinstance(b, FixedGradient):
+                b.evaluate()  # zeroGradient, and slip / symmetry on a scalar: the cell's nut (correctBoundaryConditions)
             elif not isinstance(b, FixedValue):
                 b.value = calc(n)
 
