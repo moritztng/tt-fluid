@@ -28,6 +28,9 @@ A change that only reorders the same arithmetic has a much sharper check, also p
 start from the same state or from states one rounding step apart: such runs still track each other through iteration
 5 (TRACK), long before the window. After that one linear solve taking one iteration more or fewer separates them for
 good. A run too short for a window (6 iterations are enough) gets this check alone, and the exit status is its result.
+--pool refuses a run that does not track --run. With a multigrid pressure solve even two runs of the same images from
+starts 1e-7 apart are 9 counts apart by iteration 5 (its PCG stops in fewer, larger steps), so --draws pools such runs
+on the caller's word that they are one program and prints the distance instead of testing it.
 
 Runs that track each other are draws of one arithmetic, so their windows can be pooled into one grade: each --pool
 adds such a run (the tool refuses one that does not track --run), and the pooled window counts every run's blocks
@@ -140,6 +143,8 @@ def main():
     ap.add_argument("--run", nargs="+", required=True)
     ap.add_argument("--base", nargs="+")
     ap.add_argument("--pool", nargs="+", action="append", default=[], help="another run of the same arithmetic")
+    ap.add_argument("--draws", action="store_true", help="the --pool runs are the --run's own images from starts one rounding step "
+                    "apart: pooled without the iteration-5 check, which a multigrid pressure solve cannot hold")
     ap.add_argument("--ref", nargs="+", default=REF)
     ap.add_argument("--from", dest="lo", type=int, default=START)
     ap.add_argument("--to", dest="hi", type=int)
@@ -187,12 +192,13 @@ def main():
         grades = [g]
         for spec in a.pool:
             r = series(spec)
-            if (t := tracks(r, run)) is None or not t <= TRACK:
+            if ((t := tracks(r, run)) is None or not t <= TRACK) and not (a.draws and t is not None):
                 raise SystemExit(f"not pooled: {spec[0]} does not track --run through iteration {TRACK_ITS} "
                                  f"({'those iterations are missing' if t is None else f'{t:.2f} counts'})")
             grades.append(grade(r, ref, None, a.lo, a.hi))
             w, c = grades[-1]["window"], grades[-1]["Cd"]
-            print(f"pooled with {spec[0]}: window {w[0]}-{w[1]}, Cd {c['diff']:+.1f} counts, tracks to {t:.2f}")
+            print(f"pooled with {spec[0]}: window {w[0]}-{w[1]}, Cd {c['diff']:+.1f} counts, "
+                  + (f"tracks to {t:.2f}" if t <= TRACK else f"a draw, {t:.2f} counts away by iteration {TRACK_ITS}"))
         g["pooled"] = q = pooled(grades)
         g["grade"], c = q["grade"], q["Cd"]
         print(f"POOLED GRADE: {q['grade']}  Cd {c['diff']:+.1f} +- {c['sigma']:.1f} counts (Cl {q['Cl']['diff']:+.1f}) "

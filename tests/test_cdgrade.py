@@ -123,6 +123,27 @@ def test_runs_on_the_single_precision_omega_floor_all_end_and_pool_to_a_grade_of
     assert q["record"] and q["grade"] == "PASS" and q["Cd"]["band"] == cdgrade.BAND and round(q["Cd"]["diff"], 1) == -5.7
 
 
+def test_multigrid_draws_pool_only_when_declared_and_a_biased_pool_still_fails(monkeypatch, capsys):
+    """Eight 2-chip Galaxy runs with the matched-multigrid pressure solve, starts 1e-7 apart: they are 9 counts apart
+    by iteration 5, so --pool refuses them, and --draws pools them at the 12.5 bar. The pool is still a gate: the
+    same eight with 30 counts added fail."""
+    files = [f"{f}:0" for f in sorted(GLX.glob("glx5k_*.hist.json"))]
+    runs = [cdgrade.series([f]) for f in files]
+    assert len(runs) == 8 and min(cdgrade.tracks(r, runs[0]) for r in runs[1:]) > 5 * cdgrade.TRACK
+    argv = ["cdgrade.py", "--run", files[0], *(x for f in files[1:] for x in ("--pool", f))]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as e:
+        cdgrade.main()
+    assert "not pooled" in str(e.value.code)
+    monkeypatch.setattr(sys, "argv", argv + ["--draws"])
+    with pytest.raises(SystemExit) as e:
+        cdgrade.main()
+    assert e.value.code == 0 and "POOLED GRADE: PASS  Cd -8.0 +- 5.9 counts" in capsys.readouterr().out
+    wrong = [{i: (cd + 30e-4, cl) for i, (cd, cl) in r.items()} for r in runs]
+    q = cdgrade.pooled([cdgrade.grade(w, REF) for w in wrong])
+    assert q["grade"] == "FAIL" and q["record"] and q["Cd"]["band"] == cdgrade.BAND
+
+
 def test_another_case_gets_means_and_no_grade(monkeypatch, capsys):
     """--means on the occDrivAer run: the window means against a chosen reference over the same iterations, no verdict."""
     occ = "occdrivaer-coarse"

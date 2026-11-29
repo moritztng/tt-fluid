@@ -32,6 +32,9 @@ All notable changes to this project are documented here. The format follows
   Jacobi-preconditioned CG on the same build, 1.44 times faster, and the pressure solve 11.2 s against 28.1 s. The
   iterates change, so the state is not the Jacobi line's bit for bit. Legs `J` and `MG` in
   `results/tenstorrent/galaxy-blackhole-pair/`.
+- `bench/cdgrade.py --draws`: pools runs of the same images from starts one rounding step apart without the
+  iteration-5 check, which runs with the multigrid pressure solve cannot hold. Their grade of record is eight 2-chip
+  runs on a Blackhole Galaxy, Cd -8.0 +- 5.9 counts against the 12.5 bar ([accuracy.md](docs/accuracy.md)).
 - Packed GPU baseline: `bench/nvidia/pack_plan.sh` runs several SPUMA cases at once on one GPU under MPS. The measured
   H100 cells (1, 2, 4 and 8 cases per GPU) and their raw data are in `results/nvidia/h100-packed/`, and
   `bench/per_dollar.py` prices them.
