@@ -33,6 +33,8 @@ BREAK = {       # one edit to the passing case -> the verdict it must turn into
     "patch": ("constant/polyMesh/boundary", r"type(\s+)patch;", r"type\1cyclic;", "patch: cyclic"),
     "bc": ("0/U", r"type(\s+)fixedValue;", r"type\1flowRateInletVelocity;", "bc: flowRateInletVelocity"),
     "scheme": ("system/fvSchemes", r"linearUpwind grad\(U\)", "LUST grad(U)", "scheme: div LUST"),
+    "nonOrth": ("system/fvSolution", r"nNonOrthogonalCorrectors\s+0", "nNonOrthogonalCorrectors 2",
+                "scheme: nNonOrthogonalCorrectors"),
 }
 
 
