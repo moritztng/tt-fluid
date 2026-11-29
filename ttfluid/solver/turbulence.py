@@ -588,6 +588,22 @@ class RAS:
     def fields(self):
         return [getattr(self, n) for n in self.names()]
 
+    ddt = None   # set by a transient solver: field -> its fvm::ddt matrix
+
+    def transport(self, phi, f, D, D_b):
+        """ddt(f) + div(phi, f) - laplacian(D, f), the left side of every model equation (D: cell and patch values of
+        the diffusivity; ddt only under a transient solver)."""
+        ops = self.ops
+        eq = ops.div(phi, f, self.div[f.name][1], bounded=self.div[f.name][0])
+        if self.ddt is not None:
+            eq += self.ddt(f)
+        Df = ops.interp(D, D_b)
+        if hasattr(ops, "sub_laplacian"):
+            ops.sub_laplacian(eq, Df, f)                 # eq -= laplacian, never whole
+        else:
+            eq -= ops.laplacian(Df, f)
+        return eq
+
     def _small(self):
         """SMALL of the scalar type (RASModel.C floors default to it): 1e-15 double, 1e-6 float."""
         return SMALL if np.dtype(self.ops.dtype) == np.float64 else SMALL_F32
@@ -822,11 +838,7 @@ class KOmegaSST(RAS):
         D = aO * nut.internal + nu
         D_b = {n: aO_b[n] * nut.bc[n].value + nu for n in aO_b}
 
-        eq = ops.div(phi, omega, self.div["omega"][1], bounded=self.div["omega"][0])
-        if hasattr(ops, "sub_laplacian"):
-            ops.sub_laplacian(eq, ops.interp(D, D_b), omega)                 # eq -= laplacian, never whole
-        else:
-            eq -= ops.laplacian(ops.interp(D, D_b), omega)
+        eq = self.transport(phi, omega, D, D_b)
         eq.source += ops.V * (gamma * GbyNu)
         eq += ops.SuSp((2.0 / 3.0) * gamma * divU, omega)
         eq += ops.Sp(beta * om, omega)
@@ -845,11 +857,7 @@ class KOmegaSST(RAS):
         D = aK * nut.internal + nu
         D_b = {n: aK_b[n] * nut.bc[n].value + nu for n in aK_b}
         om = omega.internal
-        eq = ops.div(phi, k, self.div["k"][1], bounded=self.div["k"][0])
-        if hasattr(ops, "sub_laplacian"):
-            ops.sub_laplacian(eq, ops.interp(D, D_b), k)                 # eq -= laplacian, never whole
-        else:
-            eq -= ops.laplacian(ops.interp(D, D_b), k)
+        eq = self.transport(phi, k, D, D_b)
         eq.source += ops.V * np.minimum(G, (self.c1 * self.betaStar) * k.internal * om)
         eq += ops.SuSp((2.0 / 3.0) * divU, k)
         eq += ops.Sp(self.betaStar * om, k)
@@ -886,20 +894,11 @@ class KEpsilon(RAS):
         self.nut.internal[:] = self.Cmu * (self.k.internal * self.k.internal) / self.epsilon.internal
         self.nut_patches(lambda n: self.Cmu * (kb[n] * kb[n]) / eb[n])
 
-    def _D(self, sigma):
-        """nut / sigma + nu as a face value."""
+    def _eq(self, phi, f, sigma):
+        """The transport of f with diffusivity nut / sigma + nu."""
         nut = self.nut
-        return self.ops.interp(nut.internal / sigma + self.nu, {n: b.value / sigma + self.nu for n, b in nut.bc.items()})
-
-    def _transport(self, phi, f, sigma):
-        """div(phi, f) - laplacian(nut / sigma + nu, f)."""
-        ops = self.ops
-        eq = ops.div(phi, f, self.div[f.name][1], bounded=self.div[f.name][0])
-        if hasattr(ops, "sub_laplacian"):
-            ops.sub_laplacian(eq, self._D(sigma), f)                         # eq -= laplacian, never whole
-        else:
-            eq -= ops.laplacian(self._D(sigma), f)
-        return eq
+        return self.transport(phi, f, nut.internal / sigma + self.nu,
+                              {n: b.value / sigma + self.nu for n, b in nut.bc.items()})
 
     def correct(self, phi, solver):
         ops, k, epsilon = self.ops, self.k, self.epsilon
@@ -910,7 +909,7 @@ class KEpsilon(RAS):
         self.wall_update(epsilon, self.ewf, self.cornerWeights, G,
                          lambda w, y, k, sk: w * self.Cmu75 * (k * sk) / (self.kappa * y))
 
-        eq = self._transport(phi, epsilon, self.sigmaEps)
+        eq = self._eq(phi, epsilon, self.sigmaEps)
         eq.source += ops.V * ((self.C1 * self.Cmu) * GbyNu * k.internal)
         eq += ops.SuSp(((2.0 / 3.0) * self.C1 - self.C3) * divU, epsilon)
         eq += ops.Sp(self.C2 * epsilon.internal / k.internal, epsilon)
@@ -921,7 +920,7 @@ class KEpsilon(RAS):
         epsilon.correct_bc()
         self.bound(epsilon, self.epsilonMin)
 
-        eq = self._transport(phi, k, self.sigmak)
+        eq = self._eq(phi, k, self.sigmak)
         eq.source += ops.V * G
         eq += ops.SuSp((2.0 / 3.0) * divU, k)
         eq += ops.Sp(epsilon.internal / k.internal, k)
@@ -973,12 +972,7 @@ class SpalartAllmaras(RAS):
         fw = g * np.power((1.0 + self.Cw3 ** 6) / (g2 * g2 * g2 + self.Cw3 ** 6), 1.0 / 6.0)
         gn, _ = ops.grad(nt)
 
-        D = ops.interp((x + nu) / self.sigmaNut, {n: (b.value + nu) / self.sigmaNut for n, b in nt.bc.items()})
-        eq = ops.div(phi, nt, self.div["nuTilda"][1], bounded=self.div["nuTilda"][0])
-        if hasattr(ops, "sub_laplacian"):
-            ops.sub_laplacian(eq, D, nt)                                     # eq -= laplacian, never whole
-        else:
-            eq -= ops.laplacian(D, nt)
+        eq = self.transport(phi, nt, (x + nu) / self.sigmaNut, {n: (b.value + nu) / self.sigmaNut for n, b in nt.bc.items()})
         eq.source += ops.V * ((self.Cb2 / self.sigmaNut) * _dot(gn, gn) + self.Cb1 * Stilda * x)
         eq += ops.Sp(self.Cw1 * fw * x / (self.y * self.y), nt)
         eq.relax(self.relax["nuTilda"])
