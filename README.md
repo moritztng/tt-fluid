@@ -3,9 +3,11 @@
 [![CI](https://github.com/moritztng/tt-fluid/actions/workflows/ci.yml/badge.svg)](https://github.com/moritztng/tt-fluid/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-**tt-fluid runs OpenFOAM's steady incompressible solver (simpleFoam, k-omega SST) entirely on Tenstorrent chips.** It
-reads an ordinary OpenFOAM case directory and runs every SIMPLE iteration on the device: momentum assembly, the
-turbulence model, all four linear solves and the flux correction. It writes the fields back as OpenFOAM time directories.
+**tt-fluid runs OpenFOAM's incompressible solvers entirely on Tenstorrent chips: simpleFoam for steady flow and
+icoFoam, pisoFoam and pimpleFoam for transient flow, laminar or with k-omega SST.** It
+reads an ordinary OpenFOAM case directory and runs every iteration or time step on the device: momentum assembly, the
+turbulence model, all linear solves and the flux correction. The solver is the one `application` names in
+`system/controlDict`. It writes the fields back as OpenFOAM time directories.
 OpenFOAM is not needed at run time. The same program also runs on a CPU emulator, which needs no hardware and follows the
 device closely but not bit for bit.
 
@@ -157,7 +159,12 @@ with `ruff` and a full-history `gitleaks` scan.
 
 ## Limitations
 
-- Steady incompressible flow only: simpleFoam with k-omega SST on the device. The laminar path runs on the CPU solver.
+- Incompressible flow only. Steady: simpleFoam with k-omega SST on the device (steady laminar runs on the CPU solver).
+  Transient: icoFoam, pisoFoam and pimpleFoam with the Euler time scheme, a fixed time step and one outer corrector,
+  laminar or k-omega SST. Not yet on the device: the backward scheme (the CPU solver has it), adjustable time steps,
+  more than one PIMPLE outer corrector, LES. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
+- A pressure solver with `tolerance 0` and a fixed `maxIter` can fail on a small mesh, where it converges early and
+  keeps iterating. Give it a tolerance or a relTol.
 - Boundary conditions: fixedValue, uniformFixedValue, zeroGradient, fixedGradient, inletOutlet, noSlip, slip,
   symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions. Cyclic and wedge
   patches are not supported yet.
