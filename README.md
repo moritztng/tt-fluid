@@ -157,7 +157,9 @@ with `ruff` and a full-history `gitleaks` scan.
 
 ## Limitations
 
-- Steady incompressible flow only: simpleFoam with k-omega SST on the device. The laminar path runs on the CPU solver.
+- Steady incompressible flow only (simpleFoam). Turbulence models on the device: k-omega SST, k-epsilon,
+  Spalart-Allmaras, and laminar flow. Realizable k-epsilon runs in the CPU reference solver only. Other models are
+  refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
 - Boundary conditions: fixedValue, uniformFixedValue, zeroGradient, fixedGradient, inletOutlet, noSlip, slip,
   symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions. Cyclic and wedge
   patches are not supported yet.
