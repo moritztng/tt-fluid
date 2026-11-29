@@ -39,6 +39,11 @@ All notable changes to this project are documented here. The format follows
 - `--deadpass 1` skips the tile passes of a core that cannot change a live value there, and `--kfold 1` does not
   stream a constant page that holds one value in every lane. Both off by default, same final state. On the multigrid
   line they take the first 100 iterations from 43.2 s to 40.5 s (legs `L6c` and `L6`); the images need `--gcache 4`.
+- `--usolve jacobi3` and `--tsolve jacobi`: OpenFOAM's `smoothSolver` (Jacobi sweeps) for U, k and omega, the three
+  momentum components in one loop that shares the matrix read, the gather stream and the reductions. `--ucad N` tests
+  the true residual every N sweeps. Off by default (BiCGStab); the iterates change, so the final state does too. With
+  `--ucad 2` the multigrid line takes 39.3 s for the first 100 iterations against 40.6 s on the same build and chips
+  (legs `J3c` and `J3`).
 - `bench/cdgrade.py --draws`: pools runs of the same images from starts one rounding step apart without the
   iteration-5 check, which runs with the multigrid pressure solve cannot hold. Their grade of record is eight 2-chip
   runs on a Blackhole Galaxy, Cd -8.0 +- 5.9 counts against the 12.5 bar ([accuracy.md](docs/accuracy.md)).

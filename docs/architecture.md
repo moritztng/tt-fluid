@@ -120,6 +120,17 @@ live-tile bitmap into one reserved SRAM tile that compute (`C_TBEGM`), NCRISC (`
 together to jump over dead tiles. Under `--tabdense`, split-gather shifted loads that a dense gather overwrites on every
 core are omitted as well. Off by default; the state stays bit-identical.
 
+`--usolve jacobi3` solves the three momentum components with OpenFOAM's `smoothSolver` instead of BiCGStab: Jacobi
+sweeps on all three right-hand sides at once. The components share one read of the off-diagonal matrix, one gather
+table stream and one cross-core reduction per test, and only the three solution vectors live across a sweep, so the
+loop runs out of L1. `--tsolve jacobi` does the same for k and omega, one right-hand side each. A solve leaves on
+the true residual, tested every `--ucad` sweeps; `--uomega` is the relaxation weight (1.0, undamped). On
+HPC_motorbike Small on two Blackhole chips a sweep of one component costs 0.93 ms against 2.39 ms for a BiCGStab
+iteration, and the solve needs 1.8 times as many. The iterates differ from BiCGStab's, so a run does not end
+on the same bits and is graded on its own drag ([accuracy.md](accuracy.md)). `bicgstab3` and `mr3` (three
+right-hand sides in BiCGStab and in minimal residual) are there for comparison; `bicgstab3` is bit-identical to the
+default. Images lowered for `jacobi3` on the multigrid line use `--l1 2 --lsplit 2`.
+
 On HPC_motorbike Small on two Blackhole chips the two together take the first 100 iterations of the multigrid line
 from 43.2 s to 40.5 s of device time (legs `L6c` and `L6`). Their two tables need L1 memory the gather cache had, so
 that line is lowered with `--gcache 4`.
