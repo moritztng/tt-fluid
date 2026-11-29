@@ -14,7 +14,7 @@
 # Mode "mpi" is the other way to fill a box: ONE case decomposed into k ranks spread over GPUS (the copy in
 # <work-dir>/<stem>_np<k>, decomposed beforehand); its per_case is the makespan itself.
 # Usage: pack_plan.sh <work-dir> <deadline-seconds>    env CELLS ("1:off 2:mps 4:mps auto 2:off"), IT (800), GPUS ("0"), WRITE, CPG
-#        REPS (1): every cell runs REPS times, runs two and up tagged _r2, _r3 (three runs a side)
+#        REPS (1): every full-length cell runs REPS times, runs two and up tagged _r2, _r3 (three runs a side)
 #        CASE (mbs_np1), APP (simpleFoam), DICT (mbs), FO (1): another case directory, solver, fvSolution.spuma.<DICT>
 #        family and function object (spuma_run.sh). DICT=- keeps the case's own fvSolution and allows no variant.
 #        pack_plan.sh --check                            checks CELLS and exits (rc 1 and a PLAN-FAILED line on a bad cell)
@@ -148,7 +148,8 @@ print(k)")
     cell $k mps; unset NEED
   else
     IFS=: read -r ck cm cv ci cn cc <<< "$c"
-    for r in $(seq 1 $REPS); do cell $ck $cm "$cv" "$ci" "$cn" "$cc" $r; done
+    nr=$REPS; [ "${ci:-$IT}" = $IT ] || nr=1   # a timing screen is not a graded run: once
+    for r in $(seq 1 $nr); do cell $ck $cm "$cv" "$ci" "$cn" "$cc" $r; done
   fi
 done
 stamp "PLAN-END"
