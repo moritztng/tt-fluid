@@ -74,6 +74,8 @@ ap.add_argument("--red2", type=int, default=-1, help="two-stage reductions: -1 a
 ap.add_argument("--emuonly", action="store_true", help="CPU only: lower and emulate, print the last row")
 ap.add_argument("--devsim", action="store_true", help="with --emuonly: run the encoded streams through the protocol simulator "
                 "(ttfluid/resident/devsim.py, token depth 64) to catch a deadlock or a token count mismatch before the device does")
+ap.add_argument("--broken-arm", choices=["ddt-old"], help="accuracy control, never a result: the program is traced with the old-time "
+                "value dropped from every time derivative, and its fields must then FAIL the comparison with OpenFOAM")
 ap.add_argument("--emu-check", action="store_true", help="memu checks every read against the register its tile holds (and wplace 2 overlaps)")
 ap.add_argument("--ref", help="emulator reference file: --emuonly writes it, a device run reads it instead of emulating, so the "
                 "emulator (minutes at 576+ cores) runs outside the chip locks and their bound")
@@ -405,6 +407,11 @@ else:
             return core[0]
 
         def trace():   # case read, one SIMPLE iteration traced: all the solver's work, none of the machine's
+            if a.broken_arm == "ddt-old":
+                from ttfluid.solver.ops import EllOps
+                ddt = EllOps.ddt
+                EllOps.ddt = lambda self, field, rDeltaT, old, c=1.0: ddt(self, field, rDeltaT, 0.0 * old, c)
+                print("BROKEN ARM ddt-old: this run is a control and must fail its accuracy gate", flush=True)
             with ST("case"):
                 s = SimpleFoam(a.case, backend="ell", dtype=np.float32, log=lambda *x: None,
                                ell_order=ELL_ORDER)
