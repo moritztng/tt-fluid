@@ -192,6 +192,18 @@ class SimpleFoam:
                 Ox, Oy, Oz = (r.omega * m.V[:, None]).T
                 Z = np.zeros_like(Ox)       # V (Omega x U) = sum_j cor[j] U_j, the columns of V times the skew matrix
                 self.mrf_cor = [np.stack(c, 1).astype(dtype) for c in ((Z, Oz, -Oy), (-Oz, Z, Ox), (Oy, -Ox, Z))]
+        # fvOptions: porous zones are host constants (porosity.py); a source the solver does not model is refused
+        from .porosity import Porosity, sources
+        unknown = [f"{n} ({t})" for n, t, _ in sources(self.case.path)
+                   if t not in ("explicitPorositySource", "velocityDampingConstraint")]
+        if unknown:
+            raise NotImplementedError(f"fvOptions {', '.join(unknown)}")
+        r = Porosity(self.case.path, m, self.nu)
+        self.porous = None
+        if r.active:
+            cols = lambda T: [T[:, :, j].astype(dtype) for j in range(3)]
+            self.porous = (r.diag0.astype(dtype), cols(r.off0),
+                           (r.diag1.astype(dtype), cols(r.off1)) if r.diag1.any() else None)
         # a pressure without a fixed value anywhere is pinned in pRefCell (fvMatrix::setReference)
         self.pref = None
         if not any(b.fixes_value for b in self.p.bc.values()):
@@ -256,6 +268,16 @@ class SimpleFoam:
         T = nuc[:, None, None] * _dev2T(gU)
         Tb = {k: nub[k][:, None, None] * _dev2T(v) for k, v in gUb.items()}
         UEqn.source += V * ops.surface_integrate(ops.flux_tensor(T, Tb))   # - fvc::div(nuEff dev2(T(grad U)))
+        if self.porous is not None:                                        # == fvOptions(U): Cd . U in the zones
+            diag, off, speed = self.porous
+            Ui = U.internal
+            if speed is not None:
+                magU = np.sqrt(Ui[:, 0] ** 2 + Ui[:, 1] ** 2 + Ui[:, 2] ** 2)
+                diag = diag + speed[0] * magU
+                off = [a + b * magU[:, None] for a, b in zip(off, speed[1])]
+            M = getattr(UEqn, "M", UEqn)
+            M.diag = M.diag + diag
+            UEqn.source -= off[0] * Ui[:, 0:1] + off[1] * Ui[:, 1:2] + off[2] * Ui[:, 2:3]
         UEqn.relax(self.case.relax("U"))
         for UMax, cV in self.damping:
             M = getattr(UEqn, "M", UEqn)

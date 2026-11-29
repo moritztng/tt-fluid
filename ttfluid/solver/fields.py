@@ -112,6 +112,23 @@ class FixedGradient(BC):
         return self.gradient.copy()
 
 
+class NormalFixedValue(FixedValue):
+    """surfaceNormalFixedValue (`refValue`) and uniformNormalFixedValue (`uniformValue`, a constant): the value times
+    the outward face normal. A `ramp` or a time-varying uniformValue changes the value every iteration and is refused."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        if "ramp" in entry:
+            raise NotImplementedError(f"{entry['type']} with a ramp on {patch.name}")
+        u = entry["refValue"] if "refValue" in entry else entry["uniformValue"]
+        t = [x for x in (u if isinstance(u, (list, tuple)) else np.ravel(u))]
+        if isinstance(t[0], str) and not _isnum(t[0]):
+            if t[0] != "constant":
+                raise NotImplementedError(f"{entry['type']} {t[0]} on {patch.name}")
+            t = t[1:]
+        self.value = np.asarray(t, float).reshape(-1, 1) * patch.nf
+
+
 class ZeroGradient(FixedGradient):
     pass
 
@@ -167,8 +184,8 @@ def slip(field, patch, entry):
 
 
 class InletOutlet(ZeroGradient):
-    """inletOutlet where every face flows out: zeroGradient, which is what OpenFOAM's mixed condition reduces to at
-    valueFraction = 1 - pos0(phi) = 0. The solver checks the outflow on its host path (SimpleFoam.check_outflow);
+    """inletOutlet and pressureInletOutletVelocity where every face flows out: zeroGradient, which is what OpenFOAM's
+    mixed conditions reduce to at valueFraction = 1 - pos0(phi) = 0. The solver checks the outflow on its host path (SimpleFoam.check_outflow);
     a face with inflow would need the fixed inletValue, which this class does not model."""
 
     def __init__(self, field, patch, entry):
@@ -180,6 +197,9 @@ REGISTRY = {
     "slip": slip,
     "symmetry": slip,          # symmetryFvPatchField and slipFvPatchField are both basicSymmetryFvPatchField
     "inletOutlet": InletOutlet,
+    "pressureInletOutletVelocity": InletOutlet,
+    "surfaceNormalFixedValue": NormalFixedValue,
+    "uniformNormalFixedValue": NormalFixedValue,
     "fixedValue": FixedValue,
     "uniformFixedValue": UniformFixedValue,
     "noSlip": NoSlip,
