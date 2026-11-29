@@ -32,6 +32,10 @@ All notable changes to this project are documented here. The format follows
   Jacobi-preconditioned CG on the same build, 1.44 times faster, and the pressure solve 11.2 s against 28.1 s. The
   iterates change, so the state is not the Jacobi line's bit for bit. Legs `J` and `MG` in
   `results/tenstorrent/galaxy-blackhole-pair/`.
+- `--dedup 2`, `--wplace 3` and `--tdefer 1` cut the DRAM pages the assembly reads: a fused run reads a page once
+  into an L1 tile that is free at that point, L1 slots go to the vectors whose bytes are read most often, and short
+  vector blocks move behind the full-width ones. With `--page 32` the multigrid line takes 43.2 s for the first 100 iterations
+  against 49.4 s, with the same final state. Legs `MG5c` and `S5` in `results/tenstorrent/galaxy-blackhole-pair/`.
 - `bench/cdgrade.py --draws`: pools runs of the same images from starts one rounding step apart without the
   iteration-5 check, which runs with the multigrid pressure solve cannot hold. Their grade of record is eight 2-chip
   runs on a Blackhole Galaxy, Cd -8.0 +- 5.9 counts against the 12.5 bar ([accuracy.md](docs/accuracy.md)).
@@ -41,8 +45,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 - Image files are written sparse in one pass and digested without a copy; the bytes are unchanged.
-- The tutorial's Part 2 runs the multigrid line above. Against v0.1.0's `--l1 1 --gcache 14` (161 s) it is 3.12 times
-  faster on the device.
+- The tutorial's Part 2 runs the multigrid line above with `--dedup 2 --wplace 3 --tdefer 1 --page 32`: 43.2 s for
+  the first 100 iterations. Against v0.1.0's `--l1 1 --gcache 14` (161 s) it is 3.73 times faster on the device.
 - HPC_motorbike Small on two Blackhole chips: the first 100 iterations take 108 s of device time with the line the
   tutorial gave before (`--l1 1 --lsplit 2 --cse 2 --tabdense 530 --span 2` and the settings the run chooses itself), 1.49 times
   faster than v0.1.0's `--l1 1 --gcache 14` (161 s), with a bit-identical state. The line in between
