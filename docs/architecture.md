@@ -98,6 +98,14 @@ vectors get the slot. `--lsplit 2` does the same for the solution of the solve, 
 `--cse 2` recognises gathers whose index arrays have the same content, so an interpolation or a gradient that several
 callers ask for is computed and gathered once.
 
+Three options cut the DRAM pages the assembly reads, again without changing a value. `--dedup 2` reads a DRAM page
+once when several operations of a fused run use it, and keeps it in an L1 tile that is free at that point. `--wplace
+3` gives the L1 slots to the vectors whose bytes are read most often, with a solver loop counted by its passes.
+`--tdefer 1` moves short vector blocks behind the full-width ones so that they do not cut a fused run. The programs
+they produce need the larger code ring of `--page 32`. On HPC_motorbike Small on two Blackhole chips the four take the
+first 100 iterations of the multigrid line from 49.4 s to 43.2 s of device time and end on the same state (legs `MG5c`
+and `S5` in `results/tenstorrent/galaxy-blackhole-pair/`).
+
 The fields a run never changes (geometry, coefficients, masks) are DRAM constants, streamed like any DRAM-homed vector.
 Many of their 4 KB pages hold one value in every lane: zero where a stencil slot has no neighbour, one or a half
 elsewhere. `--kfold 1` never streams such a page. Each core gets a fold table in one SRAM tile: a 2-bit code per
