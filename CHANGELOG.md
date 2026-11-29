@@ -13,6 +13,13 @@ All notable changes to this project are documented here. The format follows
   were read past and the case ran as something else. An fvOption with `active no` is now skipped, and a convection
   scheme is found through `divSchemes default` as in OpenFOAM.
 
+### Fixed
+- A `symmetry` patch gave a velocity gradient that differed from OpenFOAM's: on a symmetry patch OpenFOAM's `grad(U)`
+  carries a symmetry patch field, the tensor (T + R T R)/2 with R = I - 2nn, and tt-fluid used the cell's tensor as on
+  a plain patch. Velocity was off by 2.4e-3 from the second iteration on a 500-cell sheared channel; it now agrees to
+  4e-13. Cases without a symmetry patch are unchanged. `symmetryPlane`, listed as supported, was not readable as a
+  boundary condition and now is, with the one normal of the plane.
+
 ### Added
 - A measured whole-Galaxy cost row: 16 HPC_motorbike Small cases at once on the 32 chips of a Blackhole Galaxy in
   333.3 s, $0.0465 per case, 2.00x cheaper than an H100 server with eight cases per GPU ($0.0930). Raw logs, clocks,
