@@ -12,7 +12,7 @@ import functools
 
 import numpy as np
 
-from . import fvc, fvm, linsolve
+from . import fields, fvc, fvm, linsolve
 from .ell import Ell
 
 
@@ -339,6 +339,7 @@ class EllOps:
             if x.ndim == 1:
                 gb[k] = gi + nf * (sn - _dot(nf, gi))[:, None]
             else:
+                gi = fields.symmetry_grad(p, gi)
                 gb[k] = gi + nf[:, :, None] * (sn - _vdot(nf, gi))[:, None, :]
             gb[k] = gb[k].astype(self.dtype)
         return g, gb

@@ -122,6 +122,29 @@ class Calculated(BC):
     valueBoundaryCoeffs = gradientInternalCoeffs = gradientBoundaryCoeffs = valueInternalCoeffs
 
 
+def symmetry_normal(patch):
+    """The normal a slip or symmetry condition reflects in: the face normals, and on a symmetryPlane patch the one
+    normal of the plane (symmetryPlanePolyPatch::n, the normalised sum of the face area vectors)."""
+    if patch.type != "symmetryPlane":
+        return patch.nf
+    n = patch.Sf.sum(axis=0)
+    return np.broadcast_to(n / np.linalg.norm(n), patch.nf.shape)
+
+
+def symmetry_grad(patch, T):
+    """The gradient tensor of a vector at a symmetry or symmetryPlane patch, before gaussGrad corrects its normal
+    part. OpenFOAM gives every field a constraint patch field on a constraint patch, also the calculated field
+    grad(U): the patch value is (T + R T R) / 2 with R = I - 2 n n, T the cell's gradient. Other patches: T."""
+    if patch.type not in ("symmetry", "symmetryPlane"):
+        return T
+    n = symmetry_normal(patch).astype(patch.nf.dtype)
+    nT = n[:, 0, None] * T[:, 0, :] + n[:, 1, None] * T[:, 1, :] + n[:, 2, None] * T[:, 2, :]
+    Tn = T[:, :, 0] * n[:, 0, None] + T[:, :, 1] * n[:, 1, None] + T[:, :, 2] * n[:, 2, None]
+    nTn = nT[:, 0] * n[:, 0] + nT[:, 1] * n[:, 1] + nT[:, 2] * n[:, 2]
+    return (T - n[:, :, None] * nT[:, None, :] - Tn[:, :, None] * n[:, None, :]
+            + (2.0 * nTn)[:, None, None] * (n[:, :, None] * n[:, None, :]))
+
+
 class SlipVector(BC):
     """slip on a vector (basicSymmetry through transformFvPatchField): the patch keeps the tangential part of the
     cell value, snGrad = (transform(I - 2 n n, U_i) - U_i) deltaCoeffs / 2 = -n (n . U_i) deltaCoeffs, and the matrix
@@ -132,8 +155,8 @@ class SlipVector(BC):
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
-        self.n = patch.nf
-        self.diag = np.abs(patch.nf)
+        self.n = symmetry_normal(patch)
+        self.diag = np.abs(self.n)
         self.evaluate()
 
     def _normal(self):
@@ -177,6 +200,7 @@ class InletOutlet(ZeroGradient):
 REGISTRY = {
     "slip": slip,
     "symmetry": slip,          # symmetryFvPatchField and slipFvPatchField are both basicSymmetryFvPatchField
+    "symmetryPlane": slip,     # the same with the one normal of the plane (symmetry_normal)
     "inletOutlet": InletOutlet,
     "fixedValue": FixedValue,
     "uniformFixedValue": UniformFixedValue,
