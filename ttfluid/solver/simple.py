@@ -176,6 +176,29 @@ class SimpleFoam:
             self.phi = self.ops.surface(d["internal"], pv)
         else:
             self.phi = self.ops.flux(self.U.internal, fvc.boundary_values(self.U))
+        # MRFProperties: host constants of the mesh (mrf.py); the wall velocity is set after createPhi, as OpenFOAM does
+        self.mrf = None
+        if (self.case.path / "constant/MRFProperties").exists():
+            from .mrf import MRF
+            r = MRF(self.case.path, m)
+            if r.active:
+                self.mrf = r
+                r.correct_boundary_velocity(self.U)
+                k, self.mrf_flux = self.ops.surface(r.keep_i, r.keep_b), self.ops.surface(r.flux_i, r.flux_b)
+                self.mrf_keep = k * k        # surface() signs a face value by side; a mask has none
+                Ox, Oy, Oz = (r.omega * m.V[:, None]).T
+                Z = np.zeros_like(Ox)       # V (Omega x U) = sum_j cor[j] U_j, the columns of V times the skew matrix
+                self.mrf_cor = [np.stack(c, 1).astype(dtype) for c in ((Z, Oz, -Oy), (-Oz, Z, Ox), (Oy, -Ox, Z))]
+        # a pressure without a fixed value anywhere is pinned in pRefCell (fvMatrix::setReference)
+        self.pref = None
+        if not any(b.fixes_value for b in self.p.bc.values()):
+            S = self.case.solution["SIMPLE"]
+            if "pRefCell" not in S:
+                raise NotImplementedError("pressure reference: SIMPLE needs pRefCell (pRefPoint is not read)")
+            cell, value = int(S["pRefCell"][0]), float(S.get("pRefValue", ["0"])[0])
+            hot = np.zeros(m.nCells, dtype)
+            hot[cell] = 1.0
+            self.pref = (1.0 + hot, hot * value)
         self.consistent = self.case.solution["SIMPLE"].get("consistent", ["no"])[0] in ("yes", "true", "on")
         # velocityDampingConstraint: diag += C V^(2/3) max(|U| - UMax, 0), after relax (UEqn.H fvOptions.constrain)
         self.damping = [(UMax, (C * np.cbrt(m.V) ** 2).astype(dtype)) for UMax, C in self.case.velocity_damping()]
@@ -235,6 +258,10 @@ class SimpleFoam:
             M = getattr(UEqn, "M", UEqn)
             magU = np.sqrt(U.internal[:, 0] ** 2 + U.internal[:, 1] ** 2 + U.internal[:, 2] ** 2)
             M.diag = M.diag + cV * np.maximum(magU - UMax, 0.0)
+        if self.mrf is not None:                                           # + MRF.DDt(U) = Omega x U in the zones
+            c = self.mrf_cor
+            Ui = U.internal
+            UEqn.source -= c[0] * Ui[:, 0:1] + c[1] * Ui[:, 1:2] + c[2] * Ui[:, 2:3]
         gp, _ = ops.grad(p)
         UEqn.source -= V * gp
         self._phase("U_solve")
@@ -248,18 +275,22 @@ class SimpleFoam:
         # constrainHbyA: U's value on the non-assignable patches (fixedValue, noSlip, slip), else extrapolated
         HbyAb = {k: HbyA[b.patch.faceCells] if b.assignable else b.value.copy() for k, b in U.bc.items()}
         phiHbyA = ops.flux(HbyA, HbyAb)
+        if self.mrf is not None:                                           # MRF.makeRelative(phiHbyA)
+            phiHbyA = phiHbyA * self.mrf_keep - self.mrf_flux
         rAtU = rAU
         if self.consistent:
             rAtU = 1.0 / (1.0 / rAU - UEqn.H1())
             gp, _ = ops.grad(p)
             phiHbyA = phiHbyA + ops.interp(rAtU - rAU) * ops.snGrad(p, gp) * ops.magSf
             HbyA = HbyA - (rAU - rAtU)[:, None] * gp
-        if not any(b.fixes_value for b in p.bc.values()):
-            raise NotImplementedError("pressure reference cell")
         alpha = self.case.relax("p", "fields")
         p0 = p.internal.copy() if 0 < alpha < 1 else None
         pEqn = ops.laplacian(ops.interp(rAtU), p)
         pEqn.source += V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
+        if self.pref is not None:             # setReference: source += diag * value, diag += diag in the cell
+            M = getattr(pEqn, "M", pEqn)
+            pEqn.source += M.diag * self.pref[1]
+            M.diag = M.diag * self.pref[0]
         if self.matrix_hook is not None:      # e.g. drivaer/grade_pmatrix.py: the p system as handed to the solver
             self.matrix_hook("p", pEqn)
         self._phase("p_solve")
