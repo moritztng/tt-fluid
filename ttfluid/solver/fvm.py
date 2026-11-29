@@ -167,6 +167,11 @@ class FvMatrix:
               for k, b in self.psi.bc.items()}
         return f, fb
 
+    def setReference(self, cell, value):
+        """Pin a level-free psi (a pressure no patch fixes) to `value` in one cell (fvMatrix::setReference)."""
+        self.source[cell] += self.diag[cell] * value
+        self.diag[cell] += self.diag[cell]
+
     def setValues(self, cells, values=None):
         """Fix psi in cells (fvMatrix::setValues): eliminate them from the system."""
         m = self.mesh
@@ -202,6 +207,16 @@ def _vol(mesh, su):
 
 
 # ---- implicit operators ----------------------------------------------------------------------------------------
+
+def ddt(psi, rDeltaT, old, c=1.0):
+    """fvm::ddt(psi) = rDeltaT (c psi - old). Euler: c = 1 and old = psi's old-time value; backward: c = coefft and
+    old = coefft0 psi_0 - coefft00 psi_00."""
+    M = FvMatrix(psi)
+    V = psi.mesh.V
+    M.diag += (c * rDeltaT) * V
+    M.source += _vol(psi.mesh, rDeltaT * old)
+    return M
+
 
 def Sp(coeff, psi):
     """Implicit source coeff*psi (coeff per unit volume)."""

@@ -87,7 +87,7 @@ class Case:
         return out
 
     def residual_control(self):
-        rc = self.solution["SIMPLE"].get("residualControl", {})
+        rc = self.solution.get("SIMPLE", {}).get("residualControl", {})
         return {k.strip('"'): _scalar(v) for k, v in rc.items()}
 
 
@@ -121,6 +121,8 @@ def case_mesh(case, merge_patches=True):
 class SimpleFoam:
     """simpleFoam on a chosen operator backend: backend='face' (OpenFOAM's face loops, fp64 oracle) or 'ell' (the
     device form, fp64 or fp32)."""
+
+    algorithm = "SIMPLE"      # the fvSolution dictionary of the pressure-velocity coupling
 
     def __init__(self, case, turbulence=True, backend="face", dtype=np.float64, log=print, ell_order="face",
                  merge_patches=True, chunk=1 << 16, host_solver=None):
@@ -170,10 +172,19 @@ class SimpleFoam:
             pv = {k: e["value"] for k, e in d["boundary"].items() if "value" in e}
             for new, parts in m.merged.items():
                 pv[new] = np.concatenate([np.broadcast_to(np.asarray(pv.pop(n), float), (k,)) for n, k in parts])
+            pv = {k: np.broadcast_to(np.asarray(v, float), (m.patch[k].size,)) for k, v in pv.items() if k in m.patch}
             self.phi = self.ops.surface(d["internal"], pv)
         else:
             self.phi = self.ops.flux(self.U.internal, fvc.boundary_values(self.U))
-        self.consistent = self.case.solution["SIMPLE"].get("consistent", ["no"])[0] in ("yes", "true", "on")
+        alg = self.case.solution[self.algorithm]
+        self.consistent = alg.get("consistent", ["no"])[0] in ("yes", "true", "on")
+        self.nNonOrth = int(_scalar(alg.get("nNonOrthogonalCorrectors"), 0))
+        # setReference: a pressure no patch fixes is pinned in pRefCell (pRefPoint is not read)
+        self.p_ref = None
+        if not any(b.fixes_value for b in self.p.bc.values()):
+            if "pRefCell" not in alg:
+                raise NotImplementedError(f"no patch fixes p and {self.algorithm} has no pRefCell")
+            self.p_ref = int(_scalar(alg["pRefCell"])), _scalar(alg.get("pRefValue"), 0.0)
         # velocityDampingConstraint: diag += C V^(2/3) max(|U| - UMax, 0), after relax (UEqn.H fvOptions.constrain)
         self.damping = [(UMax, (C * np.cbrt(m.V) ** 2).astype(dtype)) for UMax, C in self.case.velocity_damping()]
         self.time = 0
@@ -208,57 +219,66 @@ class SimpleFoam:
                     if worst < 0:
                         raise NotImplementedError(f"inflow {worst:.3g} on inletOutlet patch {name} of {f.name}")
 
-    def iterate(self):
-        ops, m, U, p = self.ops, self.mesh, self.U, self.p
-        V = ops.V[:, None]
-        res = {}
-        self._phase("mom")
-        # --- momentum predictor (UEqn.H): div(phi,U) + turbulence->divDevSigma(U), relaxed, == -grad(p)
+    def momentum(self, res, stress=True):
+        """div(phi,U) - laplacian(nuEff,U), and with `stress` the explicit rest of turbulence->divDevSigma(U)."""
+        ops, U = self.ops, self.U
         bounded, scheme = self.case.div_scheme("div(phi,U)")
         nuf, nuc, nub = self._nuEff()
-        gU, gUb = ops.grad(U)
+        if stress or self.force_hook is not None:
+            gU, gUb = ops.grad(U)
         if self.force_hook is not None:
-            res.update(self.force_hook(p, gUb, nub))
+            res.update(self.force_hook(self.p, gUb, nub))
         UEqn = ops.div(self.phi, U, scheme, bounded=bounded)
         if hasattr(ops, "sub_laplacian"):
             ops.sub_laplacian(UEqn, nuf, U)                                 # UEqn -= laplacian, never whole
         else:
             UEqn -= ops.laplacian(nuf, U)
-        T = nuc[:, None, None] * _dev2T(gU)
-        Tb = {k: nub[k][:, None, None] * _dev2T(v) for k, v in gUb.items()}
-        UEqn.source += V * ops.surface_integrate(ops.flux_tensor(T, Tb))   # - fvc::div(nuEff dev2(T(grad U)))
-        UEqn.relax(self.case.relax("U"))
-        for UMax, cV in self.damping:
-            M = getattr(UEqn, "M", UEqn)
-            magU = np.sqrt(U.internal[:, 0] ** 2 + U.internal[:, 1] ** 2 + U.internal[:, 2] ** 2)
-            M.diag = M.diag + cV * np.maximum(magU - UMax, 0.0)
-        gp, _ = ops.grad(p)
+        if stress:
+            T = nuc[:, None, None] * _dev2T(gU)
+            Tb = {k: nub[k][:, None, None] * _dev2T(v) for k, v in gUb.items()}
+            UEqn.source += ops.V[:, None] * ops.surface_integrate(ops.flux_tensor(T, Tb))   # - fvc::div(nuEff dev2(T(grad U)))
+        return UEqn
+
+    def solve_momentum(self, UEqn, res, name="U"):
+        """solve(UEqn == -grad(p)); UEqn itself is left without the pressure gradient."""
+        V = self.ops.V[:, None]
+        gp, _ = self.ops.grad(self.p)
         UEqn.source -= V * gp
         self._phase("U_solve")
-        res["U"] = UEqn.solve(self.case.solver_controls("U"))
+        res["U"] = UEqn.solve(self.case.solver_controls(name))
         self._phase("p_asm")
         UEqn.source += V * gp
 
-        # --- pressure correction (pEqn.H), SIMPLEC when consistent
+    def correct_pressure(self, UEqn, res, ddt_corr=None, name="p"):
+        """One pressure corrector (pEqn.H): p from the continuity of HbyA's flux, then the conservative flux and U.
+        SIMPLEC when consistent. ddt_corr: the transient solvers' fvc::ddtCorr(U, phi), added as interpolate(rAU) times
+        it. p is solved 1 + nNonOrthogonalCorrectors times, the last time with `name`'s controls."""
+        ops, m, U, p = self.ops, self.mesh, self.U, self.p
+        V = ops.V[:, None]
         rAU = 1.0 / UEqn.A()
         HbyA = rAU[:, None] * UEqn.H()
         # constrainHbyA: U's value on the non-assignable patches (fixedValue, noSlip, slip), else extrapolated
         HbyAb = {k: HbyA[b.patch.faceCells] if b.assignable else b.value.copy() for k, b in U.bc.items()}
         phiHbyA = ops.flux(HbyA, HbyAb)
+        if ddt_corr is not None:
+            phiHbyA = phiHbyA + ops.interp(rAU) * ddt_corr
         rAtU = rAU
         if self.consistent:
             rAtU = 1.0 / (1.0 / rAU - UEqn.H1())
             gp, _ = ops.grad(p)
             phiHbyA = phiHbyA + ops.interp(rAtU - rAU) * ops.snGrad(p, gp) * ops.magSf
             HbyA = HbyA - (rAU - rAtU)[:, None] * gp
-        if not any(b.fixes_value for b in p.bc.values()):
-            raise NotImplementedError("pressure reference cell")
-        pEqn = ops.laplacian(ops.interp(rAtU), p)
-        pEqn.source += V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
-        if self.matrix_hook is not None:      # e.g. drivaer/grade_pmatrix.py: the p system as handed to the solver
-            self.matrix_hook("p", pEqn)
-        self._phase("p_solve")
-        res["p"] = pEqn.solve(self.case.solver_controls("p"), symmetric=True)
+        rAtUf = ops.interp(rAtU)
+        for n in range(self.nNonOrth, -1, -1):
+            pEqn = ops.laplacian(rAtUf, p)
+            pEqn.source += V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
+            if self.p_ref is not None:
+                pEqn.setReference(*self.p_ref)
+            if self.matrix_hook is not None:      # e.g. drivaer/grade_pmatrix.py: the p system as handed to the solver
+                self.matrix_hook("p", pEqn)
+            self._phase("p_solve")
+            r = pEqn.solve(self.case.solver_controls(name if n == 0 else "p"), symmetric=True)
+            res.setdefault("p", r)                # the first solve's initial residual, as OpenFOAM's residualControl
         self._phase("flux")
         self.phi = phiHbyA - pEqn.flux()
         self.check_outflow()
@@ -266,6 +286,21 @@ class SimpleFoam:
         U.internal[:] = HbyA - rAtU[:, None] * gp
         U.internal[:, ~m.solutionD] = 0.0
         U.correct_bc()
+
+    def iterate(self):
+        res = {}
+        self._phase("mom")
+        # --- momentum predictor (UEqn.H): div(phi,U) + turbulence->divDevSigma(U), relaxed, == -grad(p)
+        UEqn = self.momentum(res)
+        UEqn.relax(self.case.relax("U"))
+        for UMax, cV in self.damping:
+            M = getattr(UEqn, "M", UEqn)
+            U = self.U
+            magU = np.sqrt(U.internal[:, 0] ** 2 + U.internal[:, 1] ** 2 + U.internal[:, 2] ** 2)
+            M.diag = M.diag + cV * np.maximum(magU - UMax, 0.0)
+        self.solve_momentum(UEqn, res)
+        # --- pressure correction (pEqn.H), SIMPLEC when consistent
+        self.correct_pressure(UEqn, res)
 
         # --- turbulence
         if self.turb is not None:
