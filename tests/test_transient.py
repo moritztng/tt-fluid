@@ -1,5 +1,5 @@
-"""icoFoam (PISO; Euler and backward) against OpenFOAM v2412 on the cavity tutorial: single steps with every linear
-solve to 1e-14, and the stock tutorial run to its end time."""
+"""The transient solvers against OpenFOAM v2412, every linear solve to 1e-14: icoFoam (PISO; Euler and backward) on the
+cavity tutorial, pisoFoam and pimpleFoam with k-omega SST on pitzDaily; and the stock cavity run to its end time."""
 import shutil
 from pathlib import Path
 
@@ -88,3 +88,54 @@ def test_a_dropped_old_time_term_fails(cavity_t01, ref, drop):
     else:
         s.ops.ddt_coupling = lambda phiCorr, phi, U: 0.0 * phi
     assert max(_steps(s, ref, ("0.105",))) > 1e-4
+
+
+def _direct(symmetric):
+    """A sparse direct solve in place of the Krylov loop: the 12,225-cell systems to round-off in a second."""
+    import scipy.sparse.linalg as spl
+    from ttfluid.solver import linsolve
+
+    def solve(A, x, b, c):
+        M = linsolve.to_csr(A).tocsc()
+        r0 = np.abs(b - M @ x).sum()
+        x[:] = spl.spsolve(M, np.asarray(b, np.float64))
+        return linsolve.Perf(r0, 0.0, 1)
+    return solve
+
+
+@pytest.fixture
+def pitz_transient(tmp_path):
+    """pitzDaily at OpenFOAM's own state after one pimpleFoam step of 1e-5 s (U, p, phi, k, omega, nut), with the
+    pimpleFoam tutorial's schemes: Euler, linearUpwind for U, upwind for k and omega."""
+    case = tmp_path / "pitzDaily"
+    shutil.copytree(ROOT / "cases" / "pitzDaily", case)
+    for d in ("0", "system"):
+        for f in (DATA / "pitz_transient" / d).iterdir():
+            shutil.copy(f, case / d / f.name)
+    return case
+
+
+def _pitz_error(case, application, drop_turbulence_old=False):
+    if application == "pisoFoam":
+        f = case / "system" / "fvSolution"
+        f.write_text(f.read_text().replace("PIMPLE", "PISO"))
+    s = PimpleFoam(case, application=application, backend="ell", **QUIET)
+    s.ops.krylov = _direct
+    if drop_turbulence_old:
+        ddt = s.ops.ddt
+        s.ops.ddt = lambda field, rDeltaT, old, c=1.0: ddt(field, rDeltaT, old if field.width == 3 else 0.0 * old, c)
+    ref = np.load(DATA / "pitz_transient" / "step3_v2412.npz")
+    for _ in range(2):
+        s.step()
+    t = s.turb
+    return max(maxrel(x.internal, ref[n]) for n, x in (("U", s.U), ("p", s.p), ("k", t.k), ("omega", t.omega), ("nut", t.nut)))
+
+
+@pytest.mark.parametrize("application", ["pisoFoam", "pimpleFoam"])
+def test_sst_transient_from_openfoam_state(pitz_transient, application):
+    """Steps 2 and 3. OpenFOAM's pisoFoam and pimpleFoam (one outer corrector) write the same fields here."""
+    assert _pitz_error(pitz_transient, application) < 1e-9
+
+
+def test_a_dropped_old_time_k_and_omega_fails(pitz_transient):
+    assert _pitz_error(pitz_transient, "pimpleFoam", drop_turbulence_old=True) > 1e-4

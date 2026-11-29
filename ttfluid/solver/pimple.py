@@ -44,38 +44,45 @@ class PimpleFoam(SimpleFoam):
         return c, c + c00, c00
 
     def step(self):
-        ops, U = self.ops, self.U
+        ops, U, turb = self.ops, self.U, self.turb
         res = {}
         rDeltaT = 1.0 / self.deltaT
         c, c0, c00 = self._ddt_coeffs()
-        # the old-time level: U and its patch values, the flux
-        U0, U0b, phi0 = U.internal.copy(), {k: b.value.copy() for k, b in U.bc.items()}, self.phi
+        # the old-time level: every transported field, U's patch values and the flux
+        fields = [U] + ([turb.k, turb.omega] if turb is not None else [])
+        x0 = {f.name: f.internal.copy() for f in fields}
+        U0b, phi0 = {k: b.value.copy() for k, b in U.bc.items()}, self.phi
         # fvc::ddtCorr(U, phi): the part of the old flux that the interpolated old velocity does not carry
-        phiCorr0 = phi0 - ops.flux(U0, U0b)
+        phiCorr0 = phi0 - ops.flux(x0["U"], U0b)
         coupling = ops.ddt_coupling(phiCorr0, phi0, U)
-        Uold, phiCorr = c0 * U0, c0 * phiCorr0
+        old, phiCorr = {n: c0 * x for n, x in x0.items()}, c0 * phiCorr0
         if c00:
-            U00, U00b, phi00 = self.old
-            Uold = Uold - c00 * U00
-            phiCorr = phiCorr - c00 * (phi00 - ops.flux(U00, U00b))
+            x00, U00b, phi00 = self.old
+            old = {n: x - c00 * x00[n] for n, x in old.items()}
+            phiCorr = phiCorr - c00 * (phi00 - ops.flux(x00["U"], U00b))
         ddt_corr = coupling * rDeltaT * phiCorr
+        ddt = lambda f: ops.ddt(f, rDeltaT, old[f.name], c)
+        if turb is not None:
+            turb.ddt = ddt
         ico = self.application == "icoFoam"
+        pimple = self.algorithm == "PIMPLE"
         for outer in range(self.nOuter):
             final = outer == self.nOuter - 1
+            Uname = "UFinal" if final and pimple else "U"
             self._phase("mom")
             UEqn = self.momentum(res, stress=not ico)
-            UEqn += ops.ddt(U, rDeltaT, Uold, c)
+            UEqn += ddt(U)
             if not ico:
-                UEqn.relax(self.case.relax("UFinal" if final and self.algorithm == "PIMPLE" else "U"))
+                UEqn.relax(self.case.relax(Uname))
             if self.momentumPredictor:
-                self.solve_momentum(UEqn, res, "UFinal" if final and self.algorithm == "PIMPLE" else "U")
+                self.solve_momentum(UEqn, res, Uname)
             for corr in range(self.nCorr):
                 last = final and corr == self.nCorr - 1
                 self.correct_pressure(UEqn, res, ddt_corr, "pFinal" if last else "p")
-            if self.turb is not None and final:
+            if turb is not None and final:
                 self._phase("turb_asm")
-                res["omega"], res["k"] = self.turb.correct(self.phi, self._solve_turb)
-        self.old = (U0, U0b, phi0)
+                res["omega"], res["k"] = turb.correct(self.phi, self._solve_turb)
+        self.old = (x0, U0b, phi0)
         self.deltaT0 = self.deltaT
         self.t += self.deltaT
         self.time += 1
