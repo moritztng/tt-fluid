@@ -664,9 +664,11 @@ void kernel_main() {
     auto hbuf = [&](uint32_t s) -> const uint32_t* { return H + (s < NH ? hoff[s] : 0); };
     uint32_t nops = 0, ngather = 0, nvals = 0, npages = 0;
 #ifdef CFD_PROF
-    uint64_t cyc[24];   // stored in 16-cycle units (>> 4), as BRISC
-    uint32_t cnt[24];   // census: cycles and counts per op, to hdr 96 + op / 112 + op; parts 16.. to 288 / 296
-    for (uint32_t i = 0; i < 24; ++i) cyc[i] = cnt[i] = 0;
+    uint64_t cyc_[2][24];   // stored in 16-cycle units (>> 4), as BRISC
+    uint32_t cnt_[2][24];   // census: cycles and counts per op, to hdr 96 + op / 112 + op; parts 16.. to 288 / 296
+    for (uint32_t i = 0; i < 48; ++i) cyc_[0][i] = cnt_[0][i] = 0;   // [1]: outside the --prof-pc window
+    uint64_t* cyc = cyc_[0];
+    uint32_t* cnt = cnt_[0];
     uint32_t tprev = get_timestamp_32b();
     // inside STREAM (hdr 96 + 10..12): waiting for a free cb_in slot, read barriers, the patch; parts 16..17: the
     // patch's barrier and residue entries; inside GATHER (parts 18..19): waiting for the halo, the local and halo scatters
@@ -707,6 +709,12 @@ void kernel_main() {
 #endif
         const uint32_t w = N[pc++];
         const uint32_t op = w & 0xff;
+#ifdef CFD_PROF_LO
+        {   // run_mesh --prof-pc: the census counts the ops at N words [LO, HI) only
+            const uint32_t o_ = pc - 1 - CFD_PROF_LO < CFD_PROF_HI - CFD_PROF_LO ? 0 : 1;
+            cyc = cyc_[o_], cnt = cnt_[o_];
+        }
+#endif
 #ifdef CFD_HRUN
         if (hpend && op != N_GATHER) {
             noc_async_read_barrier();
@@ -1445,6 +1453,11 @@ void kernel_main() {
 #endif
                 break;
             }
+#ifdef CFD_PROF_LO
+#define PROF_PAGE() (hdr[704 + (cpushed & 63)] = ccur)   // --prof-pc: compute's delivered page -> stream page
+#else
+#define PROF_PAGE()
+#endif
             case N_CODE: {
                 const uint32_t chi = N[pc], want = N[pc + 1];
                 pc += 2;
@@ -1456,6 +1469,7 @@ void kernel_main() {
                     cb_reserve_back(cb_ccode, 1);
                     noc_async_read(t_code.get_noc_addr(0, ccur * 1024), get_write_ptr(cb_ccode), 1024);
                     noc_async_read_barrier();
+                    PROF_PAGE();
                     cb_push_back(cb_ccode, 1);
                     ++ccur;
                     ++cpushed;
@@ -1464,6 +1478,7 @@ void kernel_main() {
                     cb_reserve_back(cb_ccode, 1);   // look-ahead (encode look): only into free slots, never a wait
                     noc_async_read(t_code.get_noc_addr(0, ccur * 1024), get_write_ptr(cb_ccode), 1024);
                     noc_async_read_barrier();
+                    PROF_PAGE();
                     cb_push_back(cb_ccode, 1);
                     ++ccur;
                     ++cpushed;
@@ -1495,12 +1510,12 @@ void kernel_main() {
     }
 #ifdef CFD_PROF
     for (uint32_t i = 0; i < 16; ++i) {
-        hdr[96 + i] = static_cast<uint32_t>(cyc[i] >> 4);
-        hdr[112 + i] = cnt[i];
+        hdr[96 + i] = static_cast<uint32_t>(cyc_[0][i] >> 4);
+        hdr[112 + i] = cnt_[0][i];
     }
     for (uint32_t i = 0; i < 8; ++i) {
-        hdr[288 + i] = static_cast<uint32_t>(cyc[16 + i] >> 4);
-        hdr[296 + i] = cnt[16 + i];
+        hdr[288 + i] = static_cast<uint32_t>(cyc_[0][16 + i] >> 4);
+        hdr[296 + i] = cnt_[0][16 + i];
     }
 #endif
     // drain until BRISC reports compute done: feed compute's and BRISC's waits, swallow their signals
