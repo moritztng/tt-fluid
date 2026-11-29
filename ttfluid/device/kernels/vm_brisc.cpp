@@ -659,9 +659,11 @@ void kernel_main() {
     uint32_t phid = 15;
 #endif
 #ifdef CFD_PROF
-    uint64_t cyc[16];            // census: cycles (64-bit, stored in 16-cycle units so a 100-it run fits a word)
-    uint32_t cnt[16];            // and counts per op, to hdr 64 + op / 80 + op
-    for (uint32_t i = 0; i < 16; ++i) cyc[i] = cnt[i] = 0;
+    uint64_t cyc_[2][16];        // census: cycles (64-bit, stored in 16-cycle units so a 100-it run fits a word)
+    uint32_t cnt_[2][16];        // and counts per op, to hdr 64 + op / 80 + op; [1]: outside the --prof-pc window
+    for (uint32_t i = 0; i < 32; ++i) cyc_[0][i] = cnt_[0][i] = 0;
+    uint64_t* cyc = cyc_[0];
+    uint32_t* cnt = cnt_[0];
     uint32_t tprev = get_timestamp_32b();
     // inside HALO (hdr 64 + 12..14): waiting for the receivers' credits, the copy into the stage, the write barrier
 #define PSUB(i, x)                                     \
@@ -702,6 +704,12 @@ void kernel_main() {
         }
 #endif
         hdr[16] = pc;
+#ifdef CFD_PROF_LO
+        {   // run_mesh --prof-pc: the census counts the ops at B words [LO, HI) only
+            const uint32_t o_ = pc - 1 - CFD_PROF_LO < CFD_PROF_HI - CFD_PROF_LO ? 0 : 1;
+            cyc = cyc_[o_], cnt = cnt_[o_];
+        }
+#endif
 #ifdef CFD_PROFW
         hdr[956] = 1 + op;   // --prof 2: the op this agent is in, for MATH's polls while compute waits for its token
 #endif
@@ -1200,8 +1208,8 @@ void kernel_main() {
     }
 #ifdef CFD_PROF
     for (uint32_t i = 0; i < 16; ++i) {
-        hdr[64 + i] = static_cast<uint32_t>(cyc[i] >> 4);
-        hdr[80 + i] = cnt[i];
+        hdr[64 + i] = static_cast<uint32_t>(cyc_[0][i] >> 4);
+        hdr[80 + i] = cnt_[0][i];
     }
 #endif
 #ifdef CFD_PHASE

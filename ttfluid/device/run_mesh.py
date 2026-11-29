@@ -189,6 +189,9 @@ ap.add_argument("--os", type=int, default=0, help="1: BRISC built for size (#pra
 ap.add_argument("--stock-sfpu", action="store_true", help="disable Blackhole fast SFPU ops (CFD_STOCK_SFPU), for A/B comparison")
 ap.add_argument("--sfpu-break", action="store_true", help=argparse.SUPPRESS)   # broken-arm test: zero fast SFPU tile fold (CFD_BREAK_SFPU)
 ap.add_argument("--prof", action="store_true", help="census build: per-op cycles of every interpreter (CFD_PROF), means over all K x 72 cores")
+ap.add_argument("--prof-pc", default="", metavar="C0:C1,B0:B1,N0:N1", help="with --prof: the census counts only the ops at these words of the "
+                "compute, BRISC and NCRISC streams (half-open, word offsets into the image's c, b and n), so one leg per window splits a "
+                "loop by part. The run itself is the --prof run")
 ap.add_argument("--plan", action="store_true", help="CPU only: lower, place the chips, print the plan")
 ap.add_argument("--gruns", help="CPU only: lower and encode (--tabstream), write the gather run census (lower/gruns.py) of the "
                 "cores of --gruns-chips to this json and exit")
@@ -972,6 +975,11 @@ defs = [("CFD_PROF", "1")] * a.prof + [("CFD_STOP", str(a.stop))] * bool(a.stop)
        ([("CFD_TABSTREAM", str(CB_TS))] if a.tabstream else []) + ([("CFD_WIDE", "1")] if ttfluid.resident.encode.WIDE else []) + ([("CFD_BSCAL", "1")] if a.bscal else []) + ([("CFD_OS", str(a.os))] if a.os else [])
 
 
+assert a.prof or not a.prof_pc, "--prof-pc is a window on the --prof census"
+PROF_PC = dict(zip(("vm_compute.cpp", "vm_brisc.cpp", "vm_ncrisc.cpp"), (w.split(":") for w in a.prof_pc.split(",")))) if a.prof_pc else {}
+assert not PROF_PC or len(PROF_PC) == 3 and all(len(w) == 2 and int(w[0]) < int(w[1]) for w in PROF_PC.values()), a.prof_pc
+
+
 def kd(src, ct, cfg, rt=None, crt=None):
     k = ttnn.KernelDescriptor(kernel_source=str(DEV / src), source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
                               core_ranges=grid, compile_time_args=list(ct), config=cfg)
@@ -980,6 +988,7 @@ def kd(src, ct, cfg, rt=None, crt=None):
     if crt is not None:
         k.common_runtime_args = list(crt)
     k.defines = defs + ([("CFD_ICACHE", "1")] if a.icache and src == "vm_compute.cpp" else []) + \
+        ([("CFD_PROF_LO", PROF_PC[src][0]), ("CFD_PROF_HI", PROF_PC[src][1])] if src in PROF_PC else []) + \
         ([("CFD_PHASE", "1")] if a.phase and src in ("vm_compute.cpp", "vm_brisc.cpp") else []) + \
         ([("CFD_TSORT", "1")] if a.tsort and src == "vm_ncrisc.cpp" else []) + \
         ([("CFD_SPREFETCH", "1")] if a.sprefetch and a.tabstream and src == "vm_ncrisc.cpp" else []) + \

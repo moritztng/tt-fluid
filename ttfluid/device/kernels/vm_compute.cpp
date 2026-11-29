@@ -729,9 +729,11 @@ void kernel_main() {
     bool run = true;
 #ifdef CFD_PROF
     // census: per-op wall-clock cycles of this thread (time from one op's issue to the next's) and op counts
-    uint64_t cyc[40];   // stored in 16-cycle units (>> 4): a 100-it mesh run is ~2^35 cycles
-    uint32_t cnt[40];
-    for (uint32_t i = 0; i < 40; ++i) cyc[i] = cnt[i] = 0;
+    uint64_t cyc_[2][40];   // stored in 16-cycle units (>> 4): a 100-it mesh run is ~2^35 cycles
+    uint32_t cnt_[2][40];   // [1]: ops outside the --prof-pc window, not reported
+    for (uint32_t i = 0; i < 80; ++i) cyc_[0][i] = cnt_[0][i] = 0;
+    uint64_t* cyc = cyc_[0];
+    uint32_t* cnt = cnt_[0];
     uint32_t tprev = static_cast<uint32_t>(ckernel::read_wall_clock());
 #endif
 #ifdef CFD_PHASE
@@ -824,6 +826,14 @@ void kernel_main() {
         ++pc;
         const uint32_t op = w & 0x7f, to = (w & TILE) ? tl : 0, a = (w >> 8) & 0xf, b = (w >> 12) & 0xf, c = (w >> 16) & 0xf, d = (w >> 20) & 0xf;
         ++nops;
+#ifdef CFD_PROF_LO
+        {   // run_mesh --prof-pc: the census counts the ops at stream words [LO, HI) only. Paged, pc counts delivered
+            // pages: NCRISC leaves the stream page of delivered page g at hdr 704 + (g & 63)
+            const uint32_t q_ = CR ? hw[704 + (((pc - 1) / PW) & 63)] * PW + (pc - 1) % PW : pc - 1;
+            const uint32_t o_ = q_ - CFD_PROF_LO < CFD_PROF_HI - CFD_PROF_LO ? 0 : 1;
+            cyc = cyc_[o_], cnt = cnt_[o_];
+        }
+#endif
 #ifdef CFD_TRACE
         {
             const uint32_t t_ = static_cast<uint32_t>(ckernel::read_wall_clock());
@@ -1056,10 +1066,10 @@ void kernel_main() {
     }
 #ifdef CFD_PROF
     // hdr words 128 + 40 * thread + op (UNPACK, MATH, PACK), op counts at 248 + op
-    UNPACK(for (uint32_t i = 0; i < 40; ++i) hw[128 + i] = static_cast<uint32_t>(cyc[i] >> 4));
-    MATH(for (uint32_t i = 0; i < 40; ++i) hw[168 + i] = static_cast<uint32_t>(cyc[i] >> 4));
-    PACK(for (uint32_t i = 0; i < 40; ++i) hw[208 + i] = static_cast<uint32_t>(cyc[i] >> 4));
-    UNPACK(for (uint32_t i = 0; i < 40; ++i) hw[248 + i] = cnt[i]);
+    UNPACK(for (uint32_t i = 0; i < 40; ++i) hw[128 + i] = static_cast<uint32_t>(cyc_[0][i] >> 4));
+    MATH(for (uint32_t i = 0; i < 40; ++i) hw[168 + i] = static_cast<uint32_t>(cyc_[0][i] >> 4));
+    PACK(for (uint32_t i = 0; i < 40; ++i) hw[208 + i] = static_cast<uint32_t>(cyc_[0][i] >> 4));
+    UNPACK(for (uint32_t i = 0; i < 40; ++i) hw[248 + i] = cnt_[0][i]);
 #endif
 #ifdef CFD_PHASE
     MATH(({
