@@ -180,7 +180,17 @@ def prof(hdr, log=print):
     c["n_stream"].update(ent_l1=part(4), ent_dram=part(5), ent_halo=part(6), ent_zero=part(7))
     c["b_halo"] = {nm: dict(cyc=round(float(h[:, 76 + i].mean())), n=round(float(h[:, 92 + i].mean())))
                                for i, nm in enumerate(("credit_wait", "copy", "wbar"))}
+    # spread over cores (cycles): the slowest core sets a phase's wall, the others wait for it in RED / WAITB
+    def spread(v):
+        q = np.percentile(v, [0, 50, 90, 100])
+        return dict(min=round(float(q[0])), med=round(float(q[1])), p90=round(float(q[2])), max=round(float(q[3])),
+                    argmax=int(v.argmax()))
+    nwait = h[:, 96 + 2] + h[:, 96 + 4]
+    c["spread"] = dict(n_stream=spread(h[:, 96 + 9]), n_busy=spread(h[:, 96:96 + len(NN)].sum(1) - nwait),
+                       n_wait=spread(nwait), ent_dram=spread(h[:, 293]), ent_dram_n=spread(h[:, 301]),
+                       b_red=spread(h[:, 64 + 6]), b_sink=spread(h[:, 64 + 11]))
     log("census parts", json.dumps(dict(n_gather=c["n_gather"], b_halo=c["b_halo"])), flush=True)
+    log("census spread", json.dumps(c["spread"]), flush=True)
     for k in ("unpack", "math", "pack", "b", "n"):
         t = c[k]
         top = sorted(t["ops"].items(), key=lambda kv: -kv[1]["cyc"])[:10]
