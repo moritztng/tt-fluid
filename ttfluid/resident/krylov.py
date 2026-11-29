@@ -48,11 +48,16 @@ def _vsmall(tr):
     return linsolve.vsmall(tr.dtype)
 
 
-def _converged(r, r0, c):
-    """r < tolerance or (relTol > 0 and r < relTol r0), as a 0/1 scalar."""
+def _converged(r, r0, c, rho=None):
+    """r < tolerance or (relTol > 0 and r < relTol r0), as a 0/1 scalar. A CG passes its rho = r.(M r), which ends the
+    solve once |rho| < VSMALL (negative on OpenFOAM's pressure matrix, hence the magnitude). OpenFOAM has that exit in
+    PBiCGStab only and needs none in double precision. In fp32 a tolerance under the rounding floor, such as tolerance
+    0 with a fixed maxIter, lets the recursive residual shrink until rho underflows and alpha is 0 / 0."""
     hit = r < c.tolerance
     if c.relTol > 0:
         hit = np.maximum(hit, r < c.relTol * r0)
+    if rho is not None:
+        hit = np.maximum(hit, np.abs(rho) < _vsmall(r.tr))
     return hit
 
 
@@ -112,7 +117,7 @@ def pcg(A, x, b, c):
     res = sa / nf
     RES.set(res)
     RHO.set(sg)
-    done = _converged(res, r0, c)
+    done = _converged(res, r0, c, sg)
     if c.minIter > 0:
         done = done * (it >= float(c.minIter))
     tr.jumpif(done.c[()], END)
@@ -174,7 +179,7 @@ def _pcg_cg1(A, x, b, c, M=None, maxit=None):
     W.set(wn)
     res = sa / nf
     RES.set(res)
-    done = _converged(res, r0, c)
+    done = _converged(res, r0, c, sg)
     if c.minIter > 0:
         done = done * (it >= float(c.minIter))
     # the maxIter test rides on the exit test: one branch (one C -> B, N round) per iteration, not two
@@ -222,7 +227,7 @@ def _pcg_joint(A, x, b, c):
     res = sa / nf
     RHO.set(sg)
     RES.set(res)
-    done = _converged(res, r0, c)
+    done = _converged(res, r0, c, sg)
     if c.minIter > 0:
         done = done * (it >= float(c.minIter))
     tr.jumpif(done.c[()], END)
@@ -290,7 +295,7 @@ def amg_pcg(A, x, b, c, levels):
     IT.set(it)
     res = np.abs(R.t).sum() / nf
     RES.set(res)
-    done = _converged(res, r0, c)
+    done = _converged(res, r0, c, rho)
     if c.minIter > 0:
         done = done * (it >= float(c.minIter))
     tr.jumpif(done.c[()], END)
@@ -339,7 +344,7 @@ def _amg_joint(A, x, b, c, M, maxit):
     RES.set(sa / nf)
     W.set(wn)
     RHO.set(sg)
-    done = _converged(sa / nf, r0, c)
+    done = _converged(sa / nf, r0, c, sg)
     if c.minIter > 0:
         done = done * (it >= float(c.minIter))
     tr.jumpif((done + (it >= float(maxit))).c[()], END)

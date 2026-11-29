@@ -139,3 +139,39 @@ def test_sst_transient_from_openfoam_state(pitz_transient, application):
 
 def test_a_dropped_old_time_k_and_omega_fails(pitz_transient):
     assert _pitz_error(pitz_transient, "pimpleFoam", drop_turbulence_old=True) > 1e-4
+
+
+def _fixed_iter_history(cavity, n=3):
+    """icoFoam on the emulator of the device program (fp32) with p at tolerance 0 and a fixed maxIter, the HPC
+    benchmark's setting, on a mesh small enough to converge long before the count is up."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+
+    f = cavity / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "0", 1) + "\n")
+    text = f.read_text()
+    assert "maxIter" not in text.split("pFinal")[0]
+    f.write_text(text.replace("tolerance", "maxIter 1000; tolerance", 1))
+    s = PimpleFoam(str(cavity), backend="ell", dtype=np.float32, **QUIET)
+    c = s.case.solver_controls("pFinal")
+    assert c.tolerance == 0 and c.relTol == 0 and c.maxIter == 1000
+    me = MachineEmu(Machine(build(s, n), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    return me.history
+
+
+def test_fixed_iteration_pressure_solve_stays_finite_in_fp32(cavity):
+    """Past convergence the recursive residual keeps shrinking until rho = r.(M r) underflows and alpha is 0 / 0. The
+    solve ends at |rho| < VSMALL instead."""
+    h = _fixed_iter_history(cavity)
+    assert len(h) == 3 and all(np.isfinite(v) for r in h for v in r.values()), h[-1]
+
+
+def test_fixed_iteration_pressure_solve_without_the_rho_exit_fails(cavity, monkeypatch):
+    from ttfluid.resident import krylov
+
+    exit_test = krylov._converged
+    monkeypatch.setattr(krylov, "_converged", lambda r, r0, c, rho=None: exit_test(r, r0, c))
+    h = _fixed_iter_history(cavity)
+    assert not all(np.isfinite(v) for r in h for v in r.values())
