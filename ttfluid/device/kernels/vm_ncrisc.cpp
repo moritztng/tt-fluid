@@ -47,6 +47,9 @@ constexpr uint32_t SS = 16, SM = 0xfff;
 #if defined(CFD_DENSE) && (!defined(CFD_TABSTREAM) || defined(CFD_WIDE) || defined(CFD_DEFER) || defined(CFD_TRID))
 #error "CFD_DENSE: streamed 16-bit tables, the plain ring (no CFD_DEFER, no CFD_TRID)"
 #endif
+#if defined(CFD_PISSUE) && (defined(CFD_DEFER) || defined(CFD_TRID))
+#error "CFD_PISSUE: the plain ring (no CFD_DEFER, no CFD_TRID)"
+#endif
 
 #if defined(CFD_OS) && CFD_OS >= 2   // run_mesh --os 2: the reader built for size too (see vm_brisc.cpp)
 #pragma GCC optimize("Os")
@@ -1089,6 +1092,26 @@ void kernel_main() {
 #endif
                 };
 #endif
+#ifdef CFD_PISSUE
+                // CFD_PISSUE: free pages of cb_in past the pushed ones, as of the last look at compute's counter.
+                // Compute only frees pages, so the credit is a lower bound: a page is issued on it without a look,
+                // and a short credit is looked up again before anything waits or drains, so every decision is the
+                // one cb_pages_reservable_at_back would take. cb_reserve_back is that same wait and is dropped.
+                // CFD_PISSUE 2 is the broken arm (one page of credit that does not exist).
+                uint32_t freec = 0;
+                auto room = [&](uint32_t n) -> bool {
+                    if (freec >= n) return true;
+                    const uint16_t used = static_cast<uint16_t>(get_cb_tiles_received_ptr(cb_in)[0]) -
+                                          static_cast<uint16_t>(reg_read(reinterpret_cast<uintptr_t>(get_cb_tiles_acked_ptr(cb_in))));
+                    freec = get_local_cb_interface(cb_in).fifo_num_pages - used + (CFD_PISSUE == 2);
+                    return freec >= n;
+                };
+#define ROOM(n) room(n)
+#define PUSHED(n) freec -= (n)
+#else
+#define ROOM(n) cb_pages_reservable_at_back(cb_in, n)
+#define PUSHED(n)
+#endif
                 auto drain = [&]() {
 #if defined(CFD_DEFER) && defined(CFD_TABSTREAM)
                     unhold();
@@ -1096,6 +1119,7 @@ void kernel_main() {
                     if (pend == 0) return;
                     PSUB(11, noc_async_read_barrier());
                     cb_push_back(cb_in, pend);
+                    PUSHED(pend);
                     npages += pend;
                     pend = 0;
                 };
@@ -1123,21 +1147,23 @@ void kernel_main() {
 #else
 #ifdef CFD_PROF
                         bool full_;
-                        PSUB(25, full_ = pend && !cb_pages_reservable_at_back(cb_in, pend + 1));
+                        PSUB(25, full_ = pend && !ROOM(pend + 1));
                         if (full_) drain();
 #else
-                        if (pend && !cb_pages_reservable_at_back(cb_in, pend + 1)) drain();
+                        if (pend && !ROOM(pend + 1)) drain();
 #endif
 #endif
                         bool ok = true;
-                        PSUB(10, ok = WAIT_UNTIL(cb_pages_reservable_at_back(cb_in, pend + 1), 17));
+                        PSUB(10, ok = WAIT_UNTIL(ROOM(pend + 1), 17));
                         if (!ok) { run = false; break; }
+#ifndef CFD_PISSUE
 #ifdef CFD_PROF
                         const uint32_t trs_p = get_timestamp_32b();
 #endif
                         cb_reserve_back(cb_in, pend + 1);
 #ifdef CFD_PROF
                         cyc[25] += get_timestamp_32b() - trs_p;
+#endif
 #endif
 #ifdef CFD_TRID
                         uint32_t pg = get_write_ptr(cb_in) + pend * PS;
@@ -1186,14 +1212,17 @@ void kernel_main() {
 #endif
                             if (pend > 1) {
                                 cb_push_back(cb_in, pend - 1);
+                                PUSHED(pend - 1);
                                 npages += pend - 1;
                                 pend = 1;
                             }
                             {
                                 const uint32_t p_nxt = p + 2 + 2 * np_;
                                 if (e + 1 < ne && !((N[p_nxt + 1] >> 4) & SM) && pg + PS < in1 &&
-                                    cb_pages_reservable_at_back(cb_in, 2)) {
+                                    ROOM(2)) {
+#ifndef CFD_PISSUE
                                     cb_reserve_back(cb_in, 2);
+#endif
                                     window(N[p_nxt], t, static_cast<int32_t>(N[p_nxt + 1]) >> SS, pg + PS);
                                     pre_win = true;
                                 }
@@ -1401,6 +1430,7 @@ void kernel_main() {
 #elif defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_DEFER)
                         if (pat) {
                             cb_push_back(cb_in, 1);
+                            PUSHED(1);
                             ++npages;
                             pend = pre_win ? 1 : 0;
                         } else if (pg + PS == in1) {
@@ -1420,6 +1450,8 @@ void kernel_main() {
                 if (!run && (pflight || pend)) noc_async_read_barrier();
 #endif
 #endif
+#undef ROOM
+#undef PUSHED
                 break;
             }
             case N_HALO: {
