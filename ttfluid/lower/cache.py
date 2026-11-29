@@ -11,7 +11,8 @@ are the kernel's to evict. An image lowered through the cache is byte-equal to o
 
 Entries are directories <root>/<stage>-<key>/ with value.pkl, buffers.bin and inputs.json (what the key was made of,
 so two entries of one stage can be diffed). A build is written beside the cache and renamed in, so a killed lowering
-leaves no half entry and two lowerings that miss at once both succeed.
+leaves no half entry and two lowerings that miss at once both succeed. With keep_gb the cache is held under that size:
+after a store the least recently used entries no process has mapped are dropped (prune).
 """
 import hashlib
 import json
@@ -92,10 +93,11 @@ class _Pickler(pickle.Pickler):
 
 
 class Cache:
-    def __init__(self, root, floor_gb=0, log=print, omit=()):
+    def __init__(self, root, floor_gb=0, log=print, omit=(), keep_gb=0):
         """floor_gb: an entry that would leave the disk under this many GB free is not stored (the lowering goes on).
+        keep_gb: after a store, least recently used entries are dropped until the cache holds at most this much (0: never).
         omit: input names left out of every key. Only for the test that proves the gate can fail."""
-        self.root, self.floor, self.log, self.omit = Path(root).expanduser(), floor_gb * 1e9, log, set(omit)
+        self.root, self.floor, self.log, self.omit, self.keep = Path(root).expanduser(), floor_gb * 1e9, log, set(omit), keep_gb
         self.root.mkdir(parents=True, exist_ok=True)
         self._mmaps = []
 
@@ -116,11 +118,13 @@ class Cache:
         key, inputs = self.key(stage, inputs)
         d = self.root / f"{stage}-{key}"
         t0 = time.time()
-        if (d / "value.pkl").exists():
-            value = self._load(d)
+        try:
             os.utime(d)   # last use, for prune()
+            value = self._load(d)
             self.log("cache: %s read from %s in %.1f s" % (stage, d, time.time() - t0), flush=True)
             return value
+        except FileNotFoundError:   # no entry, or another lowering's prune took it during the read: build
+            pass
         value = build()
         t1 = time.time()
         tmp = self.root / f".{stage}-{key}.{os.getpid()}"
@@ -139,7 +143,31 @@ class Cache:
             if not (d / "value.pkl").exists():
                 raise
         self.log("cache: %s built in %.1f s, stored to %s in %.1f s (%.2f GB)" % (stage, t1 - t0, d, time.time() - t1, n / 1e9), flush=True)
+        if self.keep:
+            self.prune(self.keep, keep=d)
         return value
+
+    def prune(self, keep_gb, keep=None):
+        """Drop least recently used entries (directory mtime, set by every hit) until the cache holds at most keep_gb.
+        An entry a live process has mapped stays, and so does `keep`, the entry just stored. Returns the dropped names."""
+        root, mapped = self.root.resolve(), set()
+        for maps in Path("/proc").glob("[0-9]*/maps"):
+            try:
+                mapped.update(Path(w).parent for w in maps.read_text().split() if w.startswith(str(root)))
+            except OSError:   # the process ended, or is another user's
+                pass
+        size = lambda d: sum(f.stat().st_blocks for f in d.iterdir()) * 512   # on disk: buffers.bin has holes
+        entries = sorted(((d.stat().st_mtime, d, size(d)) for d in root.iterdir() if d.is_dir() and d.name[0] != "."), reverse=True)
+        total, dropped = 0, []
+        for _, d, n in entries:   # most recent first: an entry goes once the ones used after it fill the budget
+            if total + n <= keep_gb * 1e9 or d.name == getattr(keep, "name", None) or d in mapped:
+                total += n
+            else:
+                shutil.rmtree(d, ignore_errors=True)
+                dropped.append(d.name)
+        if dropped:
+            self.log("cache: pruned %d entries to %.2f GB: %s" % (len(dropped), total / 1e9, " ".join(dropped)), flush=True)
+        return dropped
 
     @staticmethod
     def _store(d, value, floor=0):
