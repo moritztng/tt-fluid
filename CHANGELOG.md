@@ -21,10 +21,10 @@ All notable changes to this project are documented here. The format follows
   boundary condition and now is, with the one normal of the plane.
 
 ### Added
-- Laplacian and snGrad schemes `uncorrected`, `limited corrected <psi>` and its old spelling `limited <psi>`, per field
-  as `fvSchemes` states them. Against OpenFOAM v2412 on a channel sheared by 40 and by 70 degrees, three iterations
-  agree to 6e-13; the same case solved with the full correction is off by 6e-2. CPU reference solver; the device
-  program is not checked with them yet. `orthogonal` is still refused.
+- Laplacian and snGrad schemes `uncorrected`, `orthogonal`, `limited corrected <psi>` and its old spelling `limited
+  <psi>`, per field as `fvSchemes` states them. Against OpenFOAM v2412 on a channel sheared by 40 and by 70 degrees,
+  three iterations agree to 6e-13; the same case solved with the full correction is off by 6e-2. CPU reference solver;
+  the device program is not checked with them yet.
 - A measured whole-Galaxy cost row: 16 HPC_motorbike Small cases at once on the 32 chips of a Blackhole Galaxy in
   333.3 s, $0.0465 per case, 2.00x cheaper than an H100 server with eight cases per GPU ($0.0930). Raw logs, clocks,
   power and eight graded histories (Cd -4.2 +- 4.7 counts against the 12.5 bar) are in

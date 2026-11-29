@@ -14,6 +14,8 @@ buys the removal of every scatter). Boundary faces are slots whose "other side" 
 face value, so x_ext = [cell values ; boundary face values] and boundary conditions only write ghost entries and
 per-slot coefficients.
 """
+import functools
+
 import numpy as np
 
 
@@ -107,6 +109,13 @@ class Ell:
         del magSf, dc, wown, fi, sgn, gk
         self.ghost_nf = self._f(np.concatenate([p.nf for p in m.patches]) if self.nGhost else np.zeros((0, 3)))
         self.V = self._f(m.V)
+
+    @functools.cached_property
+    def dco(self):
+        """dc for the `orthogonal` schemes: 1 / |d| on internal faces (built on first use; most cases never ask)."""
+        dco = np.array(self.dc, dtype=np.float64)
+        dco[self.internal] = self.mesh.deltaCoeffs[self.face[self.internal]]
+        return self._f(dco)
 
     def _f(self, a):
         return np.ascontiguousarray(a, dtype=self.dtype)

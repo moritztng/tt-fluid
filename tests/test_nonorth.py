@@ -1,5 +1,5 @@
 """The non-orthogonal correction schemes against OpenFOAM v2412: `limited corrected 0.33`, its old spelling
-`limited 0.5` and `uncorrected`, as laplacian and snGrad scheme, three laminar SIMPLE iterations on the 500-cell
+`limited 0.5`, `uncorrected` and `orthogonal`, as laplacian and snGrad scheme, three laminar SIMPLE iterations on the 500-cell
 channel sheared by 40 degrees (tests/data/sym40 with fvSchemes.<name>; OpenFOAM's fields in sym40_nonorth_v2412.npz). The cases limit grad(U), so ell."""
 import shutil
 from pathlib import Path
@@ -32,7 +32,7 @@ def run(tmp_path, name, limit=None):
     return worst
 
 
-@pytest.mark.parametrize("name", ["lim033", "lim05old", "uncorrected"])
+@pytest.mark.parametrize("name", ["lim033", "lim05old", "uncorrected", "orthogonal"])
 def test_vs_openfoam(tmp_path, name):
     assert run(tmp_path, name) < 1e-9
 
@@ -42,11 +42,17 @@ def test_wrong_coefficient_fails(tmp_path):
     assert run(tmp_path, "lim033", limit=1.0) > 1e-3
 
 
+def test_orthogonal_is_not_uncorrected(tmp_path):
+    """The arm for orthogonal: solved as uncorrected (nonOrthDeltaCoeffs instead of 1 / |d|) it is not OpenFOAM's."""
+    assert run(tmp_path, "orthogonal", limit=0.0) > 1e-3
+
+
 def test_scheme_words():
     assert supported.sngrad_limit(["corrected"]) is None
     assert supported.sngrad_limit(["uncorrected"]) == 0.0
     assert supported.sngrad_limit(["limited", "corrected", 0.33]) == 0.33
     assert supported.sngrad_limit(["limited", 0.5]) == 0.5
-    for bad in (["orthogonal"], ["limited", "corrected", 1.5], ["limited"], ["faceCorrected"]):
+    assert supported.sngrad_limit(["orthogonal"]) == "orthogonal"
+    for bad in (["limited", "corrected", 1.5], ["limited"], ["faceCorrected"]):
         with pytest.raises(ValueError):
             supported.sngrad_limit(bad)

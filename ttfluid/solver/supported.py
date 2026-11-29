@@ -14,7 +14,7 @@ DIV = {"vector": ("upwind", "linear", "linearUpwind", "linearUpwindV"),
        "scalar": ("upwind", "linear", "linearUpwind", "limitedLinear")}
 GRAD = ("Gauss linear", "cellLimited Gauss linear 1")      # the limited one on a named field only, never as default
 # the non-orthogonal correction of a laplacian (after `Gauss linear`) and of an snGrad; <psi> in [0, 1]
-SNGRAD = ("corrected", "uncorrected", "limited corrected <psi>", "limited <psi>")
+SNGRAD = ("corrected", "uncorrected", "orthogonal", "limited corrected <psi>", "limited <psi>")
 LAPLACIAN = tuple(f"Gauss linear {s}" for s in SNGRAD)
 INTERPOLATION = ("linear",)
 TRANSPORTED = {"kOmegaSST": ("k", "omega")}                 # the fields a turbulence model convects, beside U
@@ -69,8 +69,8 @@ def sngrad_limit(tokens):
     correction: None for corrected, 0 for uncorrected, psi for `limited corrected psi` and its old spelling
     `limited psi` (limitedSnGrad). Raises ValueError for anything else."""
     t = [str(x) for x in tokens]
-    if t in (["corrected"], ["uncorrected"]):
-        return None if t[0] == "corrected" else 0.0
+    if t in (["corrected"], ["uncorrected"], ["orthogonal"]):
+        return {"corrected": None, "uncorrected": 0.0, "orthogonal": "orthogonal"}[t[0]]
     if t[:1] == ["limited"] and (len(t) == 2 or (len(t) == 3 and t[1] == "corrected")) and 0.0 <= float(t[-1]) <= 1.0:
         return float(t[-1])
     raise ValueError(" ".join(t))
