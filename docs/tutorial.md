@@ -90,7 +90,9 @@ reductions, so two lowerings give the same images.
 If you lower the same case again with other flags or after a code change, add `--cache DIR` and set `PYTHONHASHSEED`
 to a fixed value. The case read, the traced program and the partition are kept in DIR and read back when nothing they
 depend on has changed. The images are byte for byte the ones an uncached lowering writes. `--stages FILE` records the
-seconds and peak memory of every stage of the lowering.
+seconds and peak memory of every stage of the lowering. A traced Small case is 16 to 18 GB in the cache, one entry per
+set of trace flags, so give a shared cache a budget: `--cache-keep-gb N` drops the least recently used entries after a
+store until DIR holds at most N GB, and leaves alone any entry a running lowering has open.
 
 A lowering can be refused at its very end: the per-core buffers do not fit `--l1-bytes`, or the image does not fit the
 disk. `--preflight` runs the lowering up to that point, writes nothing and exits 0 when the line would lower. With

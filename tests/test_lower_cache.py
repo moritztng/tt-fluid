@@ -92,3 +92,41 @@ def test_preflight_refuses_before_the_image(tmp_path):
     rc, out = preflight("--cache", c, "--l1-bytes", cb)
     assert rc == 0 and "lowered to that before" in out, out[-2000:]
     assert lower(tmp_path / "a", "--cache", c, "--l1-bytes", cb)[0] == lower(tmp_path / "b", "--l1-bytes", cb)[0]
+
+
+def test_prune_keeps_the_entry_just_used(tmp_path):
+    """--cache-keep-gb: a store drops the least recently used entries over the budget. The entry just hit, the entry just
+    stored and an entry a live process has mapped stay; without the hit the same entry goes."""
+    import gc
+    from ttfluid.lower.cache import Cache
+    mb = lambda i: np.full(1 << 20, i + 1, np.uint8)
+    names = lambda c: {d.name.split("-")[0] for d in c.root.iterdir()}
+
+    def fill(root, hit):
+        c = Cache(root, log=lambda *a, **k: None)
+        for i in range(3):
+            c.get("s%d" % i, dict(i=i), lambda: mb(i))
+            os.utime(c.root / ("s%d-%s" % (i, c.key("s%d" % i, dict(i=i))[0])), (i, i))   # used in this order, long ago
+        if hit:   # a hit in a lowering that has ended: last use moves, the mapping is gone
+            v = c.get("s0", dict(i=0), None)
+            assert v[0] == 1
+            del v
+            c._mmaps.clear()
+            gc.collect()
+        return c
+
+    c = fill(tmp_path / "a", hit=True)
+    c.keep = 2.2e-3   # room for two entries of 1 MB
+    c.get("s3", dict(i=3), lambda: mb(3))
+    assert names(c) == {"s0", "s3"}
+    c = fill(tmp_path / "b", hit=False)
+    c.keep = 2.2e-3
+    c.get("s3", dict(i=3), lambda: mb(3))
+    assert names(c) == {"s2", "s3"}
+    held = Cache(c.root).get("s2", dict(i=2), None)   # mapped by this process
+    os.utime(c.root / ("s2-%s" % c.key("s2", dict(i=2))[0]), (0, 0))
+    c.get("s4", dict(i=4), lambda: mb(4))
+    assert names(c) == {"s2", "s3", "s4"} and held[0] == 3
+    del held
+    gc.collect()
+    assert c.prune(1.1e-3) and len(names(c)) == 1

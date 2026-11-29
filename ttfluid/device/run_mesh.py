@@ -209,6 +209,8 @@ ap.add_argument("--min-free-gb", type=int, default=200, help="refuse an --images
                 "under this many GB free (checked before lowering, and again with the image's exact size before writing it)")
 ap.add_argument("--cache", help="CPU lowering: directory of the staged cache (ttfluid/lower/cache.py). A stage whose flags, input files and "
                 "source did not change is read from it instead of rebuilt; the images are byte-equal to an uncached lowering's")
+ap.add_argument("--cache-keep-gb", type=float, default=0, help="with --cache: after a stage is stored, drop the least recently used "
+                "entries no process has mapped until the cache holds at most this many GB (0: never drop)")
 ap.add_argument("--cache-omit", default="", help=argparse.SUPPRESS)   # tests only: key inputs left out, to show the digest gate fails
 ap.add_argument("--preflight", action="store_true", help="CPU lowering: lower, check every refusal a lowering can end on (CB bytes against "
                 "--l1-bytes, the image against --min-free-gb, peak resident memory) and exit before anything is written: 0 when the line "
@@ -408,9 +410,9 @@ else:
                            source=lcache.source_digest(["ttfluid.solver", "ttfluid.resident.trace", "ttfluid.resident.program", "ttfluid.resident.krylov",
                                                         "ttfluid.resident.sa", "ttfluid.resident.amg", "ttfluid.resident.synth"]),
                            rcb=a.amg and lcache.source_digest(["ttfluid.resident.machine"]))   # --amg aggregates on the cores' partition
-            CACHE = lcache.Cache(a.cache, a.min_free_gb, omit=a.cache_omit.split(","))
+            CACHE = lcache.Cache(a.cache, a.min_free_gb, omit=a.cache_omit.split(","), keep_gb=a.cache_keep_gb)
             # the sizes this exact line came to before: a refusal that took the whole lowering to reach is raised here instead
-            NOT_SIZES = ("images", "save", "mcache", "stages", "cache", "cache_omit", "min_free_gb", "preflight") + (() if a.l1 == "auto" else ("l1_bytes",))
+            NOT_SIZES = ("images", "save", "mcache", "stages", "cache", "cache_omit", "cache_keep_gb", "min_free_gb", "preflight") + (() if a.l1 == "auto" else ("l1_bytes",))
             SIZES = lcache.Sizes(CACHE, dict(trace=key, flags={k: v for k, v in vars(a).items() if k not in NOT_SIZES},
                                              source=lcache.source_digest(["ttfluid", "ttfluid.resident", "ttfluid.lower", "ttfluid.device"])),
                                  dict(case=key["case"], cores=K * P))
