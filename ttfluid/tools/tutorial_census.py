@@ -185,7 +185,7 @@ def unsupported(f):
     div = {_div_name(v) for k, v in s["div"].items() if re.fullmatch(r"div\(phi,(U|k|omega)\)", k) or k == "default"}
     out += [("scheme", "div " + d) for d in sorted(div - DIV - {"none"})]
     for sec, ok in (("grad", GRAD), ("laplacian", LAPLACIAN), ("snGrad", SNGRAD)):
-        out += [("scheme", f"{sec} {v}") for v in sorted(set(s[sec].values()) - ok)]
+        out += [("scheme", f"{sec} {v}") for v in sorted(set(s[sec].values()) - ok - {"none"})]     # default none;
     return out
 
 
