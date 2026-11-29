@@ -131,7 +131,7 @@ def _run(task):
                its={k: int(sum(r.get(k, 0) for r in e.history)) for k in e.history[-1] if k.startswith("its")} if e.history else {})
     if rng:
         res["ranges"] = rng.table()
-        json.dump([int(x) for x in e.pcc], open(out / "pcc.json", "w"))
+        json.dump([int(e.pcc[i]) for i in range(len(m.mir))], open(out / "pcc.json", "w"))
     json.dump(res, open(out / f"arm_{name}.json", "w"))
     return name
 
