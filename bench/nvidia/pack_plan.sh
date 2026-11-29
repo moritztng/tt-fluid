@@ -17,7 +17,9 @@
 #        REPS (1): every full-length cell runs REPS times, runs two and up tagged _r2, _r3 (three runs a side)
 #        CASE (mbs_np1), APP (simpleFoam), DICT (mbs), FO (1): another case directory, solver, fvSolution.spuma.<DICT>
 #        family and function object (spuma_run.sh). DICT=- keeps the case's own fvSolution and allows no variant.
-#        BRAE=1 runs every cell with brae (spuma_run.sh); SPUMA and BFX name another bundle under /opt and its fix lib
+#        BRAE=1 runs every cell with brae (spuma_run.sh); SPUMA and BFX name another bundle under /opt and its fix lib.
+#        A CELLS entry env:<BRAE|SPUMA|BFX>=<value> sets that for the cells after it (empty value = back to the
+#        default), so one plan compares solvers on one box. Tags: B_ for brae, P<x>_ for bundle spuma<x> other than spumaS.
 #        pack_plan.sh --check                            checks CELLS and exits (rc 1 and a PLAN-FAILED line on a bad cell)
 # GPUS="0 1 ... 7" fills a whole box: a cell then runs k cases on EACH listed GPU in one batch (cases _c0.. in GPU
 # order), so the makespan carries the shared host; per_case stays makespan / k, the per-GPU figure the price uses. One
@@ -30,7 +32,7 @@
 set -u
 W=$1; DL=${2:-0}; T0=$(date +%s); H=$(cd $(dirname $0) && pwd)
 IT=${IT:-800}; GS=${GPUS:-${GPU:-0}}; NG=$(echo $GS | wc -w); CELLS=${CELLS:-1:off 2:mps 4:mps auto 2:off}
-CASE=${CASE:-mbs_np1}; export APP=${APP:-simpleFoam}; PSN=$APP; [ -n "${BRAE:-}" ] && PSN=brae; DICT=${DICT:-mbs}; FO=${FO:-1}; REPS=${REPS:-1}
+CASE=${CASE:-mbs_np1}; export APP=${APP:-simpleFoam}; DICT=${DICT:-mbs}; FO=${FO:-1}; REPS=${REPS:-1}
 dict() { [ $DICT = - ] && { [ -z "$1" ] && echo; return; }; echo $H/fvSolution.spuma.$DICT${1:+.$1}; }   # "" = the case's own
 stamp() { echo "[$(date -u +%FT%TZ)] $*"; }
 # Every cell is checked before the first one runs, and `pack_plan.sh --check` (env CELLS) lets a session driver check
@@ -38,6 +40,7 @@ stamp() { echo "[$(date -u +%FT%TZ)] $*"; }
 # PLAN-END line, and a variant without its dictionary ran the baseline under the variant's name.
 for c in $CELLS; do
   [ $c = auto ] && continue
+  [[ $c =~ ^env:(BRAE|SPUMA|BFX)=[A-Za-z0-9_./-]*$ ]] && continue
   [[ $c =~ ^[0-9]+:(mps|off|mpi)(:[A-Za-z0-9_-]*(:[0-9]*(:[0-9]*(:[A-Za-z0-9_]*)?)?)?)?$ ]] ||
     { stamp "PLAN-FAILED: bad cell $c, want <k>:<mps|off|mpi>[:<variant>[:<its>[:<need-s>[:<case>]]]]"; exit 1; }
   IFS=: read -r _ _ cv _ <<< "$c"; [ "$cv" = - ] && cv=
@@ -58,9 +61,10 @@ if [ -n "${CPG:-}" ]; then
 fi
 
 cell() {
-  local k=$1 mode=$2 var=${3:-} it=${4:-$IT} need=${5:-${NEED:-$(( 400 + 500 * $1 ))}} cs=$CASE${6:+_$6} rep=${7:-1} tag fvs L pool g i f j=0 pids=() ta tb div=$1 tot
+  local k=$1 mode=$2 var=${3:-} it=${4:-$IT} need=${5:-${NEED:-$(( 400 + 500 * $1 ))}} cs=$CASE${6:+_$6} rep=${7:-1} tag fvs L pool g i f j=0 pids=() ta tb div=$1 tot PSN=$APP
   [ "$var" = - ] && var=
-  tag=P_${mode}_k$k${var:+_$var}; fvs=$(dict "$var"); [ $it != $IT ] && tag=${tag}_it$it
+  tag=P; [ "${SPUMA:-spumaS}" = spumaS ] || tag=P${SPUMA#spuma}; [ -n "${BRAE:-}" ] && tag=B && PSN=brae
+  tag=${tag}_${mode}_k$k${var:+_$var}; fvs=$(dict "$var"); [ $it != $IT ] && tag=${tag}_it$it
   [ -n "${6:-}" ] && tag=${tag}_$6
   [ $rep -gt 1 ] && tag=${tag}_r$rep
   tot=$(( k * NG )); [ $mode = mpi ] && cs=${cs/_np1/}_np$k && div=1 && tot=1
@@ -129,9 +133,13 @@ EOF
 for c in $CELLS; do
   # a baseline-dictionary batch in which no case finished is a broken box or build, not a packing number: stop before
   # paying for more. A variant that finishes no case is that variant's result and the plan goes on.
-  bad=$(grep -E "^CELL P_[a-z]+_k[0-9]+ .* ok=0/" $W/cells.tsv | cut -d' ' -f2)
+  bad=$(grep -E "^CELL P[A-Za-z0-9]*_[a-z]+_k[0-9]+ .* ok=0/" $W/cells.tsv | cut -d' ' -f2)
   [ -n "$bad" ] && { stamp "PLAN-FAILED: $bad finished no case"; exit 1; }
-  if [ $c = auto ]; then
+  # brae is the path under test: a brae cell that finishes no case ends brae's cells, the SPUMA cells after them run
+  [ -n "${BRAE:-}" ] && [[ $c != env:* ]] && grep -q "^CELL B_.* ok=0/" $W/cells.tsv && { stamp "$c skipped, brae finished no case"; continue; }
+  if [[ $c = env:* ]]; then
+    c=${c#env:}; if [ -n "${c#*=}" ]; then export "$c"; else unset "${c%%=*}"; fi; stamp "env $c"
+  elif [ $c = auto ]; then
     m2=$(ms P_mps_k2); m4=$(ms P_mps_k4); k=3
     if [ -n "$m2" ] && [ -n "$m4" ]; then
       memk=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo); r4=$(cat $W/rss_P_mps_k4.txt)
