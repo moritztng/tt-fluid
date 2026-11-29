@@ -229,29 +229,33 @@ def _pcg_joint(A, x, b, c):
 
 def amg_pcg(A, x, b, c, levels):
     """pcg with a multigrid V-cycle (ttfluid.resident.amg, aggregates fixed at setup) as the preconditioner instead of Jacobi.
-    The coarse operators are recomputed from A by summation at the start of every solve."""
+    The coarse operators are recomputed from A by summation at the start of every solve, or of one solve in k
+    (program.build(amg_lag=k))."""
     from . import amg, sa
     tr = x.tr
-    if getattr(levels, "lmax", None) is not None and getattr(levels, "lag", None):
+    if getattr(levels, "lmax", None) is not None:        # smoothed aggregation (program.SALevels)
+        make = lambda coarse=None: sa.Ops(levels, levels.lmax, A.d, A.off, A.nbr, tr.dtype.type, coarse=coarse,
+                                          shape=levels.vshape)
+    else:
+        make = lambda coarse=None: amg.Ops(levels, A.d, A.off, A.nbr, tr.dtype.type, coarse=coarse)
+    if getattr(levels, "lag", None):
         # lagged Galerkin: the coarse operators are recomputed on one solve in `k` and kept in loop-carried
         # registers in between; the fine operator (the PCG's A and the fine smoother) is always the current one
         k, CNT, store = levels.lag
         SKIP = tr.new_label()
         tr.jumpif((CNT.t > 0.5).c[()], SKIP)
-        fresh = sa.Ops(levels, levels.lmax, A.d, A.off, A.nbr, tr.dtype.type, shape=levels.vshape)
-        for (dv, ov), (d_, o_, _) in zip(store, fresh.A[1:]):
+        stacked = []
+        for (dv, ov), (d_, o_, _) in zip(store, make().A[1:]):
             dv.set(d_)
-            for v, o in zip(ov, o_ if isinstance(o_, list) else [o_]):
+            stacked.append(isinstance(o_, list))
+            for v, o in zip(ov, o_ if stacked[-1] else [o_]):
                 v.set(o)
         tr.label(SKIP)
         c1 = CNT.t + 1.0
         CNT.set(c1 * (c1 < float(k)))
-        ops = sa.Ops(levels, levels.lmax, A.d, A.off, A.nbr, tr.dtype.type, shape=levels.vshape,
-                     coarse=[(dv.t, [v.t for v in ov] if levels[0].gspaces else ov[0].t) for dv, ov in store])
-    elif getattr(levels, "lmax", None) is not None:      # smoothed aggregation (program.SALevels)
-        ops = sa.Ops(levels, levels.lmax, A.d, A.off, A.nbr, tr.dtype.type, shape=levels.vshape)
+        ops = make([(dv.t, [v.t for v in ov] if st else ov[0].t) for (dv, ov), st in zip(store, stacked)])
     else:
-        ops = amg.Ops(levels, A.d, A.off, A.nbr, tr.dtype.type)
+        ops = make()
     maxit = min(c.maxIter, int(os.environ.get("CFD_AMG_MAXIT", 10 ** 9)))
     if isinstance(getattr(ops, "shape", None), dict) and ops.shape.get("outer") == "fcg1":
         return _amg_fcg1(A, x, b, c, ops.vcycle, maxit)

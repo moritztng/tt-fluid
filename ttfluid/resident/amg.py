@@ -501,16 +501,24 @@ def gershgorin(d, off):
 class Ops:
     """The per-outer-iteration operator set of every level."""
 
-    def __init__(self, levels, d, off, nbr, dtype=np.float32, shape=None):
+    def __init__(self, levels, d, off, nbr, dtype=np.float32, shape=None, coarse=None):
         """shape: None for the V(3,3) cycle with Chebyshev(COARSE_DEG) on the last level, or the cycle of
         tools/mgmodel.py as a dict: fine / coarse = "add" (smoother and coarse correction from the same residual),
         "post" or "sym"; k / ck smoothing steps on [lmax / a, lmax] / [lmax / ca, lmax]; kc steps on [lmax / ac,
-        lmax] on the last level; w weights every coarse correction, g visits per coarse level from level gf down."""
+        lmax] on the last level; w weights every coarse correction, g visits per coarse level from level gf down.
+        coarse: the coarse (d, off) per level, given instead of recomputed (a lagged Galerkin, krylov.amg_pcg); a
+        stacked level's off is the list of its chunk vectors."""
         self.dtype = dtype
         self.shape = shape if shape is not None else getattr(levels, "shape", None)
         self.A = [(d, off, nbr)]
-        for L in levels:
-            d, off = galerkin(L, d, off, dtype)
+        for l, L in enumerate(levels):
+            if coarse is None:
+                d, off = galerkin(L, d, off, dtype)
+            else:
+                d, off = coarse[l]
+                if isinstance(off, list):
+                    off = Stacked(off)
+                    off.C, off.n = L.C, L.nc
             self.A.append((d, off, L.nbr))
         self.levels = levels
         self.cheb = []
