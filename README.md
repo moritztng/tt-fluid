@@ -163,8 +163,6 @@ with `ruff` and a full-history `gitleaks` scan.
   Transient: icoFoam, pisoFoam and pimpleFoam with the Euler time scheme, a fixed time step and one outer corrector,
   laminar or k-omega SST. Not yet on the device: the backward scheme (the CPU solver has it), adjustable time steps,
   more than one PIMPLE outer corrector, LES. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
-- A pressure solver with `tolerance 0` and a fixed `maxIter` can fail on a small mesh, where it converges early and
-  keeps iterating. Give it a tolerance or a relTol.
 - Boundary conditions: fixedValue, uniformFixedValue, zeroGradient, fixedGradient, inletOutlet, noSlip, slip,
   symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions. Cyclic and wedge
   patches are not supported yet.
