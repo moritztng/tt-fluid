@@ -78,3 +78,29 @@ def test_cyclic_ami_refuses(pipe):
     f.write_text(f.read_text().replace("cyclic;", "cyclicAMI;"))
     with pytest.raises(NotImplementedError, match="cyclicAMI"):
         SimpleFoam(pipe, turbulence=False, backend="ell", log=lambda *a, **k: None)
+
+
+def worst_sst(case):
+    """k-omega SST on the same sector, iterations 2-3 from OpenFOAM's own state after its first iteration."""
+    shutil.copytree(DATA / "pipeCyclicSST", case, dirs_exist_ok=True)
+    ref = np.load(DATA / "pipeCyclicSST_v2412.npz")
+    s = SimpleFoam(case, backend="ell", log=lambda *a, **k: None)
+    err = 0.0
+    for it in (2, 3):
+        s.iterate()
+        for name, f in (("U", s.U), ("p", s.p), ("k", s.turb.k), ("omega", s.turb.omega), ("nut", s.turb.nut)):
+            r = ref[f"{it}/{name}"]
+            err = max(err, np.abs(f.internal - r).max() / np.abs(r).max())
+    return err
+
+
+def test_rotational_cyclic_sst(pipe):
+    assert worst_sst(pipe) < 1e-8
+
+
+def test_wrong_transform_fails_sst(pipe, monkeypatch):
+    monkeypatch.setattr(mesh, "cyclic_rotation", lambda *a: np.eye(3))
+    try:
+        assert worst_sst(pipe) > 1e-3
+    except NotImplementedError as e:        # without the rotation the swirl drives inflow through the outlet
+        assert "inflow" in str(e)
