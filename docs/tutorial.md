@@ -76,9 +76,9 @@ The case is `incompressible/simpleFoam/HPC_motorbike/Small` of the OpenFOAM HPC 
 ### 2. Lower once, write per-chip images
 
 ```bash
-FLAGS="--arch bh --mesh 1,2 --layout rcb --wplace 2 --gw 1 --nsh 1 --page 16 --nwin 2560 --tabstream --lsched --phase \
+FLAGS="--arch bh --mesh 1,2 --layout rcb --wplace 3 --gw 1 --nsh 1 --page 32 --nwin 2560 --tabstream --lsched --phase \
   --sliced --fuse --cse 4 --gbatch 1 --hlate 1 --strips --tsort 1 --l1 3 --l1-bytes 1461760 --lsplit 1 --tabdense 530 \
-  --span 3 --span-homes 1 --pseg 4 --amg --amg-kind matched --amg-stack --amg-chunk 3 \
+  --span 3 --span-homes 1 --pseg 4 --dedup 2 --tdefer 1 --amg --amg-kind matched --amg-stack --amg-chunk 3 \
   --amg-shape agg=4,fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.35 \
   --forces motorbike/system/controlDict:forceCoeffsAll"
 PYTHONHASHSEED=0 python -m ttfluid.device.run_mesh case 800 --case motorbike $FLAGS --images img_k2
@@ -107,7 +107,7 @@ with Chebyshev smoothing runs per CG iteration. `--amg-shape` sets the smoothers
 correction, and `--amg-chunk 3` bounds a stacked coarse operator's chunk at three tiles, so that its products fit the
 core's working tile. On this case the pressure solve takes 11.2 s of the first 100 iterations against 28.1 s with
 Jacobi-preconditioned CG, the default when `--amg` is not given, and the whole run is 1.44 times faster on the device
-(51.6 s against 74.1 s). Multigrid changes the iterates, so the state is not bit for bit the one of the Jacobi line;
+(51.6 s against 74.1 s, both without the four assembly options named below). Multigrid changes the iterates, so the state is not bit for bit the one of the Jacobi line;
 its drag is graded on its own runs in [accuracy.md](accuracy.md). Smoothed aggregation (`--amg-kind sa`, the kind
 `--amg` alone selects) measured slower than Jacobi on Blackhole.
 
@@ -116,7 +116,12 @@ The other options move data, not values. `--tabdense 530` stores the larger gath
 are never live together share a slot, `--pseg 4` makes a split gather one patched page of the stream it reads and
 `--gbatch 1` groups gathers by their source. `--lsplit 1` moves a vector out of L1 for the duration of a solver loop
 that does not use it, and `--cse 4` computes an interpolation or a gradient of a field once when several terms ask for
-it. [architecture.md](architecture.md) describes the options. The first 100 iterations took 161 s on the device with
+it. `--dedup 2` reads a DRAM page once when several operations of a fused run use it and keeps it in an L1 tile that is
+free at that point, `--wplace 3` ranks the vectors for L1 by how often their bytes are read, solver loops counted
+by their passes, `--tdefer 1` moves short vector blocks behind the full-width ones so that they do not cut a fused
+run, and `--page 32` is the code ring those programs need. These
+four take the first 100 iterations from 49.4 s to 43.2 s on the same build and end on the same state (legs `MG5c` and
+`S5`). [architecture.md](architecture.md) describes the options. The first 100 iterations took 161 s on the device with
 v0.1.0's line and 108 s with the line this tutorial gave before; the raw logs of all these legs are in
 `results/tenstorrent/galaxy-blackhole-pair/`.
 
@@ -136,7 +141,7 @@ python -m ttfluid.device.run_mesh case 800 --case motorbike $FLAGS --from-images
   --noemu --runs 1 --links 0 --rlink 1 --dshare 13,13,13,12,13 --out motorbike.jsonl
 ```
 
-On two Blackhole chips at 1350 MHz the first 100 iterations take 51.6 s of device time (measured on two chips of a
+On two Blackhole chips at 1350 MHz the first 100 iterations take 43.2 s of device time (measured on two chips of a
 Blackhole Galaxy). A QuietBox 2 runs two such cases at once, one per board (`TT_VISIBLE_DEVICES=2,3` for the second).
 The run sizes its gather cache to the L1 memory that is left and chooses `--bpatch` from counts stored in the images.
 `--dshare 13,13,13,12,13` spreads the dense gathers over all five processors of a core; without it the run uses four.

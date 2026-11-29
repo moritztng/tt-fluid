@@ -22,6 +22,10 @@ QuietBox 2: the cost table in the README does not use them.
 | `J.2` | `J.1` again | 100 | 74.11 s | 74.19 s | not recorded | not recorded |
 | `MG.1` | the tutorial's line: matched multigrid for p (`--amg --amg-kind matched --amg-stack`, `--l1 3 --lsplit 1 --pseg 4 --span 3`), same build and chips | 100 | 51.57 s | 53.16 s | not recorded | not recorded |
 | `MG.2` | `MG.1` again | 100 | 51.57 s | 51.62 s | not recorded | not recorded |
+| `MG5c.1` | `MG.1`'s images on build e789cbb (newer kernels), chips 12 and 13 | 100 | 49.39 s | 49.43 s | not recorded | not recorded |
+| `MG5c.2` | `MG5c.1` again | 100 | 49.39 s | 49.43 s | not recorded | not recorded |
+| `S5.1` | the tutorial's line: `MG.1` with `--page 32 --wplace 3 --dedup 2 --tdefer 1`, same build and chips | 100 | 43.22 s | 43.26 s | not recorded | not recorded |
+| `S5.2` | `S5.1` again | 100 | 43.22 s | 43.27 s | not recorded | not recorded |
 
 - Device time is core 0's cycle count over the iterations at 1350 MHz (`run 0 wall ... ticks [...]` in each log). The
   process wall includes the image upload, the state download and the save.
@@ -48,4 +52,9 @@ QuietBox 2: the cost table in the README does not use them.
   of the 74.12 s (`phase p_solve` in each log). Multigrid changes the iterates, so `MG` does not end on the
   state of `J`; the two `MG` legs end on the same residuals and forces (`last` in each `jsonl`), and so do the two
   `J` legs. Their `*.clk` files carry the load and the AICLK of both chips (`node10`, `node11`) by name.
+- `MG5c` and `S5` ran interleaved (`MG5c.1`, `S5.1`, `S5.2`, `MG5c.2`) on 2026-11-29. 49.39 s / 43.22 s = 1.14, and
+  161.15 s / 43.22 s = 3.73 against `C.100`. Assembly takes 23.4 s of the 43.22 s against 29.2 s of the 49.39 s (the
+  phases `mom`, `p_asm`, `turb_asm` and `flux`). All four legs end on the same residuals and forces (`last` in each
+  `jsonl`): the four options move data, not values. Their `*.clk` files have a sample every 2 s (`n12`, `n13`); the
+  800 MHz samples at either end are the chips idle before and after the run, every sample between is 1343 or 1350.
 - Home paths in the logs are shortened to `~`. Nothing else is edited.
