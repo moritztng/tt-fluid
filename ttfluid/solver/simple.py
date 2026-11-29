@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from . import fvc, linsolve
-from .fields import InletOutlet, VolField
+from .fields import InletOutlet, PressureInletOutletVelocity, VolField
 from .foamio import read_dict
 from .mesh import Mesh
 from .ops import EllOps, FaceOps
@@ -179,6 +179,11 @@ class SimpleFoam:
             self.phi = self.ops.surface(d["internal"], pv)
         else:
             self.phi = self.ops.flux(self.U.internal, fvc.boundary_values(self.U))
+        for f in self.fields():   # pressureInletOutletVelocity switches on the sign of the current flux
+            f.flux = lambda name: self.ops.patch_flux(self.phi, name)
+            for b in f.bc.values():
+                if isinstance(b, PressureInletOutletVelocity):
+                    b.evaluate()
         # MRFProperties: host constants of the mesh (mrf.py); the wall velocity is set after createPhi, as OpenFOAM does
         self.mrf = None
         if (self.case.path / "constant/MRFProperties").exists():
@@ -234,8 +239,8 @@ class SimpleFoam:
         return self.ops.interp(cells, patches), cells, patches
 
     def check_outflow(self):
-        """inletOutlet is modelled as zeroGradient (fields.InletOutlet): hold that every face of such a patch flows
-        out. Host path only; a traced flux is not a number yet."""
+        """inletOutlet is modelled as zeroGradient (fields.InletOutlet; pressureInletOutletVelocity has both sides):
+        hold that every face of such a patch flows out. Host path only; a traced flux is not a number yet."""
         phi, e = self.phi, getattr(self.ops, "e", None)
         if e is None or not isinstance(phi, np.ndarray):
             return

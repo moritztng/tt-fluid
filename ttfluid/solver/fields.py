@@ -183,21 +183,80 @@ def slip(field, patch, entry):
     return ZeroGradient(field, patch, entry) if field.width == 1 else SlipVector(field, patch, entry)
 
 
+def _inflow(bc):
+    """1 on the faces of bc's patch where the flux enters, 0 elsewhere (OpenFOAM's 1 - pos0(phi) = neg(phi)); the
+    solver gives the field its flux (VolField.flux). Before there is one every face counts as outflow."""
+    flux = getattr(bc.field, "flux", None)
+    if flux is None:
+        return None
+    phip = flux(bc.patch.name)
+    return np.where(phip < 0, 1.0, 0.0)
+
+
 class InletOutlet(ZeroGradient):
-    """inletOutlet and pressureInletOutletVelocity where every face flows out: zeroGradient, which is what OpenFOAM's
-    mixed conditions reduce to at valueFraction = 1 - pos0(phi) = 0. The solver checks the outflow on its host path (SimpleFoam.check_outflow);
-    a face with inflow would need the fixed inletValue, which this class does not model."""
+    """inletOutlet where every face flows out: zeroGradient, which is what OpenFOAM's mixed condition reduces to at
+    valueFraction = 1 - pos0(phi) = 0. The solver checks the outflow on its host path (SimpleFoam.check_outflow); a
+    face with inflow needs the fixed inletValue with OpenFOAM's stored valueFraction (it is refreshed only when the
+    field's matrix is built or the field is evaluated, so grad(k) sees the previous iteration's), not modelled yet."""
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
         self.inletValue = entry.get("inletValue")
 
 
+class PressureInletOutletVelocity(BC):
+    """pressureInletOutletVelocity (directionMixedFvPatchField through transformFvPatchField, refValue 0, refGradient 0,
+    valueFraction = neg(phi) (I - n n)): zeroGradient where the flux leaves; where it enters the tangential part is
+    fixed to zero and the normal part is zeroGradient. The matrix takes the fixed part implicitly through
+    snGradTransformDiag = sqrt(1 - n_i^2) per component. A tangentialVelocity entry is refused."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        if "tangentialVelocity" in entry:
+            raise NotImplementedError(f"pressureInletOutletVelocity patch {patch.name}: tangentialVelocity")
+        self.n = patch.nf
+        self.sq = np.sqrt(np.abs(1.0 - patch.nf ** 2))
+
+    def _w(self):
+        w = _inflow(self)
+        return None if w is None else w[:, None]
+
+    def _tangential(self):
+        iF = self.internal()
+        return iF - self.n * (iF * self.n).sum(axis=1)[:, None]
+
+    def evaluate(self):
+        w = self._w()
+        self.value = self.internal() if w is None else self.internal() - w * self._tangential()
+
+    def snGrad(self):
+        w = self._w()
+        return self._ones(0.0) if w is None else -w * self._tangential() * self._dc()
+
+    def valueInternalCoeffs(self, _):
+        w = self._w()
+        return self._ones(1.0) if w is None else 1.0 - w * self.sq
+
+    def valueBoundaryCoeffs(self, _):
+        w = self._w()
+        if w is None:
+            return self.value - self.internal()
+        return self.value - (1.0 - w * self.sq) * self.internal()
+
+    def gradientInternalCoeffs(self):
+        w = self._w()
+        return self._ones(0.0) if w is None else -self._dc() * (w * self.sq)
+
+    def gradientBoundaryCoeffs(self):
+        w = self._w()
+        return self._ones(0.0) if w is None else self.snGrad() + self._dc() * (w * self.sq) * self.internal()
+
+
 REGISTRY = {
     "slip": slip,
     "symmetry": slip,          # symmetryFvPatchField and slipFvPatchField are both basicSymmetryFvPatchField
     "inletOutlet": InletOutlet,
-    "pressureInletOutletVelocity": InletOutlet,
+    "pressureInletOutletVelocity": PressureInletOutletVelocity,
     "surfaceNormalFixedValue": NormalFixedValue,
     "uniformNormalFixedValue": NormalFixedValue,
     "fixedValue": FixedValue,
