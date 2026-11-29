@@ -159,9 +159,10 @@ def features(case):
     app = re.search(r"^\s*application\s+(\w+)\s*;", _text(case / "system/controlDict"), re.M)
     zero = _first(case, "0", "0.orig", "0.org")
     bcs = {f.name: sorted(_bcs(f)) for f in sorted(zero.iterdir()) if f.is_file()} if zero else {}
+    north = re.search(r"\bnNonOrthogonalCorrectors\s+(\d+)", _text(case / "system/fvSolution"))
     return {"solver": app.group(1) if app else "none", "model": _model(case), "patches": sorted(_patches(case)),
             "bcs": bcs, "fvOptions": sorted(_fvoptions(case)), "schemes": _schemes(case),
-            "mesh_tools": _mesh_tools(case)}
+            "nNonOrthogonalCorrectors": int(north.group(1)) if north else 0, "mesh_tools": _mesh_tools(case)}
 
 
 def unsupported(f):
@@ -186,6 +187,8 @@ def unsupported(f):
     out += [("scheme", "div " + d) for d in sorted(div - DIV - {"none"})]
     for sec, ok in (("grad", GRAD), ("laplacian", LAPLACIAN), ("snGrad", SNGRAD)):
         out += [("scheme", f"{sec} {v}") for v in sorted(set(s[sec].values()) - ok - {"none"})]     # default none;
+    if f["nNonOrthogonalCorrectors"]:
+        out.append(("scheme", "nNonOrthogonalCorrectors"))
     return out
 
 
