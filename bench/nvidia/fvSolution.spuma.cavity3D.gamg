@@ -1,0 +1,25 @@
+/*  As fvSolution.spuma.cavity3D with p by GAMG to relTol 0.0679 instead of 67 PCG iterations: the stopping rule the
+    Tenstorrent side uses (the strongest reduction OpenFOAM's 67 DIC iterations reach in any of the 30 solves), so
+    both sides may pick their solver under one rule. Smoother as the paper's fastest setting. */
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+
+solvers
+{
+    p
+    {
+        solver                GAMG;
+        smoother              Richardson;
+        subPreconditioner     diagonal;
+        tolerance             0;
+        relTol                0.0679;
+        nCellsInCoarsestLevel 20000;
+        interpolateCorrection no;
+        nPreSweeps            0;
+        nPostSweeps           1;
+        coarsestLevelCorr { solver PCG; preconditioner diagonal; tolerance 0; relTol 0.01; maxIter 15; }
+    }
+    pFinal { $p; }
+    U { solver PBiCGStab; preconditioner aDILU; tolerance 0; relTol 0; maxIter 0; }   // momentumPredictor no: never called
+}
+
+PISO { nCorrectors 2; nNonOrthogonalCorrectors 0; momentumPredictor no; pRefCell 0; pRefValue 0; }

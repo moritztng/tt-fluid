@@ -1,0 +1,12 @@
+/*  HPC icoFoam cavity3D fixedIter for SPUMA on a GPU. The case ships p as PCG + DIC, 67 iterations; DIC is a
+    sequential sweep, so the GPU runs its parallel form aDIC with the same 67 iterations. PISO block as shipped. */
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+
+solvers
+{
+    p { solver PCG; preconditioner aDIC; tolerance 0; relTol 0; maxIter 67; }
+    pFinal { $p; }
+    U { solver PBiCGStab; preconditioner aDILU; tolerance 0; relTol 0; maxIter 0; }   // momentumPredictor no: never called
+}
+
+PISO { nCorrectors 2; nNonOrthogonalCorrectors 0; momentumPredictor no; pRefCell 0; pRefValue 0; }

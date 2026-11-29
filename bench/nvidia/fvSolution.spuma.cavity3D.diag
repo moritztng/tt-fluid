@@ -1,0 +1,12 @@
+/*  As fvSolution.spuma.cavity3D with the diagonal preconditioner: cheapest per iteration, weakest per iteration.
+    Counts only if the fields at step 15 pass the same grade (flx-transient T4). */
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+
+solvers
+{
+    p { solver PCG; preconditioner diagonal; tolerance 0; relTol 0; maxIter 67; }
+    pFinal { $p; }
+    U { solver PBiCGStab; preconditioner aDILU; tolerance 0; relTol 0; maxIter 0; }   // momentumPredictor no: never called
+}
+
+PISO { nCorrectors 2; nNonOrthogonalCorrectors 0; momentumPredictor no; pRefCell 0; pRefValue 0; }
