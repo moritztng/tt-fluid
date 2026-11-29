@@ -9,7 +9,8 @@ take a 16-bit home when every read of it is an unpatched reader page at a lane s
 store in the outer body: the rule of Machine._narrow_homes at narrow 3, since a gather would have to convert each
 value it copies. The reason a register fails the rule is printed with its pages.
 
-Pages are 4 KB tiles per core and SIMPLE iteration: from the trip hints (spancensus.walk), or exact when --pcc gives
+Pages are 4 KB tiles per core and SIMPLE iteration, a read or a store counted over the tiles of the loop that makes
+it (a one-tile block reading a 37-tile vector reads one page): from the trip hints (spancensus.walk), or exact when --pcc gives
 the emulator's execution count of every MIR instruction (halfprec writes it) over --pcc-its iterations.
 """
 import argparse
@@ -84,6 +85,12 @@ def home_rule(m):
     return {r: why.get(r, set()) for r in cand}
 
 
+def loop_tiles(m, ins):
+    """Tile passes of the loop a block runs in (the pages one of its reads or stores moves), None for other units."""
+    blks = [ins] if ins[0] == "blk" else [x for x in ins[1] if x[0] == "blk"] if ins[0] == "seg" else []
+    return m.tiles(blks) if blks else None
+
+
 def census(prog, m, pcc=None, its=1):
     mir, T = m.mir, m.T
     wt = defaultdict(float)
@@ -110,7 +117,7 @@ def census(prog, m, pcc=None, its=1):
         for j, L, rv, wv, op in units(m, mir, idxs):
             for v, b in rv:
                 if v in d and d[v][0] != j:
-                    d[v][1] += wt[j]
+                    d[v][1] += wt[j] * min(loop_tiles(m, mir[j]) or T, m.size(v[0]))
                     d[v][2] = d[v][2] or b
             if op == "blk":
                 for v in wv:
@@ -118,9 +125,9 @@ def census(prog, m, pcc=None, its=1):
                         d[v] = [j, 0.0, False]
         for (r, _), (j, reads, g) in d.items():
             if reads > 0 and ph[j] in ASM:
-                t = min(m.size(r), T)
+                t = min(loop_tiles(m, mir[j]), m.size(r))
                 vals.append(dict(reg=r, phase=ph[j], cls=classify(src.get(r)), src=src.get(r, "?"), tiles=t,
-                                 stores=wt[j] * t, reads=reads * t, why=sorted(rule[r])))
+                                 stores=wt[j] * t, reads=reads, why=sorted(rule[r])))
     return vals
 
 
