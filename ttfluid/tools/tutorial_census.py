@@ -69,6 +69,7 @@ def _block(text, name):
 
 def _model(case):
     f = _first(case, "constant/turbulenceProperties", "constant/momentumTransport")
+    f = f or next(iter(sorted(case.glob("constant/*/turbulenceProperties"))), None)     # multi-region: first region
     if f is None:
         return "laminar"
     try:        # the solver's reader follows #include and $macros (RASModel $RASturbModel;)
@@ -158,7 +159,8 @@ def features(case):
     case = Path(case)
     app = re.search(r"^\s*application\s+(\w+)\s*;", _text(case / "system/controlDict"), re.M)
     zero = _first(case, "0", "0.orig", "0.org")
-    bcs = {f.name: sorted(_bcs(f)) for f in sorted(zero.iterdir()) if f.is_file()} if zero else {}
+    files = sorted(f for f in [*zero.iterdir(), *zero.glob("*/*")] if f.is_file()) if zero else []    # 0/<region>/T
+    bcs = {str(f.relative_to(zero)): sorted(_bcs(f)) for f in files}
     north = re.search(r"\bnNonOrthogonalCorrectors\s+(\d+)", _text(case / "system/fvSolution"))
     return {"solver": app.group(1) if app else "none", "model": _model(case), "patches": sorted(_patches(case)),
             "bcs": bcs, "fvOptions": sorted(_fvoptions(case)), "schemes": _schemes(case),
