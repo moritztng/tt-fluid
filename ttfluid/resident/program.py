@@ -7,6 +7,7 @@ Construction (mesh, wall distance, initial fields, the first flux) stays on the 
 """
 import numpy as np
 
+from ttfluid.solver.mesh import NO_BC
 from ttfluid.solver.ops import EllOps
 
 from . import krylov
@@ -235,7 +236,7 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     ops = solver.ops
     assert isinstance(ops, EllOps)
     cells = Space("cells", m.nCells)
-    pspace = {p.name: Space("patch:" + p.name, p.size, p.faceCells) for p in m.patches if p.type != "empty"}
+    pspace = {p.name: Space("patch:" + p.name, p.size, p.faceCells) for p in m.patches if p.type not in NO_BC}
     for p in m.patches:
         if p.name in pspace:
             tr.index_space[id(p.faceCells)] = pspace[p.name]
