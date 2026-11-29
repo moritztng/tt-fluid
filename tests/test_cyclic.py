@@ -71,3 +71,10 @@ def test_unrelaxed_pressure_fails(pipe, ref, monkeypatch):
 def test_face_backend_refuses(pipe):
     with pytest.raises(NotImplementedError, match="cyclic"):
         SimpleFoam(pipe, turbulence=False, backend="face", log=lambda *a, **k: None)
+
+
+def test_cyclic_ami_refuses(pipe):
+    f = pipe / "constant/polyMesh/boundary"
+    f.write_text(f.read_text().replace("cyclic;", "cyclicAMI;"))
+    with pytest.raises(NotImplementedError, match="cyclicAMI"):
+        SimpleFoam(pipe, turbulence=False, backend="ell", log=lambda *a, **k: None)
