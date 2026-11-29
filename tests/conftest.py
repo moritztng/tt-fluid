@@ -14,6 +14,12 @@ def ref():
     return np.load(DATA / "pitzDaily_v2412.npz")
 
 
+@pytest.fixture(scope="session")
+def models_ref():
+    """The same tutorial and tolerances with the other RAS models (pitzDaily ships kEpsilon), iterations 1-3."""
+    return np.load(DATA / "pitzDaily_models_v2412.npz")
+
+
 @pytest.fixture
 def pitz(tmp_path):
     """A copy of cases/pitzDaily with the reference run's fvSolution (solves to 1e-13) and a 3-iteration controlDict."""

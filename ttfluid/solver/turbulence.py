@@ -65,8 +65,8 @@ def _floor(ras, key, default):
 # ---- boundary conditions owned by the turbulence model ------------------------------------------------------------
 
 class OmegaWallFunction(FixedValue):
-    """omegaWallFunction: fixedValue whose value (and the wall-cell omega, and G) the model sets in updateCoeffs.
-    On read the patch value is the cell value (constructor calls extrapolateInternal())."""
+    """omegaWallFunction, epsilonWallFunction: fixedValue whose value (and the wall-cell value, and G) the model sets
+    in updateCoeffs (RAS.wall_update). On read the patch value is the cell value (extrapolateInternal())."""
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
@@ -81,7 +81,8 @@ class NutUSpaldingWallFunction(FixedValue):
     """nutUSpaldingWallFunction: fixedValue; values computed by KOmegaSST.nutU_spalding() from the previous values."""
 
 
-REGISTRY = {"omegaWallFunction": OmegaWallFunction, "nutkWallFunction": NutkWallFunction,
+REGISTRY = {"omegaWallFunction": OmegaWallFunction, "epsilonWallFunction": OmegaWallFunction,
+            "nutkWallFunction": NutkWallFunction,
             "nutUSpaldingWallFunction": NutUSpaldingWallFunction}
 
 
@@ -549,42 +550,28 @@ def _gbynu0(g):
     return (g * d).sum(axis=(-1, -2))
 
 
-# ---- the model --------------------------------------------------------------------------------------------------
+# ---- the models -------------------------------------------------------------------------------------------------
 
-class KOmegaSST:
-    alphaK1, alphaK2 = 0.85, 1.0
-    alphaOmega1, alphaOmega2 = 0.5, 0.856
-    gamma1, gamma2 = 5.0 / 9.0, 0.44
-    beta1, beta2 = 0.075, 0.0828
-    betaStar = 0.09
-    a1, b1, c1 = 0.31, 1.0, 10.0
-    kMin = omegaMin = SMALL   # RASModel defaults in double precision; __init__ sets the instance's
+class RAS:
+    """What the eddy-viscosity RAS models share: the fields, the RASModel floors, wall distances, the nut wall
+    functions, the wall-cell treatment of omega / epsilon and bound(). A model names its transported fields in solve
+    order (`solves`), builds its equations in correct() and its viscosity in correctNut()."""
+    solves = ()
     # wall-function coefficients (wallFunctionCoefficients defaults)
     Cmu, kappa, E = 0.09, 0.41, 9.8
-    wf_beta1 = 0.075   # omegaWallFunction beta1
-    wf_n = 2.0         # omegaWallFunction binomial exponent
 
     def __init__(self, mesh, U, nu, case_dir, time="0", relax=None, wall_distance=None, ops=None, div=None):
         self.mesh, self.U, self.nu = mesh, U, float(nu)
-        # (bounded, scheme) for div(phi,k) and div(phi,omega); pitzDaily's bounded Gauss limitedLinear 1 by default
-        self.div = div or {n: (True, ("limitedLinear", 1.0)) for n in ("k", "omega")}
+        # (bounded, scheme) of div(phi,<field>); pitzDaily's bounded Gauss limitedLinear 1 by default
+        self.div = div or {n: (True, ("limitedLinear", 1.0)) for n in self.solves}
         self.ops = ops or FaceOps(mesh)
         d = Path(case_dir) / str(time)
-        self.k = VolField.read(mesh, d / "k", registry=REGISTRY)
-        self.omega = VolField.read(mesh, d / "omega", registry=REGISTRY)
-        self.nut = VolField.read(mesh, d / "nut", registry=REGISTRY)
-        self.k.name, self.omega.name, self.nut.name = "k", "omega", "nut"
-        self.relax = relax or {"k": 0.9, "omega": 0.9}
-        # RASModel.C: kMin and omegaMin are SMALL unless the RAS dictionary sets them, and SMALL follows the scalar
-        # type (1e-15 double, 1e-6 float). omega's floor has to follow it: the step divides by omega twice ((F1 - 1)
-        # CD / omega with CD = 2 alphaOmega2 (grad k . grad omega) / omega), so a cell that bound() leaves at the
-        # floor comes back near 1 / floor one iteration later. From 1e-15 that is 1e18, the residual of the next
-        # omega solve squares to 1e52 and the first Krylov dot product leaves fp32 (3.4e38): inf, then NaN in every
-        # field. k is in no denominator of the step, and a healthy run carries k below 1e-6, so kMin keeps the
-        # double-precision value in both precisions.
-        ras = _ras_dict(case_dir)
-        self.kMin = _floor(ras, "kMin", SMALL)
-        self.omegaMin = _floor(ras, "omegaMin", SMALL if np.dtype(self.ops.dtype) == np.float64 else SMALL_F32)
+        for n in self.names():
+            f = VolField.read(mesh, d / n, registry=REGISTRY)
+            f.name = n
+            setattr(self, n, f)
+        self.relax = relax or {n: 0.9 for n in self.solves}
+        self.ras = _ras_dict(case_dir)
         self.wd = wall_distance or WallDistance(mesh)
         self.y, self.y_b = self.wd.y, self.wd.y_b
 
@@ -593,40 +580,28 @@ class KOmegaSST:
             self.yPlusLam = math.log(max(self.E * self.yPlusLam, 1.0)) / self.kappa
         self.Cmu25 = self.Cmu ** 0.25
 
-        # omegaWallFunction corner weights: 1 / (number of omegaWallFunction faces on the face cell)
-        self.owf = [n for n, b in self.omega.bc.items() if isinstance(b, OmegaWallFunction)]
-        cnt = np.zeros(mesh.nCells)
-        for n in self.owf:
-            np.add.at(cnt, mesh.patch[n].faceCells, 1.0)
-        self.cornerWeights = {n: 1.0 / cnt[mesh.patch[n].faceCells] for n in self.owf}
+    @classmethod
+    def names(cls):
+        """The model's fields in state order: the transported ones, last solved first, then nut."""
+        return tuple(reversed(cls.solves)) + ("nut",)
 
-        # constructor: bound(k), bound(omega); simpleFoam then calls turbulence->validate() = correctNut()
-        self.bound(self.k, self.kMin)
-        self.bound(self.omega, self.omegaMin)
-        self.correctNut()
+    def fields(self):
+        return [getattr(self, n) for n in self.names()]
 
-    # ---- pieces -------------------------------------------------------------------------------------------------
+    def _small(self):
+        """SMALL of the scalar type (RASModel.C floors default to it): 1e-15 double, 1e-6 float."""
+        return SMALL if np.dtype(self.ops.dtype) == np.float64 else SMALL_F32
+
+    def _wall_patches(self, f):
+        """f's wall-function patches and their corner weights: 1 / (number of such faces on the face cell)."""
+        names = [n for n, b in f.bc.items() if isinstance(b, OmegaWallFunction)]
+        cnt = np.zeros(self.mesh.nCells)
+        for n in names:
+            np.add.at(cnt, self.mesh.patch[n].faceCells, 1.0)
+        return names, {n: 1.0 / cnt[self.mesh.patch[n].faceCells] for n in names}
+
     def _bvals(self, f):
         return {n: b.value for n, b in f.bc.items()}
-
-    def F1(self, CD, CD_b):
-        def f(k, om, y, cd):
-            cdp = np.maximum(cd, 1.0e-10)
-            arg1 = np.minimum(np.minimum(np.maximum((1.0 / self.betaStar) * np.sqrt(k) / (om * y),
-                                                    500.0 * self.nu / (y * y * om)),
-                                         (4 * self.alphaOmega2) * k / (cdp * (y * y))), 10.0)
-            return np.tanh(arg1 ** 4)
-        kb, ob = self._bvals(self.k), self._bvals(self.omega)
-        return (f(self.k.internal, self.omega.internal, self.y, CD),
-                {n: f(kb[n], ob[n], self.y_b[n], CD_b[n]) for n in kb})
-
-    def F2(self):
-        def f(k, om, y):
-            arg2 = np.minimum(np.maximum((2.0 / self.betaStar) * np.sqrt(k) / (om * y),
-                                         500.0 * self.nu / (y * y * om)), 100.0)
-            return np.tanh(arg2 * arg2)
-        kb, ob = self._bvals(self.k), self._bvals(self.omega)
-        return f(self.k.internal, self.omega.internal, self.y), {n: f(kb[n], ob[n], self.y_b[n]) for n in kb}
 
     def nutk_wall(self, name):
         """nutkWallFunction::calcNut (stepwise)."""
@@ -676,52 +651,43 @@ class KOmegaSST:
             live = live & (ut > tiny) & (err > tolerance)
         return np.where(started, np.maximum(ut, 0.0), 0.0), err
 
-    def correctNut(self, S2=None, S2_b=None):
-        if S2 is None:
-            g, gb = self.ops.grad(self.U)
-            S2, S2_b = _symm_magsqr2(g), {n: _symm_magsqr2(v) for n, v in gb.items()}
-        F2, F2_b = self.F2()
-        kb, ob = self._bvals(self.k), self._bvals(self.omega)
-        self.nut.internal[:] = self.a1 * self.k.internal / np.maximum(self.a1 * self.omega.internal,
-                                                                     self.b1 * F2 * np.sqrt(S2))
+    def wall_update(self, f, names, weights, G, value):
+        """omegaWallFunction / epsilonWallFunction::updateCoeffs on f's wall-function patches `names`: sets the
+        wall-cell G (from the log law) and f, and the patch values. value(w, y, k, sqrt k) is one face's share of
+        its cell's value (w: the corner weight)."""
+        m = self.mesh
+        k = self.k.internal
+        G0 = np.zeros_like(k, dtype=float)
+        f0 = np.zeros_like(k, dtype=float)
+        for n in names:
+            p = m.patch[n]
+            fc = p.faceCells
+            w = weights[n]
+            y = self.wd.near[n]
+            nutw = self.nut.bc[n].value
+            nuw = self.nu
+            sk = np.sqrt(k[fc])
+            np.add.at(f0, fc, value(w, y, k[fc], sk))
+            magGradUw = np.linalg.norm(self.U.bc[n].snGrad(), axis=1)
+            np.add.at(G0, fc, w * (nutw + nuw) * magGradUw * self.Cmu25 * sk / (self.kappa * y))
+        for n in names:
+            fc = m.patch[n].faceCells
+            f.bc[n].value = f0[fc].copy()
+        for n in names:
+            fc = m.patch[n].faceCells
+            G[fc] = G0[fc]
+            f.internal[fc] = f0[fc]
+
+    def nut_patches(self, calc):
+        """nut's patch values after the model assigned nut: the wall functions evaluate, fixedValue patches ignore
+        the assignment, every other patch takes the model's expression calc(patch name)."""
         for n, b in self.nut.bc.items():
             if isinstance(b, NutkWallFunction):
                 b.value = self.nutk_wall(n)
             elif isinstance(b, NutUSpaldingWallFunction):
                 b.value = self.nutU_spalding(n, b.value)
-            elif isinstance(b, FixedValue):
-                pass  # fixedValue patches ignore assignment
-            else:
-                b.value = self.a1 * kb[n] / np.maximum(self.a1 * ob[n], self.b1 * F2_b[n] * np.sqrt(S2_b[n]))
-
-    def omega_wall_update(self, G):
-        """omegaWallFunction::updateCoeffs on all omegaWallFunction patches: sets wall-cell G and omega and the
-        patch values (binomial blending n = 2, G from the log-law)."""
-        m = self.mesh
-        k = self.k.internal
-        G0 = np.zeros_like(k, dtype=float)
-        om0 = np.zeros_like(k, dtype=float)
-        for n in self.owf:
-            p = m.patch[n]
-            fc = p.faceCells
-            w = self.cornerWeights[n]
-            y = self.wd.near[n]
-            nutw = self.nut.bc[n].value
-            nuw = self.nu
-            sk = np.sqrt(k[fc])
-            omegaVis = w * 6.0 * nuw / (self.wf_beta1 * (y * y))
-            omegaLog = w * sk / (self.Cmu25 * self.kappa * y)
-            np.add.at(om0, fc, np.power(np.power(omegaVis, self.wf_n) + np.power(omegaLog, self.wf_n),
-                                        1.0 / self.wf_n))
-            magGradUw = np.linalg.norm(self.U.bc[n].snGrad(), axis=1)
-            np.add.at(G0, fc, w * (nutw + nuw) * magGradUw * self.Cmu25 * sk / (self.kappa * y))
-        for n in self.owf:
-            fc = m.patch[n].faceCells
-            self.omega.bc[n].value = om0[fc].copy()
-        for n in self.owf:
-            fc = m.patch[n].faceCells
-            G[fc] = G0[fc]
-            self.omega.internal[fc] = om0[fc]
+            elif not isinstance(b, FixedValue):
+                b.value = calc(n)
 
     def bound(self, f, lb):
         """bound(): cells below lb get max(average of max(f, lb) over the faces, lb) where f <= 0."""
@@ -757,6 +723,67 @@ class KOmegaSST:
         """nut + nu as a face value: linear interpolation of the cell field, patch values on patches."""
         return self.ops.interp(self.nut.internal + self.nu, {n: b.value + self.nu for n, b in self.nut.bc.items()})
 
+
+class KOmegaSST(RAS):
+    solves = ("omega", "k")
+    alphaK1, alphaK2 = 0.85, 1.0
+    alphaOmega1, alphaOmega2 = 0.5, 0.856
+    gamma1, gamma2 = 5.0 / 9.0, 0.44
+    beta1, beta2 = 0.075, 0.0828
+    betaStar = 0.09
+    a1, b1, c1 = 0.31, 1.0, 10.0
+    kMin = omegaMin = SMALL   # RASModel defaults in double precision; __init__ sets the instance's
+    wf_beta1 = 0.075   # omegaWallFunction beta1
+    wf_n = 2.0         # omegaWallFunction binomial exponent
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        # RASModel.C: kMin and omegaMin are SMALL unless the RAS dictionary sets them, and SMALL follows the scalar
+        # type (1e-15 double, 1e-6 float). omega's floor has to follow it: the step divides by omega twice ((F1 - 1)
+        # CD / omega with CD = 2 alphaOmega2 (grad k . grad omega) / omega), so a cell that bound() leaves at the
+        # floor comes back near 1 / floor one iteration later. From 1e-15 that is 1e18, the residual of the next
+        # omega solve squares to 1e52 and the first Krylov dot product leaves fp32 (3.4e38): inf, then NaN in every
+        # field. k is in no denominator of the step, and a healthy run carries k below 1e-6, so kMin keeps the
+        # double-precision value in both precisions.
+        self.kMin = _floor(self.ras, "kMin", SMALL)
+        self.omegaMin = _floor(self.ras, "omegaMin", self._small())
+        self.owf, self.cornerWeights = self._wall_patches(self.omega)
+
+        # constructor: bound(k), bound(omega); simpleFoam then calls turbulence->validate() = correctNut()
+        self.bound(self.k, self.kMin)
+        self.bound(self.omega, self.omegaMin)
+        self.correctNut()
+
+    # ---- pieces -------------------------------------------------------------------------------------------------
+    def F1(self, CD, CD_b):
+        def f(k, om, y, cd):
+            cdp = np.maximum(cd, 1.0e-10)
+            arg1 = np.minimum(np.minimum(np.maximum((1.0 / self.betaStar) * np.sqrt(k) / (om * y),
+                                                    500.0 * self.nu / (y * y * om)),
+                                         (4 * self.alphaOmega2) * k / (cdp * (y * y))), 10.0)
+            return np.tanh(arg1 ** 4)
+        kb, ob = self._bvals(self.k), self._bvals(self.omega)
+        return (f(self.k.internal, self.omega.internal, self.y, CD),
+                {n: f(kb[n], ob[n], self.y_b[n], CD_b[n]) for n in kb})
+
+    def F2(self):
+        def f(k, om, y):
+            arg2 = np.minimum(np.maximum((2.0 / self.betaStar) * np.sqrt(k) / (om * y),
+                                         500.0 * self.nu / (y * y * om)), 100.0)
+            return np.tanh(arg2 * arg2)
+        kb, ob = self._bvals(self.k), self._bvals(self.omega)
+        return f(self.k.internal, self.omega.internal, self.y), {n: f(kb[n], ob[n], self.y_b[n]) for n in kb}
+
+    def correctNut(self, S2=None, S2_b=None):
+        if S2 is None:
+            g, gb = self.ops.grad(self.U)
+            S2, S2_b = _symm_magsqr2(g), {n: _symm_magsqr2(v) for n, v in gb.items()}
+        F2, F2_b = self.F2()
+        kb, ob = self._bvals(self.k), self._bvals(self.omega)
+        self.nut.internal[:] = self.a1 * self.k.internal / np.maximum(self.a1 * self.omega.internal,
+                                                                     self.b1 * F2 * np.sqrt(S2))
+        self.nut_patches(lambda n: self.a1 * kb[n] / np.maximum(self.a1 * ob[n], self.b1 * F2_b[n] * np.sqrt(S2_b[n])))
+
     # ---- kOmegaSSTBase::correct ------------------------------------------------------------------------------------
     def correct(self, phi, solver):
         m = self.mesh
@@ -770,7 +797,11 @@ class KOmegaSST:
         GbyNu0 = _gbynu0(gU)
         G = nut.internal * GbyNu0
 
-        self.omega_wall_update(G)
+        def omega_wall(w, y, k, sk):   # binomial blending, n = 2
+            omegaVis = w * 6.0 * nu / (self.wf_beta1 * (y * y))
+            omegaLog = w * sk / (self.Cmu25 * self.kappa * y)
+            return np.power(np.power(omegaVis, self.wf_n) + np.power(omegaLog, self.wf_n), 1.0 / self.wf_n)
+        self.wall_update(omega, self.owf, self.cornerWeights, G, omega_wall)
 
         gk, gkb = ops.grad(k)
         go, gob = ops.grad(omega)
@@ -828,4 +859,134 @@ class KOmegaSST:
         self.bound(k, self.kMin)
 
         self.correctNut(S2, S2_b)
-        return self.res_omega, self.res_k
+        return {"omega": self.res_omega, "k": self.res_k}
+
+
+class KEpsilon(RAS):
+    """Standard k-epsilon (RAS/kEpsilon/kEpsilon.C, default coefficients) with epsilonWallFunction (stepwise
+    blending, no lowReCorrection: the log-law value in every wall cell)."""
+    solves = ("epsilon", "k")
+    C1, C2, C3 = 1.44, 1.92, 0.0
+    sigmak, sigmaEps = 1.0, 1.3
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        # both floors follow SMALL of the scalar type, as an OpenFOAM build of that precision has them: the step
+        # divides by k (epsilon / k) and by epsilon (nut)
+        self.kMin = _floor(self.ras, "kMin", self._small())
+        self.epsilonMin = _floor(self.ras, "epsilonMin", self._small())
+        self.ewf, self.cornerWeights = self._wall_patches(self.epsilon)
+        self.Cmu75 = self.Cmu ** 0.75
+        self.bound(self.k, self.kMin)
+        self.bound(self.epsilon, self.epsilonMin)
+        self.correctNut()
+
+    def correctNut(self):
+        kb, eb = self._bvals(self.k), self._bvals(self.epsilon)
+        self.nut.internal[:] = self.Cmu * (self.k.internal * self.k.internal) / self.epsilon.internal
+        self.nut_patches(lambda n: self.Cmu * (kb[n] * kb[n]) / eb[n])
+
+    def _D(self, sigma):
+        """nut / sigma + nu as a face value."""
+        nut = self.nut
+        return self.ops.interp(nut.internal / sigma + self.nu, {n: b.value / sigma + self.nu for n, b in nut.bc.items()})
+
+    def _transport(self, phi, f, sigma):
+        """div(phi, f) - laplacian(nut / sigma + nu, f)."""
+        ops = self.ops
+        eq = ops.div(phi, f, self.div[f.name][1], bounded=self.div[f.name][0])
+        if hasattr(ops, "sub_laplacian"):
+            ops.sub_laplacian(eq, self._D(sigma), f)                         # eq -= laplacian, never whole
+        else:
+            eq -= ops.laplacian(self._D(sigma), f)
+        return eq
+
+    def correct(self, phi, solver):
+        ops, k, epsilon = self.ops, self.k, self.epsilon
+        divU = ops.surface_integrate(phi)
+        gU, _ = ops.grad(self.U)
+        GbyNu = _gbynu0(gU)
+        G = self.nut.internal * GbyNu
+        self.wall_update(epsilon, self.ewf, self.cornerWeights, G,
+                         lambda w, y, k, sk: w * self.Cmu75 * (k * sk) / (self.kappa * y))
+
+        eq = self._transport(phi, epsilon, self.sigmaEps)
+        eq.source += ops.V * ((self.C1 * self.Cmu) * GbyNu * k.internal)
+        eq += ops.SuSp(((2.0 / 3.0) * self.C1 - self.C3) * divU, epsilon)
+        eq += ops.Sp(self.C2 * epsilon.internal / k.internal, epsilon)
+        eq.relax(self.relax["epsilon"])
+        for n in self.ewf:   # boundaryManipulate: epsilonWallFunction::manipulateMatrix
+            eq.setValues(self.mesh.patch[n].faceCells)
+        res = {"epsilon": solver(eq, "epsilon")}
+        epsilon.correct_bc()
+        self.bound(epsilon, self.epsilonMin)
+
+        eq = self._transport(phi, k, self.sigmak)
+        eq.source += ops.V * G
+        eq += ops.SuSp((2.0 / 3.0) * divU, k)
+        eq += ops.Sp(epsilon.internal / k.internal, k)
+        eq.relax(self.relax["k"])
+        res["k"] = solver(eq, "k")
+        k.correct_bc()
+        self.bound(k, self.kMin)
+
+        self.correctNut()
+        return res
+
+
+class SpalartAllmaras(RAS):
+    """Spalart-Allmaras one-equation model (Base/SpalartAllmaras/SpalartAllmarasBase.C, default coefficients, no ft2
+    term): nuTilda transported, d = the wall distance."""
+    solves = ("nuTilda",)
+    sigmaNut, Cb1, Cb2 = 0.66666, 0.1355, 0.622
+    Cw2, Cw3, Cv1, Cs = 0.3, 2.0, 7.1, 0.3
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.Cw1 = self.Cb1 / self.kappa ** 2 + (1.0 + self.Cb2) / self.sigmaNut
+        self.correctNut()
+
+    def fv1(self, nuTilda):
+        chi = nuTilda / self.nu
+        chi3 = chi * chi * chi
+        return chi, chi3 / (chi3 + self.Cv1 ** 3)
+
+    def correctNut(self):
+        nt = self.nuTilda
+        self.nut.internal[:] = nt.internal * self.fv1(nt.internal)[1]
+        self.nut_patches(lambda n: nt.bc[n].value * self.fv1(nt.bc[n].value)[1])
+
+    def correct(self, phi, solver):
+        ops, nt, nu = self.ops, self.nuTilda, self.nu
+        x = nt.internal
+        chi, fv1 = self.fv1(x)
+        gU, _ = ops.grad(self.U)
+        w = gU - np.swapaxes(gU, -1, -2)                       # 2 skew(grad U)
+        Omega = np.sqrt(0.5 * (w * w).sum(axis=(-1, -2)))      # sqrt(2) |skew(grad U)|
+        kd2 = (self.kappa * self.y) ** 2
+        fv2 = 1.0 - chi / (1.0 + chi * fv1)
+        Stilda = np.maximum(Omega + fv2 * x / kd2, self.Cs * Omega)
+        r = np.minimum(x / (np.maximum(Stilda, self._small()) * kd2), 10.0)
+        r2 = r * r
+        g = r + self.Cw2 * (r2 * r2 * r2 - r)
+        g2 = g * g
+        fw = g * np.power((1.0 + self.Cw3 ** 6) / (g2 * g2 * g2 + self.Cw3 ** 6), 1.0 / 6.0)
+        gn, _ = ops.grad(nt)
+
+        D = ops.interp((x + nu) / self.sigmaNut, {n: (b.value + nu) / self.sigmaNut for n, b in nt.bc.items()})
+        eq = ops.div(phi, nt, self.div["nuTilda"][1], bounded=self.div["nuTilda"][0])
+        if hasattr(ops, "sub_laplacian"):
+            ops.sub_laplacian(eq, D, nt)                                     # eq -= laplacian, never whole
+        else:
+            eq -= ops.laplacian(D, nt)
+        eq.source += ops.V * ((self.Cb2 / self.sigmaNut) * _dot(gn, gn) + self.Cb1 * Stilda * x)
+        eq += ops.Sp(self.Cw1 * fw * x / (self.y * self.y), nt)
+        eq.relax(self.relax["nuTilda"])
+        res = {"nuTilda": solver(eq, "nuTilda")}
+        nt.correct_bc()
+        self.bound(nt, 0.0)
+        self.correctNut()
+        return res
+
+
+MODELS = {"kOmegaSST": KOmegaSST, "kEpsilon": KEpsilon, "SpalartAllmaras": SpalartAllmaras}
