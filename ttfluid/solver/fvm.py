@@ -221,11 +221,12 @@ def SuSp(coeff, psi):
 
 def laplacian(gamma_f, gamma_b, psi, correct=True, limit=None):
     """Gauss linear corrected laplacian(gamma, psi); gamma_f on internal faces, gamma_b per patch. `limit`: the
-    coefficient of `limited corrected <limit>` (None: corrected)."""
+    coefficient of `limited corrected <limit>` (None: corrected), or "orthogonal": 1 / |d| coefficients and no correction."""
     mesh = psi.mesh
     M = FvMatrix(psi)
     gms = gamma_f * mesh.magSf
-    M.upper = mesh.nonOrthDeltaCoeffs * gms
+    orthogonal = limit == "orthogonal"
+    M.upper = (mesh.deltaCoeffs if orthogonal else mesh.nonOrthDeltaCoeffs) * gms
     M.lower = M.upper.copy()
     M.negSumDiag()
     for k, b in psi.bc.items():
@@ -233,7 +234,7 @@ def laplacian(gamma_f, gamma_b, psi, correct=True, limit=None):
         pg = pg if psi.width == 1 else pg[:, None]
         M.internalCoeffs[k] = pg * b.gradientInternalCoeffs()
         M.boundaryCoeffs[k] = -pg * b.gradientBoundaryCoeffs()
-    if correct:
+    if correct and not orthogonal:
         corr = nonorth_correction(psi, limit=limit)
         cf = (gms[:, None] * corr) if corr.ndim > 1 else gms * corr
         M.faceFluxCorrection = cf
