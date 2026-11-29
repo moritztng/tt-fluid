@@ -159,6 +159,8 @@ What the runs in `results/` grade as:
 | SPUMA SPDP with the inlet 1 % and 0.3 % too fast, wrong on purpose | 201-800 | +82.0 and +43.5 | 17.8 | both fail |
 | tt-fluid, Blackhole Galaxy, eight 4-chip runs pooled | 201-799 | -5.7 +- 4.9 | 12.5 | pass |
 | the eight one by one | 201-799 | -21.6 to +10.2 | 17.8 | 7 pass, 1 fails (-21.6, by 3.8) |
+| tt-fluid with the multigrid pressure solve, Blackhole Galaxy, eight 2-chip runs pooled | 201-799 | -8.0 +- 5.9 | 12.5 | pass |
+| the eight one by one | 201-799 | -33.7 to +9.1 | 17.8 | 7 pass, 1 fails (-33.7) |
 | the build before the fp32 omega floor, seven 4-chip runs pooled | 201-799 | -3.3 +- 4.9 | 12.5 | pass |
 | the seven one by one | 201-799 | -17.8 to +7.0 | 17.8 | 6 pass, 1 fails (-17.8, by 0.03) |
 | that build, Blackhole Galaxy, 2 chips | 201-3499 | -3.1 | 17.8 | pass |
@@ -182,9 +184,20 @@ their noise, so the floor does not move the drag. The two 2-chip runs are that e
 Taken alone, iterations 201-800 of the QuietBox 2 run read -22.8, outside the band for one run; pooled with the other
 eight of that build the nine read -5.7 +- 4.6.
 
+The matched-multigrid pressure solve (`--amg`, [tutorial](tutorial.md) Part 2) changes the trajectory, so it has
+its own pool: eight 2-chip runs at once on one Blackhole Galaxy, from the same eight starts (`glx5k_*.hist.json`). They
+read -8.0 +- 5.9 counts against the 12.5 bar. Their means spread 4.7 counts on the pooled mean where the rule gives 3.1,
+mostly from one run at -33.7, and the pooled error is the wider of the two. These runs do not pass the iteration-5
+check: PCG with a multigrid preconditioner takes a few large steps where the Jacobi one takes many small ones, so a
+start 1e-7 away is already 9 counts off by iteration 5. `--draws` pools runs of the same images from such starts
+without that check and prints the distance. It is the caller's statement that the runs are one program, so it belongs
+with runs whose image digests are equal, as these are. Changes that leave the final state bitwise equal to these runs
+(the later assembly and kernel changes were accepted on that test) carry this grade.
+
 ```bash
 G=results/tenstorrent/galaxy-blackhole; Q=results/tenstorrent/quietbox2-p300x4
 python3 bench/cdgrade.py --run $G/glx3_2_0-1-4-5.hist.json:0 $(for f in $G/glx3_2_[1-9]*.hist.json; do echo --pool $f:0; done)
+python3 bench/cdgrade.py --draws --run $G/glx5k_0-1.hist.json:0 $(for f in $G/glx5k_[1-9]*.hist.json; do echo --pool $f:0; done)
 # the build before the fp32 omega floor: its seven Galaxy runs, then all nine
 python3 bench/cdgrade.py --run $G/d_l0_b0.hist.json:0 $(for f in $G/glx1_*.hist.json; do echo --pool $f:0; done)
 python3 bench/cdgrade.py --run $G/d_l0_b0.hist.json:0 $(for f in $G/glx1_*.hist.json; do echo --pool $f:0; done) \
