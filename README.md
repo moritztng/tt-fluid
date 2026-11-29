@@ -161,6 +161,10 @@ with `ruff` and a full-history `gitleaks` scan.
 - Boundary conditions: fixedValue, uniformFixedValue, zeroGradient, fixedGradient, inletOutlet, noSlip, slip,
   symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions. Cyclic and wedge
   patches are not supported yet.
+- Schemes: `Gauss linear` gradients (`cellLimited Gauss linear 1` on a named field), `upwind`, `linear`,
+  `linearUpwind`, `linearUpwindV` and `limitedLinear` convection, `Gauss linear corrected` laplacians, no non-orthogonal
+  correctors. The only fvOption is `velocityDampingConstraint`. A case that asks for anything else is refused with the
+  file, the key and the value, so a case that loads solves what its dictionaries state.
 - The device works in fp32. Results differ from OpenFOAM's fp64 at the level shown in the accuracy table, and a
   one-chip run differs from a two-chip run by about 1 % in residuals after 3 iterations because the partition changes
   the order of fp32 sums. Each partition is deterministic.
