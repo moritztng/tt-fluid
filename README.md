@@ -60,7 +60,7 @@ such GPUs. A whole 8-GPU server with eight cases per GPU (64 busy host cores) ha
 GPU power is the measured board power while busy, plus a host share. The QuietBox 2 is charged its full 1.3 kW system
 rating (not a measurement). NVIDIA gets its cheapest documented price and its fastest measured precision mode (SPDP:
 fp32 fields with fp64 solver sums). The QuietBox 2 row is the v0.1.0 run. The run line in the
-[tutorial](docs/tutorial.md#part-2-hpc_motorbike-small-on-a-quietbox-2) is faster on the device (43.2 s for the
+[tutorial](docs/tutorial.md#part-2-hpc_motorbike-small-on-a-quietbox-2) is faster on the device (40.5 s for the
 first 100 iterations on two chips against 161 s for the v0.1.0 line), and its run on a whole QuietBox 2 is not in this
 table yet.
 

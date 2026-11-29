@@ -26,6 +26,10 @@ QuietBox 2: the cost table in the README does not use them.
 | `MG5c.2` | `MG5c.1` again | 100 | 49.39 s | 49.43 s | not recorded | not recorded |
 | `S5.1` | the tutorial's line: `MG.1` with `--page 32 --wplace 3 --dedup 2 --tdefer 1`, same build and chips | 100 | 43.22 s | 43.26 s | not recorded | not recorded |
 | `S5.2` | `S5.1` again | 100 | 43.22 s | 43.27 s | not recorded | not recorded |
+| `L6c.1` | `S5.1`'s images on build c8a4cad (the kernels of the two options below, both off) | 100 | 43.19 s | 43.22 s | not recorded | not recorded |
+| `L6c.2` | `L6c.1` again | 100 | 43.19 s | 43.22 s | not recorded | not recorded |
+| `L6.1` | the tutorial's line: `S5.1` with `--deadpass 1 --kfold 1 --gcache 4`, same build and chips | 100 | 40.46 s | 40.50 s | not recorded | not recorded |
+| `L6.2` | `L6.1` again | 100 | 40.45 s | 40.50 s | not recorded | not recorded |
 
 - Device time is core 0's cycle count over the iterations at 1350 MHz (`run 0 wall ... ticks [...]` in each log). The
   process wall includes the image upload, the state download and the save.
@@ -57,4 +61,8 @@ QuietBox 2: the cost table in the README does not use them.
   phases `mom`, `p_asm`, `turb_asm` and `flux`). All four legs end on the same residuals and forces (`last` in each
   `jsonl`): the four options move data, not values. Their `*.clk` files have a sample every 2 s (`n12`, `n13`); the
   800 MHz samples at either end are the chips idle before and after the run, every sample between is 1343 or 1350.
+- `L6c` and `L6` ran interleaved (`L6c.1`, `L6.1`, `L6.2`, `L6c.2`) on 2026-11-29, chips 12 and 13. 43.19 s / 40.45 s
+  = 1.07, and 161.15 s / 40.45 s = 3.98 against `C.100`. Assembly takes 21.1 s of the 40.45 s against 23.4 s of the
+  43.19 s. All four legs end on the residuals and forces of `S5` (`last` in each `jsonl`). The `L6` images keep four
+  gather cache slots where `S5` has six: the two tables the options add take that L1 memory.
 - Home paths in the logs are shortened to `~`. Nothing else is edited.

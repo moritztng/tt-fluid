@@ -120,6 +120,10 @@ live-tile bitmap into one reserved SRAM tile that compute (`C_TBEGM`), NCRISC (`
 together to jump over dead tiles. Under `--tabdense`, split-gather shifted loads that a dense gather overwrites on every
 core are omitted as well. Off by default; the state stays bit-identical.
 
+On HPC_motorbike Small on two Blackhole chips the two together take the first 100 iterations of the multigrid line
+from 43.2 s to 40.5 s of device time (legs `L6c` and `L6`). Their two tables need L1 memory the gather cache had, so
+that line is lowered with `--gcache 4`.
+
 `ttfluid.resident.encode` packs the result into three uint32 streams per core, one for each kernel:
 
 - `vm_brisc.cpp` (BRISC) loads the core's arena and code, then runs the B stream: signals and waits, halo pushes with
