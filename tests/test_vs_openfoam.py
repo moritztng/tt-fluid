@@ -84,3 +84,16 @@ def test_model_constant_is_graded(pitz, models_ref, monkeypatch, model, const, w
     monkeypatch.setattr(turbulence.MODELS[model], const, wrong)
     worst = _model_steps(pitz, models_ref, model, "ell", its=(2,))
     assert max(worst.values()) > 1e-5, worst
+
+
+@pytest.mark.parametrize("steps,ok", [(5, True), (3, False)])
+def test_cos_third_acos(steps, ok):
+    """realizableKE's cos(acos(x) / 3) without trigonometry, against numpy's in long double; too few Newton steps fail."""
+    from ttfluid.solver.turbulence import _cos_third_acos
+    x = np.clip(np.concatenate([np.linspace(-1, 1, 200001), -1 + np.logspace(-17, 0, 500), 1 - np.logspace(-17, 0, 500)]), -1, 1)
+    err = np.abs(_cos_third_acos(x, steps) - np.cos(np.arccos(x.astype(np.longdouble)) / 3)).max()
+    assert (err < 1e-15) == ok, err
+    if ok:
+        x32 = x.astype(np.float32)
+        assert _cos_third_acos(x32).dtype == np.float32
+        assert np.abs(_cos_third_acos(x32) - np.cos(np.arccos(x32.astype(np.longdouble)) / 3)).max() < 2e-7
