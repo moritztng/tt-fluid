@@ -188,7 +188,7 @@ ap.add_argument("--pseg", type=int, default=0, help="as run_vm.py: a split gathe
 ap.add_argument("--os", type=int, default=0, help="1: BRISC built for size (#pragma GCC optimize Os), 2: NCRISC too, for a program over the kernel config buffer")
 ap.add_argument("--stock-sfpu", action="store_true", help="disable Blackhole fast SFPU ops (CFD_STOCK_SFPU), for A/B comparison")
 ap.add_argument("--sfpu-break", action="store_true", help=argparse.SUPPRESS)   # broken-arm test: zero fast SFPU tile fold (CFD_BREAK_SFPU)
-ap.add_argument("--prof", action="store_true", help="census build: per-op cycles of every interpreter (CFD_PROF), means over all K x 72 cores")
+ap.add_argument("--prof", action="store_true", help="census build: per-op cycles of every interpreter (CFD_PROF), means over all cores, every core's header to <out>_hdr.npy")
 ap.add_argument("--prof-pc", default="", metavar="C0:C1,B0:B1,N0:N1", help="with --prof: the census counts only the ops at these words of the "
                 "compute, BRISC and NCRISC streams (half-open, word offsets into the image's c, b and n), so one leg per window splits a "
                 "loop by part. The run itself is the --prof run")
@@ -1369,6 +1369,8 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None):
     if a.prof:
         from ttfluid.resident.census import prof
         res["census"] = prof(hdr)
+        res["hdr"] = str(Path(a.out).with_suffix("")) + f"{tag}_hdr.npy"   # every core's header: the census per core
+        np.save(res["hdr"], hdr)
     if ref is not None:
         eh, es = ref
         worst = 0.0
