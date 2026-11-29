@@ -158,11 +158,15 @@ with `ruff` and a full-history `gitleaks` scan.
 ## Limitations
 
 - Steady incompressible flow only: simpleFoam with k-omega SST on the device. The laminar path runs on the CPU solver.
-- Boundary conditions: fixedValue, uniformFixedValue, zeroGradient, fixedGradient, inletOutlet, noSlip, slip,
-  symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions.
+- Boundary conditions: fixedValue, uniformFixedValue, surfaceNormalFixedValue, uniformNormalFixedValue (both without
+  a ramp), zeroGradient, fixedGradient, inletOutlet, pressureInletOutletVelocity, noSlip, slip, symmetry,
+  symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions. inletOutlet and
+  pressureInletOutletVelocity are for patches where the flow leaves: a face with inflow stops the run.
 - Cyclic patches, translational and rotational, with matching faces on the two sides. cyclicAMI and wedge patches are
   not supported yet.
 - `constant/MRFProperties` zones (constant omega) and a pressure pinned by `pRefCell` run on the CPU solver.
+- Porous zones: `explicitPorositySource` in fvOptions with the DarcyForchheimer or fixedCoeff model on a cellZone.
+  velocityDampingConstraint is the only other fvOption that is read; a case with any other active one is refused.
 - `relaxationFactors { fields { p } }` is applied, as are the equation factors.
 - The device works in fp32. Results differ from OpenFOAM's fp64 at the level shown in the accuracy table, and a
   one-chip run differs from a two-chip run by about 1 % in residuals after 3 iterations because the partition changes
