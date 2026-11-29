@@ -71,13 +71,18 @@ def _model(case):
     f = _first(case, "constant/turbulenceProperties", "constant/momentumTransport")
     if f is None:
         return "laminar"
-    t = _text(f)
-    sim = re.search(r"\bsimulationType\s+(\w+)", t)
-    sim = sim.group(1) if sim else "RAS"
-    if sim == "laminar":
-        return sim
-    m = re.search(r"\b(?:RASModel|LESModel|model)\s+(\w+)\s*;", _block(t, sim) or t)
-    return f"{sim} {m.group(1) if m else '?'}"
+    try:        # the solver's reader follows #include and $macros (RASModel $RASturbModel;)
+        d = foamio.read_dict(f)
+        sim = d.get("simulationType", ["RAS"])[0]
+        sub = d.get(sim) if isinstance(d.get(sim), dict) else d
+        model = (sub.get(f"{sim}Model") or sub.get("model") or ["?"])[0]
+    except Exception:  # noqa: BLE001 - a dictionary the reader rejects is still counted, by pattern
+        t = _text(f)
+        sim = re.search(r"\bsimulationType\s+(\w+)", t)
+        sim = sim.group(1) if sim else "RAS"
+        m = re.search(r"\b(?:RASModel|LESModel|model)\s+(\w+)\s*;", _block(t, sim) or t)
+        model = m.group(1) if m else "?"
+    return sim if sim == "laminar" else f"{sim} {model}"
 
 
 def _bcs(path):
