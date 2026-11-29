@@ -2,6 +2,8 @@
 gather cell values to faces, combine per face, scatter-add face values to cells."""
 import numpy as np
 
+from .fields import symmetry_grad
+
 
 def scatter_faces(mesh, internal_face_vals, patch_face_vals=None):
     """Sum of face values into cells: +owner, -neighbour (the divergence pattern). Shapes (nInt, ...).
@@ -71,6 +73,7 @@ def grad(field, cell_vals=None, bvals=None):
             ndg = nf[:, 0] * gi[:, 0] + nf[:, 1] * gi[:, 1] + nf[:, 2] * gi[:, 2]
             gb[name] = gi + nf * (sn - ndg)[:, None]
         else:
+            gi = symmetry_grad(p, gi)
             ndg = nf[:, 0, None] * gi[:, 0] + nf[:, 1, None] * gi[:, 1] + nf[:, 2, None] * gi[:, 2]
             gb[name] = gi + nf[:, :, None] * (sn - ndg)[:, None, :]
     return g, gb
