@@ -63,9 +63,12 @@ class Case:
                                  maxIter=int(_scalar(d.get("maxIter"), 1000)),
                                  minIter=int(_scalar(d.get("minIter"), 0)))
 
-    def relax(self, name):
-        eq = self.solution.get("relaxationFactors", {}).get("equations", {})
-        return _scalar(_lookup(eq, name), 0.0)
+    def relax(self, name, kind="equations"):
+        """The equation (or, kind="fields", the field) relaxation factor of `name`; 0 = none. A relaxationFactors
+        dictionary without the two sub-dictionaries is the old flat form, read for both."""
+        rf = self.solution.get("relaxationFactors", {})
+        d = rf.get(kind, {}) if "fields" in rf or "equations" in rf else rf
+        return _scalar(_lookup(d, name), 0.0)
 
     def div_scheme(self, key):
         divs = self.schemes["divSchemes"]
@@ -253,6 +256,8 @@ class SimpleFoam:
             HbyA = HbyA - (rAU - rAtU)[:, None] * gp
         if not any(b.fixes_value for b in p.bc.values()):
             raise NotImplementedError("pressure reference cell")
+        alpha = self.case.relax("p", "fields")
+        p0 = p.internal.copy() if 0 < alpha < 1 else None
         pEqn = ops.laplacian(ops.interp(rAtU), p)
         pEqn.source += V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
         if self.matrix_hook is not None:      # e.g. drivaer/grade_pmatrix.py: the p system as handed to the solver
@@ -262,6 +267,9 @@ class SimpleFoam:
         self._phase("flux")
         self.phi = phiHbyA - pEqn.flux()
         self.check_outflow()
+        if p0 is not None:      # p.relax(): the flux above is the unrelaxed solution's, the momentum corrector's p is not
+            p.internal = p0 + alpha * (p.internal - p0)
+            p.correct_bc()
         gp, _ = ops.grad(p)
         U.internal[:] = HbyA - rAtU[:, None] * gp
         U.internal[:, ~m.solutionD] = 0.0

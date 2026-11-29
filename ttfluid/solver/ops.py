@@ -14,6 +14,7 @@ import numpy as np
 
 from . import fvc, fvm, linsolve
 from .ell import Ell
+from .mesh import NO_BC
 
 
 # =================================================================================================================
@@ -46,13 +47,15 @@ class FaceOps:
     def __init__(self, mesh, dtype=np.float64):
         if dtype != np.float64:
             raise ValueError("the face backend is the fp64 oracle")
+        if getattr(mesh, "cyclic", None):
+            raise NotImplementedError("cyclic patches run on the ell backend only (checked against OpenFOAM directly)")
         self.mesh, self.dtype = mesh, dtype
         self.V = mesh.V
-        self.magSf = Surf(mesh.magSf, {p.name: p.magSf for p in mesh.patches if p.type != "empty"})
+        self.magSf = Surf(mesh.magSf, {p.name: p.magSf for p in mesh.patches if p.type not in NO_BC})
 
     def cells_on(self, x):
         """Patch dict of the face-cell values of x (extrapolated patch values)."""
-        return {p.name: x[p.faceCells] for p in self.mesh.patches if p.type != "empty"}
+        return {p.name: x[p.faceCells] for p in self.mesh.patches if p.type not in NO_BC}
 
     def grad(self, field):
         return fvc.grad(field)
@@ -231,16 +234,26 @@ class EllOps:
         return self.rowsum(a * b)
 
     def cells_on(self, x):
-        return {p.name: x[p.faceCells] for p in self.mesh.patches if p.type != "empty"}
+        return {p.name: x[p.faceCells] for p in self.mesh.patches if p.type not in NO_BC}
 
     # ---- face values ------------------------------------------------------------------------------------------------
+    def nb(self, x, r=None):
+        """The value across each slot's face, x[cnbr] (of rows r on the host path). Across a rotational cyclic pair a
+        vector arrives rotated into the row cell's frame (R v) and a tensor as R T R^T; scalars pass."""
+        xo = x[self.cnbr] if r is None else x[self.cnbr[r]]
+        if x.ndim > 1:
+            for on, R in self.e.rot:
+                on = on if r is None else on[r]
+                xo = np.where(_b(on, xo), _rotate(R.astype(self.dtype), xo), xo)
+        return xo
+
     def interp(self, x, xb=None, internal_only=False):
         """Linear interpolate per slot as OpenFOAM orders it: w_own (x_own - x_nei) + x_nei, the same operands from
         both sides of a face; boundary slots carry the patch value (default: the cell value)."""
         e = self.e
         if not hasattr(x, "space"):     # a traced array passes through
             return self._interp_host(np.asarray(x, self.dtype), xb, slice(0, self.e.nCells))
-        xo = x[self.cnbr]
+        xo = self.nb(x)
         xs = np.broadcast_to(x[:, None], xo.shape)
         own = _b(e.side > 0, xo)
         xP, xN = np.where(own, xs, xo), np.where(own, xo, xs)
@@ -260,12 +273,11 @@ class EllOps:
         """interp of rows r on numpy arrays, in place: the same operations in the same order, two slot arrays live,
         not six. g: the ghost array, when the caller already built it."""
         e = self.e
-        cn = self.cnbr[r]
-        xs = np.broadcast_to(x[r, None], cn.shape + x.shape[1:])
+        xs = np.broadcast_to(x[r, None], self.cnbr[r].shape + x.shape[1:])
         own = _b(e.side[r] > 0, xs)
-        f = x[cn]                                  # x_P - x_N, then w_own (x_P - x_N) + x_N
+        f = self.nb(x, r)                          # x_P - x_N, then w_own (x_P - x_N) + x_N
+        xN = f.copy()
         np.copyto(f, xs, where=own)
-        xN = x[cn]
         np.copyto(xN, xs, where=~own)
         f -= xN
         f *= _b(e.wown[r], f)
@@ -288,10 +300,14 @@ class EllOps:
         """A face field read from disk as per-slot values, signed outward from each row cell."""
         e, m = self.e, self.mesh
         out = np.zeros(e.mask.shape, self.dtype)
-        out[e.internal] = np.asarray(i, float)[e.face[e.internal]] * e.side[e.internal]
+        out[e.inner] = np.asarray(i, float)[e.face[e.inner]] * e.side[e.inner]
+        if e.cyclic is not None:    # a pair face reads each side's own patch value, outward already
+            pv = np.stack([np.concatenate([np.broadcast_to(np.asarray(b[k], float), c.o.shape) for c in self.mesh.cyclic
+                                           for k in [getattr(c, s)]]) for s in ("a", "b")], 1)
+            out[e.cyclic] = pv[e.face[e.cyclic] - e.nInt, (e.side[e.cyclic] < 0).astype(int)]
         g = np.zeros(e.nGhost)
         for name, sl in e.ghost.items():
-            if name in b:
+            if name in b and sl.stop > sl.start:
                 g[sl.start - e.nCells:sl.stop - e.nCells] = b[name]
         out[e.boundary] = g[-1 - e.face[e.boundary]]
         return out
@@ -358,7 +374,7 @@ class EllOps:
 
     def _cell_limited_traced(self, x, g, bvd):
         e = self.e
-        xo = x[self.cnbr]
+        xo = self.nb(x)
         xs = np.broadcast_to(x[:, None], xo.shape)
         bv = self.bslots(bvd, x)
         nb = np.where(_b(e.internal, xo), xo, np.where(_b(e.boundary, bv), bv, xs))
@@ -382,7 +398,7 @@ class EllOps:
         cn = self.cnbr[r]
         dlim = e.slot_dlim(r)
         xr, gr = x[r], g[r]
-        xo = x[cn]
+        xo = self.nb(x, r)
         xs = np.broadcast_to(xr[:, None], xo.shape)
         nb = np.where(_b(e.internal[r], xo), xo, np.where(_b(e.boundary[r], bv), bv, xs))
         del xo
@@ -424,7 +440,7 @@ class EllOps:
         x = field.internal
         bvd = {k: b.snGrad() for k, b in field.bc.items()}
         if hasattr(x, "space") or hasattr(g, "space"):
-            xo = x[self.cnbr]
+            xo = self.nb(x)
             i = e.dc * (xo - x[:, None]) + self.nonorth_corr(g)
             bv = self.bslots(bvd, x)
             return np.where(e.boundary, bv, np.where(e.internal, i, 0))
@@ -438,7 +454,7 @@ class EllOps:
             c = _dot(cr, gf) if g.ndim == 2 else _vdot(cr, gf)
             del gf, cr
             c = np.where(_b(e.internal[r], c), c, 0)
-            i = e.dc[r] * (x[self.cnbr[r]] - x[r, None]) + c
+            i = e.dc[r] * (self.nb(x, r) - x[r, None]) + c
             del c
             out[r] = np.where(e.boundary[r], self._bslots_rows(gb, r), np.where(e.internal[r], i, 0))
         return out
@@ -574,9 +590,9 @@ class EllOps:
     def _lu_flux(self, x, g, phi, phiO, own, up_self, scheme, r, dother, dself):
         """phi x linearUpwind(V) correction on the slots of rows r (all rows on the traced path)."""
         e = self.e
-        cn = self.cnbr if r is None else self.cnbr[r]   # the traced path needs the array itself (index space by id)
+        go = self.nb(g, r)
+        xo = self.nb(x, r) if scheme == "linearUpwindV" and x.ndim > 1 else None
         r = slice(None) if r is None else r
-        go = g[cn]
         if hasattr(go, "space"):
             gup = np.where(_b(up_self, go), np.broadcast_to(g[:, None], go.shape), go)
             d = np.where(up_self[..., None], dself, dother)
@@ -590,7 +606,6 @@ class EllOps:
         del gup, d
         if scheme == "linearUpwindV" and x.ndim > 1:
             # linearUpwindV::correction: the correction may not pass the linear-interpolate's own difference
-            xo = x[cn]
             xs = np.broadcast_to(x[r, None], xo.shape)
             xP, xN = np.where(_b(own, xo), xs, xo), np.where(_b(own, xo), xo, xs)
             wl = _b(e.wown[r], xo)
@@ -609,10 +624,10 @@ class EllOps:
         e = self.e
         x = field.internal
         g, _ = self.grad(field)
-        xo = x[self.cnbr]
+        xo = self.nb(x)
         own = e.side > 0
         xP, xN = np.where(own, x[:, None], xo), np.where(own, xo, x[:, None])
-        gs, go = np.broadcast_to(g[:, None], (e.nCells, e.S, 3)), g[self.cnbr]
+        gs, go = np.broadcast_to(g[:, None], (e.nCells, e.S, 3)), self.nb(g)
         gP, gN = np.where(own[..., None], gs, go), np.where(own[..., None], go, gs)
         d = np.where(own[..., None], e.dCC, -e.dCC)  # C_nei - C_own
         gradf = xN - xP
@@ -687,11 +702,11 @@ class EllMatrix:
 
     def offx(self, x):
         if type(x) is not np.ndarray or type(self.off) is not np.ndarray:
-            xo = x[self.ops.cnbr]
+            xo = self.ops.nb(x)
             return self._rs(_b(self.off, xo) * xo)
         out = np.empty(x.shape, np.result_type(self.off, x))
         for r in self.ops._rows():
-            xo = x[self.ops.cnbr[r]]
+            xo = self.ops.nb(x, r)
             out[r] = self._rs(_b(self.off[r], xo) * xo)
         return out
 
@@ -739,7 +754,7 @@ class EllMatrix:
         gives the owner's upper x_N - lower x_P from either side), internalCoeffs x - boundaryCoeffs on patches."""
         e = self.e
         x = self.psi.internal
-        f = np.where(e.internal, self.off * (x[self.ops.cnbr] - x[:, None]), 0)
+        f = np.where(e.internal, self.off * (self.ops.nb(x) - x[:, None]), 0)
         f = f + np.where(e.boundary, self.bdiag * x[:, None] - self.bsrc, 0)
         if self.fluxCorr is not None:
             f = f + self.fluxCorr
@@ -765,13 +780,24 @@ class EllMatrix:
         psi = self.psi
         x = psi.internal
         bsrc = self.source + self._rs(self.bsrc)
+        offc = lambda c: self.off
+        if psi.width > 1 and self.e.rot:
+            # across a rotational cyclic pair a component couples to all three on the other side. As OpenFOAM's
+            # segregated solve (cyclicFvPatchField::updateInterfaceMatrix, transformCoupleField): diag(R) of the
+            # coupling stays in the matrix, the rest goes to the source with the incoming values
+            rc = [sum(np.where(on, R[c, c], 0.0) for on, R in self.e.rot) + ~sum(on for on, R in self.e.rot).astype(bool)
+                  for c in range(3)]
+            xo, xr = x[self.ops.cnbr], self.ops.nb(x)
+            bsrc = bsrc - np.stack([self._rs(self.off * (xr[..., c] - rc[c].astype(self.ops.dtype) * xo[..., c]))
+                                    for c in range(3)], 1)
+            offc = lambda c: self.off * rc[c].astype(self.ops.dtype)
         comps = [None] if psi.width == 1 else [c for c in range(psi.width) if self.ops.mesh.solutionD[c]]
         km = None if symmetric else getattr(self.ops, "krylov_multi", None)
         if km is not None and len(comps) > 1 and self.ops.device is None:
             As, xcs, bs = [], [], []
             for c in comps:
                 diag = self.diag + self.bdiag_c(c)
-                As.append(_EllOp(diag, self.off, self.ops.cnbr, self.ops.rowsum, self.ops.rowdot))
+                As.append(_EllOp(diag, offc(c), self.ops.cnbr, self.ops.rowsum, self.ops.rowdot))
                 xcs.append(x[:, c].copy())
                 bs.append(bsrc[:, c])
             perfs = km(As, xcs, bs, controls)
@@ -782,7 +808,7 @@ class EllMatrix:
             for c in comps:
                 diag = self.diag + self.bdiag_c(0 if c is None else c)
                 b = bsrc if c is None else bsrc[:, c]
-                A = _EllOp(diag, self.off, self.ops.cnbr, self.ops.rowsum, self.ops.rowdot)
+                A = _EllOp(diag, offc(c), self.ops.cnbr, self.ops.rowsum, self.ops.rowdot)
                 if self.ops.device is not None and (symmetric or self.ops.device_all):   # SpMV on the chip
                     A = _DeviceOp(A, self.ops.device)
                 xc = (x if c is None else x[:, c]).copy()
@@ -827,6 +853,14 @@ class _EllOp:
 
 def _dot(a, b):
     return a[..., 0] * b[..., 0] + a[..., 1] * b[..., 1] + a[..., 2] * b[..., 2]
+
+
+def _rotate(R, x):
+    """R v on the last axis of a vector field (..., 3), R T R^T on the last two of a tensor field (..., 3, 3)."""
+    rv = lambda v: np.stack([R[i, 0] * v[..., 0] + R[i, 1] * v[..., 1] + R[i, 2] * v[..., 2] for i in range(3)], -1)
+    if x.ndim == 3:
+        return rv(x)
+    return rv(np.stack([R[i, 0] * x[..., 0, :] + R[i, 1] * x[..., 1, :] + R[i, 2] * x[..., 2, :] for i in range(3)], -2))
 
 
 def _vdot(a, T):

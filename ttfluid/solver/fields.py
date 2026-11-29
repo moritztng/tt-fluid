@@ -8,6 +8,8 @@ import re
 
 import numpy as np
 
+from .mesh import NO_BC
+
 
 class BC:
     """Base: a patch field. `value` holds the current patch values, shape (nFaces,) or (nFaces, 3)."""
@@ -272,7 +274,7 @@ class VolField:
         reg = dict(REGISTRY, **(registry or {}))
         self.bc = {}
         for p in mesh.patches:
-            if p.type == "empty":
+            if p.type in NO_BC:
                 continue
             e = _entry(entries, p, self.width)
             self.bc[p.name] = reg[e["type"]](self, p, e)
@@ -308,8 +310,8 @@ class VolField:
         from . import foamio
         boundary = {}
         for p in self.mesh.patches:
-            if p.type == "empty":
-                boundary[p.name] = {"type": "empty"}
+            if p.type in NO_BC:
+                boundary[p.name] = {"type": p.type}
                 continue
             b = self.bc[p.name]
             e = {"type": _entry(self.entries, p, self.width)["type"]}
