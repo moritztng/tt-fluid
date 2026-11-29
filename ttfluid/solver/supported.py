@@ -13,8 +13,9 @@ from .foamio import read_dict
 DIV = {"vector": ("upwind", "linear", "linearUpwind", "linearUpwindV"),
        "scalar": ("upwind", "linear", "linearUpwind", "limitedLinear")}
 GRAD = ("Gauss linear", "cellLimited Gauss linear 1")      # the limited one on a named field only, never as default
-LAPLACIAN = ("Gauss linear corrected",)
-SNGRAD = ("corrected",)
+# the non-orthogonal correction of a laplacian (after `Gauss linear`) and of an snGrad; <psi> in [0, 1]
+SNGRAD = ("corrected", "uncorrected", "limited corrected <psi>", "limited <psi>")
+LAPLACIAN = tuple(f"Gauss linear {s}" for s in SNGRAD)
 INTERPOLATION = ("linear",)
 TRANSPORTED = {"kOmegaSST": ("k", "omega")}                 # the fields a turbulence model convects, beside U
 FVOPTIONS = ("velocityDampingConstraint",)
@@ -63,6 +64,48 @@ def fv_options(case):
                     yield f, name, d["type"][0], d
 
 
+def sngrad_limit(tokens):
+    """How an snGrad scheme (the words after `Gauss linear` of a laplacian scheme) treats the non-orthogonal
+    correction: None for corrected, 0 for uncorrected, psi for `limited corrected psi` and its old spelling
+    `limited psi` (limitedSnGrad). Raises ValueError for anything else."""
+    t = [str(x) for x in tokens]
+    if t in (["corrected"], ["uncorrected"]):
+        return None if t[0] == "corrected" else 0.0
+    if t[:1] == ["limited"] and (len(t) == 2 or (len(t) == 3 and t[1] == "corrected")) and 0.0 <= float(t[-1]) <= 1.0:
+        return float(t[-1])
+    raise ValueError(" ".join(t))
+
+
+def correction(schemes, field):
+    """(laplacian, snGrad) correction of `field` as `sngrad_limit` gives it, from an fvSchemes dictionary: the
+    laplacianSchemes entry whose last argument is the field (`laplacian(nuEff,U)`), the snGradSchemes entry
+    `snGrad(field)`, else each section's default. ValueError names an entry that is not implemented, or a field with
+    two different laplacian entries."""
+    laps = schemes.get("laplacianSchemes", {})
+    mine = {k: _words(v) for k, v in laps.items() if re.fullmatch(rf"laplacian\((.*,)?{re.escape(field)}\)", k)}
+    if len(set(mine.values())) > 1:
+        raise ValueError(f"laplacianSchemes: {len(mine)} different schemes for {field}")
+    lap = (next(iter(mine.values())) if mine else _words(laps.get("default", "none"))).split()
+    if lap[:2] != ["Gauss", "linear"] or len(lap) < 3:
+        raise ValueError(" ".join(lap))
+    sn = lookup(schemes.get("snGradSchemes", {}), f"snGrad({field})") or ["none"]
+    return sngrad_limit(lap[2:]), sngrad_limit(sn if isinstance(sn, list) else [sn])
+
+
+def _corrected(words, lap):
+    """True when the words are an implemented snGrad scheme, or `Gauss linear` + one for a laplacian."""
+    t = words.split()
+    if lap:
+        if t[:2] != ["Gauss", "linear"]:
+            return False
+        t = t[2:]
+    try:
+        sngrad_limit(t)
+        return True
+    except ValueError:
+        return False
+
+
 def _div(tokens, field, rank, grads):
     """None when `[bounded] Gauss <scheme> [argument]` is implemented for a field of this rank, else what is.
     linearUpwind names a gradSchemes entry by one word (`Gauss linear` names `Gauss`, which is `default`); the solver
@@ -105,8 +148,14 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
         bad(f"divSchemes {key}", lookup(divs, key) or "(no entry)", "Gauss linear")
     for sec, ok in (("laplacianSchemes", LAPLACIAN), ("snGradSchemes", SNGRAD), ("interpolationSchemes", INTERPOLATION)):
         for key, v in S.get(sec, {}).items():
-            if _words(v) not in ok:
+            if not (_words(v) in ok if sec == "interpolationSchemes" else _corrected(_words(v), sec == "laplacianSchemes")):
                 bad(f"{sec} {key}", v, " | ".join(ok))
+    for name in transported + ("p",):
+        try:
+            correction(S, name)
+        except ValueError as e:
+            if str(e).startswith("laplacianSchemes:"):
+                bad(f"laplacianSchemes laplacian(*,{name})", str(e).split(": ", 1)[1], "one scheme per field")
     if turbulence:
         wd = S.get("wallDist", {})
         if _words(wd.get("method", "meshWave")) != "meshWave":
