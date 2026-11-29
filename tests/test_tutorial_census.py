@@ -1,0 +1,70 @@
+"""The tutorial census names the first feature a case needs that the solver lacks, and passes only what loads."""
+import re
+import shutil
+from pathlib import Path
+
+import pytest
+
+from ttfluid.tools import tutorial_census as tc
+
+PITZ = Path(__file__).resolve().parents[1] / "cases" / "pitzDaily"
+
+
+def _sub(path, pattern, repl):
+    text, n = re.subn(pattern, repl, path.read_text(), count=1)
+    assert n == 1, (path, pattern)
+    path.write_text(text)
+
+
+@pytest.fixture
+def case(tmp_path):
+    return Path(shutil.copytree(PITZ, tmp_path / "pitzDaily"))
+
+
+def test_shipped_case_loads(case):
+    r = tc.census(case)
+    assert r["verdict"] == "PASS" and r["unsupported"] == []
+    assert r["solver"] == "simpleFoam" and r["model"] == "RAS kOmegaSST"
+
+
+BREAK = {       # one edit to the passing case -> the verdict it must turn into
+    "solver": ("system/controlDict", r"application\s+simpleFoam", "application pimpleFoam", "solver: pimpleFoam"),
+    "model": ("constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", r"RASModel\1kEpsilon", "model: RAS kEpsilon"),
+    "patch": ("constant/polyMesh/boundary", r"type(\s+)patch;", r"type\1cyclic;", "patch: cyclic"),
+    "bc": ("0/U", r"type(\s+)fixedValue;", r"type\1flowRateInletVelocity;", "bc: flowRateInletVelocity"),
+    "scheme": ("system/fvSchemes", r"linearUpwind grad\(U\)", "LUST grad(U)", "scheme: div LUST"),
+}
+
+
+@pytest.mark.parametrize("kind", BREAK)
+def test_one_missing_feature_is_named(case, kind):
+    file, pattern, repl, verdict = BREAK[kind]
+    _sub(case / file, pattern, repl)
+    r = tc.census(case)
+    assert r["verdict"] == verdict and r["unsupported"] == [verdict]
+
+
+def test_fvoption_and_mrf_are_named(case):
+    (case / "system/fvOptions").write_text("porous\n{\n    type explicitPorositySource;\n    active yes;\n}\n")
+    (case / "constant/MRFProperties").write_text("MRF1\n{\n    cellZone rotor;\n    active yes;\n}\n")
+    assert tc.census(case)["unsupported"] == ["fvOption: MRF", "fvOption: explicitPorositySource"]
+
+
+def test_unbuilt_mesh_is_not_a_pass(case):
+    shutil.rmtree(case / "constant/polyMesh")
+    assert tc.census(case)["verdict"] == "mesh: blockMesh"
+
+
+def test_a_feature_the_census_misses_still_fails_the_load(case, monkeypatch):
+    """With the patch check switched off, a cyclic case must still not pass: the solver itself refuses it."""
+    _sub(case / "constant/polyMesh/boundary", r"type(\s+)patch;", r"type\1cyclic;")
+    _sub(case / "0/U", r"type(\s+)fixedValue;", r"type\1cyclic;")
+    monkeypatch.setattr(tc, "PATCHES", tc.PATCHES | {"cyclic"})
+    assert tc.census(case)["verdict"].startswith("load: ")
+
+
+def test_gaps_counts_what_one_feature_alone_unblocks():
+    res = {"a": {"solver": "simpleFoam", "unsupported": ["model: RAS kEpsilon"]},
+           "b": {"solver": "simpleFoam", "unsupported": ["model: RAS kEpsilon", "patch: cyclic"]},
+           "c": {"solver": "pimpleFoam", "unsupported": ["solver: pimpleFoam"]}}
+    assert tc.gaps(res, "simpleFoam") == [("model: RAS kEpsilon", 1, 2), ("patch: cyclic", 0, 1)]
