@@ -249,6 +249,22 @@ def gaps(results, solver):
     return sorted(((k, alone[k], n) for k, n in any_.items()), key=lambda x: (-x[1], -x[2], x[0]))
 
 
+def plan(results, solver):
+    """Greedy order to add features in: [(feature, cases it completes, cases complete so far)]. Each step takes the
+    feature that completes the most cases of the solver, ties to the one more cases need."""
+    todo = [set(r["unsupported"]) for r in results.values() if r["solver"] == solver]
+    done, steps = sum(not t for t in todo), []
+    todo = [t for t in todo if t]
+    while todo:
+        need = Counter(f for t in todo for f in t)
+        f = max(sorted(need), key=lambda f: (sum(t == {f} for t in todo), need[f]))
+        todo = [t - {f} for t in todo]
+        done += sum(not t for t in todo)
+        steps.append((f, sum(not t for t in todo), done))
+        todo = [t for t in todo if t]
+    return steps
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("tutorials")
@@ -267,6 +283,9 @@ def main(argv=None):
     print("\nfeature                                  alone  any")
     for k, one, n_any in gaps(res, a.solver):
         print(f"{k:<40} {one:>5} {n_any:>4}")
+    print("\nadd in this order                        completes  total")
+    for k, new, total in plan(res, a.solver):
+        print(f"{k:<40} {new:>9} {total:>6}")
 
 
 if __name__ == "__main__":

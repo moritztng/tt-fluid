@@ -68,3 +68,4 @@ def test_gaps_counts_what_one_feature_alone_unblocks():
            "b": {"solver": "simpleFoam", "unsupported": ["model: RAS kEpsilon", "patch: cyclic"]},
            "c": {"solver": "pimpleFoam", "unsupported": ["solver: pimpleFoam"]}}
     assert tc.gaps(res, "simpleFoam") == [("model: RAS kEpsilon", 1, 2), ("patch: cyclic", 0, 1)]
+    assert tc.plan(res, "simpleFoam") == [("model: RAS kEpsilon", 1, 1), ("patch: cyclic", 1, 2)]
