@@ -30,7 +30,14 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from .analysis import PURE, live_outs, liveness
+from . import krylov
 from .trace import SCALAR, Space
+
+
+def _multi():
+    """The program carries a multi-RHS loop (--usolve / --tsolve not at default): schedule and place for its same-map
+    gather runs. Otherwise the lowering is byte-identical to the one before those loops existed."""
+    return (krylov.USOLVE, krylov.TSOLVE) != ("bicgstab", "bicgstab")
 
 SCRATCH = Space("scratch", 1024)   # one-tile temporaries of a fused run
 
@@ -1244,7 +1251,7 @@ def _lsched(code, space, log=print):
         q0 = pb
         def _gmap(ins):
             return tuple((id(c), id(p)) for _, c, p in ins[2]) if ins[0] == "gather" else None
-        paired = any(_gmap(blk[k]) is not None and _gmap(blk[k]) == _gmap(blk[k + 1])
+        paired = _multi() and any(_gmap(blk[k]) is not None and _gmap(blk[k]) == _gmap(blk[k + 1])
                      for k in range(len(blk) - 1))
         if len(blk) > 2 and not paired:
             pred, lastw, reads = [set() for _ in blk], {}, defaultdict(list)
@@ -2565,7 +2572,7 @@ class Machine:
                         moved += 1
                         self.cuts["tdefer-split"] += 1
                         continue
-                    if one_src and depth[i] <= 1 and cur and gsrc_cur is not None and gsrc is not None and gsrc != gsrc_cur:
+                    if one_src and (depth[i] <= 1 or not _multi()) and cur and gsrc_cur is not None and gsrc is not None and gsrc != gsrc_cur:
                         self.cuts["span-src"] += 1
                         close()
                     if (not npatch or self.pseg >= 3) and not srcs & (defs | pdefs) and dst not in defs | rd | shifted | pdefs | puses:
@@ -2573,17 +2580,17 @@ class Machine:
                         if cur and pnt != cur_nt:     # one tile count per segment, as below
                             self.cuts["tiles"] += 1
                             close()
-                        elif not one_src and depth[i] <= 1 and cur and self.span >= 2 and ps is not None and psrc is not None and ps != psrc:
+                        elif not one_src and (depth[i] <= 1 or not _multi()) and cur and self.span >= 2 and ps is not None and psrc is not None and ps != psrc:
                             self.cuts["span-src"] += 1
                             close()
                         cur.append(page)
                         cur_nt = pnt
-                        if depth[i] <= 1 and ps is not None:
+                        if (depth[i] <= 1 or not _multi()) and ps is not None:
                             psrc = ps
                         defs.add(dst)
                         rd |= srcs | {("H", h) for _, h in nxt[3] if h is not None}
                         shifted |= srcs
-                        if one_src and depth[i] <= 1 and gsrc is not None:
+                        if one_src and (depth[i] <= 1 or not _multi()) and gsrc is not None:
                             gsrc_cur = gsrc
                         npatch, skip = 1, True
                         self.cuts["pseg"] += 1
@@ -2971,7 +2978,7 @@ class Machine:
                                 # from it; apart, the gather patches its residue onto a zero page and drops the local half)
                                 assert s not in _mir_defs(out[-1])
                                 pos -= 1
-                            if self.hlate:
+                            if self.hlate and _multi():
                                 # Keep multi-component same-map gathers adjacent (e.g. off_matvec_multi band 0) by
                                 # hoisting their halos together ahead of the first gather in the same-map run.
                                 floor = last_def.get(s, seg_start)
@@ -2990,7 +2997,7 @@ class Machine:
                             for y in last_def:
                                 if last_def[y] >= pos and y != s:
                                     last_def[y] += 1
-                            for y in lastrd:
+                            for y in lastrd if _multi() else ():
                                 if lastrd[y] >= pos:
                                     lastrd[y] += 1
                             pushed[s] = h
@@ -3323,7 +3330,7 @@ class Machine:
                     rweight[r] += passes[j]
             for r in gregs:
                 if r in phys and isv(r):
-                    rweight[r] += 10 * passes[j]
+                    rweight[r] += (10 if _multi() else 1) * passes[j]
         # per register, heaviest first: the lowest of l1_vec L1 colours no interfering register holds, else a
         # DRAM colour the same way (a slot-wise pick leaves a loop's L1 slots idle through the outer body). An L1
         # colour is T tiles wide whatever the registers in it (a narrower multigrid value fills the front of its
