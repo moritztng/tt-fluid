@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- A case is refused when `fvSchemes`, `fvSolution`, `fvOptions` or `transportProperties` asks for something the solver
+  does not implement, with one error naming every such entry by file, key and value. Before, a gradient scheme given
+  as `default`, the laplacian, snGrad and interpolation schemes, `ddtSchemes`, `nNonOrthogonalCorrectors`,
+  `momentumPredictor no`, a non-Newtonian `transportModel` and every fvOption other than `velocityDampingConstraint`
+  were read past and the case ran as something else. An fvOption with `active no` is now skipped, and a convection
+  scheme is found through `divSchemes default` as in OpenFOAM.
+
 ### Added
 - A measured whole-Galaxy cost row: 16 HPC_motorbike Small cases at once on the 32 chips of a Blackhole Galaxy in
   333.3 s, $0.0465 per case, 2.00x cheaper than an H100 server with eight cases per GPU ($0.0930). Raw logs, clocks,
