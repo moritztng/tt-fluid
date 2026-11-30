@@ -72,5 +72,14 @@ def test_table_counts_per_solver():
            "t/b": {"status": "REFUSED", "solver": "simpleFoam", "detail": "f | k | v", "entries": [["f", "k", "v"]] * 2},
            "t/c": {"status": "CRASHES", "solver": "icoFoam", "detail": "ValueError: x"}}
     t = tutorials.table(res)
-    assert "| simpleFoam | 2 | 1 | 1 | 0 | 0 |" in t and "| all | 3 | 1 | 1 | 0 | 1 |" in t
+    assert "| simpleFoam | 2 | 1 | 1 | 0 | 1 | 0 | 0 |" in t and "| all | 3 | 1 | 1 | 0 | 1 | 0 | 1 |" in t
     assert "| t/b | simpleFoam | REFUSED |  | f / k / v (+1 more) |" in t and "PASS U 1.0e-09 (1e-10)" in t
+
+
+def test_readme_block_is_replaced_between_its_markers(tmp_path):
+    doc = tmp_path / "README.md"
+    doc.write_text("before\n" + tutorials.MARKS[0] + "stale\n" + tutorials.MARKS[1] + "after\n")
+    tutorials.readme({"t/a": {"status": "LOADS", "solver": "icoFoam", "chip_grade": "PASS"}}, doc)
+    text = doc.read_text()
+    assert text.startswith("before\n") and text.endswith("after\n") and "stale" not in text
+    assert "| icoFoam | 1 | 1 | 0 | 1 | 0 | 0 | 0 |" in text

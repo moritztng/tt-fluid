@@ -17,6 +17,7 @@ Each case is opened in its own process, so one that runs out of memory or time i
 
     python3 bench/tutorials.py grade WORK --json OUT.json  # needs docker; reads and extends OUT.json
     python3 bench/tutorials.py arm WORK --tutorial T --edit FILE OLD NEW
+    python3 bench/tutorials.py readme README.md --json OUT.json
 
 `grade` takes the tutorials that load. OpenFOAM first runs each as shipped (WORK/shipped; to endTime, or CAP
 iterations or time steps if that is longer) and its end state becomes the 0/ of a second copy (WORK/tight) in which
@@ -26,7 +27,8 @@ that copy serially and on two ranks, the float64 reference solver runs it too, a
 max |ours - OpenFOAM| / max |OpenFOAM| over the cells (a vector by its magnitude). PASS is every field inside BAR;
 `self` is the same distance between OpenFOAM's two runs. The comparison starts from OpenFOAM's own end state because
 from a uniform initial field OpenFOAM does not reproduce itself (docs/accuracy.md). `arm` repeats one tutorial with one
-text of one dictionary changed on the solver's side only, to show the check fails on a wrong entry.
+text of one dictionary changed on the solver's side only, to show the check fails on a wrong entry. `readme` writes
+the counts per solver between the two marker lines of a document.
 """
 import argparse
 import functools
@@ -37,7 +39,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -321,16 +322,25 @@ def arm(work, rel, edit):
     return distance(d / "arm.npz", last_time(d), list(np.load(d / "arm.npz")))
 
 
-def table(res):
-    """Markdown: the count per solver, then one line per tutorial."""
-    n = Counter((r["solver"], r["status"]) for r in res.values())
-    kinds = ("LOADS", "REFUSED", "NO-MESH", "CRASHES")
-    lines = ["| solver | tutorials | " + " | ".join(k.lower() for k in kinds) + " |", "|---|---|" + "---|" * len(kinds)]
+COLUMNS = (("tutorials", lambda r: True), ("load", lambda r: r["status"] == "LOADS"),
+           ("agree with OpenFOAM", lambda r: r.get("grade") == "PASS"), ("pass on a chip", lambda r: r.get("chip_grade") == "PASS"),
+           ("refused", lambda r: r["status"] == "REFUSED"), ("no mesh", lambda r: r["status"] == "NO-MESH"),
+           ("crash", lambda r: r["status"] == "CRASHES"))
+
+
+def summary(res):
+    """Markdown: per solver, how many tutorials there are and how far each gets."""
+    lines = ["| solver | " + " | ".join(c for c, _ in COLUMNS) + " |", "|---|" + "---|" * len(COLUMNS)]
     for s in [*(s for s in SOLVERS if any(r["solver"] == s for r in res.values())), "all"]:
-        row = [sum(v for (a, k), v in n.items() if (s == "all" or a == s) and k == kind) for kind in kinds]
-        lines.append(f"| {s} | {sum(row)} | " + " | ".join(map(str, row)) + " |")
-    lines += ["", f"| tutorial | solver | status | cells | first entry (file, key, value) or error; from OpenFOAM after {STEPS} steps (OpenFOAM from itself) |",
-              "|---|---|---|---|---|"]
+        mine = [r for r in res.values() if s in ("all", r["solver"])]
+        lines.append(f"| {s} | " + " | ".join(str(sum(map(test, mine))) for _, test in COLUMNS) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def table(res):
+    """Markdown: the summary, then one line per tutorial."""
+    lines = [summary(res), f"| tutorial | solver | status | cells | first entry (file, key, value) or error; from OpenFOAM "
+             f"after {STEPS} steps (OpenFOAM from itself) |", "|---|---|---|---|---|"]
     for rel, r in sorted(res.items()):
         detail = re.sub(r"\|", "/", r["detail"]) if r["status"] != "LOADS" else r.get("grade", "")
         detail += "".join(f" {k} {v:.1e} ({r['self'].get(k, float('nan')):.0e})" for k, v in r.get("vs_openfoam", {}).items())
@@ -339,9 +349,19 @@ def table(res):
     return "\n".join(lines) + "\n"
 
 
+MARKS = ("<!-- tutorials: written by bench/tutorials.py readme -->\n", "<!-- tutorials end -->\n")
+
+
+def readme(res, path):
+    """Put the summary between the two marker lines of a document."""
+    text = Path(path).read_text()
+    a, b = text.index(MARKS[0]) + len(MARKS[0]), text.index(MARKS[1])
+    Path(path).write_text(text[:a] + summary(res) + text[b:])
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("command", choices=("build", "load", "grade", "arm", "one", "solve"))
+    ap.add_argument("command", choices=("build", "load", "grade", "arm", "readme", "one", "solve"))
     ap.add_argument("work", help="working directory (build, load) or a case (one)")
     ap.add_argument("--json", help="write every tutorial's record here")
     ap.add_argument("--md", help="write the table here")
@@ -355,6 +375,8 @@ def main(argv=None):
         return one(a.work)
     if a.command == "solve":
         return solve(a.work, a.npz)
+    if a.command == "readme":
+        return readme(json.loads(Path(a.json).read_text()), a.work)
     if a.command == "arm":
         e = arm(a.work, a.tutorial, a.edit)
         print(" ".join(f"{k} {v:.1e}" for k, v in e.items()), "PASS" if all(v <= BAR for v in e.values()) else "FAIL")
