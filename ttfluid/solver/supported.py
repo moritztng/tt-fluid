@@ -298,6 +298,39 @@ def vof_refusals(case):
     return out + [("system/controlDict", *r) for r in function_objects(control(case))[2]]
 
 
+RHO_PIMPLE = {"transonic": ("no", "no"), "consistent": ("no", "no"), "SIMPLErho": ("no", "no")}
+
+
+def rho_pimple_refusals(case, full=False):
+    """What rhoPimpleFoam's solver refuses at construction, read from the dictionaries: the PIMPLE switches of
+    RHO_PIMPLE, a residualControl of the outer correctors, a stored density (heRhoThermo) and adjustTimeStep.
+    `full` adds what `refusals` and `check_thermo` name themselves (the time scheme, the energy's convection scheme
+    and the thermo model), for the tutorial census, which reads this list alone."""
+    case = Path(case)
+    alg = read_dict(case / "system/fvSolution").get("PIMPLE", {})
+    out = [("system/fvSolution", f"PIMPLE {k}", v, want) for k, (want, default) in RHO_PIMPLE.items()
+           for v in [_words(alg.get(k, default))] if not _same(v, want)]
+    out += [("system/fvSolution", f"PIMPLE {k}", "(set)", "no entry") for k in
+            ("residualControl", "outerCorrectorResidualControl") if k in alg]
+    tt = read_dict(case / "constant/thermophysicalProperties").get("thermoType", {})
+    if _words(tt.get("type", "hePsiThermo")) != "hePsiThermo":
+        out.append(("constant/thermophysicalProperties", "thermoType type", _words(tt["type"]), "hePsiThermo"))
+    if _words(control(case).get("adjustTimeStep", "no")) in _TRUE:
+        out.append(("system/controlDict", "adjustTimeStep", "yes", "no"))
+    if full:
+        S = read_dict(case / "system/fvSchemes")
+        ddt = _words(S.get("ddtSchemes", {}).get("default", "Euler"))
+        if ddt != "Euler":
+            out.append(("system/fvSchemes", "ddtSchemes default", ddt, "Euler"))
+        he = "e" if _words(tt.get("energy", "")) == "sensibleInternalEnergy" else "h"
+        words = _words(lookup(S.get("divSchemes", {}), f"div(phi,{he})") or "").replace("bounded ", "").split()
+        if len(words) > 1 and words[1] not in ("upwind", "linear", "linearUpwind", "limitedLinear"):
+            out.append(("system/fvSchemes", f"divSchemes div(phi,{he})", words[1], "upwind | linear | linearUpwind | limitedLinear"))
+        out += [("constant/thermophysicalProperties", f"thermoType {k}", _words(tt.get(k, "")), " | ".join(ok))
+                for k, ok in THERMO.items() if k != "type" and _words(tt.get(k, "")) not in ok]
+    return out
+
+
 def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="ell"):
     """[(file, key, value, implemented)] of every dictionary entry of `case` the solver does not implement.
     `transported`: the fields with a convection term (U first); `backend`: cellLimited gradients need 'ell'."""
@@ -370,6 +403,8 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     if transient:
         section = "PISO" if app in ("icoFoam", "pisoFoam") else "PIMPLE"
         alg = sol.get(section, {})
+        if app == "rhoPimpleFoam":
+            out += rho_pimple_refusals(case)
         if _words(alg.get("turbOnFinalIterOnly", "true")) not in _TRUE:
             out.append(("system/fvSolution", f"{section} turbOnFinalIterOnly",
                         _words(alg["turbOnFinalIterOnly"]), "true"))

@@ -8,7 +8,6 @@ pressure corrector: p_rgh, the buoyancy flux and the gravity work.
 """
 import numpy as np
 
-from .fvm import SMALL
 from .fields import VolField
 from .ops import add_source
 from .pimple import PimpleFoam
@@ -37,6 +36,7 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         self.dpdt = np.zeros(self.mesh.nCells, self.ops.dtype)      # fvc::ddt(p) of the last pressure corrector
         self._K = 0.5 * _sqr(self.U.internal)      # the kinetic energy it left: the next step's old level
         self._began = None
+        self.p.wave = lambda name: (self.rho_b[name], th.psi_b[name], self.deltaT)      # waveTransmissive's patch state
         # EEqn.H in e: the pressure work is fvc::div(phi / interpolate(rho), p) beside div(phi, K), not div(phi, K + p / rho)
         self._work, th.work = th.work, False
         self._Kf.name = "K"
@@ -52,21 +52,8 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
     def transported(self):
         return super().transported() + [self.thermo.he]
 
-    def alphat(self):
-        """alphat is stored by the model's correctNut, at the end of the step before: with the density of the old
-        level, not the one the continuity equation has moved since."""
-        rho, self.rho = self.rho, self._rho0
-        try:
-            return super().alphat()
-        finally:
-            self.rho = rho
-
     def _old_flux(self, U0, U0b):      # ddtCorr(rho, U, phi): of interpolate(rho0 U0)
         return self.ops.flux(self.rho[:, None] * U0, {k: self.rho_b[k][:, None] * v for k, v in U0b.items()})
-
-    def _ddt_coupling(self, phiCorr0, phi0):
-        # rho0 U0 is a product, whose patches fix no value: fvcDdtPhiCoeff zeroes none of them
-        return 1.0 - np.minimum(np.abs(phiCorr0) / (np.abs(phi0) + SMALL), 1.0)
 
     def _ddt(self, f, rDeltaT, old, c):
         """fvm::ddt(rho, f)."""
@@ -79,8 +66,20 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         if self._began != self.time:      # the first outer corrector: the old levels, then rhoEqn.H
             self._began, self._rD = self.time, rDeltaT
             self._rho0, self._p0, self._K0 = self.rho, self.thermo.p.internal.copy(), self._K
+            self._rho0_b = self.rho_b
+            self._Kfirst = None
+            for b in self.p.bc.values():      # waveTransmissive reads p.oldTime() on its patch
+                if hasattr(b, "old"):
+                    b.old = b.value.copy()
             self.rho = self.rho - self.deltaT * self.ops.surface_integrate(self.phi)
             self._walls = True
+
+    def alphat(self):
+        """alphat is the field correctNut stored at the end of the last step, with that step's density: rhoEqn.H has
+        moved rho since."""
+        if self._began is None:
+            return super().alphat()
+        return self._alphat(self._rho0, self._rho0_b)
 
     def after_momentum(self, res):
         if self._walls:      # a wall with a heat capacity moves once per time step, when the energy equation first asks
@@ -94,9 +93,11 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
 
     def _energy_source(self, K):
         """dpdt - fvc::ddt(rho, K). OpenFOAM makes K's old level at its first use, after the first momentum predictor:
-        on the first step it is the new K."""
+        on the first step of a run it is the K of that step's first outer corrector."""
         w = float(self.time > 0) if self.steps is None else np.minimum(self.steps, 1.0)
-        dKdt = self._rD * (self.rho * K - self._rho0 * (w * self._K0 + (1.0 - w) * K))
+        if self._Kfirst is None:      # that first use: later outer correctors of the step keep it as the old level
+            self._Kfirst = K
+        dKdt = self._rD * (self.rho * K - self._rho0 * (w * self._K0 + (1.0 - w) * self._Kfirst))
         more = super()._energy_source(K)      # buoyantPimpleFoam: the gravity work
         if more is not None:
             dKdt = dKdt - more

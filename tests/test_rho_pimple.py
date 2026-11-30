@@ -94,3 +94,101 @@ def test_energy_in_e_matches_openfoam(tmp_path):
 def test_e_without_the_pressure_work_fails(tmp_path):
     err = _steps_e(tmp_path, 1, "work")
     assert err["e"] > 1e-10, err
+
+
+NACA_BAR = 1e-10
+
+
+def _naca(tmp_path, n=2, arm=None):
+    """The tutorial RAS/aerofoilNACA0012 of rhoPimpleFoam (Mach 0.58, kOmegaSST, energy in e, one non-orthogonal
+    corrector, freestream patches and a waveTransmissive outlet) on rhoSimpleFoam's test mesh, from OpenFOAM's own
+    state at 0.01 s (tests/data/rhoPimpleNaca/0), every linear solve at 1e-14 on both sides."""
+    import shutil
+    case = tmp_path / "naca"
+    shutil.copytree(DATA / "rhoPimpleNaca", case)
+    (case / "constant/polyMesh").symlink_to(DATA / "aerofoilNACA0012/constant/polyMesh")
+    if arm == "wave":       # the outlet as the inlet's freestreamPressure: it reflects
+        t = (case / "0/p").read_text()
+        assert "waveTransmissive" in t
+        (case / "0/p").write_text(t.replace("waveTransmissive", "freestreamPressure").replace(
+            "fieldInf", "freestreamValue uniform 1e5; // "))
+    s = open_case(case, backend="ell", log=lambda *a, **k: None)
+    if arm == "coupling":   # ddtCorr kept on the freestream patches, where the velocity is a mixed condition
+        s._ddt_coupling = lambda corr, phi: 1.0 - np.minimum(np.abs(corr) / (np.abs(phi) + 1e-15), 1.0)
+    if arm == "alphat":     # alphat with the density rhoEqn has just moved, not the one correctNut stored it with
+        s.alphat = lambda: rho_pimple.RhoSimpleFoam.alphat(s)
+    for _ in range(n):
+        s.step()
+    ref = np.load(DATA / "rhoPimpleNaca_v2412.npz")
+    got = {"U": s.U.internal, "p": s.p.internal + s.p_offset, "e": s.thermo.he.internal, "T": s.thermo.T.internal,
+           "rho": s.rho, "k": s.turb.k.internal, "omega": s.turb.omega.internal, "nut": s.turb.nut.internal}
+    err = {}
+    for name, v in got.items():
+        if f"{name}_{n}" in ref:
+            r = ref[f"{name}_{n}"]
+            err[name] = np.abs(v - r).max() / (np.ptp(r) if name == "p" else np.abs(r).max())
+    return err
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_aerofoil_steps_match_openfoam(tmp_path, n):
+    """OpenFOAM against itself with other linear solvers differs by at most 1.2e-11 over three steps here (p 2e-12,
+    e 1e-12); the host reads it to 6e-12, so the bar is 1e-10."""
+    err = _naca(tmp_path, n)
+    assert all(v < NACA_BAR for v in err.values()), err
+
+
+@pytest.mark.parametrize("arm,field", [("coupling", "p"), ("alphat", "e"), ("wave", "p")])
+def test_aerofoil_with_a_wrong_term_fails_the_bar(tmp_path, arm, field):
+    err = _naca(tmp_path, 1, arm)
+    assert err[field] > 10 * NACA_BAR, err
+
+
+def test_the_support_check_names_what_the_solver_refuses(tmp_path):
+    """The census and `refusals` read the same list as the constructor: a case as shipped has none, and
+    `consistent yes` is named (it is refused by RhoPimpleFoam too)."""
+    import shutil
+    from ttfluid.solver import supported
+    assert supported.rho_pimple_refusals(CASE) == []
+    case = tmp_path / "cavity"
+    shutil.copytree(CASE, case)
+    t = (case / "system/fvSolution").read_text()
+    assert "nCorrectors" in t
+    (case / "system/fvSolution").write_text(t.replace("nCorrectors", "consistent yes;\n    nCorrectors", 1))
+    assert [r[1:3] for r in supported.rho_pimple_refusals(case)] == [("PIMPLE consistent", "yes")]
+    with pytest.raises(NotImplementedError, match="consistent"):
+        open_case(case, backend="ell", log=lambda *a, **k: None)
+
+
+def _les(arm=None):
+    """The tutorial LES/pitzDaily of rhoPimpleFoam (12,225 cells, kEqn, three outer correctors, fixed-temperature
+    walls with a zeroGradient alphat, waveTransmissive outlet) in the part of it the solver has: Euler for backward,
+    div(phi,e) limitedLinear for LUST, hConst for eConst and a fixedValue inlet for turbulentInlet. Two steps from
+    OpenFOAM's own state at 0.002 s (tests/data/rhoPimpleLes), every linear solve at 1e-14 on both sides."""
+    s = open_case(DATA / "rhoPimpleLes", backend="ell", log=lambda *a, **k: None)
+    if arm == "rho":        # the k equation per unit mass, as the incompressible solver has it
+        s.turb.rhow = lambda x: x
+    if arm == "alphat":     # alphat's zeroGradient walls read as wall functions
+        s._alphat_zg = []
+    if arm == "K":          # the first step's old kinetic energy taken anew in every outer corrector
+        source = s._energy_source
+        s._energy_source = lambda K: (setattr(s, "_Kfirst", None), source(K))[1]
+    for _ in range(2):
+        s.step()
+    ref = np.load(DATA / "rhoPimpleLes_v2412.npz")
+    got = {"U": s.U.internal, "p": s.p.internal + s.p_offset, "e": s.thermo.he.internal, "rho": s.rho,
+           "k": s.turb.k.internal, "nut": s.turb.nut.internal}
+    return {name: np.abs(v - ref[f"{name}_2"]).max() / (np.ptp(ref["p_2"]) if name == "p" else np.abs(ref[f"{name}_2"]).max())
+            for name, v in got.items()}
+
+
+def test_les_steps_match_openfoam():
+    """OpenFOAM against itself with other linear solvers: at most 1.1e-12 (p); the host reads it to 2e-12."""
+    err = _les()
+    assert all(v < NACA_BAR for v in err.values()), err
+
+
+@pytest.mark.parametrize("arm,field", [("rho", "k"), ("alphat", "e"), ("K", "e")])
+def test_les_with_a_wrong_term_fails_the_bar(arm, field):
+    err = _les(arm)
+    assert err[field] > 100 * NACA_BAR, err

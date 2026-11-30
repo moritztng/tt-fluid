@@ -12,7 +12,11 @@ All notable changes to this project are documented here. The format follows
   OpenFOAM to 2.8e-7 in U and 4.2e-9 in h, where OpenFOAM with another pressure preconditioner differs from itself by
   2.9e-7 and 3.5e-9. Run to 2000 s with every solve at 1e-10 it gives OpenFOAM's heat through floor and ceiling
   (26.420 W, -26.363 W) to 1e-5 %. Without dpdt in the energy equation the floor reads 9.7 % high.
-- rhoPimpleFoam takes the turbulent heat diffusivity with the density of the old time level, as OpenFOAM stores it.
+- The LES model kEqn under the compressible solvers (density in every term), graded with rhoPimpleFoam on
+  LES/pitzDaily's mesh over two steps of three outer correctors (2e-12 against OpenFOAM v2412, bar 1e-10).
+  A zeroGradient patch of alphat is read as one (it was taken for a wall function).
+- waveTransmissive on the pressure of rhoPimpleFoam (host solver), and the tutorial RAS/aerofoilNACA0012 of
+  rhoPimpleFoam as a graded case: two time steps read OpenFOAM v2412 to 6e-12, bar 1e-10.
 - rhoPimpleFoam, the transient compressible solver, in the host solver and on the emulator (no chip grade yet): Euler in time,
   energy in h (with dpdt) or in e (with the pressure work `div(phiv,p)`) and the time derivative of the kinetic
   energy, hePsiThermo, PISO correctors with psi ddt(p) in the pressure equation. Two time steps of the tutorial RAS/cavity from OpenFOAM v2412's own state
