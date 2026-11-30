@@ -1,8 +1,9 @@
 """Read and write the OpenFOAM case files the solver needs: polyMesh and volume fields.
 
-Covers ASCII and binary (label 32, scalar 64) files, plain and compact face lists, and the
+Covers ASCII and binary (label 32, scalar 64) files, a gzip-compressed polyMesh, plain and compact face lists, and the
 field entries the incompressible solvers use (uniform/nonuniform values, patch dictionaries).
 """
+import gzip
 import math
 import os
 import re
@@ -78,21 +79,28 @@ def _list_after(raw, pos, binary, dtype, width):
     return _read_list_ascii(raw, p, n, width, dtype)
 
 
+def raw_bytes(path):
+    """A case file's bytes. With writeCompression OpenFOAM writes <name>.gz and reads whichever is there."""
+    path = Path(path)
+    gz = path.with_name(path.name + ".gz")
+    return gzip.decompress(gz.read_bytes()) if gz.exists() and not path.exists() else path.read_bytes()
+
+
 def read_points(path):
-    raw = Path(path).read_bytes()
+    raw = raw_bytes(path)
     head, body = _split_header(raw)
     return _list_after(body, 0, head.get("format") == "binary", np.float64, 3)[0]
 
 
 def read_labels(path):
-    raw = Path(path).read_bytes()
+    raw = raw_bytes(path)
     head, body = _split_header(raw)
     return _list_after(body, 0, head.get("format") == "binary", np.int32, 1)[0].astype(np.int64)
 
 
 def read_faces(path):
     """Return (offsets, flat point labels) for faceList or faceCompactList."""
-    raw = Path(path).read_bytes()
+    raw = raw_bytes(path)
     head, body = _split_header(raw)
     binary = head.get("format") == "binary"
     if head.get("class") == "faceCompactList":
@@ -448,7 +456,7 @@ def read_dict(path, case=None, tolerant=()):
 
 def read_boundary(path):
     """Return list of (name, dict) in file order; dict has type, nFaces, startFace (ints)."""
-    raw = Path(path).read_bytes()
+    raw = raw_bytes(path)
     _, body = _split_header(raw)
     toks = _TOKEN.findall(_strip_comments(body.decode()))
     i = toks.index("(") + 1

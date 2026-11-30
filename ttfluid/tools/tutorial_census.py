@@ -141,10 +141,17 @@ def _fvoptions(case):
     return out
 
 
+def _boundary(case):
+    """constant/polyMesh/boundary as text (plain or .gz), "" when the case ships no mesh."""
+    try:
+        return _COMMENT.sub("", foamio.raw_bytes(case / "constant/polyMesh/boundary").decode(errors="replace"))
+    except FileNotFoundError:
+        return ""
+
+
 def _patches(case):
-    b = case / "constant/polyMesh/boundary"
-    if b.exists():
-        return set(_TYPE.findall(_text(b)))
+    if _boundary(case):
+        return set(_TYPE.findall(_boundary(case)))
     out = set()
     for f in ("system/blockMeshDict", "constant/polyMesh/blockMeshDict", "system/blockMeshDict.m4",
               "system/createPatchDict", "system/createBafflesDict", "system/snappyHexMeshDict", "system/extrudeMeshDict"):
@@ -213,7 +220,7 @@ def census(case):
     r = dict(f, unsupported=[f"{k}: {n}" for k, n in bad])
     if bad:
         r["verdict"] = r["unsupported"][0]
-    elif not (case / "constant/polyMesh/boundary").exists() or not (case / "0").is_dir():
+    elif not _boundary(case) or not (case / "0").is_dir():
         r["verdict"] = "mesh: " + "+".join(f["mesh_tools"] or ["?"])
     else:
         from ttfluid.solver.pimple import open_case
