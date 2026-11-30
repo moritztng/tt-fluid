@@ -310,7 +310,9 @@ On one Blackhole chip (fp32):
 | pimpleFoam and pisoFoam, pitzDaily with k-omega SST, 12,225 cells, from the tutorial's initial fields | t = 1e-3 s, 100 steps of 1e-5 s | U 1.5e-5, p 5.6e-5, k 1.1e-4, omega 8.8e-6, nut 2.7e-4 | 5e-4 |
 | icoFoam, HPC lid-driven cavity 3D, 1 M cells | 15 steps | U 9.1e-5, p 7.7e-4 | U 1.2e-3, p 9.1e-3 |
 | pimpleFoam, same case with the backward time scheme | t = 1e-3 s, 100 steps | U 2.3e-5, p 2.0e-5, k 1.3e-4, omega 2.0e-5, nut 2.5e-4 | 5e-4 |
+| pimpleFoam, same case as an LES (Smagorinsky, delta cubeRootVol, nut zeroGradient on the walls) | t = 1e-3 s, 100 steps | U 2.0e-5, p 4.0e-5, nut 1.1e-5 | 5e-4 |
 | control: the device program without the old-time value, cavity / pitzDaily | as above | U 0.41 / U 1.35 | fails, as it must |
+| control: the LES state against the k-omega SST reference | as above | U 0.45, nut 1.0 | fails, as it must |
 
 The pitzDaily bar is five times what OpenFOAM itself moves between solver tolerances of 1e-13 and the case's 1e-6 to
 1e-7. In the first steps of that case fp32 is further off (nut 3e-3 after 5 steps): the flow starts impulsively, the
