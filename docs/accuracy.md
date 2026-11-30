@@ -484,7 +484,32 @@ by 0.16 %. A chip in a full box is as fast as a chip alone. All 32 alpha fields 
 One simulated second of this case (50,000 steps) is 0.89 h of the box for 32 cases, 0.224 $ a case at the box's
 8.04 $/h (`bench/per_dollar.py`). There is no GPU number to set against it yet.
 
-Not graded: any other interFoam case, turbulence with interFoam, the adjustable time step on the device.
+**The settings beside the tutorial's.** Each entry below was graded by running OpenFOAM with it and the solver with
+it, from OpenFOAM's state at t = 0.2 s with every solve at 1e-14, on both the face and the cell-centric form (bar
+1e-9). The arm is the solver reading the entry as the tutorial's value: it has to miss the bar by orders. The schemes
+for non-orthogonal meshes were graded on the same case with its points sheared by 16.7 degrees. The last column is the
+device program in single precision on the emulator against the double-precision solver, two steps at 1e-7 solves
+(alpha, U, p_rgh; bars 3e-6, 3e-5, 3e-5).
+
+| entry | worst field against OpenFOAM | read as the tutorial's | emulator |
+|---|---|---|---|
+| `MULESCorr no` | 2.2e-13 | alpha 7.0e-3 | 1.0e-7, 1.6e-6, 2.7e-6 |
+| `nAlphaSubCycles 2` | 1.9e-10 | alpha 5.4e-3 | 8.7e-7, 3.0e-6, 3.1e-6 (3 sub-cycles) |
+| `MULESCorr no`, `nAlphaSubCycles 3` | 2.2e-13 | alpha 5.0e-3 | 2.6e-7, 2.7e-6, 2.1e-6 |
+| `nOuterCorrectors 3` | 4.3e-11 | U 7.0e-3 | 3.5e-7, 8.1e-7, 2.5e-6 |
+| laplacian and snGrad `orthogonal` | 1.4e-10 | U 1.4e-2 | 5.3e-7, 2.0e-6, 2.5e-6 |
+| `uncorrected` | 1.4e-10 | U 1.4e-2 | 5.3e-7, 2.7e-6, 3.9e-6 |
+| `limited corrected 0.33` | 1.4e-10 | U 1.6e-2 | 5.2e-7, 1.8e-6, 3.5e-6 |
+| `nNonOrthogonalCorrectors 1` | 1.3e-10 | U 6.3e-4 | 5.1e-7, 2.5e-6, 3.8e-6 |
+| `limited corrected 0.33`, `nNonOrthogonalCorrectors 2` | 1.3e-10 | U 3.8e-5 (one of two) | 5.4e-7, 4.4e-7, 3.5e-6 |
+| `div(rhoPhi,U) Gauss vanLeerV` | 1.1e-10 | U 3.2e-2 | 3.7e-7, 1.8e-6, 2.7e-6 |
+| `div(rhoPhi,U) Gauss limitedLinear 0.2` | 1.0e-10 | U 3.8e-2 | 5.0e-7, 1.2e-6, 2.3e-6 |
+| `div(phirb,alpha) Gauss vanLeer` | 4.3e-11 | U 1.2e-1 | 3.2e-7, 1.3e-6, 4.1e-6 |
+| `div(phirb,alpha) Gauss interfaceCompression` | 4.6e-11 | U 1.3e-1 | 2.9e-7, 2.1e-6, 2.6e-6 |
+
+None of these has run on a chip yet.
+
+Not graded: turbulence with interFoam, the adjustable time step on the device.
 
 ## 7. Compressible flow against OpenFOAM v2412 (rhoSimpleFoam, aerofoilNACA0012)
 
