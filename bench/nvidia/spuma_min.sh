@@ -17,6 +17,8 @@ for t in TurbulenceModels/schemes overset fvOptions atmosphericModels conversion
 done
 cd $D/applications
 for t in solvers/incompressible/simpleFoam solvers/basic/potentialFoam ${SPUMA_APPS:-}; do
-  echo "== $t +$(( $(date +%s) - t0 ))s"; wmake -j ${NP:-46} -s -q $t 2>&1 | grep -E "Error|error:" | head -5
+  # "wmake ." builds the solver alone. Given the path, wmake also builds its sub-solvers, and one that does not
+  # compile (overRhoSimpleFoam, rhoPorousSimpleFoam in v2512) stops the solver itself from linking.
+  echo "== $t +$(( $(date +%s) - t0 ))s"; (cd $t && wmake -j ${NP:-46} -s -q . 2>&1) | grep -E "Error|error:" | head -5
 done
 ls -la $FOAM_APPBIN; echo "done +$(( $(date +%s) - t0 ))s"
