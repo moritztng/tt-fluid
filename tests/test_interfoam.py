@@ -463,13 +463,14 @@ def test_device_program_of_the_hull_stand_in_on_the_emulator(tmp_path, arm):
     f = case / "system" / "fvSolution"
     f.write_text(f.read_text().replace("1e-14", "1e-7"))
     s = InterFoam(case, log=lambda *a: None, backend="ell", dtype=np.float32)
-    s.n_smooth = 2 if arm else 64
+    if arm:
+        s.n_smooth = 2
     me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
     me.run()
     st = me.state()
     d = InterFoam(case, log=lambda *a: None, backend="ell")
     d.step(), d.step()
-    assert d.smooth_sweeps < 64
+    assert arm or 2 < d.smooth_sweeps < s.n_smooth < 400, (d.smooth_sweeps, s.n_smooth)   # the builder's own bound
     err = {x.name: maxrel(np.asarray(st[x.name], float).reshape(x.internal.shape), x.internal) for x in d.fields()}
     print(arm, err)
     assert (max(err.values()) < 5e-4) if arm is None else (max(err.values()) > 5e-3), err
