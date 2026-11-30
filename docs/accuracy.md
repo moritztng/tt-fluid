@@ -298,8 +298,8 @@ pitzDaily 6.3e-13. These are tests (`tests/test_transient.py`, bar 1e-9), and so
 velocity dropped from the time derivative the same step is 0.43 off, and it fails.
 
 The backward scheme in the device program, on the emulator in fp32: the cavity after 5 steps is 1.9e-6 from
-OpenFOAM's backward run (bar 5e-6), and the same program with Euler is 2.5e-2 from it, which fails. It has not run on
-a chip yet. With k-omega SST on pitzDaily the numpy solver in fp64 follows OpenFOAM's backward run over the
+OpenFOAM's backward run (bar 5e-6), and the same program with Euler is 2.5e-2 from it, which fails. The chip row is
+in the table below. With k-omega SST on pitzDaily the numpy solver in fp64 follows OpenFOAM's backward run over the
 first 5 steps from the tutorial's initial fields to 2.6e-11.
 
 On one Blackhole chip (fp32):
@@ -309,6 +309,7 @@ On one Blackhole chip (fp32):
 | icoFoam, cavity tutorial, 400 cells | t = 0.5 s, 100 steps | U 3.7e-7, p 1.9e-6 | 5e-6 |
 | pimpleFoam and pisoFoam, pitzDaily with k-omega SST, 12,225 cells, from the tutorial's initial fields | t = 1e-3 s, 100 steps of 1e-5 s | U 1.5e-5, p 5.6e-5, k 1.1e-4, omega 8.8e-6, nut 2.7e-4 | 5e-4 |
 | icoFoam, HPC lid-driven cavity 3D, 1 M cells | 15 steps | U 9.1e-5, p 7.7e-4 | U 1.2e-3, p 9.1e-3 |
+| pimpleFoam, same case with the backward time scheme | t = 1e-3 s, 100 steps | U 2.3e-5, p 2.0e-5, k 1.3e-4, omega 2.0e-5, nut 2.5e-4 | 5e-4 |
 | control: the device program without the old-time value, cavity / pitzDaily | as above | U 0.41 / U 1.35 | fails, as it must |
 
 The pitzDaily bar is five times what OpenFOAM itself moves between solver tolerances of 1e-13 and the case's 1e-6 to
