@@ -365,10 +365,23 @@ On one Blackhole chip (fp32):
 | control: the WALE and kEqn states against the Smagorinsky reference | as above | nut 1.0 / nut 0.30 | fails, as it must |
 | control: the 3-corrector state against the one-corrector reference | as above | U 0.040, nut 0.033 | fails, as it must |
 | control: the 100-step means against OpenFOAM's means after 5 steps | as above | UMean 0.70, pMean 0.95 | fails, as it must |
+| pisoFoam, OpenFOAM's LES pitzDaily tutorial as shipped (dynamicKEqn, turbulentInlet, backward) | 0.5 s, 50,000 steps; profiles of the mean velocity and the Reynolds stresses over 0.1 to 0.5 s | 95th percentile 1.78 batch errors, median 0.63 | 3 batch errors |
+| control: the same device run against OpenFOAM with k-omega SST | as above | 17.8 batch errors | fails, as it must |
 
 The pitzDaily bar is five times what OpenFOAM itself moves between solver tolerances of 1e-13 and the case's 1e-6 to
 1e-7. In the first steps of that case fp32 is further off (nut 3e-3 after 5 steps): the flow starts impulsively, the
 first pressure field is 1.8e5, and its rounding error reaches nut through the strain rate. It decays as the start-up does.
+
+The LES tutorial is not compared cell by cell: a turbulent trajectory in fp32 leaves the fp64 one within a few
+hundred steps, and so do two fp64 runs that differ in the last digit. What is compared is the statistics. Both runs
+average U from the start; the means over 0.1 to 0.5 s are cut into 8 batches of 0.05 s, and on the tutorial's seven
+sample lines the mean velocity (x, y) and the Reynolds stresses (xx, yy, xy) are compared point by point in units of
+the batch error of the difference, 1,995 points in all. The bar is 3 at the 95th percentile. Two OpenFOAM v2412 runs
+whose start fields differ by 1e-6 m/s read 2.12, and their batch-mean profiles differ by up to 1.8 m/s of the 10 m/s
+inlet velocity, so that is the spread the bar has to allow; OpenFOAM with k-omega SST reads 15.9 against the LES and
+fails. One Blackhole chip reads 1.78 (25.1 ms per time step at 1350 MHz, ten runs of 5,000 steps, each started from
+the state of the one before). The inlet's random fluctuations come from a different generator on the device than
+OpenFOAM's, with the same distribution. `bench/profilegrade.py REF RUN` prints the grade.
 
 The HPC cavity is a benchmark that fixes the pressure solver at 67 PCG iterations, which does not converge it (the
 residual falls from 0.20 to 0.029), so its fields depend on the preconditioner. tt-fluid instead solves the pressure
