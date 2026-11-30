@@ -768,6 +768,7 @@ def main(argv=None):
             r = quantity(a.work, a.tutorial, res[a.tutorial], a.chips, nodes=a.sysfs_nodes)
         Path(a.json[0]).write_text(json.dumps(res, indent=1, sort_keys=True))
         key = ("chip_arm" if a.edit else "chip") if a.command == "chip" else "chip_quantity" if a.chips else "quantity"
+        key += str(a.steps) if a.command == "chip" and a.steps and a.steps != STEPS else ""
         print(r.get(key + "_grade", "prepared"), " ".join(f"{k} {v:.1e}" for k, v in r.get(key, {}).items()), r.get(key + "_run", ""))
         return
     if a.command == "arm":
