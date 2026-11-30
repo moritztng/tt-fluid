@@ -643,6 +643,10 @@ level from the first corrector (e 5.0e-4), the energy before the old level as ze
 files but without `uniform/time`, or with one of them missing, is refused: OpenFOAM takes those differently. On
 the device this start is refused too.
 
+With PIMPLE `consistent yes` added to those dictionaries (and a fixed inlet), three steps: U 8.1e-13, p 1.1e-12,
+e 2.5e-11; the pressure corrector without SIMPLEC's rAtU is 1.2e-5 off in e, which fails. The emulator check
+below passes with it at the same bars.
+
 As a device program in single precision on the emulator (the same state with backward, eConst and LUST, a fixed
 inlet since turbulentInlet draws other numbers on a device), three steps against the float64 host solver: U 1.4e-6
 and k 4.3e-7 of their largest value (bar 5e-6), p 1.5e-5, T 4.2e-5 and rho 2.8e-5 of their range (bar 1e-4; the

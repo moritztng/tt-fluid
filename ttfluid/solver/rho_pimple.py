@@ -28,7 +28,7 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         on = lambda d, key: d.get(key, ["no"])[0] in ("yes", "true", "on")
         alg = self.case.solution["PIMPLE"]
         for what, bad in (("ddtSchemes " + self.ddt, self.ddt not in ("Euler", "backward")), ("transonic", self.transonic),
-                          ("consistent", self.consistent), ("heRhoThermo", th.stores_rho),
+                          ("heRhoThermo", th.stores_rho),
                           ("adjustTimeStep", on(self.case.control, "adjustTimeStep")), ("SIMPLErho", on(alg, "SIMPLErho")),
                           ("PIMPLE residualControl", "residualControl" in alg or "outerCorrectorResidualControl" in alg)):
             if bad:

@@ -174,7 +174,7 @@ with `ruff` and a full-history `gitleaks` scan.
   shipped. In fp32 the solver
   holds the pressure less the case's level, so its digits go to the variation: the aerofoil then meets its
   residualControl on the device (at iteration 2796). rhoPimpleFoam: Euler or backward, energy in h or e, hConst or
-  eConst, hePsiThermo, no `transonic` or `consistent`, a fixed time step. The LES model kEqn runs under it too. It
+  eConst, hePsiThermo, with or without `consistent`, no `transonic`, a fixed time step. The LES model kEqn runs under it too. It
   is graded in the host solver on the tutorials RAS/cavity, RAS/aerofoilNACA0012 and LES/pitzDaily, each with its
   own dictionaries (two or three time steps from OpenFOAM's own state, 3e-11 or better), see
   [docs/accuracy.md](docs/accuracy.md) section 7. Its device program follows the host solver on the emulator,

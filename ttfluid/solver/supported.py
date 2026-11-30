@@ -298,7 +298,7 @@ def vof_refusals(case):
     return out + [("system/controlDict", *r) for r in function_objects(control(case))[2]]
 
 
-RHO_PIMPLE = {"transonic": ("no", "no"), "consistent": ("no", "no"), "SIMPLErho": ("no", "no")}
+RHO_PIMPLE = {"transonic": ("no", "no"), "SIMPLErho": ("no", "no")}
 
 
 def rho_pimple_refusals(case, full=False):
