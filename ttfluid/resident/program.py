@@ -307,6 +307,15 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
             holders.append((f"U_00.{k}", (lambda k=k: solver.old[1][k]), (lambda v, k=k: solver.old[1].__setitem__(k, v)),
                             pspace[k]))
         holders.append(("phi_00", lambda: solver.old[2], lambda v: solver.old.__setitem__(2, v), cells))
+    for fname, (_, prime2) in (getattr(solver, "averages", None) or {}).items():
+        # fieldAverage: the means are state, zero before the first step (its weight is 1)
+        x = np.asarray(getattr(solver, fname).internal)
+        solver.means.setdefault(fname + "Mean", np.zeros_like(x))
+        if prime2:
+            solver.means.setdefault(fname + "Prime2Mean", np.zeros(x.shape[:1] + ((6,) if x.ndim > 1 else ()), x.dtype))
+    for key in getattr(solver, "means", {}):
+        holders.append((key, (lambda key=key: solver.means[key]), (lambda v, key=key: solver.means.__setitem__(key, v)),
+                        cells))
     for name, get, put, sp in holders:
         put(wrap(name, get(), sp))
 
@@ -315,9 +324,6 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         # (machine._lower, "reduce"); the time step would then be carried like the step counter (krylov.Var)
         raise NotImplementedError(f"{solver.case.path}: system/controlDict adjustTimeStep yes runs on the CPU solver "
                                   "only; the device program takes a fixed time step (set adjustTimeStep no)")
-    if getattr(solver, "averages", None):
-        raise NotImplementedError(f"{solver.case.path}: system/controlDict functions fieldAverage runs on the CPU "
-                                  "solver only; the device program does not carry the means yet")
     solver.ops = tops
     if solver.turb is not None:
         solver.turb.ops = tops
@@ -338,6 +344,8 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         # the counter starts at -warm: the first warm + 1 solves all recompute (the transient), then one in amg_lag
         tops.amg_levels.lag = (amg_lag, krylov.Var(one * float(-amg_lag_warm)), store)
     tr.label(OUTER)
+    if getattr(solver, "averages", None):
+        solver.average_weight = 1.0 / (IT.t + 1.0)
     if getattr(solver, "ddt", None) == "backward":
         # the first step of a run is Euler: the second-order part is weighted by min(steps done, 1). A run started
         # from a saved state takes one Euler step too.
