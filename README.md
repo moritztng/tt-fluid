@@ -5,7 +5,7 @@
 
 **tt-fluid runs OpenFOAM's incompressible solvers entirely on Tenstorrent chips: simpleFoam for steady flow and
 icoFoam, pisoFoam and pimpleFoam for transient flow, laminar or with a turbulence model (k-omega SST, k-epsilon or
-Spalart-Allmaras; LES for the transient solvers), and interFoam for two phases with a free surface (laminar or
+Spalart-Allmaras; LES and DDES for the transient solvers), and interFoam for two phases with a free surface (laminar or
 k-omega SST).** It
 reads an ordinary OpenFOAM case directory and runs every iteration or time step on the device: momentum assembly, the
 turbulence model, all linear solves and the flux correction. The solver is the one `application` names in
@@ -216,8 +216,8 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
 - Otherwise incompressible flow. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
 - Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme, PIMPLE with any number of
-  outer correctors and equation relaxation, and in pimpleFoam a fixed time step or `adjustTimeStep yes` with `maxCo`. Graded against OpenFOAM with laminar flow, k-omega SST
-  and LES with the Smagorinsky, WALE, kEqn or dynamicKEqn (filter `simple`) model (delta `cubeRootVol`). Not yet on the device: other LES models and deltas,
+  outer correctors and equation relaxation, and in pimpleFoam a fixed time step or `adjustTimeStep yes` with `maxCo`. Graded against OpenFOAM with laminar flow, k-omega SST,
+  LES with Smagorinsky, WALE, kEqn or dynamicKEqn (filter `simple`), and DDES with SpalartAllmarasDDES or kOmegaSSTDDES (deltas `cubeRootVol`, `maxDeltaxyz`, `maxDeltaxyzCubeRoot`). Not yet on the device: other LES/DES models and deltas,
   and starting an adjustable-step run from a saved state. The transient solvers refuse field
   relaxation of p, MRF zones and porous zones. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
 - Free surface: interFoam with two incompressible phases on a fixed mesh, laminar, with k-omega SST on the mixture

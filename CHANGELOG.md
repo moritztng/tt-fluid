@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Hybrid RANS-LES (DDES) turbulence models `SpalartAllmarasDDES` and `kOmegaSSTDDES`, with `cubeRootVol`,
+  `maxDeltaxyz` and `maxDeltaxyzCubeRoot` deltas, in the host solver, on the emulator and on Tenstorrent devices
+  (`tests/test_ddes.py`, `docs/accuracy.md` section 12). In float64, two tight `pimpleFoam` steps from OpenFOAM
+  v2412's developed state agree with OpenFOAM to 8.4e-12 across both backends (bar 1e-9; forcing `fd = 0` fails at
+  2.5e-2). On one Blackhole chip (AICLK 1350 MHz, 100 steps), pitzDaily (`SpalartAllmarasDDES` and `kOmegaSSTDDES`)
+  and 3D extruded pitzDaily (48,900 cells, `maxDeltaxyz`) agree with OpenFOAM v2412 fp64 to 1.2e-4 or better on every
+  field (bar 5e-4; `--broken-arm no-ddes` fails at 1.2 to 2.3).
 - buoyantPimpleFoam, the transient buoyant solver, in the float64 host solver and on one chip: rhoPimpleFoam's
   time step with buoyantSimpleFoam's p_rgh corrector, `momentumPredictor` yes or no, and the wall condition
   lumpedMassWallTemperature. Two time steps of the tutorial hotRoom from OpenFOAM v2412's own state at 200 s read
