@@ -26,7 +26,8 @@ def field_averages(control, known=("U", "p")):
             on = lambda k: e.get(k, "off") in ("on", "yes", "true")
             if name not in known or e.get("base", "time") != "time" or "window" in e:
                 raise NotImplementedError(f"system/controlDict functions {fo}: fieldAverage of {name} with "
-                                          f"{' '.join(tok[i + 2:j])} (implemented: U and p, base time, no window)")
+                                          f"{' '.join(tok[i + 2:j])} (implemented: {' and '.join(known)}, base time, "
+                                          "no window)")
             out[name] = (on("mean"), on("prime2Mean"))
             i = j + 1
     return out
@@ -51,9 +52,26 @@ class PimpleFoam(SimpleFoam):
         self.algorithm = "PIMPLE" if self.application == "pimpleFoam" else "PISO"
         if self.application == "icoFoam":     # laminar by definition: no turbulence model, no stress term
             kw["turbulence"] = False
+        # turbulentInlet's random numbers: OpenFOAM's own in double precision (the reference), the generator a
+        # device can run in single precision (fields.small_random), or wherever small_random=True asks for it
+        small = kw.pop("small_random", np.dtype(kw.get("dtype", np.float64)) == np.float32)
         super().__init__(case, **kw)
         if self.mrf is not None or self.porous is not None:
             raise NotImplementedError(f"{self.application} with MRF or porous zones")
+        # createFields.H: createPhi takes the patch values of the file, then turbulence->validate() evaluates U's
+        # patches (turbulentInlet's first draw, at time index 0) before the first nut
+        starts = [b.start for b in self.U.bc.values() if hasattr(b, "start")]
+        if starts:
+            from .turbulence import LESEddyViscosity
+            if self.turb is not None and not isinstance(self.turb, LESEddyViscosity):
+                raise NotImplementedError("turbulentInlet with a RAS model")
+            for b in self.U.bc.values():
+                if hasattr(b, "start"):
+                    if small:
+                        b.use_small_random()
+                    b.start()
+            if self.turb is not None:
+                self.turb.validate(self.U.internal.dtype)
         alg = self.case.solution[self.algorithm]
         self.nCorr = int(_scalar(alg.get("nCorrectors"), 1))
         self.nOuter = int(_scalar(alg.get("nOuterCorrectors"), 1)) if self.algorithm == "PIMPLE" else 1
@@ -107,6 +125,13 @@ class PimpleFoam(SimpleFoam):
         f = self.maxCo / (self.courant() + SMALL)            # setDeltaT.H
         self.deltaT = min(min(min(f, 1.0 + 0.1 * f), 1.2) * self.deltaT, self.maxDeltaT)
 
+    def _ddt(self, f, rDeltaT, old, c):
+        """fvm::ddt(f): c f / deltaT against `old`, the old levels with their coefficients folded in."""
+        return self.ops.ddt(f, rDeltaT, old, c)
+
+    def before_momentum(self, rDeltaT):
+        """What an outer corrector transports before its momentum equation: nothing here, interFoam's alpha."""
+
     def step(self):
         ops, U, turb = self.ops, self.U, self.turb
         res = {}
@@ -118,6 +143,7 @@ class PimpleFoam(SimpleFoam):
         fields = [U, *(turb.fields()[:-1] if turb is not None else ())]
         x0 = {f.name: f.internal.copy() for f in fields}
         U0b, phi0 = {k: b.value.copy() for k, b in U.bc.items()}, self.phi
+        U.time_index = self.time + 1     # turbulentInlet draws once per time index
         # fvc::ddtCorr(U, phi): the part of the old flux that the interpolated old velocity does not carry
         phiCorr0 = phi0 - ops.flux(x0["U"], U0b)
         coupling = ops.ddt_coupling(phiCorr0, phi0, U)
@@ -127,7 +153,7 @@ class PimpleFoam(SimpleFoam):
             old = {n: x - c00 * x00[n] for n, x in old.items()}
             phiCorr = phiCorr - c00 * (phi00 - ops.flux(x00["U"], U00b))
         ddt_corr = coupling * rDeltaT * phiCorr
-        ddt = lambda f: ops.ddt(f, rDeltaT, old[f.name], c)
+        ddt = lambda f: self._ddt(f, rDeltaT, old[f.name], c)
         if turb is not None:
             turb.ddt = ddt
         ico = self.application == "icoFoam"
@@ -137,6 +163,7 @@ class PimpleFoam(SimpleFoam):
             self.final = final      # the device program reports the solves of the final corrector only
             Uname = "UFinal" if final and pimple else "U"
             self._phase("mom")
+            self.before_momentum(rDeltaT)
             UEqn = self.momentum(res, stress=not ico)
             UEqn += ddt(U)
             if not ico:
@@ -145,7 +172,7 @@ class PimpleFoam(SimpleFoam):
                 self.solve_momentum(UEqn, res, Uname)
             for corr in range(self.nCorr):
                 last = final and corr == self.nCorr - 1
-                self.correct_pressure(UEqn, res, ddt_corr, "pFinal" if last else "p")
+                self.correct_pressure(UEqn, res, ddt_corr, self.p.name + "Final" if last else self.p.name)
             if turb is not None and final:
                 self._phase("turb_asm")
                 res.update(turb.correct(self.phi, self._solve_turb))
@@ -180,10 +207,15 @@ class PimpleFoam(SimpleFoam):
 
 
 def open_case(case, **kw):
-    """The solver of a case: InterFoam or PimpleFoam when controlDict's application is one of theirs, else SimpleFoam."""
+    """The solver of a case: InterFoam or PimpleFoam when controlDict's application is one of theirs, RhoSimpleFoam and
+    BuoyantSimpleFoam for theirs, else SimpleFoam."""
     from .simple import Case
     app = Case(case).control.get("application", ["simpleFoam"])[0]
     if app == "interFoam":
         from .inter import InterFoam
         return InterFoam(case, **kw)
+    from . import supported
+    if app in supported.COMPRESSIBLE:
+        from .rho_simple import BuoyantSimpleFoam, RhoSimpleFoam
+        return (BuoyantSimpleFoam if app in supported.BUOYANT else RhoSimpleFoam)(case, **kw)
     return (PimpleFoam if app in ("icoFoam", "pisoFoam", "pimpleFoam") else SimpleFoam)(case, **kw)

@@ -96,6 +96,26 @@ def systems(r):
     ]
 
 
+def pitzdaily(r):
+    """The simpleFoam/pitzDaily tutorial (k-epsilon, 12,225 cells, run to its own residualControl stop): a CPU server
+    with one serial OpenFOAM case per hardware thread against a Galaxy with 20 cases on every chip."""
+    r = Path(r)
+    cpu = [(int(n), float(w)) for n, w in re.findall(r"^CELL v=lean N=(\d+) rep=\d+ .*makespan_s=([\d.]+)",
+                                                     (r / "openfoam/pitzdaily-cpu/cpu_quiet.out").read_text(), re.M)]
+    n, w = min(cpu, key=lambda c: c[1] / c[0])      # the CPU at its best: the fastest batch of the better packing
+    st = (r / "tenstorrent/galaxy-pitzdaily/batch.status").read_text()
+    b = [(int(c), float(x)) for c, x in re.findall(r"batch \d+: 32 of 32 rc 0, (\d+) cases, wall ([\d.]+) s", st)]
+    return [
+        dict(name="1x EPYC 9355P server (32 cores), OpenFOAM v2412 fp64", capex=10_019.85, kw=0.35, cases=n, s_batch=w,
+             how=f"measured on an EPYC 9354P: {n} serial cases at once, one per pinned hardware thread, fastest of 5",
+             price="CDW, HPE DL325 Gen11 P94953-005 plus a 1 TB NVMe"),
+        dict(name="Tenstorrent Blackhole Galaxy (32 Blackhole chips)", capex=160_000, kw=10.0, cases=b[0][0],
+             s_batch=sum(x for _, x in b) / len(b),
+             how=f"measured: {b[0][0] // 32} cases on every chip, first launch to last exit, mean of {len(b)} batches",
+             price="Tenstorrent list price (starting at)"),
+    ]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", default=str(Path(__file__).resolve().parents[1] / "results"))
@@ -114,8 +134,20 @@ def main():
         s["tt_advantage"], s["galaxy_advantage"] = s["usd_case"] / qb, s["usd_case"] / glx
         print(f"| {s['name']} | {s['capex']:,} | {s['kw']:.2f} | {s['usd_h']:.3f} | {s['cases']} | {s['s_batch']:.1f} | "
               f"{s['s_case']:.1f} | {s['usd_case']:.4f} | {s['tt_advantage']:.2f}x | {s['galaxy_advantage']:.2f}x | {s['how']} |")
+    small = pitzdaily(a.results)
+    for s in small:
+        s["usd_h"] = tco_h(s["capex"], s["kw"])
+        s["s_case"] = s["s_batch"] / s["cases"]
+        s["usd_case"] = s["s_batch"] / 3600 * s["usd_h"] / s["cases"]
+    print("\nsimpleFoam/pitzDaily (k-epsilon, 12,225 cells)\n")
+    print("| system | capex $ | wall kW | $/h | cases at once | batch wall s | s/case | $/case | Galaxy per $ advantage | how |")
+    print("|---|---|---|---|---|---|---|---|---|---|")
+    for s in small:
+        s["galaxy_advantage"] = s["usd_case"] / small[1]["usd_case"]
+        print(f"| {s['name']} | {s['capex']:,.0f} | {s['kw']:.2f} | {s['usd_h']:.3f} | {s['cases']} | {s['s_batch']:.2f} | "
+              f"{s['s_case']:.4f} | {s['usd_case']:.7f} | {s['galaxy_advantage']:.2f}x | {s['how']} |")
     if a.json:
-        Path(a.json).write_text(json.dumps(rows, indent=1) + "\n")
+        Path(a.json).write_text(json.dumps(rows + small, indent=1) + "\n")
 
 
 if __name__ == "__main__":

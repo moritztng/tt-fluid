@@ -55,7 +55,8 @@ class Case:
         self.solution = _dict(self.path / "system/fvSolution")
         self.schemes = _dict(self.path / "system/fvSchemes")
         self.control = supported.control(self.path)
-        self.transport = _dict(self.path / "constant/transportProperties")
+        tp = self.path / "constant/transportProperties"       # a compressible case has thermophysicalProperties
+        self.transport = _dict(tp) if tp.exists() else {}
 
     def solver_controls(self, name):
         d = _lookup(self.solution["solvers"], name)
@@ -122,7 +123,7 @@ def case_mesh(case, merge_patches=True):
         from . import foamio
         from .fields import group_runs
         m.merge_patches(group_runs(m, [foamio.read_field(Path(case) / "0" / f)["boundary"]
-                                       for f in case_fields(case) if (Path(case) / "0" / f).exists()]))
+                                       for f in case_fields(case) + ("p_rgh", "T", "alphat") if (Path(case) / "0" / f).exists()]))
     return m
 
 
@@ -130,14 +131,15 @@ class SimpleFoam:
     """simpleFoam on a chosen operator backend: backend='face' (OpenFOAM's face loops, fp64 oracle) or 'ell' (the
     device form, fp64 or fp32)."""
 
+    pressure = "p"            # the field the pressure equation solves
     algorithm = "SIMPLE"      # the fvSolution dictionary of the pressure-velocity coupling
 
     def __init__(self, case, turbulence=True, backend="face", dtype=np.float64, log=print, ell_order="face",
                  merge_patches=True, chunk=1 << 16, host_solver=None):
         self.case = Case(case)
         model = turbulence_model(self.case.path) if turbulence else "laminar"
-        supported.check(self.case.path, transported=("U",) + supported.TRANSPORTED.get(model, ()),
-                        turbulence=turbulence, backend=backend)
+        transported = ("U",) + self._scalars() + supported.TRANSPORTED.get(model, ())
+        supported.check(self.case.path, transported=transported, turbulence=turbulence, backend=backend)
         skipped = supported.function_objects(self.case.control)[1]
         if skipped:      # they only write output; the ones that change the solve were refused above
             log("system/controlDict function objects not run: " + ", ".join(f"{n} ({t})" for n, t in skipped))
@@ -157,10 +159,13 @@ class SimpleFoam:
             if v[0] == "cellLimited":       # named or as the default: every gradient of the field is limited
                 self.ops.grad_limit[name] = float(v[-1])
         self.U = VolField.read(m, self.case.path / "0/U")
-        self.p = VolField.read(m, self.case.path / "0/p")
-        self.U.name, self.p.name = "U", "p"
-        nu = self.case.transport["nu"]
-        self.nu = float(nu[-1]) if isinstance(nu, list) else float(nu)
+        self.p = VolField.read(m, self.case.path / f"0/{self.pressure}")
+        self.U.name, self.p.name = "U", self.pressure
+        for name in transported if backend == "ell" else ():
+            limited = supported.lu_limited(self.case.schemes, name)
+            if limited is not None:
+                self.ops.lu_limit[name] = limited
+        self._properties(dtype)
         self.turb = None
         if turbulence:
             from .turbulence import MODELS
@@ -171,7 +176,7 @@ class SimpleFoam:
             M = MODELS[model]
             self.turb = M(m, self.U, self.nu, self.case.path, ops=self.ops,
                           relax={n: self.case.relax(n) for n in M.solves},
-                          div={n: self.case.div_scheme(f"div(phi,{n})") for n in M.solves})
+                          div={n: self.case.div_scheme(f"div(phi,{n})") for n in M.solves}, **self._turb_kw())
         # Euler in a steady case; the transient solvers set the models' own ddt hook
         if (self.turb is not None and self.algorithm == "SIMPLE"
                 and supported._words(self.case.schemes.get("ddtSchemes", {}).get("default", "")) == "Euler"):
@@ -195,7 +200,7 @@ class SimpleFoam:
             pv = {k: np.full(m.patch[k].size, float(v)) if np.ndim(v) == 0 else v for k, v in pv.items() if k in m.patch}
             self.phi = self.ops.surface(d["internal"], pv)
         else:
-            self.phi = self.ops.flux(self.U.internal, fvc.boundary_values(self.U))
+            self.phi = self._create_phi()
         alg = self.case.solution[self.algorithm]
         self.consistent = alg.get("consistent", ["no"])[0] in ("yes", "true", "on")
         self.nNonOrth = int(_scalar(alg.get("nNonOrthogonalCorrectors"), 0))
@@ -273,7 +278,7 @@ class SimpleFoam:
         if stress:
             T = nuc[:, None, None] * _dev2T(gU)
             Tb = {k: nub[k][:, None, None] * _dev2T(v) for k, v in gUb.items()}
-            UEqn.source += ops.V[:, None] * ops.surface_integrate(ops.flux_tensor(T, Tb))   # - fvc::div(nuEff dev2(T(grad U)))
+            add_source(UEqn, ops.V[:, None] * ops.surface_integrate(ops.flux_tensor(T, Tb)))   # - fvc::div(nuEff dev2(T(grad U)))
         if self.porous is not None:                                        # == fvOptions(U): Cd . U in the zones
             diag, off, speed = self.porous
             Ui = U.internal
@@ -294,7 +299,7 @@ class SimpleFoam:
         self._phase("U_solve")
         res["U"] = UEqn.solve(self.case.solver_controls(name))
         self._phase("p_asm")
-        UEqn.source += V * gp
+        add_source(UEqn, V * gp)
 
     def correct_pressure(self, UEqn, res, ddt_corr=None, name="p"):
         """One pressure corrector (pEqn.H): p from the continuity of HbyA's flux, then the conservative flux and U.
@@ -306,32 +311,36 @@ class SimpleFoam:
         HbyA = rAU[:, None] * UEqn.H()
         # constrainHbyA: U's value on the non-assignable patches (fixedValue, noSlip, slip), else extrapolated
         HbyAb = {k: HbyA[b.patch.faceCells] if b.assignable else b.value.copy() for k, b in U.bc.items()}
-        phiHbyA = ops.flux(HbyA, HbyAb)
+        phiHbyA = self._flux(HbyA, HbyAb)
         if ddt_corr is not None:
             phiHbyA = phiHbyA + ops.interp(rAU) * ddt_corr
         if self.mrf is not None:                                           # MRF.makeRelative(phiHbyA)
             phiHbyA = phiHbyA * self.mrf_keep - self.mrf_flux
+        phid = self._phid(phiHbyA)          # transonic: (the flux of p's convection, what phiHbyA gives up to it)
         rAtU = rAU
         if self.consistent:
             rAtU = 1.0 / (1.0 / rAU - UEqn.H1())
             gp, _ = ops.grad(p)
-            phiHbyA = phiHbyA + ops.interp(rAtU - rAU) * ops.snGrad(p, gp) * ops.magSf
+            phiHbyA = phiHbyA + self._rAUf(rAtU - rAU) * ops.snGrad(p, gp) * ops.magSf
             HbyA = HbyA - (rAU - rAtU)[:, None] * gp
+        if phid is not None:
+            phid, moved = phid
+            phiHbyA = phiHbyA - moved
         for n, b in p.bc.items():                                          # constrainPressure
             if isinstance(b, FixedFluxPressure):
                 b.set_flux_gradient(ops.patch_flux(phiHbyA, n), U, rAtU)
-        alpha = self.case.relax("p", "fields")
-        p0 = p.internal.copy() if 0 < alpha < 1 else None
-        # the patches whose value moves with the solution (totalPressure, fixedMean): p.relax() relaxes them too
-        pb0 = {n: b.value.copy() for n, b in p.bc.items() if hasattr(b, "relax")} if p0 is not None else {}
-        rAtUf, divHbyA = ops.interp(rAtU), V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
+        alpha, p0, pb0 = self._before_relax_p()
+        rAtUf, divHbyA = self._rAUf(rAtU), V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
         # correctNonOrthogonal(): the p equation again with the correction from the p just solved, the flux from the
         # last one (solved with `name`'s controls); the residual reported and controlled on is the first solve's
         for corr in range(self.nNonOrth + 1):
             if corr:
                 self._phase("p_asm")
-            pEqn = ops.laplacian(rAtUf, p)
-            add_source(pEqn, divHbyA)
+            pEqn = lap = ops.laplacian(rAtUf, p)
+            if phid is None:
+                add_source(pEqn, divHbyA)
+            else:
+                pEqn = self._transonic_p(phid, lap, divHbyA)
             if self.pref is not None:             # setReference: source += diag * value, diag += diag in the cell
                 M = getattr(pEqn, "M", pEqn)
                 add_source(pEqn, M.diag * self.pref[1])
@@ -339,22 +348,64 @@ class SimpleFoam:
             if self.matrix_hook is not None:  # e.g. drivaer/grade_pmatrix.py: the p system as handed to the solver
                 self.matrix_hook("p", pEqn)
             self._phase("p_solve")
-            r = pEqn.solve(self.case.solver_controls(name if corr == self.nNonOrth else "p"), symmetric=True)
+            r = pEqn.solve(self.case.solver_controls(name if corr == self.nNonOrth else "p"), symmetric=phid is None)
             res.setdefault("p", r)
         self._phase("flux")
-        self.phi = phiHbyA - pEqn.flux()
-        if p0 is not None:      # p.relax(): the flux above is the unrelaxed solution's, the momentum corrector's p is not
-            p.internal = p0 + alpha * (p.internal - p0)
-            cur = {n: p.bc[n].value for n in pb0}
-            p.correct_bc()
-            for n, v in pb0.items():     # GeometricField::relax assigns the patch values too, without an evaluate
-                p.bc[n].value = cur[n]
-                p.bc[n].relax(v, alpha)
-                p.bc[n].updated = False
+        self.phi = phiHbyA - lap.flux()
+        if phid is not None:
+            self.phi = self.phi + self._phid_flux(phid)
+        self._relax_p(p0, pb0, alpha)
         gp, _ = ops.grad(p)
         U.internal[:] = HbyA - rAtU[:, None] * gp
         U.internal[:, ~m.solutionD] = 0.0
         U.correct_bc()
+
+    def _before_relax_p(self):
+        """(factor, cell values, patch values) of the solved pressure before its equation, for p.relax()."""
+        p = self.p
+        alpha = self.case.relax(self.pressure, "fields")
+        p0 = p.internal.copy() if 0 < alpha < 1 else None
+        return alpha, p0, {n: b.value.copy() for n, b in p.bc.items() if hasattr(b, "relax")} if p0 is not None else {}
+
+    def _relax_p(self, p0, pb0, alpha):
+        """p.relax(): the flux is the unrelaxed solution's, the momentum corrector's p is not."""
+        if p0 is None:
+            return
+        p = self.p
+        p.internal = p0 + alpha * (p.internal - p0)
+        cur = {n: p.bc[n].value for n in pb0}
+        p.correct_bc()
+        for n, v in pb0.items():     # GeometricField::relax assigns the patch values too, without an evaluate
+            p.bc[n].value = cur[n]
+            p.bc[n].relax(v, alpha)
+            p.bc[n].updated = False
+
+    def _turb_kw(self):
+        return {}
+
+    def _scalars(self):
+        """The transported scalars beside the turbulence model's (a compressible solver's energy)."""
+        return ()
+
+    def _properties(self, dtype):
+        """The fluid's properties: the kinematic viscosity of constant/transportProperties."""
+        nu = self.case.transport["nu"]
+        self.nu = float(nu[-1]) if isinstance(nu, list) else float(nu)
+
+    def _create_phi(self):
+        return self.ops.flux(self.U.internal, fvc.boundary_values(self.U))
+
+    def _flux(self, v, vb):
+        """The flux of a velocity field (cell and patch values) through the faces."""
+        return self.ops.flux(v, vb)
+
+    def _phid(self, phiHbyA):
+        """None: the pressure equation of an incompressible solver has no convection of p."""
+        return None
+
+    def _rAUf(self, rAU):
+        """The face diffusivity of the pressure equation."""
+        return self.ops.interp(rAU)
 
     def iterate(self):
         res = {}

@@ -11,7 +11,8 @@ from .foamio import read_dict
 
 # convection schemes by the rank of the transported field; limitedLinear and linearUpwind take an argument (below)
 DIV = {"vector": ("upwind", "linear", "linearUpwind", "linearUpwindV", "LUST", "limitedLinearV"),
-       "scalar": ("upwind", "linear", "linearUpwind", "limitedLinear")}
+       "scalar": ("upwind", "linear", "linearUpwind", "limitedLinear"),
+       "buoyant vector": ("upwind", "linear", "linearUpwind", "linearUpwindV", "LUST", "limitedLinearV", "limitedLinear")}
 GRAD = ("Gauss linear", "cellLimited Gauss linear <k>")    # 0 < k <= 1, on a named field or as the default
 # the non-orthogonal correction of a laplacian (after `Gauss linear`) and of an snGrad; <psi> in [0, 1]. simpleFoam
 # takes each per field; a transient case names one of TRANSIENT_SNGRAD in every entry
@@ -21,13 +22,32 @@ TRANSIENT_SNGRAD = ("corrected", "orthogonal")
 # time schemes by application; the transient ones run a fixed time step and one outer corrector. A steady case may
 # name Euler as the default (the turbulence equations then carry 1 / deltaT)
 TRANSIENT = ("icoFoam", "pisoFoam", "pimpleFoam")
+COMPRESSIBLE = ("rhoSimpleFoam", "buoyantSimpleFoam")
+BUOYANT = ("buoyantSimpleFoam",)      # these build U from the pressure equation only: momentumPredictor no
+# constant/thermophysicalProperties thermoType, the values implemented per entry
+THERMO = {"type": ("hePsiThermo", "heRhoThermo"), "mixture": ("pureMixture",), "transport": ("const", "sutherland"), "thermo": ("hConst",),
+          "equationOfState": ("perfectGas",), "specie": ("specie",),
+          "energy": ("sensibleInternalEnergy", "sensibleEnthalpy")}
 DDT = {False: ("steadyState", "Euler"), True: ("Euler", "backward")}
+# interFoam (two phases, MULES): the schemes of each fvSchemes section and of its three convection terms, then the
+# fvSolution switches under PIMPLE and under the alpha solver entry
+VOF = ("interFoam",)
+VOF_SCHEMES = {"ddtSchemes": ("Euler",), "gradSchemes": ("Gauss linear",), "laplacianSchemes": ("Gauss linear corrected",),
+               "snGradSchemes": ("corrected",), "interpolationSchemes": ("linear",)}
+VOF_DIV = {"div(rhoPhi,U)": ("Gauss upwind", "Gauss linear", "Gauss linearUpwind grad(U)"),
+           "div(phi,alpha)": ("Gauss vanLeer",), "div(phirb,alpha)": ("Gauss linear",),
+           "div(((rho*nuEff)*dev2(T(grad(U)))))": ("Gauss linear",)}
+# key: (the value implemented, what OpenFOAM takes when the key is missing)
+VOF_PIMPLE = {"nOuterCorrectors": ("1", "1"), "nNonOrthogonalCorrectors": ("0", "0")}
+VOF_ALPHA = {"nAlphaSubCycles": ("1", "1"), "MULESCorr": ("yes", "no"), "alphaApplyPrevCorr": ("no", "no")}
 INTERPOLATION = ("linear",)
 # the fields each turbulence model convects, beside U (laminar: none)
 TRANSPORTED = {"kOmegaSST": ("k", "omega"), "kEpsilon": ("k", "epsilon"), "realizableKE": ("k", "epsilon"),
-               "SpalartAllmaras": ("nuTilda",), "Smagorinsky": (), "WALE": (), "kEqn": ("k",)}
+               "SpalartAllmaras": ("nuTilda",), "Smagorinsky": (), "WALE": (), "kEqn": ("k",), "dynamicKEqn": ("k",)}
 FVOPTIONS = ("velocityDampingConstraint", "explicitPorositySource")
-FVOPTION_SELECTION = {"velocityDampingConstraint": ("all",), "explicitPorositySource": ("cellZone",)}
+FVOPTIONS_COMPRESSIBLE = ("limitTemperature",)
+FVOPTION_SELECTION = {"velocityDampingConstraint": ("all",), "explicitPorositySource": ("cellZone",),
+                      "limitTemperature": ("all",)}
 FVOPTION_FILES = ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints")
 # controlDict function objects by what they do to a run. The solver computes the first kinds itself; the second kinds
 # change the solution or end the run, so a case with one is refused; any other kind only writes output and is skipped
@@ -155,7 +175,7 @@ def function_objects(control):
     computes for this application, `skipped` [(name, type)] it leaves out, `refused` [(key, value, implemented)]:
     the kinds that change the solve, and a kind it computes with an entry that did not resolve."""
     run, skipped, refused = {}, [], []
-    kinds = FUNCTIONS[_words(control.get("application", "simpleFoam")) in TRANSIENT]
+    kinds = FUNCTIONS[_words(control.get("application", "simpleFoam")) in TRANSIENT + VOF]
     for name, d in (control.get("functions") or {}).items():
         if not isinstance(d, dict) or _words(d.get("enabled", "yes")) in _FALSE:
             continue
@@ -179,14 +199,19 @@ def function_objects(control):
 
 def _div(tokens, field, rank, grads):
     """None when `[bounded] Gauss <scheme> [argument]` is implemented for a field of this rank, else what is.
-    linearUpwind names a gradSchemes entry by one word (`Gauss linear` names `Gauss`, which is `default`); the solver
-    takes the gradient of the field itself, so the two must be the same scheme."""
+    linearUpwind names a gradSchemes entry by one word (`Gauss linear` names `Gauss`, which is `default`), and the
+    convection term takes that gradient whatever grad(field) is (`lu_limited`)."""
     t = list(tokens or ["none"])
     t = t[1:] if t[0] == "bounded" else t
     ok = "[bounded] Gauss " + " | ".join(DIV[rank])
     if t[0] != "Gauss" or len(t) < 2 or t[1] not in DIV[rank]:
         return ok
-    if t[1] in ("linearUpwind", "linearUpwindV", "LUST") and (len(t) < 3 or lookup(grads, t[2]) != lookup(grads, f"grad({field})")):
+    if t[1] in ("linearUpwind", "linearUpwindV", "LUST") and len(t) >= 3 and lookup(grads, t[2]) != lookup(grads, f"grad({field})"):
+        # a gradient of its own (`lu_limited`): linearUpwind takes Gauss linear or a cellLimited one, LUST none
+        w = _words(lookup(grads, t[2]) or "")
+        if t[1] == "LUST" or not (w == GRAD[0] or _cell_limited(w)):
+            return f"{t[1]} with the gradient scheme of grad({field})" + ("" if t[1] == "LUST" else f", or one that is {' | '.join(GRAD)}")
+    elif t[1] in ("linearUpwind", "linearUpwindV", "LUST") and len(t) < 3:
         return f"{t[1]} with the gradient scheme of grad({field})"
     if t[1].startswith("limitedLinear") and not (len(t) == 3 and re.fullmatch(r"[0-9.eE+-]+", t[2])):
         return f"{t[1]} <k>"
@@ -211,6 +236,67 @@ def sn_grad(case):
     return names.pop() if len(names) == 1 and names <= set(TRANSIENT_SNGRAD) else None
 
 
+def lu_limited(schemes, field):
+    """The k of the cellLimited gradient div(phi,field)'s linearUpwind takes (0.0: Gauss linear); None when the
+    term is not linearUpwind or names the scheme grad(field) has anyway."""
+    t = [x for x in lookup(schemes.get("divSchemes", {}), f"div(phi,{field})") or [] if x != "bounded"]
+    grads = schemes.get("gradSchemes", {})
+    if len(t) < 3 or not t[1].startswith("linearUpwind") or lookup(grads, t[2]) == lookup(grads, f"grad({field})"):
+        return None
+    w = _words(lookup(grads, t[2]))
+    return float(w.split()[-1]) if _cell_limited(w) else 0.0
+
+
+def check_thermo(case, d):
+    """Raise Refused for a thermoType entry that is not implemented."""
+    tt = d.get("thermoType", {})
+    r = [("constant/thermophysicalProperties", f"thermoType {k}", _words(tt.get(k, "(no entry)")), " | ".join(ok))
+         for k, ok in THERMO.items() if _words(tt.get(k, "")) not in ok]
+    if r:
+        raise Refused(case, r)
+
+
+def _same(value, want):
+    """True when a dictionary value is `want`, a switch in any of OpenFOAM's spellings or a number."""
+    return value in (_TRUE if want == "yes" else _FALSE if want == "no" else (want,))
+
+
+def vof_refusals(case):
+    """`refusals` for interFoam: a laminar case of two Newtonian phases on a fixed mesh, with the schemes of VOF_*."""
+    case, out = Path(case), []
+    S, sol = read_dict(case / "system/fvSchemes"), read_dict(case / "system/fvSolution")
+    for sec, ok in VOF_SCHEMES.items():
+        out += [("system/fvSchemes", f"{sec} {k}", _words(v), " | ".join(ok)) for k, v in S.get(sec, {}).items()
+                if _words(v) not in ok]
+    for key, ok in VOF_DIV.items():
+        v = _words(lookup(S.get("divSchemes", {}), key) or "(no entry)")
+        if v not in ok:
+            out.append(("system/fvSchemes", f"divSchemes {key}", v, " | ".join(ok)))
+    tp = read_dict(case / "constant/transportProperties")
+    phases = [x for x in tp.get("phases", []) if x not in ("(", ")")]
+    if len(phases) != 2:
+        out.append(("constant/transportProperties", "phases", _words(tp.get("phases", "(no entry)")), "two phases"))
+    for ph in phases:
+        model = _words(tp.get(ph, {}).get("transportModel", "Newtonian"))
+        if model != "Newtonian":
+            out.append(("constant/transportProperties", f"{ph} transportModel", model, "Newtonian"))
+    alpha = lookup(sol.get("solvers", {}), f"alpha.{phases[0]}") if phases else None
+    for sec, d, wants in (("PIMPLE", sol.get("PIMPLE", {}), VOF_PIMPLE), ("solvers alpha", alpha or {}, VOF_ALPHA)):
+        out += [("system/fvSolution", f"{sec} {k}", v, want) for k, (want, default) in wants.items()
+                for v in [_words(d.get(k, default))] if not _same(v, want)]
+    for name, f in sol.get("relaxationFactors", {}).get("fields", {}).items():
+        if float(_words(f)) != 1:
+            out.append(("system/fvSolution", f"relaxationFactors fields {name}", _words(f), 1))
+    from .simple import turbulence_model
+    if turbulence_model(case) != "laminar":
+        out.append(("constant/turbulenceProperties", "turbulence model", turbulence_model(case), "laminar"))
+    out += [(f, "(the file)", what, "a case without it") for f, what in (
+        ("constant/dynamicMeshDict", "a moving mesh"), ("constant/MRFProperties", "a rotating zone"),
+        ("constant/porosityProperties", "a porous zone")) if (case / f).exists()]
+    out += [(f, f"{name} type", typ, "no fvOption with interFoam") for f, name, typ, _ in fv_options(case)]
+    return out + [("system/controlDict", *r) for r in function_objects(control(case))[2]]
+
+
 def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="ell"):
     """[(file, key, value, implemented)] of every dictionary entry of `case` the solver does not implement.
     `transported`: the fields with a convection term (U first); `backend`: cellLimited gradients need 'ell'."""
@@ -218,12 +304,16 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     S = read_dict(case / "system/fvSchemes")
     bad = lambda key, value, ok: out.append(("system/fvSchemes", key, _words(value), ok))
     app = application(case)
+    if app in VOF:
+        return vof_refusals(case)
     transient = app in TRANSIENT
     if app == "icoFoam":      # laminar by definition: U is the only transported field
         transported, turbulence = tuple(transported)[:1], False
     for key, v in S.get("ddtSchemes", {}).items():
         if _words(v) not in (DDT[transient] if transient or key == "default" else DDT[False][:1]):
             bad(f"ddtSchemes {key}", v, " | ".join(DDT[transient]) + f" for {app}" if transient else "steadyState | Euler as default")
+    if app in COMPRESSIBLE and _words(S.get("ddtSchemes", {}).get("default", "steadyState")) != "steadyState":
+        bad("ddtSchemes default", S["ddtSchemes"]["default"], f"steadyState for {app}")      # no rho / deltaT term written
     for key, v in S.get("gradSchemes", {}).items():
         w, limited = _words(v), _cell_limited(_words(v))    # under any key: one that is no field's is only a name
         if w != GRAD[0] and not limited:
@@ -233,12 +323,14 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     divs = S.get("divSchemes", {})
     for i, name in enumerate(transported):
         key = f"div(phi,{name})"
-        ok = _div(lookup(divs, key), name, "scalar" if i else "vector", S.get("gradSchemes", {}))
+        rank = "scalar" if i else "buoyant vector" if app in BUOYANT else "vector"      # U by limitedLinear: graded in buoyantCavity
+        ok = _div(lookup(divs, key), name, rank, S.get("gradSchemes", {}))
         if ok:
             bad(f"divSchemes {key}", lookup(divs, key) or "(no entry)", ok)
         elif "limitedLinearV" in lookup(divs, key) and backend != "ell":
             bad(f"divSchemes {key}", lookup(divs, key), "another scheme on the face backend")
-    key = "div((nuEff*dev2(T(grad(U)))))"
+    compressible = app in COMPRESSIBLE
+    key = "div(((rho*nuEff)*dev2(T(grad(U)))))" if compressible else "div((nuEff*dev2(T(grad(U)))))"
     if app != "icoFoam" and _words(lookup(divs, key) or "") != "Gauss linear":    # icoFoam has no stress term
         bad(f"divSchemes {key}", lookup(divs, key) or "(no entry)", "Gauss linear")
     if transient:
@@ -281,22 +373,48 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     # relaxationFactors: the equation factors are applied, and in simpleFoam the field factor of p (it relaxes no
     # other field). Any other field factor is not what the solver would do with it, so it is refused.
     for name, f in sol.get("relaxationFactors", {}).get("fields", {}).items():
-        if (transient or name != "p") and float(_words(f)) != 1:
+        relaxed = ("p", "rho") + (("p_rgh",) if app in BUOYANT else ()) if app in COMPRESSIBLE else ("p",)
+        if (transient or name not in relaxed) and float(_words(f)) != 1:
             out.append(("system/fvSolution", f"relaxationFactors fields {name}", _words(f),
                         1 if transient else "fields { p ... } only"))
     simple = {} if transient else sol.get("SIMPLE", {})
+    if app in BUOYANT and "momentumPredictor" not in simple:
+        out.append(("system/fvSolution", "SIMPLE momentumPredictor", "(no entry: yes)", "no"))
     for key, want in SIMPLE.items():
+        if key == "momentumPredictor":
+            want = app not in BUOYANT
+        if key == "transonic" and app in COMPRESSIBLE and app not in BUOYANT:      # rhoSimpleFoam solves either form
+            if _words(simple.get(key, "no")) in _TRUE:
+                d = _words(lookup(S.get("divSchemes", {}), "div(phid,p)") or "")
+                if d != "Gauss upwind":
+                    out.append(("system/fvSchemes", "divSchemes div(phid,p)", d or "(no entry)", "Gauss upwind"))
+            continue
         if key in simple and _words(simple[key]) not in (_TRUE if want else _FALSE):
             out.append(("system/fvSolution", f"SIMPLE {key}", _words(simple[key]), "yes" if want else "no"))
     n = _words(simple.get("nNonOrthogonalCorrectors", "0"))
     if not re.fullmatch(r"\d+", n):
         out.append(("system/fvSolution", "SIMPLE nNonOrthogonalCorrectors", n, "an integer >= 0"))
+    if compressible:      # the density bounds of older cases are not written
+        for key in ("rhoMin", "rhoMax"):
+            if key in simple and _words(simple[key]) not in _FALSE:
+                out.append(("system/fvSolution", f"SIMPLE {key}", _words(simple[key]), "no entry"))
+
+    # An iteration count that the tolerance cannot end is a count of OpenFOAM's multigrid cycles. The pressure solve
+    # here has another preconditioner, and at such a count it does less per iteration (conicalDiffuser diverges).
+    for name in ("p", "pFinal") if transient else ("p",):
+        d = lookup(sol.get("solvers", {}), name) or {}
+        pre = d.get("preconditioner", "")
+        gamg = "GAMG" in (_words(d.get("solver", "")), _words(pre.get("preconditioner", "") if isinstance(pre, dict) else pre))
+        if gamg and "maxIter" in d and int(_words(d.get("minIter", "0"))) >= int(_words(d["maxIter"])):
+            out.append(("system/fvSolution", f"solvers {name} maxIter", f"{_words(d['maxIter'])} with minIter {_words(d['minIter'])}",
+                        "a GAMG pressure solve that ends on tolerance or relTol"))
 
     for f, name, typ, d in fv_options(case):
         c = d.get(f"{typ}Coeffs", d)
         mode = _words(c.get("selectionMode", d.get("selectionMode", "all")))
-        if typ not in FVOPTIONS:
-            out.append((f, f"{name} type", typ, " | ".join(FVOPTIONS)))
+        known = FVOPTIONS + (FVOPTIONS_COMPRESSIBLE if compressible else ())
+        if typ not in known:
+            out.append((f, f"{name} type", typ, " | ".join(known)))
         elif mode not in FVOPTION_SELECTION[typ]:
             out.append((f, f"{name} selectionMode", mode, " | ".join(FVOPTION_SELECTION[typ])))
 
