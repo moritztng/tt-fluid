@@ -168,8 +168,8 @@ with `ruff` and a full-history `gitleaks` scan.
   (the CPU solver follows it, the device refuses it), other LES models and deltas. The transient solvers refuse field
   relaxation of p, MRF zones and porous zones. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
 - Free surface: interFoam with two incompressible phases, laminar, on a fixed mesh and with a fixed time step on the
-  device (`MULESCorr yes`, one alpha sub-cycle, no momentum predictor, one outer corrector; anything else is refused by
-  name). Graded on the damBreak tutorial against OpenFOAM v2412 ([docs/accuracy.md](docs/accuracy.md) section 6). Not
+  device (`MULESCorr yes`, one alpha sub-cycle, the momentum predictor on or off, one outer corrector; anything else is
+  refused by name). Graded on the damBreak tutorial against OpenFOAM v2412 ([docs/accuracy.md](docs/accuracy.md) section 6). Not
   supported: moving or refining meshes (DTCHullMoving), local time stepping (`localEuler`: the DTCHull tutorial, which
   is also k-omega SST), interIsoFoam (isoAdvector),
   more than two phases (multiphaseInterFoam), phase change and cavitation (interPhaseChangeFoam), compressible phases,
@@ -183,7 +183,8 @@ with `ruff` and a full-history `gitleaks` scan.
   blending, n 2), nutk, nutLowRe and nutUSpalding wall functions. inletOutlet and pressureInletOutletVelocity take
   flow both ways (no tangentialVelocity entry).
 - Cyclic patches, translational and rotational, with matching faces on the two sides. cyclicAMI and wedge patches are
-  not supported yet. A rotational pair does not fit one chip's memory yet and runs on the CPU solver only.
+  not supported yet. Translational pairs run on the device. A rotational pair has run on the CPU solver only: the
+  small tutorial sector with one does not fit one chip's memory.
 - `constant/MRFProperties` zones (constant omega) and a pressure pinned by `pRefCell`.
 - Porous zones: `explicitPorositySource` in fvOptions with the DarcyForchheimer or fixedCoeff model on a cellZone.
 - `relaxationFactors { fields { p } }` is applied, as are the equation factors.
