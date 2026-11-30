@@ -48,16 +48,37 @@ def _vsmall(tr):
     return linsolve.vsmall(tr.dtype)
 
 
-def _converged(r, r0, c, rho=None):
-    """r < tolerance or (relTol > 0 and r < relTol r0), as a 0/1 scalar. A CG passes its rho = r.(M r), which ends the
-    solve once |rho| < VSMALL (negative on OpenFOAM's pressure matrix, hence the magnitude). OpenFOAM has that exit in
-    PBiCGStab only and needs none in double precision. In fp32 a tolerance under the rounding floor, such as tolerance
-    0 with a fixed maxIter, lets the recursive residual shrink until rho underflows and alpha is 0 / 0."""
+def _converged(r, r0, c, rho=None, floor=None):
+    """r < tolerance or (relTol > 0 and r < relTol r0), as a 0/1 scalar; with a floor (`_floor`), r < floor as well.
+    A CG passes its rho = r.(M r), which ends the solve once |rho| < VSMALL (negative on OpenFOAM's pressure matrix,
+    hence the magnitude). OpenFOAM has that exit in PBiCGStab only and needs none in double precision."""
     hit = r < c.tolerance
+    if floor is not None:
+        hit = np.maximum(hit, r < floor)
     if c.relTol > 0:
         hit = np.maximum(hit, r < c.relTol * r0)
     if rho is not None:
         hit = np.maximum(hit, np.abs(rho) < _vsmall(r.tr))
+    return hit
+
+
+def _floor(A, x, b, nf):
+    """linsolve.floor of this system as a scalar of the program (None with linsolve.FLOOR = 0: nothing is traced)."""
+    return linsolve.floor(A.d, x, b, nf, float(np.finfo(x.tr.dtype).eps)) if linsolve.FLOOR else None
+
+
+def _alpha(rho, r0v):
+    """BiCGStab's alpha = rho / r0.v, 0 on a zero r0.v (`_dead` then ends the solve after the pass)."""
+    return rho / r0v if not linsolve.FLOOR else np.where(np.abs(r0v) > 0.0, rho / r0v, 0.0)
+
+
+def _dead(*dens):
+    """1 when a denominator of the recurrence (BiCGStab's r0.v, t.t) is exactly zero or not a number: the solve ends
+    with this pass. None with linsolve.FLOOR = 0."""
+    hit = None
+    for d in dens if linsolve.FLOOR else ():
+        z = 1.0 - (np.abs(d) > 0.0)
+        hit = z if hit is None else np.maximum(hit, z)
     return hit
 
 
@@ -84,6 +105,7 @@ def pcg(A, x, b, c):
     tr = x.tr
     Ax = A(x)
     nf = _norm_factor(A, x, b, Ax)
+    fl = _floor(A, x, b, nf)
     r = b - Ax
     r0 = np.abs(r).sum() / nf
     END, LOOP = tr.new_label(), tr.new_label()
@@ -117,7 +139,7 @@ def pcg(A, x, b, c):
     res = sa / nf
     RES.set(res)
     RHO.set(sg)
-    done = _converged(res, r0, c, sg)
+    done = _converged(res, r0, c, sg, fl)
     if c.minIter > 0:
         done = done * (it >= float(c.minIter))
     tr.jumpif(done.c[()], END)
@@ -139,6 +161,7 @@ def _pcg_cg1(A, x, b, c, M=None, maxit=None):
     maxit = float(c.maxIter if maxit is None else maxit)
     Ax = A(x)
     nf = _norm_factor(A, x, b, Ax)
+    fl = _floor(A, x, b, nf)
     r = b - Ax
     r0 = np.abs(r).sum() / nf
     END, LOOP = tr.new_label(), tr.new_label()
@@ -179,7 +202,7 @@ def _pcg_cg1(A, x, b, c, M=None, maxit=None):
     W.set(wn)
     res = sa / nf
     RES.set(res)
-    done = _converged(res, r0, c, sg)
+    done = _converged(res, r0, c, sg, fl)
     if c.minIter > 0:
         done = done * (it >= float(c.minIter))
     # the maxIter test rides on the exit test: one branch (one C -> B, N round) per iteration, not two
@@ -197,6 +220,7 @@ def _pcg_joint(A, x, b, c):
     tr = x.tr
     Ax = A(x)
     nf = _norm_factor(A, x, b, Ax)
+    fl = _floor(A, x, b, nf)
     r = b - Ax
     r0 = np.abs(r).sum() / nf
     END, LOOP = tr.new_label(), tr.new_label()
@@ -227,7 +251,7 @@ def _pcg_joint(A, x, b, c):
     res = sa / nf
     RHO.set(sg)
     RES.set(res)
-    done = _converged(res, r0, c, sg)
+    done = _converged(res, r0, c, sg, fl)
     if c.minIter > 0:
         done = done * (it >= float(c.minIter))
     tr.jumpif(done.c[()], END)
@@ -271,6 +295,7 @@ def amg_pcg(A, x, b, c, levels):
         return _amg_joint(A, x, b, c, ops.vcycle, maxit)
     Ax = A(x)
     nf = _norm_factor(A, x, b, Ax)
+    fl = _floor(A, x, b, nf)
     r = b - Ax
     r0 = np.abs(r).sum() / nf
     END, LOOP = tr.new_label(), tr.new_label()
@@ -295,7 +320,7 @@ def amg_pcg(A, x, b, c, levels):
     IT.set(it)
     res = np.abs(R.t).sum() / nf
     RES.set(res)
-    done = _converged(res, r0, c, rho)
+    done = _converged(res, r0, c, rho, fl)
     if c.minIter > 0:
         done = done * (it >= float(c.minIter))
     tr.jumpif(done.c[()], END)
@@ -314,6 +339,7 @@ def _amg_joint(A, x, b, c, M, maxit):
     tr = x.tr
     Ax = A(x)
     nf = _norm_factor(A, x, b, Ax)
+    fl = _floor(A, x, b, nf)
     r = b - Ax
     r0 = np.abs(r).sum() / nf
     END, LOOP = tr.new_label(), tr.new_label()
@@ -344,7 +370,7 @@ def _amg_joint(A, x, b, c, M, maxit):
     RES.set(sa / nf)
     W.set(wn)
     RHO.set(sg)
-    done = _converged(sa / nf, r0, c, sg)
+    done = _converged(sa / nf, r0, c, sg, fl)
     if c.minIter > 0:
         done = done * (it >= float(c.minIter))
     tr.jumpif((done + (it >= float(maxit))).c[()], END)
@@ -363,6 +389,7 @@ def _amg_fcg1(A, x, b, c, M, maxit):
     tr = x.tr
     Ax = A(x)
     nf = _norm_factor(A, x, b, Ax)
+    fl = _floor(A, x, b, nf)
     r = b - Ax
     r0 = np.abs(r).sum() / nf
     END, LOOP = tr.new_label(), tr.new_label()
@@ -380,7 +407,7 @@ def _amg_fcg1(A, x, b, c, M, maxit):
     q = A(p)
     a_pq, a_pr = p * q, p * R.t
     pq, pr = a_pq.sum(), a_pr.sum()
-    alpha = pr / pq
+    alpha = pr / pq if not linsolve.FLOOR else np.where(np.abs(pq) > 0.0, pr / pq, 0.0)
     X.set(X.t + alpha * p)
     rn = R.t - alpha * q
     R.set(rn)
@@ -395,10 +422,11 @@ def _amg_fcg1(A, x, b, c, M, maxit):
     RES.set(res)
     W.set(wn)
     WQ.set(swq)
-    done = _converged(res, r0, c)
+    done = _converged(res, r0, c, floor=fl)
     if c.minIter > 0:
         done = done * (it >= float(c.minIter))
-    tr.jumpif((done + (it >= float(maxit))).c[()], END)
+    dead = _dead(pq)
+    tr.jumpif((done + (it >= float(maxit)) if dead is None else done + (it >= float(maxit)) + dead).c[()], END)
     tr.jump(LOOP)
     tr.label(END)
     x[...] = X.t
@@ -411,6 +439,7 @@ def pbicgstab(A, x, b, c):
     tr = x.tr
     Ax = A(x)
     nf = _norm_factor(A, x, b, Ax)
+    fl = _floor(A, x, b, nf)
     r = b - Ax
     r0n = np.abs(r).sum() / nf
     END, LOOP, EXIT_S = tr.new_label(), tr.new_label(), tr.new_label()
@@ -439,7 +468,8 @@ def pbicgstab(A, x, b, c):
     y = rD * p
     v = A(y)
     V.set(v)
-    alpha = rho / (r0 @ v)
+    r0v = r0 @ v
+    alpha = _alpha(rho, r0v)
     ALPHA.set(alpha)
     s = R.t - alpha * v
     it = IT.t + 1.0
@@ -447,7 +477,7 @@ def pbicgstab(A, x, b, c):
     res = np.abs(s).sum() / nf
     RES.set(res)
     gate = (it >= float(c.minIter)) if c.minIter > 0 else None
-    done = _converged(res, r0n, c)
+    done = _converged(res, r0n, c, floor=fl)
     done = done if gate is None else done * gate
     tr.jumpif(done.c[()], EXIT_S)        # converged on s: x += alpha y, r = s, stop
     z = rD * s
@@ -464,9 +494,10 @@ def pbicgstab(A, x, b, c):
     res = sa / nf
     RES.set(res)
     RHO_NEXT.set(rho_n)
-    done = _converged(res, r0n, c)
+    done = _converged(res, r0n, c, floor=fl)
     done = done if gate is None else done * gate
-    tr.jumpif(done.c[()], END)
+    dead = _dead(r0v, tt)
+    tr.jumpif((done if dead is None else np.maximum(done, dead)).c[()], END)
     tr.jump(LOOP)
     tr.label(EXIT_S)
     X.set(X.t + alpha * y)
@@ -486,6 +517,7 @@ def _pbicgstab_joint(A, x, b, c):
     tr = x.tr
     Ax = A(x)
     nf = _norm_factor(A, x, b, Ax)
+    fl = _floor(A, x, b, nf)
     r = b - Ax
     r0n = np.abs(r).sum() / nf
     END, LOOP, EXIT_S = tr.new_label(), tr.new_label(), tr.new_label()
@@ -513,7 +545,8 @@ def _pbicgstab_joint(A, x, b, c):
     y = rD * p
     v = A(y)
     V.set(v)
-    alpha = rho / (r0 @ v)
+    r0v = r0 @ v
+    alpha = _alpha(rho, r0v)
     ALPHA.set(alpha)
     s = R.t - alpha * v
     it = IT.t + 1.0
@@ -525,7 +558,7 @@ def _pbicgstab_joint(A, x, b, c):
     res = sa / nf
     RES.set(res)
     gate = (it >= float(c.minIter)) if c.minIter > 0 else None
-    done = _converged(res, r0n, c)
+    done = _converged(res, r0n, c, floor=fl)
     done = done if gate is None else done * gate
     tr.jumpif(done.c[()], EXIT_S)        # converged on s: x += alpha y, r = s, stop
     omega = np.where(tt > 0, ts / tt, 0.0)
@@ -538,9 +571,11 @@ def _pbicgstab_joint(A, x, b, c):
     res = sa / nf
     RES.set(res)
     RHO.set(rho_n)
-    done = _converged(res, r0n, c)
+    done = _converged(res, r0n, c, floor=fl)
     done = done if gate is None else done * gate
-    tr.jumpif((done + (it >= float(c.maxIter)) + (np.abs(rho_n) < _vsmall(tr))).c[()], END)
+    done = done + (it >= float(c.maxIter)) + (np.abs(rho_n) < _vsmall(tr))
+    dead = _dead(r0v, tt)
+    tr.jumpif((done if dead is None else done + dead).c[()], END)
     tr.jump(LOOP)
     tr.label(EXIT_S)
     X.set(X.t + alpha * y)
@@ -616,6 +651,7 @@ def pbicgstab_multi(As, xs, bs, c, split_x=False):
     Nxs = off_matvec_multi(As[0], xs)
     Axs = [Nxs[k] + As[k].d * xs[k] for k in range(m)]
     nfs = _norm_factor_multi(As, xs, bs, Axs)
+    fls = [_floor(As[k], xs[k], bs[k], nfs[k]) for k in range(m)]
     rs = [bs[k] - Axs[k] for k in range(m)]
     r0s = [r.copy() for r in rs]
     abs_rs = [np.abs(r) for r in rs]
@@ -676,7 +712,7 @@ def pbicgstab_multi(As, xs, bs, c, split_x=False):
     for k in range(m):
         act_k = act1s[k]
         rv_safe = np.where(act_k > 0.5, r0vs[k], 1.0)
-        alpha_k = np.where(act_k > 0.5, rhos[k] / rv_safe, 0.0)
+        alpha_k = np.where(act_k > 0.5, _alpha(rhos[k], rv_safe), 0.0)
         ALPHA[k].set(np.where(act_k > 0.5, alpha_k, ALPHA[k].t))
         alphas.append(alpha_k)
         s_k = R[k].t - alpha_k * vs[k]
@@ -708,7 +744,7 @@ def pbicgstab_multi(As, xs, bs, c, split_x=False):
         res_s = sa_s[k] / nfs[k]
         res_ss.append(res_s)
         gate_k = (it_ks[k] >= float(c.minIter)) if c.minIter > 0 else None
-        ds = _converged(res_s, r0ns[k], c)
+        ds = _converged(res_s, r0ns[k], c, floor=fls[k])
         ds = ds if gate_k is None else ds * gate_k
         exit_s = act_k * ds
         act2 = act_k * (1.0 - ds)
@@ -737,10 +773,11 @@ def pbicgstab_multi(As, xs, bs, c, split_x=False):
         res_r = sa_r[k] / nfs[k]
         RES[k].set(np.where(act2 > 0.5, res_r, np.where(exit_ss[k] > 0.5, res_ss[k], RES[k].t)))
         gate_k = (it_ks[k] >= float(c.minIter)) if c.minIter > 0 else None
-        dr = _converged(res_r, r0ns[k], c)
+        dr = _converged(res_r, r0ns[k], c, floor=fls[k])
         dr = dr if gate_k is None else dr * gate_k
         d_rho = (np.abs(rho_ns[k]) < vsm)
-        still_k = act2 * (1.0 - np.maximum(dr, d_rho))
+        dead = _dead(r0vs[k], tts[k])
+        still_k = act2 * (1.0 - (np.maximum(dr, d_rho) if dead is None else np.maximum(np.maximum(dr, d_rho), dead)))
         done_k = 1.0 - still_k
         DONE[k].set(done_k)
         RHO[k].set(np.where(still_k > 0.5, rho_ns[k], RHO[k].t))

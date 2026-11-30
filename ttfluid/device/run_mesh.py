@@ -131,6 +131,9 @@ ap.add_argument("--tsolve", default="bicgstab", choices=["bicgstab", "jacobi", "
                 help="single-component asymmetric k/omega solve: bicgstab (default), jacobi (smoothSolver), mr (GMRES(1))")
 ap.add_argument("--ucad", type=int, default=1, help="exit-test cadence for --usolve jacobi3 / --tsolve jacobi (sweeps per true-residual check)")
 ap.add_argument("--uomega", type=float, default=1.0, help="Jacobi relaxation weight for --usolve jacobi3 / --tsolve jacobi (1.0 = undamped)")
+ap.add_argument("--floor", type=int, default=1, choices=[0, 1],
+                help="1: a Krylov solve ends at the rounding floor of its system and on a zero denominator (docs/accuracy.md); "
+                     "0: the solvers without it, for an image lowered before the flag")
 ap.add_argument("--usolve-break", type=int, default=0, help="1: broken-arm gate toggle (corrupts Uy slot-0 gather in off_matvec_multi; must FAIL)")
 ap.add_argument("--amg", action="store_true", help="p PCG preconditioned by smoothed aggregation (ttfluid.resident.sa), aggregates on the K x 72 global cores; "
                 "the coarse levels are chip-local (sa.setup chip_cores): only the fine level exchanges between chips")
@@ -304,6 +307,8 @@ ttfluid.resident.trace.FIELD_MAJOR = bool(a.hlate)
 ttfluid.resident.krylov.CG1 = bool(a.cg1)
 ttfluid.resident.krylov.BJOINT = bool(a.bjoint)
 ttfluid.resident.krylov.USOLVE = a.usolve
+if not a.floor:
+    ttfluid.solver.linsolve.FLOOR = 0.0
 ttfluid.resident.krylov.TSOLVE = a.tsolve
 ttfluid.resident.krylov.UCAD = a.ucad
 ttfluid.resident.krylov.UOMEGA = a.uomega
@@ -319,6 +324,8 @@ if a.phase:
     LOWER["phase"] = True
 if a.tsort:   # images and --save files from before the flag have unsorted tables, so 0 stays out of LOWER
     LOWER["tsort"] = 1
+if a.floor:   # likewise: an image from before the flag is the program of --floor 0
+    LOWER["floor"] = 1
 # flags added since: in LOWER only when not at their default, so an image or --save without them still matches
 LOWER.update({k: getattr(a, k) for k in ("cse", "dedup", "narrow", "amg", "amg_kind", "amg_shape", "amg_stack", "amg_vec", "ptiles", "lsched", "sliced", "amg_smoothed", "amg_lag",
                                          "amg_lag_warm", "amg_depth", "amg_min_core", "amg_global", "amg_chunk", "hlate", "hre", "gtile", "vpre", "vpost", "vcoarse", "vgamma", "forces", "pseg", "lsplit", "span", "hpack", "gsmin", "gbatch", "order", "span_homes", "tdefer", "kfold", "kfold_broken", "deadpass", "deadpass_broken", "usolve", "tsolve", "ucad", "uomega", "usolve_break") if getattr(a, k) != ap.get_default(k)})
@@ -385,6 +392,8 @@ else:
         with open(a.load, "rb") as f:
             saved, prog, m, E = pickle.load(f)
         saved = {**{k: ap.get_default(k) for k in LOWER}, **saved}   # a key added since the --save had its default
+        if "floor" in LOWER:
+            saved.setdefault("floor", 0)   # except this one: a --save from before --floor is the program of --floor 0
         assert saved == LOWER, ("--load: lowering flags differ from the --save", {k: (saved[k], LOWER[k]) for k in LOWER if saved[k] != LOWER[k]})
         print("loaded %s in %.1f s" % (a.load, time.time() - t0), flush=True)
     elif a.mcache and os.path.exists(a.mcache):
@@ -436,7 +445,7 @@ else:
         if a.cache:   # the stage's key: every flag, file, environment variable and source file the trace reads (lower/cache.py)
             from ttfluid.lower import cache as lcache
             TRACE_FLAGS = ("what", "n", "layout", "mesh", "strips", "arch", "cores", "phase", "amg", "amg_kind", "amg_shape", "amg_smoothed", "amg_stack", "amg_lag", "amg_lag_warm",
-                           "amg_global", "amg_depth", "amg_min_core", "amg_chunk", "vpre", "vpost", "vcoarse", "vgamma", "jointred", "cg1", "bjoint", "hlate", "usolve", "tsolve", "ucad", "uomega", "usolve_break")
+                           "amg_global", "amg_depth", "amg_min_core", "amg_chunk", "vpre", "vpost", "vcoarse", "vgamma", "jointred", "cg1", "bjoint", "hlate", "usolve", "tsolve", "ucad", "uomega", "usolve_break", "floor")
             with ST("cache key"):
                 key = dict({k: getattr(a, k) for k in TRACE_FLAGS}, ell_order=ELL_ORDER,
                            case=lcache.tree_digest(a.case),
