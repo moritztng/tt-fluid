@@ -450,6 +450,13 @@ OpenFOAM's state 100 steps earlier the same chip field is 0.78 off in alpha and 
 difference is fp32 or the solve tolerance is not separated, as above. With Jacobi-preconditioned PCG instead of the
 multigrid the same 15 steps take 5,931 ms (395 ms a step).
 
+**32 cases on a Blackhole Galaxy.** The same 600 steps as 32 one-chip cases at once, one process a chip, three
+batches of two runs each (192 runs, aiclk 1350 on all 32 chips during batches 2 and 3, one chip at 1343 in a sample of
+batch 1): the slowest run took 38.62 s of wall time (38,584.9 ms on the device), 64.4 ms a step, and the runs differ
+by 0.16 %. A chip in a full box is as fast as a chip alone. All 32 alpha fields are bitwise the single-chip run's.
+One simulated second of this case (50,000 steps) is 0.89 h of the box for 32 cases, 0.224 $ a case at the box's
+8.04 $/h (`bench/per_dollar.py`). There is no GPU number to set against it yet.
+
 Not graded: any other interFoam case, turbulence with interFoam, the adjustable time step on the device.
 
 ## 7. Compressible flow against OpenFOAM v2412 (rhoSimpleFoam, aerofoilNACA0012)
