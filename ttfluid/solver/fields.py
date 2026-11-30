@@ -243,6 +243,31 @@ class InletOutlet(BC):
         return self._w() * self._dc() * self.ref
 
 
+class FlowRateInletVelocity(FixedValue):
+    """flowRateInletVelocity with a constant volumetricFlowRate and the uniform profile: U = -n Q / sum(|Sf|). The
+    value of the file stands until OpenFOAM's first updateCoeffs (createPhi reads the file's value), so it is set
+    when the momentum matrix is first built. massFlowRate, a time-varying rate and extrapolateProfile are refused."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        q = entry.get("volumetricFlowRate")
+        q = [] if q is None else [str(x) for x in q] if isinstance(q, (list, tuple)) else str(q).split()
+        if q[:1] == ["constant"]:
+            q = q[1:]
+        extrapolate = entry.get("extrapolateProfile", "false")
+        extrapolate = str(extrapolate[0] if isinstance(extrapolate, (list, tuple)) else extrapolate)
+        if len(q) != 1 or not _isnum(q[0]) or extrapolate in ("true", "yes", "on"):
+            raise NotImplementedError(f"flowRateInletVelocity patch {patch.name}: only a constant volumetricFlowRate "
+                                      "with the uniform profile")
+        self.target = -patch.nf * (float(q[0]) / patch.magSf.sum())
+        self.updated = False
+
+    def update_coeffs(self):
+        if not self.updated:
+            self.value = self.target.copy()
+            self.updated = True
+
+
 class TotalPressure(FixedValue):
     """totalPressure, incompressible (psi none, rho the kinematic default): p = p0 where the flux leaves and
     p0 - |U|^2 / 2 where it enters, U the velocity's patch value. A fixed value that OpenFOAM recomputes in
@@ -334,6 +359,7 @@ REGISTRY = {
     "inletOutlet": InletOutlet,
     "pressureInletOutletVelocity": PressureInletOutletVelocity,
     "totalPressure": TotalPressure,
+    "flowRateInletVelocity": FlowRateInletVelocity,
     "surfaceNormalFixedValue": NormalFixedValue,
     "uniformNormalFixedValue": NormalFixedValue,
     "fixedValue": FixedValue,
