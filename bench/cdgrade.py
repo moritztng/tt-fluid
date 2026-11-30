@@ -2,7 +2,7 @@
 OpenFOAM/SPUMA coefficient files.
 
     python3 bench/cdgrade.py --run RUN [RUN ...] [--base RUN ...] [--pool RUN ...]... [--ref coefficient.dat ...]
-        [--from 201] [--to N] [--means]
+        [--from 201] [--to N] [--means [--band N]]
 
 RUN is `X_state.npz:IT0` or `X.hist.json:IT0` (the history run_mesh --forces saves with the final state; row k holds
 Cd_in/Cl_in of the state iteration IT0 + k starts from, which is OpenFOAM's row for that iteration) or an OpenFOAM
@@ -38,7 +38,7 @@ except the first block of each added run, which still follows the first run. The
 model and the spread of the run means themselves. RECORD_RUNS runs or more make a grade of record; fewer are a screen.
 
 The band and the noise model are measured on this one case. For any other case --means prints the window means of the
-run and of --ref over the same iterations with their batch errors, and no grade.
+run and of --ref over the same iterations with their batch errors; --band N then grades Cd against max(N, 2 sigma).
 """
 import argparse
 import json
@@ -149,6 +149,7 @@ def main():
     ap.add_argument("--from", dest="lo", type=int, default=START)
     ap.add_argument("--to", dest="hi", type=int)
     ap.add_argument("--means", action="store_true", help="another case: window means against --ref, no grade")
+    ap.add_argument("--band", type=float, help="with --means: grade Cd against max(BAND, 2 sigma) counts, exit 1 on FAIL")
     ap.add_argument("--json")
     a = ap.parse_args()
     run, base = series(a.run), series(a.base) if a.base else None
@@ -158,6 +159,12 @@ def main():
             (m, se, _), (rm, rse, _) = window(run, lo, hi, q), window(ref, lo, hi, q)
             print(f"{name} its {lo}-{hi}: run {m:.5f} +- {se * 1e4:.1f} counts | reference {rm:.5f} +- {rse * 1e4:.1f} | "
                   f"diff {(m - rm) * 1e4:+.1f} +- {math.hypot(se, rse) * 1e4:.1f} counts (1 sigma, batch means)")
+            if q == 0 and a.band is not None:
+                d, band = (m - rm) * 1e4, max(a.band, 2e4 * math.hypot(se, rse))
+                print(f"GRADE Cd: {'PASS' if abs(d) <= band else 'FAIL'} (|{d:+.1f}| against a band of {band:.1f} counts)")
+                fail = abs(d) > band
+        if a.band is not None and fail:
+            sys.exit(1)
         return
 
     def track(t):
