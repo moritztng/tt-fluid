@@ -13,11 +13,15 @@ from ttfluid.solver.simple import SimpleFoam
 DATA = Path(__file__).parent / "data"
 
 
-def run(tmp_path, name, limit=None):
-    """Worst relative max-norm error of U and p over the three iterations; `limit` overrides the case's coefficient."""
+def run(tmp_path, name, limit=None, correctors=0, ref_name=None):
+    """Worst relative max-norm error of U and p over the three iterations; `limit` overrides the case's coefficient,
+    `correctors` is written as nNonOrthogonalCorrectors, `ref_name` names another OpenFOAM run to compare with."""
     case = tmp_path / "case"
     shutil.copytree(DATA / "sym40", case)
     shutil.copy(DATA / "sym40" / f"fvSchemes.{name}", case / "system/fvSchemes")
+    f = case / "system/fvSolution"
+    f.write_text(f.read_text().replace("nNonOrthogonalCorrectors 0;", f"nNonOrthogonalCorrectors {correctors};"))
+    name = ref_name or name
     ref = np.load(DATA / "sym40_nonorth_v2412.npz")
     s = SimpleFoam(case, turbulence=False, backend="ell", log=lambda *a, **k: None)
     if limit is not None:
@@ -40,6 +44,16 @@ def test_vs_openfoam(tmp_path, name):
 def test_wrong_coefficient_fails(tmp_path):
     """The arm: the 0.33 case solved with the full correction (coefficient 1) is not OpenFOAM's answer."""
     assert run(tmp_path, "lim033", limit=1.0) > 1e-3
+
+
+def test_two_correctors_vs_openfoam(tmp_path):
+    """nNonOrthogonalCorrectors 2 on the limited 0.33 case: the p equation three times an iteration."""
+    assert run(tmp_path, "lim033", correctors=2, ref_name="lim033-n2") < 1e-9
+
+
+def test_no_corrector_is_not_two(tmp_path):
+    """The arm: the same OpenFOAM run against the solver with no corrector."""
+    assert run(tmp_path, "lim033", correctors=0, ref_name="lim033-n2") > 1e-3
 
 
 def test_orthogonal_is_not_uncorrected(tmp_path):

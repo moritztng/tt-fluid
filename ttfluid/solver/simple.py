@@ -166,6 +166,7 @@ class SimpleFoam:
         else:
             self.phi = self.ops.flux(self.U.internal, fvc.boundary_values(self.U))
         self.consistent = self.case.solution["SIMPLE"].get("consistent", ["no"])[0] in ("yes", "true", "on")
+        self.nNonOrth = int(self.case.solution["SIMPLE"].get("nNonOrthogonalCorrectors", [0])[0])
         # velocityDampingConstraint: diag += C V^(2/3) max(|U| - UMax, 0), after relax (UEqn.H fvOptions.constrain)
         self.damping = [(UMax, (C * np.cbrt(m.V) ** 2).astype(dtype)) for UMax, C in self.case.velocity_damping()]
         self.time = 0
@@ -245,12 +246,19 @@ class SimpleFoam:
             HbyA = HbyA - (rAU - rAtU)[:, None] * gp
         if not any(b.fixes_value for b in p.bc.values()):
             raise NotImplementedError("pressure reference cell")
-        pEqn = ops.laplacian(ops.interp(rAtU), p)
-        pEqn.source += V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
-        if self.matrix_hook is not None:      # e.g. drivaer/grade_pmatrix.py: the p system as handed to the solver
-            self.matrix_hook("p", pEqn)
-        self._phase("p_solve")
-        res["p"] = pEqn.solve(self.case.solver_controls("p"), symmetric=True)
+        rAtUf, divHbyA = ops.interp(rAtU), V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
+        # simple.correctNonOrthogonal(): the p equation again with the correction from the p just solved, the flux
+        # from the last one; the residual simpleFoam reports and controls on is the first solve's
+        for corr in range(self.nNonOrth + 1):
+            if corr:
+                self._phase("p_asm")
+            pEqn = ops.laplacian(rAtUf, p)
+            pEqn.source += divHbyA
+            if self.matrix_hook is not None:  # e.g. drivaer/grade_pmatrix.py: the p system as handed to the solver
+                self.matrix_hook("p", pEqn)
+            self._phase("p_solve")
+            r = pEqn.solve(self.case.solver_controls("p"), symmetric=True)
+            res.setdefault("p", r)
         self._phase("flux")
         self.phi = phiHbyA - pEqn.flux()
         self.check_outflow()
