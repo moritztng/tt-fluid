@@ -319,6 +319,9 @@ def _parse_dict(tokens, i, scope=None, ctx=None):
                 ctx["files"].pop()
             i += 1
             continue
+        if t == ";":                        # a stray semicolon, as after a sub-dictionary's brace (`p { .. };`)
+            i += 1
+            continue
         if t == "}":
             return out, i
         if t == ";":                        # entry::getKeyword skips statement ends before a keyword
