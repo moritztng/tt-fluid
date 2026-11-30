@@ -78,6 +78,7 @@ echo "ALL-DONE $(date -u +%H:%M:%S)"
 
 
 STEPS, BAR, BAR_CHIP, BAR_QUANTITY, CAP = 10, 1e-6, 1e-3, 1e-2, 2000
+MAXITER = 200000    # the reference solver's cap in a tight solve: far above what a converging solve needs
 # OpenFOAM's tolerance is a residual normalised over the whole field. From a nearly converged state 1e-10 is three to
 # five digits of the update, and two linear solvers then stop 1e-5 apart where a field is small (omega in a wake)
 TIGHT = "1e-14"
@@ -320,10 +321,13 @@ def _run(s, steps=None):
         s.run(max_iter=steps, write=False)
 
 
-def solve(case, out, edit=None, steps=None):
+def solve(case, out, edit=None, steps=None, converge=False):
     """The float64 reference solver to the case's own endTime (or for `steps` steps); its solved fields to out
     (.npz). edit = (file, old, new): the solver reads a copy of the case with that one text changed, the wrong entry
-    a gate must catch."""
+    a gate must catch. converge: every linear solve runs to its tolerance (the tight copy's 1e-14), not to maxIter:
+    the reference solver's CG needs more than OpenFOAM's 1000 multigrid cycles on a stretched mesh."""
+    import dataclasses
+
     import numpy as np
 
     from ttfluid.solver.pimple import open_case
@@ -333,8 +337,11 @@ def solve(case, out, edit=None, steps=None):
             f = Path(tmp) / "case" / edit[0]
             assert f.read_text().count(edit[1]) == 1, f"{edit[0]} does not hold {edit[1]!r} once"
             _rewrite(f, lambda t: t.replace(edit[1], edit[2]))
-            return solve(Path(tmp) / "case", out, steps=steps)
+            return solve(Path(tmp) / "case", out, steps=steps, converge=converge)
     s = open_case(case, backend="ell", dtype=np.float64, log=lambda *a, **k: None)
+    if converge:
+        read = s.case.solver_controls
+        s.case.solver_controls = lambda name: dataclasses.replace(read(name), maxIter=MAXITER)
     _run(s, steps)
     np.savez(out, **{f.name: np.asarray(f.internal) for f in s.fields()})
 
@@ -444,7 +451,7 @@ def grade(work, res, timeout=7200, save=lambda res: None):
     for rel, (d, d2) in tight.items():
         r, ref, ref2 = res[rel], last_time(d), last_time(d2)
         try:
-            p = ref and subprocess.run([sys.executable, __file__, "solve", str(d), "--npz", str(d / "ours.npz"), "--steps", str(STEPS)],
+            p = ref and subprocess.run([sys.executable, __file__, "solve", str(d), "--npz", str(d / "ours.npz"), "--steps", str(STEPS), "--converge"],
                                        capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             p = subprocess.CompletedProcess([], 1, "", f"no end in {timeout} s")
@@ -524,7 +531,7 @@ def arm(work, rel, edit):
     """One tutorial's bar a' with one entry changed on the solver's side only: {field: distance}. It must fail."""
     import numpy as np
     d = Path(work).resolve() / "tight" / rel
-    solve(d, d / "arm.npz", edit)
+    solve(d, d / "arm.npz", edit, converge=True)
     return distance(d / "arm.npz", last_time(d), list(np.load(d / "arm.npz")))
 
 
@@ -704,6 +711,7 @@ def main(argv=None):
     ap.add_argument("--md", help="write the table here")
     ap.add_argument("--npz", help="solve: where the fields go")
     ap.add_argument("--steps", type=int, help="solve: this many steps instead of the case's endTime")
+    ap.add_argument("--converge", action="store_true", help="solve: linear solves end on their tolerance, not on maxIter")
     ap.add_argument("--tutorial", help="arm, chip: the tutorial, as the table names it")
     ap.add_argument("--chips", type=int, default=1, help="chip: how many chips the case runs on; 0 prepares the float64 side only")
     ap.add_argument("--sysfs-nodes", help="chip: the /sys/class/tenstorrent node of each visible chip, comma list")
@@ -714,7 +722,7 @@ def main(argv=None):
     if a.command == "one":
         return one(a.work)
     if a.command == "solve":
-        return solve(a.work, a.npz, steps=a.steps)
+        return solve(a.work, a.npz, steps=a.steps, converge=a.converge)
     if a.command == "readme":
         return readme(records(a.json), a.work)
     if a.command in ("refusals", "shares", "table"):
