@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import fvc, linsolve
+from . import fvc, linsolve, supported
 from .fields import PressureInletOutletVelocity, TotalPressure, VolField
 from .foamio import read_dict
 from .mesh import Mesh
@@ -72,21 +72,14 @@ class Case:
 
     def div_scheme(self, key):
         divs = self.schemes["divSchemes"]
-        return _scheme(divs[key], divs)
+        return _scheme(supported.lookup(divs, key), divs)
 
     def velocity_damping(self):
         """(UMax, C) of each velocityDampingConstraint in fvOptions/fvConstraints (selectionMode all only)."""
         out = []
-        for f in ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints"):
-            if not (self.path / f).exists():
-                continue
-            for name, d in _dict(self.path / f).items():
-                if not isinstance(d, dict) or d.get("type", [None])[0] != "velocityDampingConstraint":
-                    continue
-                c = d.get(f"{d['type'][0]}Coeffs", d)
-                if c.get("selectionMode", d.get("selectionMode", ["all"]))[0] != "all":
-                    raise NotImplementedError(f"{name}: velocityDampingConstraint on a cell subset")
-                out.append((_scalar(c["UMax"]), _scalar(c.get("C"), 1.0)))
+        for _, _, typ, d in supported.fv_options(self.path):      # supported.check has refused every other option
+            c = d.get(f"{typ}Coeffs", d)
+            out.append((_scalar(c["UMax"]), _scalar(c.get("C"), 1.0)))
         return out
 
     def residual_control(self):
@@ -110,6 +103,13 @@ def turbulence_model(case):
     return "laminar"
 
 
+def case_fields(case):
+    """The cell fields a case's model reads from 0/: U, p and the turbulence model's own."""
+    from .turbulence import MODELS
+    M = MODELS.get(turbulence_model(case))
+    return ("U", "p") + (M.names() if M else ())
+
+
 def case_mesh(case, merge_patches=True):
     """The case's mesh as SimpleFoam holds it: runs of patches with the same boundary entries merged."""
     m = Mesh(case)
@@ -117,7 +117,7 @@ def case_mesh(case, merge_patches=True):
         from . import foamio
         from .fields import group_runs
         m.merge_patches(group_runs(m, [foamio.read_field(Path(case) / "0" / f)["boundary"]
-                                       for f in ("U", "p", "k", "omega", "nut") if (Path(case) / "0" / f).exists()]))
+                                       for f in case_fields(case) if (Path(case) / "0" / f).exists()]))
     return m
 
 
@@ -128,6 +128,9 @@ class SimpleFoam:
     def __init__(self, case, turbulence=True, backend="face", dtype=np.float64, log=print, ell_order="face",
                  merge_patches=True, chunk=1 << 16, host_solver=None):
         self.case = Case(case)
+        model = turbulence_model(self.case.path) if turbulence else "laminar"
+        supported.check(self.case.path, transported=("U",) + supported.TRANSPORTED.get(model, ()),
+                        turbulence=turbulence, backend=backend)
         self.mesh = m = case_mesh(self.case.path, merge_patches)
         for q in m.patches:     # coupled patches whose faces do not match one to one need interpolation weights
             if q.type in ("cyclicAMI", "cyclicACMI", "cyclicSlip", "mixingPlane", "wedge"):
@@ -139,13 +142,8 @@ class SimpleFoam:
             assert host_solver == "amg" and backend == "ell", (host_solver, backend)
             self.ops.krylov = linsolve.host_krylov
         for key, v in self.case.schemes.get("gradSchemes", {}).items():
-            t = v if isinstance(v, list) else [v]
-            if t and t[0] == "cellLimited":
-                assert t[1:3] == ["Gauss", "linear"] and float(t[3]) == 1.0, (key, t)
-                assert key.startswith("grad(") and backend == "ell", (key, backend)
+            if v[0] == "cellLimited":
                 self.ops.grad_limit.add(key[5:-1])
-            elif key != "default":
-                assert t[:2] == ["Gauss", "linear"], (key, t)
         self.U = VolField.read(m, self.case.path / "0/U")
         self.p = VolField.read(m, self.case.path / "0/p")
         self.U.name, self.p.name = "U", "p"
@@ -153,14 +151,15 @@ class SimpleFoam:
         self.nu = float(nu[-1]) if isinstance(nu, list) else float(nu)
         self.turb = None
         if turbulence:
-            model = turbulence_model(self.case.path)
-            if model != "kOmegaSST":
+            from .turbulence import MODELS
+            if model not in MODELS and model != "laminar":
                 raise ValueError(f"{self.case.path}: constant/turbulenceProperties asks for {model}; tt-fluid implements "
-                                 "RAS kOmegaSST only (set RASModel kOmegaSST, with 0/k, 0/omega and 0/nut)")
-            from .turbulence import KOmegaSST
-            self.turb = KOmegaSST(m, self.U, self.nu, self.case.path, ops=self.ops,
-                                  relax={n: self.case.relax(n) for n in ("k", "omega")},
-                                  div={n: self.case.div_scheme(f"div(phi,{n})") for n in ("k", "omega")})
+                                 f"laminar and the RAS models {', '.join(MODELS)}")
+        if turbulence and model != "laminar":
+            M = MODELS[model]
+            self.turb = M(m, self.U, self.nu, self.case.path, ops=self.ops,
+                          relax={n: self.case.relax(n) for n in M.solves},
+                          div={n: self.case.div_scheme(f"div(phi,{n})") for n in M.solves})
         for f in self.fields():
             f.internal = f.internal.astype(dtype)
             f.correct_bc()
@@ -199,11 +198,8 @@ class SimpleFoam:
                 Z = np.zeros_like(Ox)       # V (Omega x U) = sum_j cor[j] U_j, the columns of V times the skew matrix
                 self.mrf_cor = [np.stack(c, 1).astype(dtype) for c in ((Z, Oz, -Oy), (-Oz, Z, Ox), (Oy, -Ox, Z))]
         # fvOptions: porous zones are host constants (porosity.py); a source the solver does not model is refused
-        from .porosity import Porosity, sources
-        unknown = [f"{n} ({t})" for n, t, _ in sources(self.case.path)
-                   if t not in ("explicitPorositySource", "velocityDampingConstraint")]
-        if unknown:
-            raise NotImplementedError(f"fvOptions {', '.join(unknown)}")
+        # before the mesh is read (supported.FVOPTIONS)
+        from .porosity import Porosity
         r = Porosity(self.case.path, m, self.nu)
         self.porous = None
         if r.active:
@@ -226,8 +222,7 @@ class SimpleFoam:
         self.time = 0
 
     def fields(self):
-        t = self.turb
-        return [self.U, self.p] + ([t.k, t.omega, t.nut] if t is not None else [])
+        return [self.U, self.p] + (self.turb.fields() if self.turb is not None else [])
 
     def _nuEff(self):
         """(face value, cell values, patch values) of the effective viscosity."""
@@ -329,12 +324,12 @@ class SimpleFoam:
         # --- turbulence
         if self.turb is not None:
             self._phase("turb_asm")
-            res["omega"], res["k"] = self.turb.correct(self.phi, self._solve_turb)
+            res.update(self.turb.correct(self.phi, self._solve_turb))
         self.time += 1
         return res
 
     def _solve_turb(self, M, name):
-        self._phase(name + "_solve")
+        self._phase(f"turb_solve{self.turb.solves.index(name) + 1}")
         r = M.solve(self.case.solver_controls(name))
         self._phase("turb_asm")
         return r
@@ -371,12 +366,8 @@ class SimpleFoam:
         return history, wall
 
     def write(self, case):
-        t = self.time
-        self.U.write(case, t, "U")
-        self.p.write(case, t, "p")
-        if self.turb is not None:
-            for f, n in ((self.turb.k, "k"), (self.turb.omega, "omega"), (self.turb.nut, "nut")):
-                f.write(case, t, n)
+        for f in self.fields():
+            f.write(case, self.time, f.name)
 
 
 def _dev2T(g):
