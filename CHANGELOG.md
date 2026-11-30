@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- interFoam DTCHull (845,539 cells, k-omega SST on the mixture, rough-wall functions, `localEuler`, `cache { grad(U); }`)
+  on the device. The device program now holds `grad(U)` when `fvSolution` caches it. On one Blackhole chip with
+  `--tsolve jacobi`, the full 4,000-step run completes in 745.70 s (0.1864 s/step) with `alpha.water` in
+  `[-1.7e-6, 1 + 7.5e-6]` and 3001..4000 hull resistance -15.443 +- 0.040 N vs OpenFOAM v2412 fp64 -16.894 +- 0.069 N
+  (+8.59 %; -1.07 % over 100 steps from OpenFOAM's iteration-3900 state; both broken arms diverge). Filled Blackhole
+  Galaxy (32 one-chip cases at once, 3 batches x 200 steps, 96 runs, bit-identical across all 32 chips): 0.2097 s/step
+  slowest, $0.0585 per 4,000-step run at the 200-step rate ($0.0520 at the 4,000-step mean rate).
 - buoyantPimpleFoam, the transient buoyant solver, in the float64 host solver and on one chip: rhoPimpleFoam's
   time step with buoyantSimpleFoam's p_rgh corrector, `momentumPredictor` yes or no, and the wall condition
   lumpedMassWallTemperature. Two time steps of the tutorial hotRoom from OpenFOAM v2412's own state at 200 s read

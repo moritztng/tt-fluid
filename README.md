@@ -230,11 +230,11 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
   by upwind, linear, `linearUpwind grad(U)`, `vanLeerV` or `limitedLinear`; `Gauss linear` gradients, laplacians and
   surface-normal gradients `corrected`, `uncorrected`, `orthogonal` or `limited`, any `nNonOrthogonalCorrectors`;
   `constantAlphaContactAngle` walls. Anything else is refused by name. Graded against OpenFOAM v2412 on the damBreak
-  tutorial and on the DTCHull tutorial as shipped (a ship hull in a stream, 845,539 cells, k-omega SST, `localEuler`;
-  [docs/accuracy.md](docs/accuracy.md) section 6). The wave patches of the nine laminar/waves tutorials are read
+  tutorial and on the DTCHull tutorial as shipped (a ship hull in a stream, 845,539 cells, k-omega SST, `localEuler`,
+  run on the device with `--tsolve jacobi`; [docs/accuracy.md](docs/accuracy.md) section 6). The wave patches of the nine laminar/waves tutorials are read
   (`waveVelocity`, `waveAlpha` for StokesI, StokesII, StokesV, Boussinesq, Grimshaw, McCowan, cnoidal, streamFunction
   and irregularMultiDirectional, with `shallowWaterAbsorption`); in single precision a deep column of still water
-  needs `--h-ref auto` (OpenFOAM's hRef). Not supported: moving or refining meshes (DTCHullMoving), interIsoFoam
+  needs `--h-ref auto` (OpenFOAM's hRef). Not supported: moving or refining meshes (DTCHullMoving, DTCHullWave), interIsoFoam
   (isoAdvector), more than two phases (multiphaseInterFoam), phase change and cavitation (interPhaseChangeFoam),
   compressible phases, other turbulence models or `density` settings with interFoam, and `nAlphaSpreadIter` or
   `nAlphaSweepIter` above 0 under `localEuler`.
