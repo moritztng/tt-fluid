@@ -34,10 +34,16 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         alg = self.case.solution["PIMPLE"]
         for what, bad in (("ddtSchemes " + self.ddt, self.ddt not in self.ddt_schemes), ("transonic", self.transonic),
                           ("heRhoThermo", th.stores_rho and not self.rho_thermo),
-                          ("adjustTimeStep", on(self.case.control, "adjustTimeStep")), ("SIMPLErho", on(alg, "SIMPLErho")),
-                          ("PIMPLE residualControl", "residualControl" in alg or "outerCorrectorResidualControl" in alg)):
+                          ("adjustTimeStep", on(self.case.control, "adjustTimeStep")),
+                          ("PIMPLE outerCorrectorResidualControl", "outerCorrectorResidualControl" in alg),
+                          # buoyantPimpleFoam's p_rgh corrector is graded without these two
+                          ("SIMPLErho", self.rho_thermo and on(alg, "SIMPLErho")),
+                          ("PIMPLE residualControl", self.rho_thermo and "residualControl" in alg)):
             if bad:
                 raise NotImplementedError(f"{self.application} with {what}")
+        self.outer_control = self.read_outer_control(alg)
+        self.turb_every_outer = "turbOnFinalIterOnly" in alg and not on(alg, "turbOnFinalIterOnly")
+        self.simple_rho = on(alg, "SIMPLErho")      # rho is what the corrector left: no rhoEqn.H, no psi p before it
         self.dpdt = np.zeros(self.mesh.nCells, self.ops.dtype)      # fvc::ddt(p) of the last pressure corrector
         self._K = 0.5 * _sqr(self.U.internal)      # the kinetic energy it left: the next step's old level
         self._began = None
@@ -145,6 +151,17 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         add_source(M, (w[:, None] if old.ndim == 2 else w) * old)
         return M
 
+    def program_refusals(self):
+        """What the host solver takes and the device program has not been read with: the list it refuses to trace."""
+        d = self.case.solution.get("relaxationFactors", {}).get("fields", {})
+        return [what for what, on_ in (("SIMPLErho yes", self.simple_rho),
+                                       ("turbOnFinalIterOnly no", self.turb_every_outer),
+                                       ("a porosity model", getattr(self, "porous", None) is not None),
+                                       ("field relaxation of p", any(k.strip('"').startswith("p") for k in d))) if on_]
+
+    def _relaxed_p(self):      # GeometricField::relax: the Final entry in the final outer corrector
+        return self.p.name + ("Final" if self.final else "")
+
     def before_momentum(self, rDeltaT):
         if self._began != self.time:      # the first outer corrector: the old levels, then rhoEqn.H
             c, c0, c00 = self._c
@@ -157,16 +174,25 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
                 if hasattr(b, "old"):
                     b.old00 = b.old
                     b.old, b.backward = b.value.copy(), self.ddt == "backward"
+            if self.simple_rho:
+                return
             # rhoEqn.H: fvm::ddt(rho) + fvc::div(phi) = 0
             self.rho = (c0 * self.rho - c00 * self._rho00 - self.deltaT * self.ops.surface_integrate(self.phi)) / c
             self._walls = True
 
     def alphat(self):
-        """alphat is the field correctNut stored at the end of the last step, with that step's density: rhoEqn.H has
-        moved rho since."""
+        """alphat is the field correctNut stored when the turbulence model was last corrected, with the density of
+        then (the end of the last step, or with turbOnFinalIterOnly no the last outer corrector): rhoEqn.H and the
+        pressure corrector have moved rho since."""
         if self._began is None:
             return super().alphat()
-        return self._alphat(self._rho0, self._rho0_b)
+        return self._alphat(*(self._rho_t or (self._rho0, self._rho0_b)))
+
+    _rho_t = None
+
+    def after_turbulence(self):
+        if self.turb_every_outer:
+            self._rho_t = self.rho, dict(self.rho_b)
 
     def after_momentum(self, res):
         if self._walls:      # a wall with a heat capacity moves once per time step, when the energy equation first asks
@@ -205,7 +231,8 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
     def correct_pressure(self, UEqn, res, ddt_corr=None, name=None):
         """pEqn.H: fvc::ddt(rho) + psi correction(fvm::ddt(p)) joins the pressure equation of simple.py."""
         p, th = self.p, self.thermo
-        self.rho, self.rho_b = th.rho()
+        if not self.simple_rho:
+            self.rho, self.rho_b = th.rho()
         w = self.ops.V * self._rD
         c, c0, c00 = self._c
         self._pddt = w * c * th.psi, w * (c * self.rho - c0 * self._rho0 + c00 * self._rho00 - c * th.psi * p.internal)

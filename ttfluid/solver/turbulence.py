@@ -62,6 +62,15 @@ def _floor(ras, key, default):
     return default if v is None else float(v[-1] if isinstance(v, list) else v)
 
 
+def _sin(x):
+    """sin on [0, pi / 2] (the roughness function's argument, KsPlus from 2.25 to 90) as its series to x^15, within
+    6e-12: adds and multiplies only, so the device program runs the same arithmetic as the host."""
+    x2, s = x * x, -1.0 / 1307674368000.0
+    for c in (6227020800.0, -39916800.0, 362880.0, -5040.0, 120.0, -6.0):
+        s = s * x2 + 1.0 / c
+    return x * (s * x2 + 1.0)
+
+
 # ---- boundary conditions owned by the turbulence model ------------------------------------------------------------
 
 class OmegaWallFunction(FixedValue):
@@ -94,6 +103,15 @@ class NutkWallFunction(FixedValue):
     """nutkWallFunction: fixedValue; values computed by KOmegaSST.nutk_wall()."""
 
 
+class NutkRoughWallFunction(NutkWallFunction):
+    """nutkRoughWallFunction: sand-grain roughness Ks with the constant Cs; values computed by RAS.nutk_rough_wall()
+    from the previous ones."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        self.Ks, self.Cs = (np.broadcast_to(np.asarray(entry[key], float), (patch.size,)) for key in ("Ks", "Cs"))
+
+
 class NutUWallFunction(FixedValue):
     """nutUWallFunction: fixedValue; values computed by KOmegaSST.nutU_wall()."""
 
@@ -119,16 +137,34 @@ class KLowReWallFunction(FixedValue):
                                                 (("Ceps2", 1.9), ("Ck", -0.416), ("Bk", 8.366), ("C", 11.0)))
 
 
-class TurbulentIntensityKineticEnergyInlet(FixedValue):
+class _LaggedInlet(FixedValue):
+    """An inlet whose value follows another patch field (`source`). As OpenFOAM's inletOutlet family has it:
+    updateCoeffs, when the field's matrix is built, moves only the value the matrix's boundary coefficients take
+    (`ref`); the stored patch value, which every explicit operator reads (grad, and through it the laplacian's
+    non-orthogonal correction and the limited schemes), follows at evaluate(), after the solve."""
+    source = None
+    ref = None
+
+    def valueBoundaryCoeffs(self, w):
+        return (self.value if self.ref is None else self.ref).copy()
+
+    def gradientBoundaryCoeffs(self):
+        return self._dc() * (self.value if self.ref is None else self.ref)
+
+    def evaluate(self):
+        if self.ref is not None:
+            self.value = self.ref
+
+
+class TurbulentIntensityKineticEnergyInlet(_LaggedInlet):
     """turbulentIntensityKineticEnergyInlet on a patch where every face flows in: k = 1.5 (intensity |U|)^2 of the
     patch velocity. Set by the model at construction where that velocity is constant; where it moves (`source`: a
-    mass flow rate inlet) the file's value stands until the k matrix is built, as OpenFOAM's updateCoeffs has it."""
-    source = None      # the velocity's patch condition when it changes between iterations
+    mass flow rate inlet) the file's value stands until k is evaluated after its first solve."""
 
     def update_coeffs(self):
         if self.source is not None:
             Up = self.source.value
-            self.value = (1.5 * float(self.entry["intensity"]) ** 2) * (Up[:, 0] ** 2 + Up[:, 1] ** 2 + Up[:, 2] ** 2)
+            self.ref = (1.5 * float(self.entry["intensity"]) ** 2) * (Up[:, 0] ** 2 + Up[:, 1] ** 2 + Up[:, 2] ** 2)
 
 
 class TurbulentMixingLengthFrequencyInlet(FixedValue):
@@ -136,19 +172,19 @@ class TurbulentMixingLengthFrequencyInlet(FixedValue):
     the patch k, set by KOmegaSST at construction."""
 
 
-class TurbulentMixingLengthDissipationRateInlet(FixedValue):
+class TurbulentMixingLengthDissipationRateInlet(_LaggedInlet):
     """turbulentMixingLengthDissipationRateInlet on a patch where every face flows in: epsilon = Cmu^0.75 k^1.5 / L
-    of the patch k; at construction beside a constant k, at every update of epsilon's patches beside a moving one."""
-    source = None      # (k's patch condition, Cmu^0.75) when k's value changes between iterations
+    of the patch k's stored value; at construction beside a constant k, at every update of epsilon's patches beside
+    a moving one (`source`: k's patch condition and Cmu^0.75)."""
 
     def update_coeffs(self):
         if self.source is not None:
             kb, Cmu75 = self.source
-            self.value = (Cmu75 / float(self.entry["mixingLength"])) * kb.value ** 1.5
+            self.ref = (Cmu75 / float(self.entry["mixingLength"])) * kb.value ** 1.5
 
 
 REGISTRY = {"omegaWallFunction": OmegaWallFunction, "epsilonWallFunction": EpsilonWallFunction,
-            "nutkWallFunction": NutkWallFunction, "nutUWallFunction": NutUWallFunction,
+            "nutkWallFunction": NutkWallFunction, "nutkRoughWallFunction": NutkRoughWallFunction, "nutUWallFunction": NutUWallFunction,
             "nutUSpaldingWallFunction": NutUSpaldingWallFunction, "nutLowReWallFunction": NutLowReWallFunction,
             "kLowReWallFunction": KLowReWallFunction,
             "turbulentIntensityKineticEnergyInlet": TurbulentIntensityKineticEnergyInlet,
@@ -642,8 +678,10 @@ class RAS:
     def __init__(self, mesh, U, nu, case_dir, time="0", relax=None, wall_distance=None, ops=None, div=None,
                  fluid=None):
         # `fluid`: a compressible solver, whose rho, rho_b, mu and mu_b weight the equations (nu = mu / rho); None
-        # for constant density, where nu is the one number
-        self.mesh, self.U, self.nu, self.fluid = mesh, U, None if nu is None else float(nu), fluid
+        # for constant density, where nu is the one number, or a function of a patch name (None: the cells) under
+        # interFoam, whose two phases differ in viscosity while the model's equations stay per unit mass
+        self.mesh, self.U, self.fluid = mesh, U, fluid
+        self.nu = nu if nu is None or callable(nu) else float(nu)
         if fluid is not None and not self.compressible:
             raise NotImplementedError(f"{type(self).__name__} with a variable density")
         # (bounded, scheme) of div(phi,<field>); pitzDaily's bounded Gauss limitedLinear 1 by default
@@ -711,10 +749,14 @@ class RAS:
 
     def nuc(self):
         """The laminar viscosity in the cells."""
+        if callable(self.nu):
+            return self.nu(None)
         return self.nu if self.fluid is None else self.fluid.mu / self.fluid.rho
 
     def nub(self, n):
         """The laminar viscosity on patch n."""
+        if callable(self.nu):
+            return self.nu(n)
         return self.nu if self.fluid is None else self.fluid.mu_b[n] / self.fluid.rho_b[n]
 
     def rhow(self, x):
@@ -766,6 +808,20 @@ class RAS:
         nutLog = nu * yPlus * self.kappa / np.log(np.maximum(self.E * yPlus, 1 + 1e-4))
         nutw = np.where(yPlus > self.yPlusLam, nutLog, nu)
         return nutw - nu
+
+    def nutk_rough_wall(self, name, nutw):
+        """nutkRoughWallFunction::calcNut: the log law with E divided by the roughness function above KsPlus 2.25,
+        kept between a half and twice the larger of the previous value and nu."""
+        b, nu = self.nut.bc[name], self.nub(name)
+        uStar = self.Cmu25 * np.sqrt(self.k.internal[self.mesh.patch[name].faceCells])
+        yPlus, KsPlus = uStar * self.wd.near[name] / nu, uStar * b.Ks / nu
+        Kr = np.maximum(KsPlus, 2.25)
+        fn = np.where(Kr < 90.0, np.power((Kr - 2.25) / 87.75 + b.Cs * Kr, _sin(0.4258 * (np.log(Kr) - 0.811))),
+                      1.0 + b.Cs * Kr)
+        Edash = np.where(KsPlus > 2.25, self.E / fn, self.E)
+        lim = np.maximum(nutw, nu)
+        return np.maximum(np.minimum(nu * (yPlus * self.kappa / np.log(np.maximum(Edash * yPlus, 1 + 1e-4)) - 1.0),
+                                     2.0 * lim), 0.5 * lim)
 
     def nutU_wall(self, name):
         """nutUWallFunction::calcNut (stepwise) with calcYPlus: yPlus from the wall-parallel speed by at most ten
@@ -855,7 +911,9 @@ class RAS:
         """nut's patch values after the model assigned nut: the wall functions evaluate, fixedValue patches ignore
         the assignment, every other patch takes the model's expression calc(patch name)."""
         for n, b in self.nut.bc.items():
-            if isinstance(b, NutkWallFunction):
+            if isinstance(b, NutkRoughWallFunction):
+                b.value = self.nutk_rough_wall(n, b.value)
+            elif isinstance(b, NutkWallFunction):
                 b.value = self.nutk_wall(n)
             elif isinstance(b, NutUWallFunction):
                 b.value = self.nutU_wall(n)

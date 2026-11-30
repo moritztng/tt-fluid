@@ -147,7 +147,7 @@ def test_aerofoil_with_a_wrong_term_fails_the_bar(tmp_path, arm, field):
 
 def test_the_support_check_names_what_the_solver_refuses(tmp_path):
     """The census and `refusals` read the same list as the constructor: a case as shipped has none, and
-    `SIMPLErho yes` is named (it is refused by RhoPimpleFoam too)."""
+    `transonic yes` is named (it is refused by RhoPimpleFoam too)."""
     import shutil
     from ttfluid.solver import supported
     assert supported.rho_pimple_refusals(CASE) == []
@@ -155,9 +155,9 @@ def test_the_support_check_names_what_the_solver_refuses(tmp_path):
     shutil.copytree(CASE, case)
     t = (case / "system/fvSolution").read_text()
     assert "nCorrectors" in t
-    (case / "system/fvSolution").write_text(t.replace("nCorrectors", "SIMPLErho yes;\n    nCorrectors", 1))
-    assert [r[1:3] for r in supported.rho_pimple_refusals(case)] == [("PIMPLE SIMPLErho", "yes")]
-    with pytest.raises(NotImplementedError, match="SIMPLErho"):
+    (case / "system/fvSolution").write_text(t.replace("nCorrectors", "transonic yes;\n    nCorrectors", 1))
+    assert [r[1:3] for r in supported.rho_pimple_refusals(case)] == [("PIMPLE transonic", "yes")]
+    with pytest.raises(NotImplementedError, match="transonic"):
         open_case(case, backend="ell", log=lambda *a, **k: None)
 
 
@@ -328,3 +328,78 @@ def test_les_with_consistent_matches_openfoam(tmp_path):
     assert all(v < NACA_BAR for v in err.values()), err
     err = _les("simple", shipped=shipped, tmp=tmp_path / "arm")
     assert err["e"] > 100 * NACA_BAR, err
+
+
+DUCT_BAR = {"U": 1e-8, "p": 1e-8, "T": 1e-8, "rho": 1e-8, "k": 1e-8, "epsilon": 1e-8, "nut": 1e-8}
+
+
+def _duct(n=2, arm=None):
+    """The tutorial RAS/angledDuct of rhoPimpleFoam (kEpsilon, a DarcyForchheimer zone, a mass flow rate inlet with
+    turbulentIntensityKineticEnergyInlet and turbulentMixingLengthDissipationRateInlet, SIMPLErho, p and pFinal
+    relaxed by a table of the time, turbOnFinalIterOnly no) with the duct shortened to 4,400 cells, eight outer
+    correctors and a residualControl of (U|k|epsilon) with tolerance 0.05 and relTol 0.3, every linear solve at 1e-14
+    on both sides (pc ~/flx/rho/ref/rpduct_s.sh). OpenFOAM v2412 meets the criteria in step 1 after 5 correctors and
+    runs all 8 in step 2. Returns the errors after step n and the correctors each step took."""
+    s = open_case(DATA / "rhoPimpleDuct", backend="ell", log=lambda *a, **k: None)
+    if arm == "control":      # the residualControl ignored: every step runs its eight correctors
+        s.outer_control = []
+    if arm == "lag":          # the inlets' stored value moved when the matrix is built, not after the solve
+        from ttfluid.solver import turbulence
+        for f in (s.turb.k, s.turb.epsilon):
+            for b in f.bc.values():
+                if isinstance(b, turbulence._LaggedInlet):
+                    u = b.update_coeffs
+                    b.update_coeffs = lambda b=b, u=u: (u(), setattr(b, "value", b.ref))[0]
+    if arm == "rho":          # SIMPLErho read as no: rhoEqn.H and psi p before the corrector
+        s.simple_rho = False
+    if arm == "relax":        # p.relax() with the factor of the time 0 for every step
+        s.case.now = 0.0
+        type(s.case).now = property(lambda self: 0.0, lambda self, v: None)
+    if arm == "porous":       # no porous zone
+        s.porous = None
+    count, cp = [], s.correct_pressure
+    s.correct_pressure = lambda *a, **k: (count.__setitem__(-1, count[-1] + 1), cp(*a, **k))[1]
+    try:
+        for _ in range(n):
+            count.append(0)
+            s.step()
+    finally:
+        if arm == "relax":
+            del type(s.case).now
+            type(s.case).now = None
+    ref = np.load(DATA / "rhoPimpleDuct_v2412.npz")
+    got = {"U": s.U.internal, "p": s.p.internal + s.p_offset, "T": s.thermo.T.internal, "rho": s.rho,
+           "k": s.turb.k.internal, "epsilon": s.turb.epsilon.internal, "nut": s.turb.nut.internal}
+    err = {name: np.abs(v - ref[f"{name}_{n}"]).max() / (np.ptp(ref[f"{name}_{n}"]) if name == "p" else np.abs(ref[f"{name}_{n}"]).max())
+           for name, v in got.items()}
+    return err, count
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_duct_steps_and_outer_correctors_match_openfoam(n):
+    err, count = _duct(n)
+    assert count == [5, 8][:n], count
+    assert all(err[k] < DUCT_BAR[k] for k in DUCT_BAR), err
+
+
+def test_duct_without_its_residual_control_runs_every_corrector_and_fails_the_bar():
+    err, count = _duct(1, "control")
+    assert count == [8] and err["U"] > 1e3 * DUCT_BAR["U"], (count, err)
+
+
+@pytest.mark.parametrize("arm,field", [("lag", "k"), ("rho", "rho"), ("relax", "p"), ("porous", "U")])
+def test_duct_with_a_wrong_term_fails_the_bar(arm, field):
+    err, _ = _duct(1, arm)
+    assert err[field] > 10 * DUCT_BAR[field], err
+
+
+def test_the_device_program_refuses_what_only_the_host_solver_takes_of_the_duct():
+    from ttfluid.resident import program
+    s = open_case(DATA / "rhoPimpleDuct", backend="ell", log=lambda *a, **k: None)
+    assert s.program_refusals() == ["SIMPLErho yes", "turbOnFinalIterOnly no", "a porosity model", "field relaxation of p"]
+    with pytest.raises(NotImplementedError, match="residualControl"):
+        program.build(s)
+    s = open_case(DATA / "rhoPimpleDuct", backend="ell", log=lambda *a, **k: None)
+    s.outer_control = []
+    with pytest.raises(NotImplementedError, match="SIMPLErho yes, turbOnFinalIterOnly no"):
+        program.build(s)

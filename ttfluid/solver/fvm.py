@@ -209,7 +209,7 @@ def ddt(psi, rDeltaT, old, c=1.0):
     M = FvMatrix(psi)
     V = psi.mesh.V
     M.diag += (c * rDeltaT) * V
-    M.source += _vol(psi.mesh, rDeltaT * old)
+    M.source += _vol(psi.mesh, (rDeltaT[:, None] if np.ndim(rDeltaT) < np.ndim(old) and np.ndim(rDeltaT) else rDeltaT) * old)
     return M
 
 

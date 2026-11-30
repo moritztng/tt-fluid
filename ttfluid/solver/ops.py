@@ -498,6 +498,8 @@ class EllOps:
         limited: the k of cellLimited, 0 for none; by default as gradSchemes says for the field."""
         e = self.e
         x = field.internal
+        if limited is None and getattr(field, "grad_held", None) is not None and not hasattr(x, "space"):
+            return field.grad_held
         xb = {k: b.value for k, b in field.bc.items()}
         if hasattr(x, "space"):
             xf = self.interp(x, xb)
@@ -884,7 +886,7 @@ class EllOps:
     def ddt(self, field, rDeltaT, old, c=1.0):
         M = EllMatrix(self, field)
         M.diag = M.diag + (c * rDeltaT) * self.V
-        M.source = M.source + _b(self.V, old) * (rDeltaT * old)
+        M.source = M.source + _b(self.V, old) * ((_b(rDeltaT, old) if np.ndim(rDeltaT) else rDeltaT) * old)
         return M
 
     def ddt_coupling(self, phiCorr, phi, U):
