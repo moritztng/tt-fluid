@@ -28,7 +28,7 @@ import numpy as np
 from ttfluid.solver import fields, foamio, supported, turbulence
 
 CHECKS = ("solver", "model", "patch", "bc", "fvOption", "scheme")
-SOLVERS = {"simpleFoam", *supported.TRANSIENT, *supported.COMPRESSIBLE}
+SOLVERS = {"simpleFoam", *supported.TRANSIENT, *supported.COMPRESSIBLE, *supported.VOF}
 PATCHES = {"patch", "wall", "empty", "symmetry", "symmetryPlane", "cyclic"}
 # the schemes and fvOptions are the solver's own lists, so the pattern check cannot drift from what the load accepts
 DIV = {d for rank in supported.DIV.values() for d in rank}
@@ -170,6 +170,15 @@ def _mesh_tools(case):
     return tools
 
 
+def _vof(case):
+    """What interFoam's own list refuses in a case's schemes, switches and phases, as `key value`."""
+    try:
+        return [f"{k} {v}" for f, k, v, _ in supported.vof_refusals(case)
+                if f in ("system/fvSchemes", "system/fvSolution", "constant/transportProperties")]
+    except Exception as e:  # noqa: BLE001 - a dictionary the reader rejects is a finding too
+        return [f"unreadable: {type(e).__name__}"]
+
+
 def features(case):
     """What a case directory uses, read from its dictionaries only."""
     case = Path(case)
@@ -178,14 +187,29 @@ def features(case):
     files = sorted(f for f in [*zero.iterdir(), *zero.glob("*/*")] if f.is_file()) if zero else []    # 0/<region>/T
     bcs = {str(f.relative_to(zero)): sorted(_bcs(f)) for f in files}
     north = re.search(r"\bnNonOrthogonalCorrectors\s+(\d+)", _text(case / "system/fvSolution"))
-    return {"solver": app.group(1) if app else "none", "model": _model(case), "patches": sorted(_patches(case)),
+    solver = app.group(1) if app else "none"
+    return {"solver": solver, "vof": _vof(case) if solver in supported.VOF else [],
+            "model": _model(case), "patches": sorted(_patches(case)),
             "bcs": bcs, "fvOptions": sorted(_fvoptions(case)), "schemes": _schemes(case),
             "nNonOrthogonalCorrectors": int(north.group(1)) if north else 0, "mesh_tools": _mesh_tools(case)}
+
+
+def _unsupported_vof(f):
+    """`unsupported` for interFoam: laminar, no fvOption, the boundary conditions of U, p_rgh and alpha, and what the
+    solver's own list (supported.vof_refusals) finds in fvSchemes, fvSolution and transportProperties."""
+    out = [("model", f["model"])] if f["model"] != "laminar" else []
+    out += [("patch", p) for p in f["patches"] if p not in PATCHES]
+    known = set(fields.REGISTRY) | {"empty"} | PATCH_WORDS
+    out += [("bc", t) for t in sorted({t for name, ts in f["bcs"].items() for t in ts
+                                       if re.fullmatch(r"U|p_rgh|alpha\.\w+", name) and t not in known})]
+    return out + [("fvOption", o) for o in f["fvOptions"]] + [("scheme", s) for s in f["vof"]]
 
 
 def unsupported(f):
     """[(kind, name)] of every feature in f the reference solver lacks, in the order of CHECKS."""
     out = []
+    if f["solver"] in supported.VOF:
+        return _unsupported_vof(f)
     if f["solver"] not in SOLVERS:
         out.append(("solver", f["solver"]))
     compressible = f["solver"] in supported.COMPRESSIBLE
@@ -232,8 +256,8 @@ def census(case):
     else:
         from ttfluid.solver.pimple import open_case
         try:
-            open_case(case, turbulence=f["model"] != "laminar", backend="ell", dtype=np.float32,     # as the device
-                       log=lambda *a, **k: None)
+            kw = {} if f["solver"] in supported.VOF else {"turbulence": f["model"] != "laminar"}
+            open_case(case, backend="ell", dtype=np.float32, log=lambda *a, **k: None, **kw)     # as the device
             r["verdict"] = "PASS"
         except Exception as e:  # noqa: BLE001 - whatever the solver raises is the finding
             lines = str(e).split("\n")      # a refusal lists what it found under a line that names the case

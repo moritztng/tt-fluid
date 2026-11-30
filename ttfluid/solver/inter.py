@@ -9,12 +9,12 @@ the momentum equation, the mixture's momentum matrix, the p_rgh corrector).
 
 import numpy as np
 
-from . import fvc, fvm
+from . import fvc, fvm, supported
 from .fields import FixedGradient, VolField
 from .mesh import NO_BC, Mesh
 from .ops import EllOps, FaceOps, Surf
 from .pimple import PimpleFoam, field_averages
-from .simple import Case, _dev2T, _lookup, _scalar, turbulence_model
+from .simple import Case, _dev2T, _lookup, _scalar
 
 SMALL, ROOTVSMALL = 1e-15, 1e-150
 
@@ -118,14 +118,7 @@ class InterFoam(PimpleFoam):
     def __init__(self, case, start="0", log=print, backend="face", dtype=np.float64, ell_order="face", chunk=1 << 16,
                  merge_patches=True, host_solver=None):
         self.case = c = Case(case)
-        model = turbulence_model(c.path)
-        if model != "laminar":
-            raise NotImplementedError(f"{case}: interFoam with turbulence model {model} (implemented: laminar)")
-        ddt = c.schemes.get("ddtSchemes", {}).get("default", ["Euler"])[0]
-        if ddt != "Euler":
-            raise NotImplementedError(f"{case}: interFoam with ddtSchemes {ddt} (implemented: Euler)")
-        if (c.path / "constant" / "dynamicMeshDict").exists():
-            raise NotImplementedError(f"{case}: interFoam on a moving mesh (constant/dynamicMeshDict)")
+        supported.check(c.path)
         self.mesh = m = Mesh(case)
         self.ops = ops = EllOps(m, dtype, ell_order, chunk=chunk) if backend == "ell" else FaceOps(m, dtype)
         self.log = log
@@ -157,14 +150,9 @@ class InterFoam(PimpleFoam):
         a = _lookup(c.solution["solvers"], self.alpha.name)
         self.nAlphaCorr, self.nLimiterIter = int(_scalar(a["nAlphaCorr"])), int(_scalar(a.get("nLimiterIter"), 3))
         self.cAlpha = _scalar(a["cAlpha"])
-        self.MULESCorr = a.get("MULESCorr", ["no"])[0] in ("yes", "true", "on")
-        if int(_scalar(a.get("nAlphaSubCycles"), 1)) != 1 or not self.MULESCorr:
-            raise NotImplementedError("alpha sub-cycles and explicit MULES (MULESCorr no)")
         alg = c.solution["PIMPLE"]
         self.nCorr = int(_scalar(alg.get("nCorrectors"), 1))
         self.momentumPredictor = alg.get("momentumPredictor", ["yes"])[0] in ("yes", "true", "on")
-        if int(_scalar(alg.get("nOuterCorrectors"), 1)) != 1:
-            raise NotImplementedError("nOuterCorrectors > 1")
         self.deltaT = _scalar(c.control["deltaT"])
         ctl = c.control
         self.adjust = str(ctl.get("adjustTimeStep", ["no"])[0]) in ("yes", "true", "on")

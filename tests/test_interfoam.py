@@ -215,6 +215,51 @@ def test_device_program_on_the_emulator(tmp_path, ref, arm):
         assert err["alpha.water"] > 1e-2, err
 
 
+SCHEMES, SOLUTION = "system/fvSchemes", "system/fvSolution"
+REFUSED = {     # one edit to the shipped case -> the entry InterFoam must refuse it by, and the census verdict
+    "alpha scheme": (SCHEMES, r"Gauss vanLeer", "Gauss MUSCL", "divSchemes div(phi,alpha)", "Gauss MUSCL"),
+    "compression scheme": (SCHEMES, r"div\(phirb,alpha\) Gauss linear", "div(phirb,alpha) Gauss upwind",
+                           "divSchemes div(phirb,alpha)", "Gauss upwind"),
+    "momentum scheme": (SCHEMES, r"linearUpwind grad\(U\)", "limitedLinearV 1", "divSchemes div(rhoPhi,U)", "Gauss limitedLinearV 1"),
+    "laplacian": (SCHEMES, r"Gauss linear corrected", "Gauss linear uncorrected", "laplacianSchemes default", "Gauss linear uncorrected"),
+    "snGrad": (SCHEMES, r"default(\s+)corrected", r"default\1uncorrected", "snGradSchemes default", "uncorrected"),
+    "grad": (SCHEMES, r"default(\s+)Gauss linear;", r"default\1cellLimited Gauss linear 1;", "gradSchemes default", "cellLimited Gauss linear 1"),
+    "interpolation": (SCHEMES, r"default(\s+)linear;", r"default\1cubic;", "interpolationSchemes default", "cubic"),
+    "ddt": (SCHEMES, r"default(\s+)Euler", r"default\1localEuler", "ddtSchemes default", "localEuler"),
+    "sub-cycles": (SOLUTION, r"nAlphaSubCycles\s+1", "nAlphaSubCycles 2", "solvers alpha nAlphaSubCycles", "2"),
+    "explicit MULES": (SOLUTION, r"MULESCorr\s+yes", "MULESCorr no", "solvers alpha MULESCorr", "no"),
+    "outer correctors": (SOLUTION, r"nOuterCorrectors\s+1", "nOuterCorrectors 2", "PIMPLE nOuterCorrectors", "2"),
+    "non-orthogonal correctors": (SOLUTION, r"nNonOrthogonalCorrectors\s+0", "nNonOrthogonalCorrectors 1",
+                                  "PIMPLE nNonOrthogonalCorrectors", "1"),
+    "phase model": ("constant/transportProperties", r"transportModel(\s+)Newtonian", r"transportModel\1CrossPowerLaw",
+                    "water transportModel", "CrossPowerLaw"),
+}
+
+
+@pytest.mark.parametrize("what", REFUSED)
+def test_what_is_not_implemented_is_refused_by_name(tmp_path, what):
+    """interFoam reads nothing past: a scheme or switch it does not implement refuses the case naming file, key and
+    value, and the case checker gives the same entry as its verdict."""
+    from ttfluid.solver.supported import Refused
+    from ttfluid.tools import tutorial_census as tc
+    file, pattern, repl, key, value = REFUSED[what]
+    case = tmp_path / "damBreak"
+    shutil.copytree(ROOT / "cases" / "damBreak", case)
+    text, n = re.subn(pattern, repl, (case / file).read_text(), count=1)
+    assert n == 1
+    (case / file).write_text(text)
+    with pytest.raises(Refused) as e:
+        open_case(case)
+    assert [x[:3] for x in e.value.entries] == [(file, key, value)]
+    assert tc.census(case)["unsupported"] == [f"scheme: {key} {value}"]
+
+
+def test_the_case_checker_passes_the_shipped_case():
+    from ttfluid.tools import tutorial_census as tc
+    r = tc.census(ROOT / "cases" / "damBreak")
+    assert r["solver"] == "interFoam" and r["unsupported"] == [] and r["verdict"] == "PASS"
+
+
 def test_a_turbulent_case_is_refused(tmp_path):
     case = _case(tmp_path, 0.001)
     f = case / "constant" / "turbulenceProperties"
