@@ -541,7 +541,9 @@ Wave patches (`waveVelocity`, `waveAlpha`), three steps from OpenFOAM's state, h
 | StokesII at 12 s | 3.0e-12 | read as StokesI: U 0.22 |
 | StokesV at 12 s, 150 x 14 cells (during the ramp 1.6e-11) | 1.2e-12 | read as StokesII: U 3.8e-2 |
 | Boussinesq solitary wave as the crest enters, 100 x 30 cells | 6.9e-12 | read as Grimshaw: U 0.17 |
-| StokesI on the tutorial's own mesh (37,500 cells), from 0.97 s | alpha 5.4e-12, p_rgh 5.5e-12, U 1.2e-9, phi 3.2e-9: over the bar | both frozen: U 1.7e-2 |
+| Grimshaw solitary wave, 3D 70 x 4 x 8 cells with an open top whose faces reverse (2 correctors; 3 correctors 4.5e-13, 2 outer correctors 1.5e-12) | under 1e-9 on 3 steps | read as Boussinesq: fails; top reading phi: 3.4e-6 |
+| McCowan solitary wave, same mesh | 2.1e-12 | read as Grimshaw: fails |
+| StokesI on the tutorial's own mesh (37,500 cells), from 0.97 s | alpha 5.4e-12, p_rgh 5.5e-12, U 1.2e-9, phi 3.2e-9 (OpenFOAM against itself 9.8e-10): no verdict | both frozen: U 1.7e-2 |
 
 The inlet model is recomputed whenever the time index changes, and alpha sub-cycling changes it: with three sub-cycles the inlet
 level and velocity are those of each sub-cycle's own time, then of the new time at the momentum assembly. The water level the
@@ -549,11 +551,12 @@ active absorption measures is a sequential sum over the patch faces (the still l
 decides which faces count as wet). The references are written with every solve at 1e-18 and PCG: p_rgh carries the 5880 Pa
 hydrostatic jump, and at 1e-14 the solver tolerance alone shows as 1e-7 in U. On the tutorial's own mesh the last row is over the
 bar by a factor of three in phi; two OpenFOAM runs of that step that differ only in the pressure solver (PCG, GAMG) are themselves
-9.8e-10 apart in phi, so the bar sits at OpenFOAM's own spread there. The row stays a fail. StokesV keeps StokesI's wave number in the level and the velocity, as OpenFOAM does: its fifth-order solve supplies the
-expansion parameter alone (0.0775691930568 for the tutorial, OpenFOAM's log to 14 digits). The Grimshaw solitary wave is written
-but its tutorial stays refused: the inlet patch agrees with OpenFOAM to 1e-15 on three steps of a coarse 3D mesh and the first
-step to 2.5e-13, then the interior departs to 3.9e-6 next to the open top, which is not understood yet. Five wave models of the
-tutorials are refused by name (cnoidal, Grimshaw, McCowan, streamFunction, irregularMultiDirectional), and the device program refuses wave patches (the model's time and the measured water level are not
+9.8e-10 apart in phi, so the bar sits at OpenFOAM's own spread there. Under the fleet rule for such rows (pass when both are under the bar, fail when ours is over and OpenFOAM's spread is under a tenth of it) the row has no verdict: OpenFOAM is not reproducible from its own state there. StokesV keeps StokesI's wave number in the level and the velocity, as OpenFOAM does: its fifth-order solve supplies the
+expansion parameter alone (0.0775691930568 for the tutorial, OpenFOAM's log to 14 digits). The open top of the Grimshaw and McCowan tutorials is a totalPressure patch that names rhoPhi as its flux. Only the alpha
+equation writes rhoPhi, so the faces that count as inflow stand through the pressure correctors of an outer corrector while phi
+changes under them; the patch reads the flux its entry names and multiplies the dynamic term by the density's patch value. McCowan's
+level and constants come from Newton iterations OpenFOAM stops at a residual of 1e-5, repeated here loop for loop. Three wave models of the
+tutorials are refused by name (cnoidal, streamFunction, irregularMultiDirectional), and the device program refuses wave patches (the model's time and the measured water level are not
 traced yet): these rows are host fp64 only.
 
 None of these has run on a chip yet.

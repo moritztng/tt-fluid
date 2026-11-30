@@ -512,7 +512,8 @@ def test_wave_patches(tmp_path, what, ops):
 WAVE_MODELS = [("stokesII", "11.97", ("11.98", "11.99", "12"), "StokesII", "StokesI"),
                ("stokesV", "11.97", ("11.98", "11.99", "12"), "StokesV", "StokesII"),
                ("solitary", "0.97", ("0.98", "0.99", "1"), "Boussinesq", "Grimshaw"),
-               ("solitaryGrimshaw", "0.97", ("0.98", "0.99", "1"), "Grimshaw", "Boussinesq")]
+               ("solitaryGrimshaw", "0.97", ("0.98", "0.99", "1"), "Grimshaw", "Boussinesq"),
+               ("solitaryMcCowan", "0.97", ("0.98", "0.99", "1"), "McCowan", "Grimshaw")]
 
 
 @BACKENDS
