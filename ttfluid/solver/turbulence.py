@@ -560,8 +560,13 @@ class RAS:
     # wall-function coefficients (wallFunctionCoefficients defaults)
     Cmu, kappa, E = 0.09, 0.41, 9.8
 
-    def __init__(self, mesh, U, nu, case_dir, time="0", relax=None, wall_distance=None, ops=None, div=None):
-        self.mesh, self.U, self.nu = mesh, U, float(nu)
+    def __init__(self, mesh, U, nu, case_dir, time="0", relax=None, wall_distance=None, ops=None, div=None,
+                 fluid=None):
+        # `fluid`: a compressible solver, whose rho, rho_b, mu and mu_b weight the equations (nu = mu / rho); None
+        # for constant density, where nu is the one number
+        self.mesh, self.U, self.nu, self.fluid = mesh, U, None if nu is None else float(nu), fluid
+        if fluid is not None and not self.compressible:
+            raise NotImplementedError(f"{type(self).__name__} with a variable density")
         # (bounded, scheme) of div(phi,<field>); pitzDaily's bounded Gauss limitedLinear 1 by default
         self.div = div or {n: (True, ("limitedLinear", 1.0)) for n in self.solves}
         self.ops = ops or FaceOps(mesh)
@@ -594,6 +599,20 @@ class RAS:
         self.y_b = {k: v.astype(dtype) for k, v in self.y_b.items()}
 
     ddt = None   # set by a transient solver: field -> its fvm::ddt matrix
+    compressible = False   # True on a model whose equations carry the density (rhow)
+    fluid = None           # the compressible solver; a model built without RAS.__init__ has none
+
+    def nuc(self):
+        """The laminar viscosity in the cells."""
+        return self.nu if self.fluid is None else self.fluid.mu / self.fluid.rho
+
+    def nub(self, n):
+        """The laminar viscosity on patch n."""
+        return self.nu if self.fluid is None else self.fluid.mu_b[n] / self.fluid.rho_b[n]
+
+    def rhow(self, x):
+        """A cell quantity times the density (itself for constant density, whose equations are per unit mass)."""
+        return x if self.fluid is None else self.fluid.rho * x
 
     def transport(self, phi, f, D, D_b):
         """ddt(f) + div(phi, f) - laplacian(D, f), the left side of every model equation (D: cell and patch values of
@@ -602,6 +621,8 @@ class RAS:
         eq = ops.div(phi, f, self.div[f.name][1], bounded=self.div[f.name][0])
         if self.ddt is not None:
             eq += self.ddt(f)
+        if self.fluid is not None:
+            D, D_b = self.fluid.rho * D, {n: self.fluid.rho_b[n] * v for n, v in D_b.items()}
         Df = ops.interp(D, D_b)
         if hasattr(ops, "sub_laplacian"):
             ops.sub_laplacian(eq, Df, f)                 # eq -= laplacian, never whole
@@ -629,10 +650,11 @@ class RAS:
         p = self.mesh.patch[name]
         y = self.wd.near[name]
         k = self.k.internal[p.faceCells]
-        yPlus = self.Cmu25 * y * np.sqrt(k) / self.nu
-        nutLog = self.nu * yPlus * self.kappa / np.log(np.maximum(self.E * yPlus, 1 + 1e-4))
-        nutw = np.where(yPlus > self.yPlusLam, nutLog, self.nu)
-        return nutw - self.nu
+        nu = self.nub(name)
+        yPlus = self.Cmu25 * y * np.sqrt(k) / nu
+        nutLog = nu * yPlus * self.kappa / np.log(np.maximum(self.E * yPlus, 1 + 1e-4))
+        nutw = np.where(yPlus > self.yPlusLam, nutLog, nu)
+        return nutw - nu
 
     def nutU_spalding(self, name, nutw):
         """nutUSpaldingWallFunction::calcNut: Newton on Spalding's law for uTau from the current nutw (maxIter steps,
@@ -687,7 +709,7 @@ class RAS:
             w = weights[n]
             y = self.wd.near[n]
             nutw = self.nut.bc[n].value
-            nuw = self.nu
+            nuw = self.nuw = self.nub(n)      # read by value()
             sk = np.sqrt(k[fc])
             np.add.at(f0, fc, value(w, y, k[fc], sk))
             magGradUw = np.linalg.norm(self.U.bc[n].snGrad(), axis=1)
@@ -748,6 +770,7 @@ class RAS:
 
 class KOmegaSST(RAS):
     solves = ("omega", "k")
+    compressible = True
     alphaK1, alphaK2 = 0.85, 1.0
     alphaOmega1, alphaOmega2 = 0.5, 0.856
     gamma1, gamma2 = 5.0 / 9.0, 0.44
@@ -778,23 +801,24 @@ class KOmegaSST(RAS):
 
     # ---- pieces -------------------------------------------------------------------------------------------------
     def F1(self, CD, CD_b):
-        def f(k, om, y, cd):
+        def f(k, om, y, cd, nu):
             cdp = np.maximum(cd, 1.0e-10)
             arg1 = np.minimum(np.minimum(np.maximum((1.0 / self.betaStar) * np.sqrt(k) / (om * y),
-                                                    500.0 * self.nu / (y * y * om)),
+                                                    500.0 * nu / (y * y * om)),
                                          (4 * self.alphaOmega2) * k / (cdp * (y * y))), 10.0)
             return np.tanh(arg1 ** 4)
         kb, ob = self._bvals(self.k), self._bvals(self.omega)
-        return (f(self.k.internal, self.omega.internal, self.y, CD),
-                {n: f(kb[n], ob[n], self.y_b[n], CD_b[n]) for n in kb})
+        return (f(self.k.internal, self.omega.internal, self.y, CD, self.nuc()),
+                {n: f(kb[n], ob[n], self.y_b[n], CD_b[n], self.nub(n)) for n in kb})
 
     def F2(self):
-        def f(k, om, y):
+        def f(k, om, y, nu):
             arg2 = np.minimum(np.maximum((2.0 / self.betaStar) * np.sqrt(k) / (om * y),
-                                         500.0 * self.nu / (y * y * om)), 100.0)
+                                         500.0 * nu / (y * y * om)), 100.0)
             return np.tanh(arg2 * arg2)
         kb, ob = self._bvals(self.k), self._bvals(self.omega)
-        return f(self.k.internal, self.omega.internal, self.y), {n: f(kb[n], ob[n], self.y_b[n]) for n in kb}
+        return (f(self.k.internal, self.omega.internal, self.y, self.nuc()),
+                {n: f(kb[n], ob[n], self.y_b[n], self.nub(n)) for n in kb})
 
     def correctNut(self, S2=None, S2_b=None):
         if S2 is None:
@@ -810,17 +834,18 @@ class KOmegaSST(RAS):
     def correct(self, phi, solver):
         m = self.mesh
         k, omega, nut = self.k, self.omega, self.nut
-        nu = self.nu
+        nu, rhow = self.nuc(), self.rhow
 
         ops = self.ops
-        divU = ops.surface_integrate(phi)
+        # the volumetric flux's divergence; a compressible solver's phi is the mass flux
+        divU = ops.surface_integrate(phi if self.fluid is None else phi / ops.interp(self.fluid.rho, self.fluid.rho_b))
         gU, gUb = ops.grad(self.U)
         S2, S2_b = _symm_magsqr2(gU), {n: _symm_magsqr2(v) for n, v in gUb.items()}
         GbyNu0 = _gbynu0(gU)
         G = nut.internal * GbyNu0
 
         def omega_wall(w, y, k, sk):   # binomial blending, n = 2
-            omegaVis = w * 6.0 * nu / (self.wf_beta1 * (y * y))
+            omegaVis = w * 6.0 * self.nuw / (self.wf_beta1 * (y * y))
             omegaLog = w * sk / (self.Cmu25 * self.kappa * y)
             return np.power(np.power(omegaVis, self.wf_n) + np.power(omegaLog, self.wf_n), 1.0 / self.wf_n)
         self.wall_update(omega, self.owf, self.cornerWeights, G, omega_wall)
@@ -842,13 +867,13 @@ class KOmegaSST(RAS):
         aO = F1 * (self.alphaOmega1 - self.alphaOmega2) + self.alphaOmega2
         aO_b = {n: v * (self.alphaOmega1 - self.alphaOmega2) + self.alphaOmega2 for n, v in F1_b.items()}
         D = aO * nut.internal + nu
-        D_b = {n: aO_b[n] * nut.bc[n].value + nu for n in aO_b}
+        D_b = {n: aO_b[n] * nut.bc[n].value + self.nub(n) for n in aO_b}
 
         eq = self.transport(phi, omega, D, D_b)
-        eq.source += ops.V * (gamma * GbyNu)
-        eq += ops.SuSp((2.0 / 3.0) * gamma * divU, omega)
-        eq += ops.Sp(beta * om, omega)
-        eq += ops.SuSp((F1 - 1.0) * CD / om, omega)
+        eq.source += ops.V * rhow(gamma * GbyNu)
+        eq += ops.SuSp(rhow((2.0 / 3.0) * gamma * divU), omega)
+        eq += ops.Sp(rhow(beta * om), omega)
+        eq += ops.SuSp(rhow((F1 - 1.0) * CD / om), omega)
         eq.relax(self.relax["omega"])
         for n in self.owf:   # boundaryManipulate: omegaWallFunction::manipulateMatrix
             fc = m.patch[n].faceCells
@@ -861,12 +886,12 @@ class KOmegaSST(RAS):
         aK = F1 * (self.alphaK1 - self.alphaK2) + self.alphaK2
         aK_b = {n: v * (self.alphaK1 - self.alphaK2) + self.alphaK2 for n, v in F1_b.items()}
         D = aK * nut.internal + nu
-        D_b = {n: aK_b[n] * nut.bc[n].value + nu for n in aK_b}
+        D_b = {n: aK_b[n] * nut.bc[n].value + self.nub(n) for n in aK_b}
         om = omega.internal
         eq = self.transport(phi, k, D, D_b)
-        eq.source += ops.V * np.minimum(G, (self.c1 * self.betaStar) * k.internal * om)
-        eq += ops.SuSp((2.0 / 3.0) * divU, k)
-        eq += ops.Sp(self.betaStar * om, k)
+        eq.source += ops.V * rhow(np.minimum(G, (self.c1 * self.betaStar) * k.internal * om))
+        eq += ops.SuSp(rhow((2.0 / 3.0) * divU), k)
+        eq += ops.Sp(rhow(self.betaStar * om), k)
         eq.relax(self.relax["k"])
         self.res_k = solver(eq, "k")
         k.correct_bc()

@@ -175,7 +175,7 @@ class SimpleFoam:
             M = MODELS[model]
             self.turb = M(m, self.U, self.nu, self.case.path, ops=self.ops,
                           relax={n: self.case.relax(n) for n in M.solves},
-                          div={n: self.case.div_scheme(f"div(phi,{n})") for n in M.solves})
+                          div={n: self.case.div_scheme(f"div(phi,{n})") for n in M.solves}, **self._turb_kw())
         for f in self.fields():
             f.internal = f.internal.astype(dtype)
             f.correct_bc()
@@ -349,6 +349,9 @@ class SimpleFoam:
         U.internal[:] = HbyA - rAtU[:, None] * gp
         U.internal[:, ~m.solutionD] = 0.0
         U.correct_bc()
+
+    def _turb_kw(self):
+        return {}
 
     def _scalars(self):
         """The transported scalars beside the turbulence model's (a compressible solver's energy)."""
