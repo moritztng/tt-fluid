@@ -231,6 +231,26 @@ class InterFoam(PimpleFoam):
         self.mixture()
         self.rho, self.mu = self._props()
         self.rhoPhi = ops.interp(self.rho.internal, {k: b.value for k, b in self.rho.bc.items()}) * self.phi
+        if self.correct_phi:
+            self._correct_phi()
+
+    correct_phi = True
+
+    def _correct_phi(self):
+        """initCorrectPhi.H, after createFields (so rhoPhi keeps the flux as read): CorrectPhi makes the starting flux
+        solenoidal, laplacian(pcorr) = div(phi) with pcorr fixed at zero where p_rgh fixes its value, then
+        phi -= the flux of pcorr. A flux read from a time directory moves by rounding; one built from U (no phi
+        file, a tutorial's start) is not solenoidal before this and alpha would not stay bounded on it."""
+        ops, m, p = self.ops, self.mesh, self.p_rgh
+        if not any(b.fixes_value for b in p.bc.values()):
+            raise NotImplementedError("interFoam without a patch that fixes p_rgh (CorrectPhi's adjustPhi and reference)")
+        entries = {k: {"type": "fixedValue", "value": 0.0} if b.fixes_value else {"type": "zeroGradient"}
+                   for k, b in p.bc.items()}
+        pcorr = VolField("pcorr", m, np.zeros(m.nCells, self.phi.dtype if hasattr(self.phi, "dtype") else float), entries)
+        eq = ops.laplacian(ops.interp(np.ones(m.nCells)), pcorr)
+        eq.source += m.V * ops.surface_integrate(self.phi)
+        eq.solve(self.case.solver_controls("pcorrFinal"), symmetric=True)
+        self.phi = self.phi - eq.flux()
 
     def fields(self):
         return [self.U, self.p_rgh, self.alpha] + (self.turb.fields() if self.turb is not None else [])
@@ -291,8 +311,6 @@ class InterFoam(PimpleFoam):
         # implicit upwind predictor: ddt(alpha) + div(phi, alpha) = 0
         M = ops.ddt(a, rDeltaT, a.internal.copy())
         M += ops.div(phi, a, "upwind", bounded=False)
-        if self.divU:      # alphaSuSp.H: fvm::Sp(divU, alpha), divU = div(phi). It is what keeps the predictor bounded
-            M += ops.Sp(-1.0 * ops.surface_integrate(phi), a)               # on a flux that is not yet solenoidal
         M.solve(self.case.solver_controls(a.name))
         aphi = upwind = ops.scheme_flux(phi, a, None)       # the matrix's flux: phi times the upwind value of the new alpha
 
@@ -338,7 +356,6 @@ class InterFoam(PimpleFoam):
         return 0.5 * s.max() * self.deltaT, 0.5 * (near * s).max() * self.deltaT
 
     damp_w = None
-    divU = True
 
     def state_holders(self):
         """What the device program carries from step to step beside the fields and phi: under localEuler the mass flux

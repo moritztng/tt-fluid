@@ -302,6 +302,27 @@ def test_local_time_stepping(tmp_path, ops):
     assert (s.time_scale() >= 0.5 * ref["3.2/rDeltaT"]).all()
 
 
+@pytest.mark.parametrize("ops", ["face", "ell"])
+@pytest.mark.parametrize("arm", [None, "flux as built"])
+def test_a_start_without_a_flux_file_corrects_the_flux(tmp_path, monkeypatch, ops, arm):
+    """A start directory without phi, as a tutorial's 0: the flux is built from U and is not solenoidal, and
+    interFoam's initCorrectPhi projects it (pcorr) before the first step. Three localEuler steps against OpenFOAM
+    v2412 started the same way; on the flux as built the bar is missed and alpha leaves [0, 1] by 1e-3."""
+    ref = np.load(DATA / "damBreak_lts_nophi_v2412.npz")
+    case = _lts_case(tmp_path)
+    (case / "0" / "phi").unlink()
+    if arm:
+        monkeypatch.setattr(InterFoam, "correct_phi", False)
+    s = InterFoam(case, log=lambda *a: None, backend=ops)
+    worst = 0.0
+    for t in ("1.2", "2.2", "3.2"):
+        s.time_scale = lambda t=t: (setattr(s, "rDeltaT", ref[f"{t}/rDeltaT"]), s.rDeltaT)[1]
+        s.step()
+        worst = max(worst, *(maxrel(f.internal, ref[f"{t}/{f.name}"]) for f in s.fields()))
+    over = s.alpha.internal.max() - 1.0
+    assert (worst < BAR and over < 1e-6) if arm is None else (worst > 100 * BAR and over > 1e-4), (worst, over)
+
+
 def _hull_switches(tmp_path):
     """The localEuler case with DTCHull's other switches: alphaApplyPrevCorr, ten limiter iterations, hRef 0.1 m."""
     case = _lts_case(tmp_path)
