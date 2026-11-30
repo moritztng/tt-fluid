@@ -6,12 +6,14 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
-- buoyantPimpleFoam, the transient buoyant solver, in the float64 host solver and on the emulator (no chip grade yet): rhoPimpleFoam's
+- buoyantPimpleFoam, the transient buoyant solver, in the float64 host solver and on one chip: rhoPimpleFoam's
   time step with buoyantSimpleFoam's p_rgh corrector, `momentumPredictor` yes or no, and the wall condition
   lumpedMassWallTemperature. Two time steps of the tutorial hotRoom from OpenFOAM v2412's own state at 200 s read
   OpenFOAM to 2.8e-7 in U and 4.2e-9 in h, where OpenFOAM with another pressure preconditioner differs from itself by
   2.9e-7 and 3.5e-9. Run to 2000 s with every solve at 1e-10 it gives OpenFOAM's heat through floor and ceiling
   (26.420 W, -26.363 W) to 1e-5 %. Without dpdt in the energy equation the floor reads 9.7 % high.
+  One Blackhole chip, single precision, reads them to -0.17 % and -0.23 % (three runs, one state). The device
+  program carries p_rgh's wall gradient and the ceiling's temperature rise from step to step.
 - rhoPimpleFoam takes the tutorial RAS/angledDuct in the host solver: `SIMPLErho yes`, `turbOnFinalIterOnly no`,
   field relaxation of p and pFinal (also as a table of the time), a DarcyForchheimer zone under a compressible
   solver, and PIMPLE's residualControl of the outer correctors. Against OpenFOAM v2412 at 1e-14 linear tolerances:

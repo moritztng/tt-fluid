@@ -787,11 +787,11 @@ anchors p_rgh once to zero in the reference cell. Three iterations of the device
 float64 host solver's residuals to 2.3e-4 (bar 1e-3, `tests/test_emulator.py`); without the buoyancy flux that test
 fails.
 
-### buoyantPimpleFoam (host solver)
+### buoyantPimpleFoam
 
-The transient solver is graded in the float64 host solver on the tutorial `heatTransfer/buoyantPimpleFoam/hotRoom`
+The transient solver is graded on the tutorial `heatTransfer/buoyantPimpleFoam/hotRoom`
 as shipped (4,000 cells, k-epsilon, energy in h, a closed room with a heated patch of floor and a ceiling with a heat
-capacity, lumpedMassWallTemperature). It does not run on the device yet.
+capacity, lumpedMassWallTemperature), first in the float64 host solver, then on one chip.
 
 **Two time steps.** From OpenFOAM's own state, every linear solve of both sides at 1e-14. Largest difference per field,
 relative to the field's range (p_rgh, dpdt, h, rho) or largest magnitude:
@@ -826,6 +826,24 @@ floor. The comparison is therefore made with every solve at 1e-10 on both sides.
 | host solver, shipped tolerances | +1.8 % | +3.3 % | +3.0 % | 0.017 K | 1.4 % |
 
 Mid height is the line y 2.5, z 5 through the room; U is relative to its largest magnitude there.
+
+**One Blackhole chip, 1000 steps to 2000 s.** The case as shipped with every solve asked to 1e-10, in single
+precision, against OpenFOAM v2412 fp64 at the same tolerances. Three runs on one chip give the same state.
+
+| at 2000 s | floor | ceiling | ceiling's rise | T at mid height | U at mid height |
+|---|---|---|---|---|---|
+| one Blackhole chip | -0.17 % | -0.23 % | -0.01 % | 0.0025 K | 1.0 % |
+| chip, no dpdt | +9.7 % | -18.6 % | -21 % | 0.10 K | 2.5 % |
+| chip, k and epsilon floored at 1e-6 | -1.9 % | -65 % | -31 % | 0.042 K | 16 % |
+| chip, shipped tolerances | +6.1 % | +6.4 % | +3.8 % | 0.042 K | 9.2 % |
+
+The bar is 1 % for each wall's heat, 1 % for the ceiling's rise, 0.01 K in temperature and 5 % in velocity. The chip
+reads the single-precision host solver to the digits shown. The 1000 steps take 10 s at 1350 MHz.
+
+Two settings matter in single precision. The room's epsilon falls to 5e-9, so a floor on k and epsilon of 1e-6 (an
+old single-precision default, now 1e-15) turns the turbulence off and the ceiling goes nearly laminar. And with the
+shipped tolerances the room's answer at 2000 s is not fixed to better than a few percent in either code: OpenFOAM
+as shipped is itself 3.5 % and 8 % off its own tight run.
 
 ## 9. Solver tolerances below single precision
 
