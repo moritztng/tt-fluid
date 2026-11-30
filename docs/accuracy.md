@@ -381,7 +381,8 @@ reproduces OpenFOAM's time steps to below 1e-9 in alpha.water, U and p_rgh, with
 operators the device program is traced from (`tests/test_interfoam.py`). The controls fail the same test: without
 interface compression alpha is 3.4e-2 off, without the MULES limiter 4.1e-2, with sigma = 0 the velocity 2.4e-3.
 With `momentumPredictor yes` in both codes the steps agree to 1e-10 (U), and skipping the predictor then is 2.5e-4 off.
-The chip rows below ran the tutorial's setting, predictor off; predictor on is checked on the emulator only.
+The chip rows below ran the tutorial's setting, predictor off. With the predictor on the chip is within 1.3e-6 (U) of the
+fp64 solver run with the predictor at the chip's solve tolerance, and 3.9e-4 from the one without it.
 
 **The device program.** Two steps from OpenFOAM's t = 0.2 s state (dt 0.0005 s, solves to 1e-7), one Blackhole chip
 of a Galaxy, fp32:
@@ -429,14 +430,15 @@ on the same mesh and step:
 | steps | alpha.water | U | p_rgh | device time, one Blackhole chip (n=3, aiclk 1350) |
 |---|---|---|---|---|
 | 5 | 2.2e-4 | 5.5e-2 | 2.4e-4 | 411.9 ms |
-| 15 | 5.8e-5 | 8.5e-3 | 1.2e-4 | 1003.2 ms, 66.9 ms a step |
+| 15 | 5.8e-5 | 8.5e-3 | 1.3e-4 | 986.1 ms, 65.7 ms a step |
 | 600 | 8.7e-3 | 2.5e-1 | 3.6e-3 | 38,579.9 ms, 64.3 ms a step |
 
 U is relative to OpenFOAM's largest velocity, which is 0.064 m/s after 5 steps and 0.083 m/s after 15: the flow is
 starting from rest, so the velocity is small against the pressure (2,900 Pa) it is corrected from. No bar was set for
 this table before it was measured, and the share of the solve tolerance in the U column (the first two pressure
 correctors stop at a relative 0.05 in both codes, with different preconditioners) has not been separated from fp32.
-As a control, the chip's field after 5 steps is 0.37 from OpenFOAM's after 15.
+As a control, the chip's field after 5 steps is 0.37 from OpenFOAM's after 15. The 5 and 600 step rows were timed on a
+build that took 1003.2 ms for the 15 steps.
 
 After 600 steps (t = 0.012 s, the column's foot has started to move) no cell's alpha is more than 0.01 from
 OpenFOAM's, the mean difference is 7.8e-7 and the water volume agrees to 2.8e-6; on the chip alpha stays within 4.2e-6
