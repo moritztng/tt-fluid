@@ -166,6 +166,15 @@ class FaceMatrix:
 # ELL (device) backend
 # =================================================================================================================
 
+def add_source(M, x):
+    """M.source += x. A matrix with no explicit part yet (a laplacian without a non-orthogonal correction) still has
+    the host zeros it was created with, and a traced x cannot be added into those in place."""
+    if hasattr(x, "space") and not hasattr(M.source, "space"):
+        M.source = M.source + x
+    else:
+        M.source += x
+
+
 def _b(a, x):
     """Broadcast a per-slot / per-cell array against a field-shaped x."""
     return a.reshape(a.shape + (1,) * (x.ndim - a.ndim))
