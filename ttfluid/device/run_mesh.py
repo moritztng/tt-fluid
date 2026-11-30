@@ -269,6 +269,7 @@ with ST("imports"):
     import ttfluid.solver.simple, ttfluid.resident.machine, ttfluid.resident.memu, ttfluid.resident.program  # noqa: E401,E402
 from ttfluid.solver.pimple import open_case as SimpleFoam  # noqa: E402
 from ttfluid.solver.ell import slot_order  # noqa: E402
+from ttfluid.device.clock import clock_suspect  # noqa: E402
 from ttfluid.resident.machine import Machine  # noqa: E402
 if a.owner:
     import ttfluid.resident.machine
@@ -1400,6 +1401,9 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None):
         home_out = home_out.reshape(K * P, HPG, 1024)
         dev_state = E.state_from_arena(o[:, 1024:].reshape(K * P, nv, 1024).view(np.float32), home_out)
     amax = max(c["max"] or 0 for c in clks) or 1000
+    suspect = clock_suspect(ticks, walls, amax)
+    if suspect:
+        print("WARNING: " + suspect, flush=True)
     h = hdr.astype(np.int64)
     for w in (48, 50, 51, 52, 53, 54, 56):   # MESH_ACC's carry word is w + 400
         h[:, w] += h[:, w + 400] << 32
@@ -1407,7 +1411,7 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None):
     gws = sorted(gtab)
     res = dict(jointred=a.jointred, cg1=a.cg1, fold1=a.fold1, fusepart=a.fusepart, gsplit=a.gsplit, wplace=a.wplace, bcast=a.bcast, ring=a.ring, page=a.page, nwin=a.nwin, sched=a.sched, dedup=a.dedup, tsort=a.tsort, bpatch=a.bpatch, bgts=a.bgts, tgts=a.tgts, tpat=a.tpat, dshare=a.dshare, pshare=a.pshare, sprefetch=a.sprefetch, usolve=a.usolve, tsolve=a.tsolve, ucad=a.ucad, uomega=a.uomega, gtile=a.gtile, amg=a.amg, amg_kind=a.amg_kind, amg_shape=a.amg_shape, amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, hoist=a.hoist, tabstream=a.tabstream, state_in=a.state_in, gcache=a.gcache, icache=a.icache, red2=m.red2, redm=m.redm, fuse=a.fuse, what=a.what, n=a.n, chips=umd, mesh=[R, C], K=K, layout=a.layout, T=m.T, l1_vec=a.l1, ndram=m.ndram, narrow=a.narrow, case=a.case,
                plan=info, sizes=E.sizes(), l1=l1, rows=nrow, walls=walls, ticks=ticks,
-               ms_device=[max(t) / amax / 1e3 for t in ticks], aiclk=clks,
+               ms_device=[max(t) / amax / 1e3 for t in ticks], aiclk=clks, aiclk_suspect=suspect,
                same_history_all_chips=bool(all(np.array_equal(hist_all[0, :nrow], hist_all[k, :nrow]) for k in range(K))),
                all_cores_done=bool(np.all(hdr[:, 18] == 0xB0DE0000)),
                abort=dict(cores=int(np.sum(hdr[:, 34] != 0)),
