@@ -428,14 +428,21 @@ on the same mesh and step:
 |---|---|---|---|---|
 | 5 | 2.2e-4 | 5.5e-2 | 2.4e-4 | 411.9 ms |
 | 15 | 5.8e-5 | 8.5e-3 | 1.2e-4 | 1003.2 ms, 66.9 ms a step |
-| 600 | not compared yet | | | 38,579.9 ms, 64.3 ms a step |
+| 600 | 8.7e-3 | 2.5e-1 | 3.6e-3 | 38,579.9 ms, 64.3 ms a step |
 
 U is relative to OpenFOAM's largest velocity, which is 0.064 m/s after 5 steps and 0.083 m/s after 15: the flow is
 starting from rest, so the velocity is small against the pressure (2,900 Pa) it is corrected from. No bar was set for
 this table before it was measured, and the share of the solve tolerance in the U column (the first two pressure
 correctors stop at a relative 0.05 in both codes, with different preconditioners) has not been separated from fp32.
-As a control, the chip's field after 5 steps is 0.37 from OpenFOAM's after 15. After 600 steps alpha is within 4.2e-6
-of [0, 1] and the water volume within 2.8e-6 of the initial one. With Jacobi-preconditioned PCG instead of the
+As a control, the chip's field after 5 steps is 0.37 from OpenFOAM's after 15.
+
+After 600 steps (t = 0.012 s, the column's foot has started to move) no cell's alpha is more than 0.01 from
+OpenFOAM's, the mean difference is 7.8e-7 and the water volume agrees to 2.8e-6; on the chip alpha stays within 4.2e-6
+of [0, 1]. The velocity does not agree everywhere: in the water it is within 0.7 % of the largest water velocity and
+the rms difference over all cells is 1.0 % of the rms velocity, but in 40 air cells at the foot of the column, where
+the air is pushed out along the floor at 0.47 m/s, it is off by more than 10 % of that (worst cell 23 %). Against
+OpenFOAM's state 100 steps earlier the same chip field is 0.78 off in alpha and 0.62 in U. Whether the air jet's
+difference is fp32 or the solve tolerance is not separated, as above. With Jacobi-preconditioned PCG instead of the
 multigrid the same 15 steps take 5,931 ms (395 ms a step).
 
 Not graded: any other interFoam case, turbulence with interFoam, the adjustable time step on the device.
