@@ -16,7 +16,7 @@ from collections import defaultdict
 
 import numpy as np
 
-from .machine import DBASE, KBASE, LANES
+from .machine import DBASE, KBASE, LANES, red_pairs
 
 ZERO_POS = 0x00000000
 ZERO_NEG = 0x80000000
@@ -452,7 +452,7 @@ def _compile_mir(m, skip_mir, skip_gtile, tab_stream):
             writes_at[j] = {fl}
             ops.append(("red", ((pl, fl),)))
         elif op == "red2":
-            pairs = tuple((loc_base(p), loc_base(f)) for f, p in zip(ins[1::2], ins[2::2]))
+            pairs = tuple((loc_base(p), loc_base(f)) for f, p in red_pairs(ins)[0])
             wset = {fl for _, fl in pairs}
             written_all |= wset
             writes_at[j] = wset

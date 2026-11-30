@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from .machine import LANES, DBASE, KBASE, NH, widen_bf16
+from .machine import LANES, DBASE, KBASE, NH, red_pairs, widen_bf16
 
 # compute
 C_END, C_ACQ, C_COMMIT, C_REL, C_LD, C_ST, C_FILL, C_RVF = range(8)
@@ -717,7 +717,8 @@ class Encoded:
             elif op == "red":
                 b(W(B_RED, 0, ins[3] if len(ins) > 3 else 0), phys[ins[2]], phys[ins[1]])   # mesh scope in bits 12-15
             elif op == "red2":   # two or three partials, one cross-core reduction (vm_brisc B_RED, count - 1)
-                b(W(B_RED, len(ins) // 2 - 1), *[phys[x] for f, p in zip(ins[1::2], ins[2::2]) for x in (p, f)])
+                pairs, scope = red_pairs(ins)
+                b(W(B_RED, len(pairs) - 1, scope), *[phys[x] for f, p in pairs for x in (p, f)])
             elif op == "fetch":
                 assert phys[ins[1]] < DBASE, "a fetch into a DRAM home"
                 b(W(B_FETCH), phys[ins[1]], m.coff[m.fetched_from[ins[1]]], m.size(ins[1]))
