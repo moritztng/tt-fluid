@@ -27,6 +27,11 @@ All notable changes to this project are documented here. The format follows
   read OpenFOAM to 1.4e-9 in U and 1.1e-9 in k, where OpenFOAM with another pressure preconditioner differs from
   itself by 9.4e-10 and 2.0e-9. An enthalpy equation without dpdt, a pressure equation without psi ddt(p) and a
   wrong old kinetic energy each fail the bar.
+- HPC_motorbike Small measured on a QuietBox 2 with the current program: one case on one board in 334.9 s (mean of
+  two runs, AICLK 1343 MHz or more), $0.0590 per case with the whole box charged, 1.58x cheaper than the packed
+  H100 server. Both drag histories are byte-equal to the Galaxy's from the same starts. The second board was idle
+  (one chip held at 800 MHz), so both boards at once are not measured. Raw files `qb2a_*` in
+  `results/tenstorrent/quietbox2-p300x4/`; `bench/per_dollar.py` prices the row.
 - buoyantSimpleFoam runs on the device. The tutorial buoyantCavity (78,750 cells) run to 10000 iterations on one
   Blackhole chip gives the heat through the hot and cold wall within 0.07 % and 0.05 % of OpenFOAM v2412's, where
   OpenFOAM itself moves 0.14 % and 0.37 % over its last 1000 iterations. A device program without the buoyancy
