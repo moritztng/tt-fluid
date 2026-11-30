@@ -64,6 +64,35 @@ The largest single-cell omega and nut differences (up to 10 % and 9 %) sit in th
 largest; their rms is the column above. All three runs stop at a residual level of 1e-3, so differences of this size
 are what the convergence criterion leaves open, not what the arithmetic adds.
 
+## 2b. The other turbulence models
+
+k-epsilon, realizable k-epsilon and Spalart-Allmaras are tested the way k-omega SST is: SIMPLE iterations 2 and 3
+started from OpenFOAM v2412's own iteration-1 fields agree with OpenFOAM to better than 1e-9 in every field
+(`tests/test_vs_openfoam.py`), and one model constant off by about 1 % fails that test by more than five orders of
+magnitude. For Spalart-Allmaras and realizable k-epsilon the reference is OpenFOAM restarted from its iteration 1, because
+OpenFOAM recomputes the eddy viscosity at start-up and its continuous run differs from its own restart by 1e-5.
+
+k-epsilon, realizable k-epsilon, Spalart-Allmaras and laminar flow run on the device. Converged pitzDaily on one Blackhole chip (AICLK
+1350 MHz) against OpenFOAM v2412 fp64 on the same mesh; the pressure drop is the mean inlet pressure (the outlet is
+at zero), the reattachment length is taken on the lower wall:
+
+| case | OpenFOAM | device | pressure drop | reattachment length |
+|---|---|---|---|---|
+| k-epsilon, the tutorial as shipped | stops at 281 | stops at 277 | -2.0 % | +0.6 % |
+| k-epsilon, 2000 iterations each | | | +0.015 % | -0.014 % |
+| realizable k-epsilon, the tutorial with the model switched | stops at 257 | stops at 270 | -4.6 % | +0.3 % |
+| realizable k-epsilon, 2000 iterations each | | | -0.11 % | -0.12 % |
+| Spalart-Allmaras | stops at 522 | 800 iterations | +0.19 % | +0.14 % |
+| laminar, viscosity 1e-3 | stops at 253 | stops at 250 | -0.24 % | +0.08 % |
+
+The tutorial's residualControl (1e-3) stops a run while the answer still moves by about 1 %: OpenFOAM's own state at
+iteration 281 is 0.8 % in pressure drop and 1.3 % in reattachment length away from its state at 2000. Run that long,
+the device and OpenFOAM agree to 0.015 %. Realizable k-epsilon is the same story with a larger open margin: OpenFOAM's
+state at its stop is 3.7 % in pressure drop from its state at 2000 iterations, and at 2000 the two agree to 0.12 %. With Spalart-Allmaras the pressure residual of this case hovers at 1e-2,
+the stopping threshold, in OpenFOAM as on the device (1.1e-2 and 1.3e-2), so the device run does not stop by itself;
+set the iteration count. Laminar pitzDaily does not reach a steady state at the tutorial's viscosity, so that row uses
+a viscosity of 1e-3.
+
 ## 3. Drag and lift against OpenFOAM fp64 (HPC_motorbike Small)
 
 HPC_motorbike Small (8.66 M cells, k-omega SST) does not settle to a steady state under SIMPLE: OpenFOAM's own drag
