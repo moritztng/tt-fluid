@@ -77,12 +77,16 @@ class NutkWallFunction(FixedValue):
     """nutkWallFunction: fixedValue; values computed by KOmegaSST.nutk_wall()."""
 
 
+class NutUWallFunction(FixedValue):
+    """nutUWallFunction: fixedValue; values computed by KOmegaSST.nutU_wall()."""
+
+
 class NutUSpaldingWallFunction(FixedValue):
     """nutUSpaldingWallFunction: fixedValue; values computed by KOmegaSST.nutU_spalding() from the previous values."""
 
 
 REGISTRY = {"omegaWallFunction": OmegaWallFunction, "epsilonWallFunction": OmegaWallFunction,
-            "nutkWallFunction": NutkWallFunction,
+            "nutkWallFunction": NutkWallFunction, "nutUWallFunction": NutUWallFunction,
             "nutUSpaldingWallFunction": NutUSpaldingWallFunction}
 
 
@@ -656,6 +660,24 @@ class RAS:
         nutw = np.where(yPlus > self.yPlusLam, nutLog, nu)
         return nutw - nu
 
+    def nutU_wall(self, name):
+        """nutUWallFunction::calcNut (stepwise) with calcYPlus: yPlus from the wall-parallel speed by at most ten
+        steps of yp = (kappa Re + yp) / (1 + log(E yp)), a face stopping once its step is under 1 % of yPlusLam."""
+        p = self.mesh.patch[name]
+        y, nu = self.wd.near[name], self.nub(name)
+        d = self.U.internal[p.faceCells] - self.U.bc[name].value
+        kappaRe = self.kappa * np.sqrt(d[:, 0] ** 2 + d[:, 1] ** 2 + d[:, 2] ** 2) * y / nu
+        yp = self.yPlusLam + 0.0 * kappaRe
+        live = yp > 0
+        for _ in range(10):
+            new = (kappaRe + yp) / (1.0 + np.log(self.E * yp))
+            step = np.abs((new - yp) / self.yPlusLam)
+            yp = np.where(live, new, yp)
+            live = live & (step > 0.01)
+        yPlus = np.maximum(0.0, yp)
+        nutLog = nu * yPlus * self.kappa / np.log(np.maximum(self.E * yPlus, 1 + 1e-4))
+        return np.where(yPlus > self.yPlusLam, nutLog, nu) - nu
+
     def nutU_spalding(self, name, nutw):
         """nutUSpaldingWallFunction::calcNut: Newton on Spalding's law for uTau from the current nutw (maxIter steps,
         a face stopping once |du/u| <= tolerance: a frozen lane, so it traces). With a tolerance other than the
@@ -728,6 +750,8 @@ class RAS:
         for n, b in self.nut.bc.items():
             if isinstance(b, NutkWallFunction):
                 b.value = self.nutk_wall(n)
+            elif isinstance(b, NutUWallFunction):
+                b.value = self.nutU_wall(n)
             elif isinstance(b, NutUSpaldingWallFunction):
                 b.value = self.nutU_spalding(n, b.value)
             elif not isinstance(b, FixedValue):

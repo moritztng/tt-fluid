@@ -123,7 +123,7 @@ def case_mesh(case, merge_patches=True):
         from . import foamio
         from .fields import group_runs
         m.merge_patches(group_runs(m, [foamio.read_field(Path(case) / "0" / f)["boundary"]
-                                       for f in case_fields(case) if (Path(case) / "0" / f).exists()]))
+                                       for f in case_fields(case) + ("p_rgh", "T", "alphat") if (Path(case) / "0" / f).exists()]))
     return m
 
 
@@ -131,6 +131,7 @@ class SimpleFoam:
     """simpleFoam on a chosen operator backend: backend='face' (OpenFOAM's face loops, fp64 oracle) or 'ell' (the
     device form, fp64 or fp32)."""
 
+    pressure = "p"            # the field the pressure equation solves
     algorithm = "SIMPLE"      # the fvSolution dictionary of the pressure-velocity coupling
 
     def __init__(self, case, turbulence=True, backend="face", dtype=np.float64, log=print, ell_order="face",
@@ -158,8 +159,8 @@ class SimpleFoam:
             if v[0] == "cellLimited" and re.fullmatch(r"grad\(\w+\)", key):
                 self.ops.grad_limit.add(key[5:-1])
         self.U = VolField.read(m, self.case.path / "0/U")
-        self.p = VolField.read(m, self.case.path / "0/p")
-        self.U.name, self.p.name = "U", "p"
+        self.p = VolField.read(m, self.case.path / f"0/{self.pressure}")
+        self.U.name, self.p.name = "U", self.pressure
         for name in transported if backend == "ell" else ():
             limited = supported.lu_limited(self.case.schemes, name)
             if limited is not None:
@@ -319,9 +320,7 @@ class SimpleFoam:
         for n, b in p.bc.items():                                          # constrainPressure
             if isinstance(b, FixedFluxPressure):
                 b.set_flux_gradient(ops.patch_flux(phiHbyA, n), U, rAtU)
-        alpha = self.case.relax("p", "fields")
-        p0 = p.internal.copy() if 0 < alpha < 1 else None
-        pb0 = {n: b.value.copy() for n, b in p.bc.items() if hasattr(b, "relax")} if p0 is not None else {}
+        alpha, p0, pb0 = self._before_relax_p()
         rAtUf = self._rAUf(rAtU)
         for n in range(self.nNonOrth, -1, -1):
             pEqn = ops.laplacian(rAtUf, p)
@@ -337,18 +336,31 @@ class SimpleFoam:
             res.setdefault("p", r)                # the first solve's initial residual, as OpenFOAM's residualControl
         self._phase("flux")
         self.phi = phiHbyA - pEqn.flux()
-        if p0 is not None:      # p.relax(): the flux above is the unrelaxed solution's, the momentum corrector's p is not
-            p.internal = p0 + alpha * (p.internal - p0)
-            cur = {n: p.bc[n].value for n in pb0}
-            p.correct_bc()
-            for n, v in pb0.items():     # GeometricField::relax assigns the patch values too, without an evaluate
-                p.bc[n].value = cur[n]
-                p.bc[n].relax(v, alpha)
-                p.bc[n].updated = False
+        self._relax_p(p0, pb0, alpha)
         gp, _ = ops.grad(p)
         U.internal[:] = HbyA - rAtU[:, None] * gp
         U.internal[:, ~m.solutionD] = 0.0
         U.correct_bc()
+
+    def _before_relax_p(self):
+        """(factor, cell values, patch values) of the solved pressure before its equation, for p.relax()."""
+        p = self.p
+        alpha = self.case.relax(self.pressure, "fields")
+        p0 = p.internal.copy() if 0 < alpha < 1 else None
+        return alpha, p0, {n: b.value.copy() for n, b in p.bc.items() if hasattr(b, "relax")} if p0 is not None else {}
+
+    def _relax_p(self, p0, pb0, alpha):
+        """p.relax(): the flux is the unrelaxed solution's, the momentum corrector's p is not."""
+        if p0 is None:
+            return
+        p = self.p
+        p.internal = p0 + alpha * (p.internal - p0)
+        cur = {n: p.bc[n].value for n in pb0}
+        p.correct_bc()
+        for n, v in pb0.items():     # GeometricField::relax assigns the patch values too, without an evaluate
+            p.bc[n].value = cur[n]
+            p.bc[n].relax(v, alpha)
+            p.bc[n].updated = False
 
     def _turb_kw(self):
         return {}

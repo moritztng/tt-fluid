@@ -17,6 +17,11 @@ All notable changes to this project are documented here. The format follows
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Added
+- buoyantSimpleFoam in the float64 host solver (not on the device yet, where it is refused by name): p_rgh with the
+  buoyancy flux, fixedFluxPressure, the closed-volume pressure level from the initial mass, heRhoThermo, the work of
+  gravity in the energy equation, nutUWallFunction, limitedLinear on the velocity. One iteration of the tutorial
+  buoyantCavity from OpenFOAM v2412's own state reads OpenFOAM to 1.3e-7 (bar 1e-6; two converged OpenFOAM solves
+  of that pressure system differ by 1.6e-7), and a missing gravity work or buoyancy flux fails it.
 - rhoSimpleFoam, the steady compressible solver, for one perfect gas (hePsiThermo, pureMixture, hConst, constant
   transport; energy in e or h with the kinetic-energy and pressure-work terms; pressure limits; relaxed density;
   fvOption limitTemperature; laminar or k-omega SST with alphat from Prt). One iteration of the tutorial

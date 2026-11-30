@@ -179,12 +179,12 @@ class PimpleFoam(SimpleFoam):
 
 
 def open_case(case, **kw):
-    """The solver of a case: PimpleFoam when controlDict's application is a transient one, RhoSimpleFoam for
-    rhoSimpleFoam, else SimpleFoam."""
+    """The solver of a case: PimpleFoam when controlDict's application is a transient one, RhoSimpleFoam and
+    BuoyantSimpleFoam for theirs, else SimpleFoam."""
     from .simple import Case
     app = Case(case).control.get("application", ["simpleFoam"])[0]
     from . import supported
     if app in supported.COMPRESSIBLE:
-        from .rho_simple import RhoSimpleFoam
-        return RhoSimpleFoam(case, **kw)
+        from .rho_simple import BuoyantSimpleFoam, RhoSimpleFoam
+        return (BuoyantSimpleFoam if app in supported.BUOYANT else RhoSimpleFoam)(case, **kw)
     return (PimpleFoam if app in ("icoFoam", "pisoFoam", "pimpleFoam") else SimpleFoam)(case, **kw)
