@@ -157,7 +157,7 @@ class InterFoam(PimpleFoam):
     limit, compress = True, True          # the failing arms switch these off
 
     def __init__(self, case, start="0", log=print, backend="face", dtype=np.float64, ell_order="face", chunk=1 << 16,
-                 merge_patches=True, host_solver=None):
+                 merge_patches=True, host_solver=None, h_ref=None):
         self.case = c = Case(case)
         supported.check(c.path)
         self.mesh = m = Mesh(case)
@@ -176,7 +176,7 @@ class InterFoam(PimpleFoam):
         from .foamio import read_dict, read_field
         g = read_dict(c.path / "constant/g")["value"]
         self.g = np.array([float(x) for x in g if x not in ("(", ")")])
-        self.gh = m.C @ self.g
+        self.gh, self.ghRef = m.C @ self.g, 0.0
         waves.attach(self, t0)
         self.ghf = ops.face_scalar((m.Cf @ self.g)[:m.nInternalFaces], {p.name: p.Cf @ self.g for p in m.patches
                                                                          if p.type not in NO_BC})
@@ -219,6 +219,8 @@ class InterFoam(PimpleFoam):
         self.averages, self.means, self.averaged_time = field_averages(c.control, known=("U",)), {}, 0.0
         self.correct_phi()
         self.mixture()
+        if h_ref is not None:
+            self.set_reference(h_ref)
 
     def correct_phi(self):
         """initCorrectPhi.H: at every start, a restart included, interFoam makes the flux it starts from divergence-free
@@ -241,13 +243,65 @@ class InterFoam(PimpleFoam):
     def fields(self):
         return [self.U, self.p_rgh, self.alpha]
 
+    window = 1      # the time steps a device program runs (resident.program.build tells: program_window)
+
+    def program_window(self, n):
+        self.window = int(n)
+
+    def _wave_models(self):
+        seen = {id(b.model): b.model for f in (self.U, self.alpha) for b in f.bc.values() if getattr(b, "model", None) is not None}
+        return list(seen.values())
+
+    def state_levels(self, state):
+        """What a device state's p_rgh lacks against OpenFOAM's when the program runs with a reference height."""
+        if not self.ghRef:
+            return {}
+        rho = lambda a: self.rho2 + (self.rho1 - self.rho2) * np.asarray(a, np.float64)
+        out = {"p_rgh": -self.ghRef * rho(state[self.alpha.name])}
+        out.update({f"p_rgh.{k}": -self.ghRef * rho(state[f"{self.alpha.name}.{k}"]) for k in self.p_rgh.bc})
+        return out
+
+    def set_reference(self, h_ref):
+        """p_rgh = p - rho (g.h - ghRef), OpenFOAM's hRef: the same pressure in another variable. Without it p_rgh
+        is rho_water |g| H through the water and about nothing in the air, and single precision carries the small
+        part that moves the air on top of that level (a 0.6 m column: 5886 Pa, 1.8e-4 of the velocity after one
+        step of 0.01 s). "auto": the level fitted to the start state; a number: hRef. Set before the first step; a device state is turned back by state_levels."""
+        assert self.ghRef == 0.0 and self.time == 0
+        rho_b = {k: self.p_rgh.density(k) for k in self.p_rgh.bc}
+        rho_c = self.rho2 + (self.rho1 - self.rho2) * np.asarray(self.alpha.internal, np.float64)
+        if h_ref == "auto":
+            # the level that leaves the least of the start's p_rgh (volume-weighted least squares: the free surface
+            # of a hydrostatic state); a start with p_rgh still zero has none, then the highest wet cell
+            V, p = self.mesh.V, np.asarray(self.p_rgh.internal, np.float64)
+            ref = -float((V * rho_c * p).sum() / (V * rho_c * rho_c).sum())
+            if ref == 0.0:
+                ref = float(self.gh[rho_c > 0.5 * (self.rho1 + self.rho2)].min())
+        else:
+            ref = -float(np.linalg.norm(self.g)) * float(h_ref)
+        self.ghRef, self.gh, self.ghf = ref, self.gh - ref, self.ghf - ref
+        self.p_rgh.internal = self.p_rgh.internal + rho_c * ref
+        for k, b in self.p_rgh.bc.items():
+            if isinstance(b, FixedGradient):       # the wall's gradient holds the density step across its face
+                b.gradient = b.gradient + (rho_b[k] - rho_c[b.patch.faceCells]) * ref * b._dc()
+                b.evaluate()
+            elif b.fixes_value and not hasattr(b, "p0"):
+                raise NotImplementedError(f"reference height: p_rgh patch {k} of type {type(b).__name__}")
+        self.p_rgh.patch_level = lambda name: self.p_rgh.density(name) * self.ghRef      # totalPressure's p0 moves along
+
     def state_holders(self):
         """What a step reads from the last one beside the fields and the flux: a contact-angle wall's gradient, and
         without MULESCorr the interface flux, which the first explicit alpha flux uses before anything rebuilds it."""
-        if any(getattr(b, "model", None) is not None for f in (self.U, self.alpha) for b in f.bc.values()):
-            # a trace would freeze the patch values of the step it was taken at
-            raise NotImplementedError("wave patches: the model's time and water level are not in the device program yet")
-        out = [(f"{self.alpha.name}.{k}.gradient", (lambda b=b: b.gradient), (lambda v, b=b: setattr(b, "gradient", v)), k)
+        out = []
+        for m in self._wave_models():
+            # a trace alone would freeze the patch values at the step it was taken at: what a generation model
+            # takes from the time is a table the program carries, a row per update of each of its steps
+            if self.adjust:
+                raise NotImplementedError("wave patches with adjustTimeStep: the table's times are fixed steps")
+            for j, row in enumerate(m.table(self.t, self.deltaT, self.nAlphaSubCycles, self.window) or ()):
+                for k, v in row.items():
+                    out += [(f"wave.{m.patch.name}.{j}.{k}.{w}", (lambda v=v, i=i: v[i]), (lambda x, v=v, i=i: v.__setitem__(i, x)),
+                             m.patch.name) for i, w in enumerate(("level", "U", "alpha"))]
+        out += [(f"{self.alpha.name}.{k}.gradient", (lambda b=b: b.gradient), (lambda v, b=b: setattr(b, "gradient", v)), k)
                for k, b in self.alpha.bc.items() if isinstance(b, ContactAngle)]
         return out if self.MULESCorr else out + [("nHatf", lambda: self.nHatf, lambda v: setattr(self, "nHatf", v), None)]
 
@@ -381,7 +435,10 @@ class InterFoam(PimpleFoam):
     def step(self):
         self.alpha2b = {}
         self.alpha0, (self.rho0, _) = self.alpha.internal.copy(), self._props()        # the old time level
-        return super().step()
+        res = super().step()
+        for m in self._wave_models():      # a device program's table: the next step's rows move up
+            m.advance()
+        return res
 
     iterate = step
 

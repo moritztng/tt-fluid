@@ -526,7 +526,8 @@ class TotalPressure(FixedValue):
         if rho is not None:
             w = w * rho(self.patch.name)
         Ub = U.bc[self.patch.name].value
-        self.value = self.p0 - 0.5 * w * (Ub[:, 0] ** 2 + Ub[:, 1] ** 2 + Ub[:, 2] ** 2)
+        level = getattr(self.field, "patch_level", None)       # a solver holding the pressure less a level (interFoam's hRef)
+        self.value = self.p0 + (0.0 if level is None else level(self.patch.name)) - 0.5 * w * (Ub[:, 0] ** 2 + Ub[:, 1] ** 2 + Ub[:, 2] ** 2)
         self.updated = True
 
     def evaluate(self):

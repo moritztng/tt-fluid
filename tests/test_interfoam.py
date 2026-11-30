@@ -563,13 +563,43 @@ def test_open_top_reversing_inside_a_step(tmp_path, monkeypatch, ops):
     assert max(first.values()) < BAR and max(second.values()) > 1e3 * BAR, (first, second)
 
 
-def test_wave_patches_are_not_traced(tmp_path):
-    """The device program does not carry the wave model's time and water level yet: building one must stop, not
-    freeze the inlet at the values of the traced step."""
+WAVE_ARMS = [None, "no reference height", "table not moving"]
+
+
+@pytest.mark.parametrize("arm", WAVE_ARMS, ids=[a or "as built" for a in WAVE_ARMS])
+def test_wave_program(tmp_path, monkeypatch, arm):
+    """Wave patches in the device program, two steps of the coarse StokesI case at full height on the emulator in
+    single precision against the fp64 host. What a generation model takes from the time is a table in the program's
+    state, a row per update and step (the row of the step that runs, the next moving up); the measured water level,
+    the absorption velocity and the outlet's read of the solution are traced. The program holds p_rgh against a
+    reference height: without one single precision carries the 5886 Pa of the column and the velocity is off by
+    1e-4 after a step. Arms: no reference height; the table standing still, so step two takes step one's inlet."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
     from ttfluid.resident.program import build
-    s = open_case(_wave_case(tmp_path, "0.97"), start="0.97", log=lambda *a: None, backend="ell", dtype=np.float32)
-    with pytest.raises(NotImplementedError, match="wave patches"):
-        build(s, 1)
+    from ttfluid.solver import waves
+    case = _wave_case(tmp_path, "11.97")
+    s = open_case(case, start="11.97", log=lambda *a: None, backend="ell", dtype=np.float32,
+                  h_ref=None if arm == "no reference height" else "auto")
+    s.t = 11.97
+    if arm == "table not moving":
+        monkeypatch.setattr(waves.WaveModel, "advance", lambda self: None)
+    me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    st = me.state()
+    level = s.state_levels(st)
+    monkeypatch.undo()
+    d = InterFoam(case, start="11.97", log=lambda *a: None, backend="ell")
+    d.t = 11.97
+    d.step(), d.step()
+    err = [maxrel(np.asarray(st[x.name], float).reshape(x.internal.shape) + level.get(x.name, 0.0), x.internal)
+           for x in (d.alpha, d.U, d.p_rgh)]
+    print(arm, err)
+    assert all(e < bar for e, bar in zip(err, (3e-6, 3e-5, 3e-5))) != bool(arm), err
+    if arm == "no reference height":
+        assert not level and err[1] > 1e-4, err
+    elif arm is None:
+        assert abs(s.ghRef + 9.81 * 0.6) < 0.02       # the fitted level is the still water's
 
 
 @BACKENDS
