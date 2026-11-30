@@ -584,7 +584,10 @@ class PressureInletOutletVelocity(BC):
     """pressureInletOutletVelocity (directionMixedFvPatchField through transformFvPatchField, refValue 0, refGradient 0,
     valueFraction = neg(phi) (I - n n)): zeroGradient where the flux leaves; where it enters the tangential part is
     fixed to zero and the normal part is zeroGradient. The matrix takes the fixed part implicitly through
-    snGradTransformDiag = sqrt(1 - n_i^2) per component. A tangentialVelocity entry is refused."""
+    snGradTransformDiag = sqrt(1 - n_i^2) per component. Its updateCoeffs ends in evaluate(), so the patch value is
+    current from the first term of the momentum matrix on; before that (createPhi, turbulence->validate()) the value
+    of the file stands, which a tutorial's 0/U gives as zero under a moving stream. A tangentialVelocity entry is
+    refused."""
     fixes_value = True    # directionMixedFvPatchField::fixesValue(), though assignable: ddtCorr's coupling is zero here
 
     def __init__(self, field, patch, entry):
@@ -605,6 +608,9 @@ class PressureInletOutletVelocity(BC):
     def evaluate(self):
         w = self._w()
         self.value = self.internal() if w is None else self.internal() - w * self._tangential()
+
+    def update_coeffs(self):
+        self.evaluate()
 
     def snGrad(self):
         w = self._w()

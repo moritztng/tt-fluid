@@ -451,6 +451,32 @@ def test_phase_mean_outlet_and_variable_height_inflow(tmp_path, arm):
     assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
 
 
+@pytest.mark.parametrize("arm", [None, "start value kept"])
+def test_stream_under_the_atmosphere_from_a_tutorial_start(tmp_path, arm):
+    """A tutorial's start: a uniform stream, no phi file, and 0/U giving the pressureInletOutletVelocity top the
+    value zero. OpenFOAM v2412 uses that value in createPhi and turbulence->validate() and replaces it when the
+    momentum matrix is built. Two localEuler steps against it; with the start value kept through the first momentum
+    matrix the bar is missed."""
+    ref = np.load(DATA / "damBreak_lts_stream_v2412.npz")
+    case = _outlet_case(tmp_path)
+    (case / "0" / "phi").unlink()
+    text, n = re.subn(r"internalField\s+nonuniform List<vector>\s*\d+\s*\(.*?\n\)\s*;", "internalField uniform (-0.3 0 0);",
+                      (case / "0" / "U").read_text(), count=1, flags=re.S)
+    text, m = re.subn(r"(atmosphere\s*\{\s*type\s+pressureInletOutletVelocity;\s*)value\s+nonuniform List<vector>\s*\d+"
+                      r"\s*\(.*?\n\)\s*;", r"\1value uniform (0 0 0);", text, count=1, flags=re.S)
+    assert n == 1 and m == 1
+    (case / "0" / "U").write_text(text)
+    s = InterFoam(case, log=lambda *a: None, backend="ell")
+    if arm:
+        s.U.bc["atmosphere"].update_coeffs = lambda: None
+    worst = 0.0
+    for t in ("1.2", "2.2"):
+        s.time_scale = lambda t=t: (setattr(s, "rDeltaT", ref[f"{t}/rDeltaT"]), s.rDeltaT)[1]
+        s.step()
+        worst = max(worst, *(maxrel(f.internal, ref[f"{t}/{f.name}"]) for f in s.fields()))
+    assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
+
+
 @pytest.mark.parametrize("arm", [None, "two smoothing sweeps"])
 def test_device_program_of_the_hull_stand_in_on_the_emulator(tmp_path, arm):
     """Everything DTCHull asks of the program at once (localEuler with its smoothing as a loop, k-omega SST on
