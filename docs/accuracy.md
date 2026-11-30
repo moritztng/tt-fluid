@@ -659,11 +659,21 @@ In the device program, fp32 on the emulator, two steps from the 0.2 s state agai
 On one Blackhole chip, the same two steps: against the emulator alpha.water 4.8e-7, U 9.8e-7, p_rgh 3.8e-6, k 3.8e-7,
 epsilon 5.0e-7, nut 6.3e-7 (bar 1e-5); against the fp64 solver 7.1e-7, 4.6e-7, 2.2e-6, 5.2e-7, 5.1e-7, 7.9e-7. Graded
 against the fp64 solver read as `density uniform`, the same chip fields fail (U 1.2e-3, k 3.5e-2). The tutorial from
-rest on the chip at a fixed step of 0.0005 s (the device has no adjustable step), against OpenFOAM at the same step:
+rest on the chip at a fixed step of 0.0005 s, against OpenFOAM at the same step:
 front within 0.0098 % of the tank length and volume within 0.0031 % at 0.1 s and 0.45 s, 900 steps in 9.7 s of
 device time.
 
-Not graded: other turbulence models with interFoam, the adjustable time step on the device.
+**Adjustable time step on the device.** Both unmodified tutorials (`laminar/damBreak` and `RAS/damBreak`,
+`adjustTimeStep yes`, `maxCo 1`, `maxAlphaCo 1`, `writeControl adjustable`, `writeInterval 0.05`) trace and run on one
+Blackhole chip without dictionary edits. In fp64 with 1e-14 linear solves over 50 steps crossing the first write
+boundary, every `deltaT` agrees with OpenFOAM v2412 to 3.0e-15 and every field to 5.9e-10 (fixed-step arm: `deltaT`
+0.84, U 0.73..0.87). On one Blackhole chip (anx-glx chip 8, 1350 MHz, n=3 each, bit-identical states) run to
+t = 0.25 s (99 steps laminar in 655.9 ms, 88 steps RAS in 663.7 ms): laminar wave front agrees with OpenFOAM v2412 to
+0.014 % of tank length (bar 0.5 %) and water volume to 0.0001 % (bar 0.1 %); RAS wave front agrees to 0.0070 % and
+volume to 0.0002 %. Fixed-step arms (`adjustTimeStep no`, `deltaT 0.001`) fail on the chip (front 7.81 % laminar and
+12.31 % RAS, alpha 1.00).
+
+Not graded: other turbulence models with interFoam.
 
 ## 7. Compressible flow against OpenFOAM v2412 (rhoSimpleFoam, aerofoilNACA0012)
 
@@ -782,6 +792,15 @@ by 0.25 % rms, which is two different linear solvers at loose tolerances in a st
 With the energy in e (the same case with `sensibleInternalEnergy`, `div(phi,e)` and `div(phiv,p) Gauss linear`) e
 after one step reads OpenFOAM to 1e-15, and 2e-8 without the pressure work. After two steps it is 2.1e-9 off, with
 OpenFOAM 1.5e-9 from itself: the work term multiplies a divergence good to 1e-9 by 1e5 Pa.
+
+**Adjustable time step (`adjustTimeStep yes`, `maxCo 0.5`).** Graded on `rhoPimpleFoam/RAS/cavity` (400 cells,
+k-omega SST, `hePsiThermo`, `compressibleCourantNo.H` density-weighted Courant number) with 1e-14 linear solves
+against OpenFOAM v2412 fp64: over 10 steps on the host, every `deltaT` agrees to 2.4e-9 and every field to 3.4e-9.
+On one Blackhole chip (anx-glx chip 8, 1350 MHz, n=3 at 10 steps in 94.5 ms, bit-identical states; 50 steps in
+388.4 ms): at step 10 `deltaT` agrees to 1.5e-7 and fields to 1.9e-5 (bar 1e-3; U 5.4e-6, p 2.0e-8, T 4.7e-8, k
+5.2e-6, omega 2.4e-6, nut 1.9e-5); at step 50 `deltaT` agrees to 2.0e-7 and fields to 6.5e-6 (U 3.8e-7, p 2.4e-8, T
+6.0e-8, k 1.2e-6, omega 1.8e-7, nut 6.5e-6). The fixed-step arm (`adjustTimeStep no`, `deltaT 0.01`) fails on the chip
+(`deltaT` 0.40, U 0.44, nut 0.29).
 
 The tutorial `compressible/rhoPimpleFoam/RAS/aerofoilNACA0012` (16,000 cells, Mach 0.58, k-omega SST, energy in e,
 one non-orthogonal corrector, freestream patches and a waveTransmissive outlet) is the second case. Both sides start
