@@ -118,3 +118,15 @@ def test_k_epsilon_floors_stay_under_a_slow_flow_in_single_precision(tmp_path):
     kMin, epsilonMin, low = smallest()
     assert (kMin, epsilonMin) == (1e-15, 1e-15) and 1e-7 < low < 9e-7, (kMin, epsilonMin, low)
     assert smallest("kMin 1e-6; epsilonMin epsilonMin [0 2 -3 0 0] 1e-6;") == (1e-6, 1e-6, np.float32(1e-6))
+
+
+def test_backward_is_refused(tmp_path):
+    """rhoPimpleFoam takes ddtSchemes backward; with p_rgh and the lumped-mass wall it has no grade, so it is refused."""
+    case = tmp_path / "hotRoom"
+    shutil.copytree(DATA / "hotRoom", case)
+    f = case / "system" / "fvSchemes"
+    text = f.read_text()
+    assert "Euler" in text
+    f.write_text(text.replace("Euler", "backward"))
+    with pytest.raises(NotImplementedError, match="ddtSchemes default backward .*Euler for buoyantPimpleFoam"):
+        open_case(case, backend="ell", log=lambda *a, **k: None)

@@ -173,12 +173,13 @@ with `ruff` and a full-history `gitleaks` scan.
   entry with `relTol 1e-6`, `tolerance 1e-12` and `maxIter 20000` in its `system/fvSolution`; U, e and p can stay as
   shipped. In fp32 the solver
   holds the pressure less the case's level, so its digits go to the variation: the aerofoil then meets its
-  residualControl on the device (at iteration 2796). rhoPimpleFoam: Euler, energy in h or e, hePsiThermo, no
-  `transonic` or `consistent`, a fixed time step. The LES model kEqn runs under it too. It is graded in the host solver on the tutorials RAS/cavity and
-  RAS/aerofoilNACA0012 and on LES/pitzDaily with Euler, hConst and a fixed inlet (two time steps from OpenFOAM's
-  own state; the LES tutorial as shipped needs backward, LUST on the energy and eConst, which are refused), see
-  [docs/accuracy.md](docs/accuracy.md) section 7; its device program follows the host solver on the emulator and
-  is not graded on a chip yet. In fp32 the enthalpy keeps about seven digits of its level, so a temperature field
+  residualControl on the device (at iteration 2796). rhoPimpleFoam: Euler or backward, energy in h or e, hConst or
+  eConst, hePsiThermo, no `transonic` or `consistent`, a fixed time step. The LES model kEqn runs under it too. It
+  is graded in the host solver on the tutorials RAS/cavity, RAS/aerofoilNACA0012 and LES/pitzDaily, each with its
+  own dictionaries (two or three time steps from OpenFOAM's own state, 3e-11 or better), see
+  [docs/accuracy.md](docs/accuracy.md) section 7. Its device program follows the host solver on the emulator,
+  Euler and backward, and is not graded on a chip yet; a start from a state that carries old-time files (`U_0`,
+  ...) is refused. In fp32 the enthalpy keeps about seven digits of its level, so a temperature field
   that varies by less than 1e-4 K is not resolved. Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
   transfer, radiation. Each is refused by name.
 - Buoyant flow: buoyantSimpleFoam, on the device and in the host solver. heRhoThermo with the same gas model,

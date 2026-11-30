@@ -12,6 +12,7 @@ from .foamio import read_dict
 # convection schemes by the rank of the transported field; limitedLinear and linearUpwind take an argument (below)
 DIV = {"vector": ("upwind", "linear", "linearUpwind", "linearUpwindV", "LUST", "limitedLinearV"),
        "scalar": ("upwind", "linear", "linearUpwind", "limitedLinear"),
+       "energy": ("upwind", "linear", "linearUpwind", "LUST", "limitedLinear"),    # LUST on e: graded in rhoPimpleFoam LES/pitzDaily
        "buoyant vector": ("upwind", "linear", "linearUpwind", "linearUpwindV", "LUST", "limitedLinearV", "limitedLinear")}
 GRAD = ("Gauss linear", "cellLimited Gauss linear <k>")    # 0 < k <= 1, on a named field or as the default
 # the non-orthogonal correction of a laplacian (after `Gauss linear`) and of an snGrad; <psi> in [0, 1]. simpleFoam
@@ -26,7 +27,7 @@ COMPRESSIBLE = ("rhoSimpleFoam", "buoyantSimpleFoam", "rhoPimpleFoam", "buoyantP
 # buoyantSimpleFoam builds U from the pressure equation only (momentumPredictor no); buoyantPimpleFoam takes either
 BUOYANT = ("buoyantSimpleFoam", "buoyantPimpleFoam")
 # constant/thermophysicalProperties thermoType, the values implemented per entry
-THERMO = {"type": ("hePsiThermo", "heRhoThermo"), "mixture": ("pureMixture",), "transport": ("const", "sutherland"), "thermo": ("hConst",),
+THERMO = {"type": ("hePsiThermo", "heRhoThermo"), "mixture": ("pureMixture",), "transport": ("const", "sutherland"), "thermo": ("hConst", "eConst"),
           "equationOfState": ("perfectGas",), "specie": ("specie",),
           "energy": ("sensibleInternalEnergy", "sensibleEnthalpy")}
 DDT = {False: ("steadyState", "Euler"), True: ("Euler", "backward")}
@@ -320,12 +321,12 @@ def rho_pimple_refusals(case, full=False):
     if full:
         S = read_dict(case / "system/fvSchemes")
         ddt = _words(S.get("ddtSchemes", {}).get("default", "Euler"))
-        if ddt != "Euler":
-            out.append(("system/fvSchemes", "ddtSchemes default", ddt, "Euler"))
+        if ddt not in ("Euler", "backward"):
+            out.append(("system/fvSchemes", "ddtSchemes default", ddt, "Euler | backward"))
         he = "e" if _words(tt.get("energy", "")) == "sensibleInternalEnergy" else "h"
         words = _words(lookup(S.get("divSchemes", {}), f"div(phi,{he})") or "").replace("bounded ", "").split()
-        if len(words) > 1 and words[1] not in ("upwind", "linear", "linearUpwind", "limitedLinear"):
-            out.append(("system/fvSchemes", f"divSchemes div(phi,{he})", words[1], "upwind | linear | linearUpwind | limitedLinear"))
+        if len(words) > 1 and words[1] not in DIV["energy"]:
+            out.append(("system/fvSchemes", f"divSchemes div(phi,{he})", words[1], " | ".join(DIV["energy"])))
         out += [("constant/thermophysicalProperties", f"thermoType {k}", _words(tt.get(k, "")), " | ".join(ok))
                 for k, ok in THERMO.items() if k != "type" and _words(tt.get(k, "")) not in ok]
     return out
@@ -346,9 +347,10 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     for key, v in S.get("ddtSchemes", {}).items():
         if _words(v) not in (DDT[transient] if transient or key == "default" else DDT[False][:1]):
             bad(f"ddtSchemes {key}", v, " | ".join(DDT[transient]) + f" for {app}" if transient else "steadyState | Euler as default")
-    ddt = "Euler" if transient else "steadyState"      # the compressible solvers write no other rho / deltaT term
-    if app in COMPRESSIBLE and _words(S.get("ddtSchemes", {}).get("default", "steadyState")) != ddt:
-        bad("ddtSchemes default", S["ddtSchemes"]["default"], f"{ddt} for {app}")
+    # the compressible solvers write no other rho / deltaT term; backward is graded in rhoPimpleFoam alone
+    ddt = ("Euler", "backward") if app == "rhoPimpleFoam" else ("Euler",) if transient else ("steadyState",)
+    if app in COMPRESSIBLE and _words(S.get("ddtSchemes", {}).get("default", "steadyState")) not in ddt:
+        bad("ddtSchemes default", S["ddtSchemes"]["default"], f"{' | '.join(ddt)} for {app}")
     for key, v in S.get("gradSchemes", {}).items():
         w, limited = _words(v), _cell_limited(_words(v))    # under any key: one that is no field's is only a name
         if w != GRAD[0] and not limited:
@@ -358,7 +360,7 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     divs = S.get("divSchemes", {})
     for i, name in enumerate(transported):
         key = f"div(phi,{name})"
-        rank = "scalar" if i else "buoyant vector" if app in BUOYANT else "vector"      # U by limitedLinear: graded in buoyantCavity
+        rank = "energy" if name in ("e", "h") else "scalar" if i else "buoyant vector" if app in BUOYANT else "vector"      # U by limitedLinear: graded in buoyantCavity
         ok = _div(lookup(divs, key), name, rank, S.get("gradSchemes", {}))
         if ok:
             bad(f"divSchemes {key}", lookup(divs, key) or "(no entry)", ok)
