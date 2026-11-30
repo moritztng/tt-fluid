@@ -360,3 +360,37 @@ residual falls from 0.20 to 0.029), so its fields depend on the preconditioner. 
 to the residual OpenFOAM's 67 iterations reach, and is compared with a converged OpenFOAM run of the same case. The
 bar is how far OpenFOAM's own 67-iteration run is from that converged run. `bench/fieldgrade.py RUN REF --bar U=1.24e-3 --bar p=9.1e-3`
 prints the grade for a device state or an OpenFOAM time directory.
+
+## 6. Compressible flow against OpenFOAM v2412 (rhoSimpleFoam, aerofoilNACA0012)
+
+The tutorial as shipped: 16,000 cells, Mach 0.72 at zero incidence, k-omega SST, energy in e.
+
+**One iteration.** Started from OpenFOAM's iteration-20 fields, with both sides at 1e-14 linear tolerances, the fp64
+host solver's next iteration differs from OpenFOAM's by at most 1.1e-11 of each field's scale (U 5.1e-13, p 5.7e-12,
+e 1.8e-14, rho 3.1e-14, k 2.2e-12, omega 1.7e-12, nut 1.1e-11, alphat 1.1e-11). The bar is 1e-9
+(`tests/test_rho_simple.py`). Two wrong energy equations fail it: a turbulent Prandtl number of 0.85 instead of the
+case's 1 (e 3.8e-4) and no pressure work (e 9.9e-2). From the uniform start the same comparison gives 1.6e-7 in nut,
+because the first iterations amplify round-off through the limiters, so the gate is taken from iteration 20.
+
+**Forces of a fixed state.** Cd of OpenFOAM's iteration-20 fields from `forces.solver_coeffs` equals OpenFOAM's
+forceCoeffs value (1.7103069899660813e-03) to 1e-9 relative; without the wall shear stress it is more than 1 % off.
+
+**Converged forces.** The case's residualControl (1e-4) stops OpenFOAM at iteration 668, where Cd is 4.957e-4 and
+still falling by 6.5e-7 per iteration. Without it Cd reaches 3.7034e-4 at 2500 and 3.70349e-4 at 3000, and Cl, zero
+by symmetry at first, grows to 4.18e-4 at 3000. Forces are therefore compared at equal iteration counts, with
+OpenFOAM's own movement over iterations 2000 to 3000 as the band (Cd 2.2e-7, Cl 2.0e-4).
+
+| run | iterations | Cd | Cl | OpenFOAM, same count | Cd difference |
+|---|---|---|---|---|---|
+| host fp64, residualControl | 671 (OpenFOAM 668) | 4.9515e-4 | -5e-11 | 4.9572e-4, -1.0e-8 | 0.12 % |
+| host fp32 | 1500 | 3.7107e-4 | -1.57e-4 | 3.7191e-4, +1.76e-4 | 0.23 % |
+| one Blackhole chip | 1000 | 3.9234e-4 | +1.72e-4 | 3.9137e-4, +1.04e-4 | 0.25 % |
+| one Blackhole chip | 3000 | 3.70376e-4 | -4.08e-4 | 3.70349e-4, +4.18e-4 | 0.007 % |
+
+The sign of Cl is not set by the case (a symmetric section at zero incidence): the asymmetry grows from round-off, and
+the fp32 runs end on the other sign with the same magnitude.
+
+**fp32 and the pressure equation.** The pressure is about 1e5 Pa, where fp32 values are 0.008 Pa apart. The initial
+residual of the pressure equation stops near 1.5e-3 on the device while U, e, k and omega fall below 1e-4, so the
+case's residualControl is never met in fp32 and a device run ends on its iteration count. The drag above does not
+show it.

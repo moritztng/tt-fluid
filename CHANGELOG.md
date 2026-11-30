@@ -17,6 +17,16 @@ All notable changes to this project are documented here. The format follows
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Added
+- rhoSimpleFoam, the steady compressible solver, for one perfect gas (hePsiThermo, pureMixture, hConst, constant
+  transport; energy in e or h with the kinetic-energy and pressure-work terms; pressure limits; relaxed density;
+  fvOption limitTemperature; laminar or k-omega SST with alphat from Prt). One iteration of the tutorial
+  aerofoilNACA0012 from OpenFOAM v2412's own state reads OpenFOAM to 1.1e-11 in fp64 (bar 1e-9), a wrong turbulent
+  Prandtl number or a missing pressure-work term fails it, and force coefficients of a fixed state match
+  forceCoeffs to 1e-9. On one Blackhole chip the case runs 3000 iterations in 25 s and ends with Cd 3.70376e-4
+  against OpenFOAM's 3.70349e-4 at the same count. `transonic`, `consistent`, other thermophysical models and other
+  turbulence models with a variable density are refused by name.
+- A linearUpwind scheme uses the gradient scheme it names, also when that is not the scheme of `grad(field)` (the
+  aerofoil case names `limited` for the energy while `grad(e)` is the default).
 - LES Smagorinsky (delta `cubeRootVol`) in the host reference solver for pisoFoam and pimpleFoam: two steps on
   pitzDaily read OpenFOAM v2412 to 1e-9 in fp64 (five steps to 5.8e-11), with controls that fail. The
   device program traces it as it is (arithmetic on grad U, no solve). On one Blackhole chip, 100 steps of pitzDaily
