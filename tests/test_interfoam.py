@@ -587,6 +587,31 @@ def test_open_top_reversing_inside_a_step(tmp_path, monkeypatch, ops):
     assert max(first.values()) < BAR and max(second.values()) > 1e3 * BAR, (first, second)
 
 
+@pytest.mark.parametrize("arm", [False, True], ids=["as built", "inlet not levelled"])
+def test_reference_height_fixed_value(tmp_path, monkeypatch, arm):
+    """A fixedValue p_rgh patch under a reference height (capillaryRise's inlet): OpenFOAM fixes p_rgh there, the
+    solver holds p_rgh + rho ghRef, so the held value follows the patch density. damBreak from its 0.2 s state with
+    the open top as fixedValue 0, two fp64 steps with h_ref auto against the same run without: the same pressure in
+    another variable, under the bar; with the patch value left unshifted the run moves off by orders more."""
+    case = _case(tmp_path, 0.0005, DATA / "damBreak_t0.2")
+    f = case / "0" / "p_rgh"
+    text, n = re.subn(r"(atmosphere\s*\{)[^}]*\}", r"\1 type fixedValue; value uniform 0; }", f.read_text())
+    assert n == 1
+    f.write_text(text)
+    if arm:
+        monkeypatch.setattr(inter.LevelledFixedValue, "update_coeffs", lambda self: None)
+        monkeypatch.setattr(inter.LevelledFixedValue, "evaluate", lambda self: None)
+    a = InterFoam(case, log=lambda *a: None, backend="ell")
+    b = InterFoam(case, log=lambda *a: None, backend="ell", h_ref="auto")
+    assert isinstance(b.p_rgh.bc["atmosphere"], inter.LevelledFixedValue) and b.ghRef != b.ghRef0
+    for _ in range(2):
+        a.step(), b.step()
+    p = b.p_rgh.internal + b.state_levels({b.alpha.name: b.alpha.internal,
+                                           **{f"{b.alpha.name}.{k}": c.value for k, c in b.alpha.bc.items()}})["p_rgh"]
+    err = max(maxrel(b.U.internal, a.U.internal), maxrel(p, a.p_rgh.internal))
+    assert (err > 1e3 * BAR) if arm else (err < BAR), err
+
+
 WAVE_ARMS = [None, "no reference height", "table not moving"]
 
 
