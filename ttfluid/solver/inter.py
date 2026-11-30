@@ -33,10 +33,12 @@ def van_leer(r):
     return (r + np.abs(r)) / (1.0 + np.abs(r))
 
 
-def mules_limit(mesh, rDeltaT, psi, phi_b, corr, n_iter, psi_max=1.0, psi_min=0.0):
+def mules_limit(mesh, rDeltaT, psi, phi_b, corr, n_iter, psi_max=1.0, psi_min=0.0, old=None, out=0.0):
     """MULES::limiterCorr with rho 1 and no sources: lambda per face (internal, {patch}) such that adding
     lambda * corr to the bounded flux keeps psi between the extrema of each cell's neighbours, clipped to
-    [psi_min, psi_max]. corr: Surf of the flux correction, phi_b: {patch: the full flux}, both outward positive."""
+    [psi_min, psi_max]. corr: Surf of the flux correction, phi_b: {patch: the full flux}, both outward positive.
+    With `old` and `out` it is MULES::limiter, the explicit form: the bounded flux has not been applied yet, so a
+    cell's room is counted from its old value less what the bounded flux carries out of it (`out`, per cell)."""
     nInt = mesh.nInternalFaces
     o, n = mesh.owner[:nInt], mesh.neighbour
     x, c = psi.internal, corr.i
@@ -53,8 +55,9 @@ def mules_limit(mesh, rDeltaT, psi, phi_b, corr, n_iter, psi_max=1.0, psi_min=0.
             np.maximum.at(mx, fc, b.value); np.minimum.at(mn, fc, b.value)
         np.add.at(sum_p, fc, np.where(cb > 0, cb, 0.0)); np.add.at(msum_m, fc, np.where(cb > 0, 0.0, -cb))
     mx, mn = np.minimum(mx, psi_max), np.maximum(mn, psi_min)
-    room_up = mesh.V * (rDeltaT * mx - x * rDeltaT)        # what a cell may still gain, and lose
-    room_down = mesh.V * (x * rDeltaT - rDeltaT * mn)
+    x0 = x if old is None else old
+    room_up = mesh.V * (rDeltaT * mx - x0 * rDeltaT) + out        # what a cell may still gain, and lose
+    room_down = mesh.V * (x0 * rDeltaT - rDeltaT * mn) - out
     lam, lam_b = np.ones(nInt), {k: np.ones(b.patch.size) for k, b in psi.bc.items()}
     for _ in range(n_iter):
         lc = lam * c
@@ -75,7 +78,7 @@ def mules_limit(mesh, rDeltaT, psi, phi_b, corr, n_iter, psi_max=1.0, psi_min=0.
     return Surf(lam, lam_b)
 
 
-def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0, psi_min=0.0):
+def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0, psi_min=0.0, old=None, out=0.0):
     """mules_limit on the cell-centric backend: the form the device runs. Every per-slot array is (nCells, S) and
     outward positive from the row's cell. x: cell values, xb: {patch: values}, fixes: {patch: whether it fixes the
     value}, phi_s: the full flux (read on patch slots only), corr: the flux correction. One gather of psi, then two
@@ -92,8 +95,9 @@ def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0
     c = np.where(e.mask, corr, 0.0)
     pos = np.where(e.side > 0, c > 0, c >= 0)     # a zero correction counts as the owner's inflow, from both sides
     sum_p, msum_m = ops.rowsum(np.where(pos, c, 0.0)), ops.rowsum(np.where(pos, 0.0, -c))
-    room_up = ops.V * (rDeltaT * mx - x * rDeltaT)        # what a cell may still gain, and lose
-    room_down = ops.V * (x * rDeltaT - rDeltaT * mn)
+    x0 = x if old is None else old
+    room_up = ops.V * (rDeltaT * mx - x0 * rDeltaT) + out        # what a cell may still gain, and lose
+    room_down = ops.V * (x0 * rDeltaT - rDeltaT * mn) - out
     leaves = (phi_s + c) > SMALL * SMALL          # a patch face is limited only where the flux leaves
     unit = lambda v: np.minimum(np.maximum(v, 0.0), 1.0)
     lam = c * 0 + 1.0
@@ -149,7 +153,8 @@ class InterFoam(PimpleFoam):
         self.p_rgh.velocity = self.U
         a = _lookup(c.solution["solvers"], self.alpha.name)
         self.nAlphaCorr, self.nLimiterIter = int(_scalar(a["nAlphaCorr"])), int(_scalar(a.get("nLimiterIter"), 3))
-        self.cAlpha = _scalar(a["cAlpha"])
+        self.cAlpha, self.nAlphaSubCycles = _scalar(a["cAlpha"]), int(_scalar(a["nAlphaSubCycles"]))
+        self.MULESCorr = a.get("MULESCorr", ["no"])[0] in ("yes", "true", "on")
         alg = c.solution["PIMPLE"]
         self.nCorr = int(_scalar(alg.get("nCorrectors"), 1))
         self.momentumPredictor = alg.get("momentumPredictor", ["yes"])[0] in ("yes", "true", "on")
@@ -191,41 +196,53 @@ class InterFoam(PimpleFoam):
                 _calculated(self.mesh, "mu", mu(a), {k: mu(v) for k, v in ab.items()}))
 
     # ---- alpha -------------------------------------------------------------------------------------------------
-    def _limit(self, rDeltaT, un, corr):
+    def _limit(self, rDeltaT, un, corr, **explicit):
         """The MULES lambda of a flux correction, in the backend's own form (face loop, or cell-centric slots)."""
         ops, a = self.ops, self.alpha
         if ops.name == "face":
-            return mules_limit(self.mesh, rDeltaT, a, un.b, corr, self.nLimiterIter)
+            return mules_limit(self.mesh, rDeltaT, a, un.b, corr, self.nLimiterIter, **explicit)
         return mules_limit_ell(ops, rDeltaT, a.internal, {k: b.value for k, b in a.bc.items()},
-                               {k: b.fixes_value for k, b in a.bc.items()}, un, corr, self.nLimiterIter)
+                               {k: b.fixes_value for k, b in a.bc.items()}, un, corr, self.nLimiterIter, **explicit)
 
     def alpha_step(self, rDeltaT):
-        """alphaEqn.H with MULESCorr: returns the alpha flux of the step. Runs on either backend."""
+        """alphaEqn.H over one step of 1 / rDeltaT: returns its alpha flux. With MULESCorr an implicit upwind predictor
+        and limited corrections of it, without it MULES::explicitSolve. Runs on either backend."""
         ops, a, phi = self.ops, self.alpha, self.phi
         with np.errstate(invalid="ignore", divide="ignore"):      # the padding slots of a row have no area
             phic = ops.interior(self.cAlpha * abs(phi / ops.magSf))
-        # implicit upwind predictor: ddt(alpha) + div(phi, alpha) = 0
-        M = ops.ddt(a, rDeltaT, a.internal.copy())
-        M += ops.div(phi, a, "upwind", bounded=False)
-        M.solve(self.case.solver_controls(a.name))
-        aphi = ops.scheme_flux(phi, a, None)       # the matrix's flux: phi times the upwind value of the new alpha
-        self.mixture()
+        a0 = a.internal.copy()
+        if self.MULESCorr:      # implicit upwind predictor: ddt(alpha) + div(phi, alpha) = 0
+            M = ops.ddt(a, rDeltaT, a0)
+            M += ops.div(phi, a, "upwind", bounded=False)
+            M.solve(self.case.solver_controls(a.name))
+            aphi = ops.scheme_flux(phi, a, None)       # the matrix's flux: phi times the upwind value of the new alpha
+            self.mixture()
         for corr in range(self.nAlphaCorr):
             un = ops.scheme_flux(phi, a, van_leer)
             if self.compress:       # phir alpha (1 - alpha) on the faces, phir = phic nHatf
                 lin = ops.interp(a.internal)
                 un = un + ops.interior(phic * self.nHatf * (lin * -1.0 + 1.0) * lin)
-            dphi = un - aphi
-            a10 = a.internal.copy()
-            dphi = dphi * (self._limit(rDeltaT, un, dphi) if self.limit else 1.0)
-            a.internal = (a.internal * rDeltaT - ops.surface_integrate(dphi)) / rDeltaT
-            a.correct_bc()
-            if corr == 0:
-                aphi = aphi + dphi
-            else:               # every corrector after the first is under-relaxed by a half
-                a.internal = 0.5 * a.internal + 0.5 * a10
+            if self.MULESCorr:
+                dphi = un - aphi
+                a10 = a.internal.copy()
+                dphi = dphi * (self._limit(rDeltaT, un, dphi) if self.limit else 1.0)
+                a.internal = (a.internal * rDeltaT - ops.surface_integrate(dphi)) / rDeltaT
                 a.correct_bc()
-                aphi = aphi + 0.5 * dphi
+                if corr == 0:
+                    aphi = aphi + dphi
+                else:               # every corrector after the first is under-relaxed by a half
+                    a.internal = 0.5 * a.internal + 0.5 * a10
+                    a.correct_bc()
+                    aphi = aphi + 0.5 * dphi
+            else:       # the upwind flux of the current alpha is the bounded one; the rest is limited. Patches: all of it
+                aphi = un
+                if self.limit:
+                    dphi = ops.interior(un - ops.scheme_flux(phi, a, None))
+                    bounded = un - dphi
+                    lam = self._limit(rDeltaT, un, dphi, old=a0, out=ops.V * ops.surface_integrate(bounded))
+                    aphi = bounded + dphi * lam
+                a.internal = (a0 * rDeltaT - ops.surface_integrate(aphi)) / rDeltaT
+                a.correct_bc()
             self.mixture()
         return aphi
 
@@ -275,8 +292,13 @@ class InterFoam(PimpleFoam):
     def before_momentum(self, rDeltaT):
         """alpha with the old flux, then the mass flux and the mixture properties of the new alpha."""
         self.rho0, _ = self._props()
-        aphi = self.alpha_step(rDeltaT)
-        self.rhoPhi = aphi * (self.rho1 - self.rho2) + self.phi * self.rho2
+        if not self.MULESCorr:      # the first explicit flux needs the interface of the old alpha, which is the last
+            self.mixture()          # step's: rebuilt, since a device program carries the fields between steps and no more
+        n = self.nAlphaSubCycles         # alphaEqnSubCycle.H: n steps of deltaT / n with the one flux, rhoPhi their mean
+        aphi = self.alpha_step(rDeltaT * n)
+        for _ in range(n - 1):
+            aphi = aphi + self.alpha_step(rDeltaT * n)
+        self.rhoPhi = aphi * ((self.rho1 - self.rho2) / n) + self.phi * self.rho2
         self.rho, self.mu = self._props()
 
     def _ddt(self, f, rDeltaT, old, c):
