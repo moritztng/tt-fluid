@@ -133,3 +133,25 @@ def test_openfoam_quantities_are_the_last_rows(tmp_path):
     assert q == {"forceCoeffs Cd": 0.4, "forceCoeffs Cl": 0.2, "forces1 F": [3.0, 4.0, 0.0]}
     e = tutorials.apart({"forceCoeffs Cd": 0.404, "forceCoeffs Cl": 0.2, "forces1 F": [3.0, 4.5, 0.0]}, q)
     assert e["forceCoeffs Cd"] == pytest.approx(0.01) and e["forceCoeffs Cl"] == 0 and e["forces1 F"] == pytest.approx(0.1)
+
+
+def test_fields_restored_into_processors_only_come_from_0_orig(tmp_path):
+    """simpleFoam/motorBike: `restore0Dir -processor`, then the mesh is reconstructed and 0/ never is."""
+    def mesh(d, n):
+        (d / "constant/polyMesh").mkdir(parents=True)
+        (d / "constant/polyMesh/owner").write_text(f'FoamFile {{ note "nPoints:9  nCells:{n}  nFaces:12"; }}\n')
+    for name, n in (("whole", 10), ("background", 4)):
+        c = tmp_path / name
+        mesh(c, n), mesh(c / "processor0", 6), mesh(c / "processor1", 4)
+        (c / "0.orig").mkdir()
+        (c / "0.orig/U").write_text("U")
+        tutorials.restore0(c)
+    assert (tmp_path / "whole/0/U").read_text() == "U" and not (tmp_path / "background/0").exists()
+
+
+def test_a_setup_run_at_several_values_is_opened_at_the_first(tmp_path):
+    for v in ("0.05", "1"):
+        (tmp_path / "plate/results/kOmegaSST" / v / "system").mkdir(parents=True)
+        (tmp_path / "plate/results/kOmegaSST" / v / "system/controlDict").write_text("")
+    (tmp_path / "plate/setups.orig/kOmegaSST").mkdir(parents=True)
+    assert tutorials.built_dir(tmp_path, "plate/setups.orig/kOmegaSST") == tmp_path / "plate/results/kOmegaSST/0.05"

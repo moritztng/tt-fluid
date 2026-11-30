@@ -10,7 +10,8 @@ every tutorial with the solver the device program is traced from and records one
 
     LOADS      the solver constructed from the directory; with the cell count
     REFUSED    the case asks for something tt-fluid does not implement: file, key, value of the first entry
-    NO-MESH    the Allrun left no constant/polyMesh or no 0/ (it needs the stubbed solver's output, or a tool failed)
+    NO-MESH    the Allrun left no constant/polyMesh or no 0/ (it needs the stubbed solver's output, or a tool failed).
+               Fields an Allrun restored into its processor directories only are taken from 0.orig (`restore0`)
     CRASHES    anything else. A crash is a bug: the case must load or be refused by name
 
 Each case is opened in its own process, so one that runs out of memory or time is a CRASHES line, not a lost table.
@@ -146,12 +147,31 @@ def build(work):
 
 def built_dir(T, rel):
     """Where a tutorial's case is after its Allrun: a setup is copied to results/<setup> by the Allruns that keep
-    `setups.orig`; every other tutorial is built in place."""
+    `setups.orig` (to results/<setup>/<variant> by one that runs a setup at several values: the first is taken);
+    every other tutorial is built in place."""
     c = T / rel
     if c.parent.name == "setups.orig":
         r = c.parent.parent / "results" / c.name
-        return r if (r / "system/controlDict").exists() else c
+        return next((d for d in [r, *sorted(r.glob("*"))] if (d / "system/controlDict").exists()), c)
     return c
+
+
+def _cells(mesh):
+    """The cell count a polyMesh states in its owner file, or None."""
+    f = mesh / "owner"
+    m = f.exists() and re.search(rb"nCells:\s*(\d+)", f.read_bytes()[:2000])
+    return int(m.group(1)) if m else None
+
+
+def restore0(case):
+    """An Allrun that decomposes first restores the fields into the processor directories only (`restore0Dir
+    -processor`) and leaves the case without a 0/. 0.orig then becomes 0/, as restore0Dir makes it, if the mesh
+    beside it is the one the processors hold (the same cell count; a background mesh snappyHexMesh refined in
+    parallel is not)."""
+    parts = [_cells(d / "constant/polyMesh") for d in case.glob("processor*")]
+    if (not (case / "0").exists() and (case / "0.orig").is_dir() and parts and None not in parts
+            and _cells(case / "constant/polyMesh") == sum(parts)):
+        shutil.copytree(case / "0.orig", case / "0")
 
 
 def one(case):
@@ -182,6 +202,7 @@ def load(work, timeout=1800):
     T = Path(work).resolve() / "tutorials"
     names, out = json.loads((T.parent / "TUTORIALS.json").read_text()), {}
     for rel, app in sorted(names.items()):
+        restore0(built_dir(T, rel))
         try:
             p = subprocess.run([sys.executable, __file__, "one", str(built_dir(T, rel))], capture_output=True, text=True,
                                timeout=timeout)
