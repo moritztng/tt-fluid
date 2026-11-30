@@ -249,7 +249,7 @@ def test_les_with_the_tutorials_own_dictionaries_matches_openfoam(tmp_path):
     """Three steps with ddtSchemes backward and the turbulentInlet beside eConst and LUST: every dictionary is then
     the tutorial's but the linear tolerances. The first step of a run is Euler, the second and third take the level
     before the old one of rho, U, e, k, p, K and the flux. OpenFOAM itself, started from a state that carries those
-    levels as files (U_0, rho_0, ...), takes backward in the first step too: that start is refused."""
+    levels as files (U_0, rho_0, ...), takes backward in the first step too: `_les_restart` below."""
     err = _les(shipped=SHIPPED, tmp=tmp_path)
     assert all(v < NACA_BAR for v in err.values()), err
 
@@ -260,11 +260,57 @@ def test_les_backward_with_a_wrong_term_fails_the_bar(arm, field, tmp_path):
     assert err[field] > 100 * NACA_BAR, err
 
 
-def test_backward_refuses_old_old_files(tmp_path):
-    """OpenFOAM takes backward in the first step when the start state has U_0, rho_0, ...; the solver's first step
-    is Euler, so it refuses them. The device program holds the levels before the old ones by name."""
+def _les_restart(tmp, arm=None):
+    """The tutorial LES/pitzDaily restarted where its own run stopped (0.002 s, time index 200): the start state
+    carries U_0, rho_0, p_0, k_0 and phi_0, and OpenFOAM's backward uses them in the first step. Two steps."""
+    case = tmp / "restart"
+    shutil.copytree(DATA / "rhoPimpleLesRestart", case)
+    (case / "constant/polyMesh").symlink_to(DATA / "rhoPimpleLes/constant/polyMesh")
+    if arm == "time":
+        shutil.rmtree(case / "0/uniform")
+    if arm == "file":
+        (case / "0/rho_0").unlink()
+    s = open_case(case, backend="ell", log=lambda *a, **k: None)
+    if arm == "euler":      # a first step that ignores the files, as the solver did before it refused them
+        s.w00 = 0.0
+    if arm == "K":          # K's old level taken from the first outer corrector, as on a start without old levels
+        s._K_old = False
+    if arm == "e":          # the energy before the old level taken as zero instead of the start value
+        s.old[0]["e"] = 0.0 * s.old[0]["e"]
+    for _ in range(2):
+        s.step()
+    ref = np.load(DATA / "rhoPimpleLesRestart_v2412.npz")
+    got = {"U": s.U.internal, "p": s.p.internal + s.p_offset, "e": s.thermo.he.internal, "rho": s.rho,
+           "k": s.turb.k.internal, "nut": s.turb.nut.internal}
+    return {name: np.abs(v - ref[f"{name}_2"]).max() / (np.ptp(ref["p_2"]) if name == "p" else np.abs(ref[f"{name}_2"]).max())
+            for name, v in got.items()}
+
+
+def test_les_restart_with_old_time_files_matches_openfoam(tmp_path):
+    """Measured: U 3.6e-12, p 7.9e-13, e 1.5e-11, k 1.5e-12. What OpenFOAM does there: every field with a file is
+    backward at once; the energy too, with both older levels the start value (the thermo model makes them where p
+    has them); K's levels are made from U's, and its old level is the start's, not the first outer corrector's."""
+    err = _les_restart(tmp_path)
+    assert all(v < NACA_BAR for v in err.values()), err
+
+
+@pytest.mark.parametrize("arm", ["euler", "K", "e"])
+def test_les_restart_with_a_wrong_old_level_fails_the_bar(arm, tmp_path):
+    err = _les_restart(tmp_path, arm)
+    assert err["e"] > 100 * NACA_BAR, err
+
+
+@pytest.mark.parametrize("arm,what", [("time", "uniform/time"), ("file", "rho_0")])
+def test_les_restart_refuses_a_state_it_cannot_take_as_openfoam_does(arm, what, tmp_path):
+    with pytest.raises(NotImplementedError, match=what):
+        _les_restart(tmp_path, arm)
+
+
+def test_backward_holds_its_older_levels_as_device_state_but_not_from_files(tmp_path):
     s = _les("holders", shipped=SHIPPED, tmp=tmp_path)
     assert {"rho_00", "p_00", "K_00", "p_00.outlet", "rho_00.outlet"} <= {h[0] for h in s.state_holders()}
-    (tmp_path / "case/0/U_0").write_text((tmp_path / "case/0/U").read_text())
-    with pytest.raises(NotImplementedError, match="U_0"):
-        open_case(tmp_path / "case", backend="ell", log=lambda *a, **k: None)
+    case = tmp_path / "restart"
+    shutil.copytree(DATA / "rhoPimpleLesRestart", case)
+    (case / "constant/polyMesh").symlink_to(DATA / "rhoPimpleLes/constant/polyMesh")
+    with pytest.raises(NotImplementedError, match="on the device"):
+        open_case(case, backend="ell", log=lambda *a, **k: None).state_holders()
