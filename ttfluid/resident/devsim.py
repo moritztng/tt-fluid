@@ -271,7 +271,7 @@ class DevSim:
                     if lp[0] >= lp[1]:
                         lp[3] = 0
                 pcs[ag] = lp[2] if lp[0] < lp[1] else pc + 1
-            elif op <= E.C_BRT or op in (E.C_PH, E.C_FOLDMAX):     # C_PH: a phase marker, no effect
+            elif op <= E.C_BRT or op == E.C_PH:     # C_PH: a phase marker, no effect
                 pcs[ag] = pc + 1
             else:
                 raise AssertionError(f"bad compute op {op} at {pc}")
