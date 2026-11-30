@@ -320,15 +320,16 @@ class OutletPhaseMeanVelocity(InletOutlet):
         self.ref, self.w, self.updated = np.zeros_like(self.value), np.zeros(patch.size), False
 
     def _fraction(self):
-        a = np.clip(self.field.phase.bc[self.patch.name].value, 0.0, 1.0)
-        Sf = self.patch.Sf
-        mag = np.sqrt((Sf * Sf).sum(1))
-        mean = float((a * (Sf * self.internal()).sum(1)).sum() / (a * mag).sum())
-        if mean >= self.Umean:
-            self.ref = np.zeros_like(self.value)
-            return np.full(self.patch.size, 1.0 - self.Umean / mean)
-        self.ref = (self.Umean + mean) * Sf / mag[:, None]
-        return np.full(self.patch.size, 1.0 - mean / self.Umean)
+        # sums over the patch and selects, no branch: the device program traces this as it stands
+        a = np.minimum(np.maximum(self.field.phase.bc[self.patch.name].value, 0.0), 1.0)
+        Sf, mag, Uc = self.patch.Sf, self.patch.magSf, self.internal()
+        mean = (a * (Sf[:, 0] * Uc[:, 0] + Sf[:, 1] * Uc[:, 1] + Sf[:, 2] * Uc[:, 2])).sum() / (a * mag).sum()
+        over = mean >= self.Umean
+        with np.errstate(divide="ignore", invalid="ignore"):
+            w = np.where(over, 1.0 - self.Umean / mean, 1.0 - mean / self.Umean)
+        push = 0.0 * a + np.where(over, 0.0, self.Umean + mean)
+        self.ref = push[:, None] * (Sf / mag[:, None])
+        return 0.0 * a + w
 
 
 class VariableHeightFlowRate(InletOutlet):

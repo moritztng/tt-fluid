@@ -451,6 +451,30 @@ def test_phase_mean_outlet_and_variable_height_inflow(tmp_path, arm):
     assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
 
 
+@pytest.mark.parametrize("arm", [None, "two smoothing sweeps"])
+def test_device_program_of_the_hull_stand_in_on_the_emulator(tmp_path, arm):
+    """Everything DTCHull asks of the program at once (localEuler with its smoothing as fixed sweeps, k-omega SST on
+    the mixture, rough walls, the phase-mean outlet): two steps in fp32 on the emulator of the chip against the fp64
+    host solver at the same 1e-7 solves. With two sweeps instead of enough the time-scale field is another one."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+    case = _outlet_case(tmp_path)
+    f = case / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    s = InterFoam(case, log=lambda *a: None, backend="ell", dtype=np.float32)
+    s.n_smooth = 2 if arm else 64
+    me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    st = me.state()
+    d = InterFoam(case, log=lambda *a: None, backend="ell")
+    d.step(), d.step()
+    assert d.smooth_sweeps < 64
+    err = {x.name: maxrel(np.asarray(st[x.name], float).reshape(x.internal.shape), x.internal) for x in d.fields()}
+    print(arm, err)
+    assert (max(err.values()) < 5e-4) if arm is None else (max(err.values()) > 5e-3), err
+
+
 @pytest.mark.parametrize("tol", [0.01, 0.0])
 def test_time_scale_smoothing_stops_where_openfoams_wave_does(tmp_path, monkeypatch, tol):
     """The time-scale field of the through flow's first step against OpenFOAM's. fvc::smooth raises a cell only when
