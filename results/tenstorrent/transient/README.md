@@ -1,0 +1,36 @@
+# Transient solvers on one Blackhole chip
+
+Result rows of `ttfluid.device.run_mesh` (what `ttfluid run` calls), one Blackhole chip of a Galaxy, stock ttnn wheel,
+AICLK 1350 MHz sampled during each run (recorded in each row), three runs per row.
+
+| file | case | steps | device time per step |
+|---|---|---|---|
+| `B100.jsonl` | icoFoam, cavity tutorial (400 cells) | 100 | 1.55 ms |
+| `PIM100.jsonl` | pimpleFoam, pitzDaily with k-omega SST (12,225 cells), deltaT 1e-5 | 100 | 22.1 ms |
+| `PISO100.jsonl` | pisoFoam, same case | 100 | 22.1 ms |
+| `BWPIM100.jsonl` | pimpleFoam, same case, backward time scheme | 100 | 22.3 ms |
+| `LES100.jsonl` | pimpleFoam, same mesh, LES Smagorinsky (sha 34e275d, chip 9, AICLK 1350, 3 runs) | 100 | 21.4 ms |
+| `H1M.jsonl` | icoFoam, HPC lid-driven cavity 3D, 1 M cells | 15 | 58.7 ms |
+| `CAVBAD.jsonl`, `PIMBAD.jsonl` | controls: `--broken-arm ddt-old` drops the old-time value | | fail their accuracy gate, as they must |
+
+Each final state is graded against OpenFOAM v2412 in double precision; the numbers and the bars are in
+[docs/accuracy.md](../../../docs/accuracy.md), section 5, and `bench/fieldgrade.py` prints a grade.
+
+## A filled Galaxy: 32 cases at once
+
+`batch1M/`: the 1 M cell cavity on all 32 chips of a Blackhole Galaxy at once, one case per chip, three batches of two
+runs each after a reset (192 runs). `batch1M.grade` has one line per chip and batch (device time of each run in ms for
+the 15 steps, clock samples, error against the converged OpenFOAM run, digest of the final U and p) and
+`batch1M.status` the batch log.
+
+| | |
+|---|---|
+| device time for 15 steps | 880.2 ms fastest, 883.0 ms median, 883.8 ms slowest |
+| per time step, slowest chip | 0.0589 s |
+| final states | 96, one digest, the single-chip run's |
+| error against converged OpenFOAM | U 9.1e-5, p 7.7e-4 on every chip (bars 1.2e-3, 9.1e-3) |
+| AICLK during the runs | 1350 MHz in 190 runs, 1343 MHz in 2 |
+| cost | $6.2e-5 per 15-step run: 0.884 s at $8.04 per hour for the Galaxy (bench/per_dollar.py's formula), 32 cases at once |
+
+The cost counts the time steps only, as the benchmark does (mesh, lowering and I/O excluded). A whole process, which
+loads the lowered case and runs it twice, takes 7.8 s. There is no GPU number for this case yet.
