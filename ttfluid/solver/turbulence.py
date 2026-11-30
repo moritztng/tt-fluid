@@ -1320,28 +1320,91 @@ class KEqn(LESEddyViscosity):
     solves = ("k",)
     kMin = SMALL
 
-    def correctNut(self):
+    def validate(self, dtype):
+        self.bound(self.k, self.kMin)     # kEqn's constructor: a start field of zero takes its patches' share
+        self.correctNut()
+
+    def coefficients(self, gU, gUb):
+        return self.Ck, self.Ce
+
+    def correctNut(self, Ck=None):
         k = self.k.internal
-        self.nut.internal = self.Ck * self.delta.astype(k.dtype) * np.sqrt(k)
+        self.nut.internal = (self.Ck if Ck is None else Ck) * self.delta.astype(k.dtype) * np.sqrt(k)
         self.nut.correct_bc()
 
     def correct(self, phi, solver):
         ops, k, nut = self.ops, self.k, self.nut
         divU = ops.surface_integrate(phi)
-        gU, _ = ops.grad(self.U)
+        gU, gUb = ops.grad(self.U)
+        Ck, Ce = self.coefficients(gU, gUb)
         G = nut.internal * _gbynu0(gU)
         eq = self.transport(phi, k, nut.internal + self.nu, {n: b.value + self.nu for n, b in nut.bc.items()})
         eq.source += ops.V * G
         eq += ops.SuSp((2.0 / 3.0) * divU, k)
-        eq += ops.Sp(self.Ce * np.sqrt(k.internal) / self.delta.astype(k.internal.dtype), k)
+        eq += ops.Sp(Ce * np.sqrt(k.internal) / self.delta.astype(k.internal.dtype), k)
         eq.relax(self.relax["k"])
         res = {"k": solver(eq, "k")}
         k.correct_bc()
         self.bound(k, self.kMin)
-        self.correctNut()
+        self.correctNut(Ck)
         return res
 
 
-LES = {"Smagorinsky": Smagorinsky, "WALE": WALE, "kEqn": KEqn}
+def _dev(t):
+    tr = (t[..., 0, 0] + t[..., 1, 1] + t[..., 2, 2]) / 3.0
+    return t - tr[..., None, None] * np.eye(3, dtype=t.dtype)
+
+
+class DynamicKEqn(KEqn):
+    """OpenFOAM's dynamicKEqn with `filter simple`: kEqn with Ck and Ce computed in every cell from the resolved
+    field through a test filter S (the area-weighted mean of a field's face values over a cell's faces):
+    Ck = S(LL && MM / 2) / S(|MM|^2), LL = S(dev(S(U U) - S(U) S(U))), MM = S(-2 delta sqrt(KK) S(D)),
+    Ce = S(nuEff (S(|D|^2) - |S(D)|^2)) / S(KK^1.5 / (2 delta)), KK = (S(|U|^2) - |S(U)|^2) / 2, negative values
+    cut to zero. D is dev(symm(grad U)) in a step and symm(grad U) when nut alone is computed, as in OpenFOAM.
+    Patch values follow OpenFOAM's temporaries: U, grad U and nut have their own, an expression that ends in a
+    filtered field has its cell's value, and delta is SMALL on every patch, which only Ce's denominator sees (it
+    makes Ce vanish in the cells on a patch). The differences S(a b) - S(a) S(b) cancel where the flow is smooth, so
+    two fp64 implementations agree to about 1e-6 on k, not to rounding."""
+
+    name, coeffs = "dynamicKEqn", {}
+
+    def __init__(self, mesh, U, nu, case_dir, **kw):
+        super().__init__(mesh, U, nu, case_dir, **kw)
+        f = _words(_les_dict(case_dir).get("dynamicKEqnCoeffs", {}).get("filter", ""))
+        if f != "simple":
+            raise NotImplementedError(f"dynamicKEqnCoeffs filter {f or '(none)'} (implemented: simple)")
+
+    def coefficients(self, gU, gUb, dev=True):
+        ops = self.ops
+        S = lambda x, xb=None: ops.face_average(ops.interp(x, xb))
+        both = lambda fn, x, xb: (fn(x), {k: fn(v) for k, v in xb.items()})
+        sqr = lambda v: v[..., :, None] * v[..., None, :]
+        mag2 = lambda t: (t * t).sum(axis=tuple(range(1, t.ndim)))
+        symm = lambda g: 0.5 * (g + np.swapaxes(g, -1, -2))
+        D, Db = both((lambda g: _dev(symm(g))) if dev else symm, gU, gUb)
+        au, du = ops.face_delta(self.U.internal, {k: b.value for k, b in self.U.bc.items()})
+        aD, dD = ops.face_delta(D, Db)
+        mu, mD = ops.rowsum(au * du), ops.rowsum(aD * dD)
+        uu = ops.rowsum(au[..., None] * sqr(du)) - sqr(mu)       # S(U U) - S(U) S(U)
+        FD = D + mD
+        KK = np.maximum(0.5 * (uu[..., 0, 0] + uu[..., 1, 1] + uu[..., 2, 2]), SMALL)
+        rk, delta = np.sqrt(KK), self.delta.astype(KK.dtype)
+        LL = S(_dev(uu))
+        MM = S(-2.0 * (delta * rk)[:, None, None] * FD)
+        vsmall = 1e-300 if KK.dtype == np.float64 else 1e-37
+        Ck = S(0.5 * (LL * MM).sum(axis=(-1, -2))) / (S(mag2(MM)) + vsmall)
+        e = ops.rowsum(aD[..., 0, 0] * (dD * dD).sum(axis=(-1, -2))) - mag2(mD)       # S(|D|^2) - |S(D)|^2
+        eb, k15b = ops.cells_on(e), ops.cells_on(KK * rk)
+        Ce = (S((self.nut.internal + self.nu) * e, {k: (b.value + self.nu) * eb[k] for k, b in self.nut.bc.items()})
+              / S(KK * rk / (2.0 * delta), {k: v / (2.0 * SMALL) for k, v in k15b.items()}))
+        return np.maximum(Ck, 0.0), np.maximum(Ce, 0.0)
+
+    def correctNut(self, Ck=None):
+        if Ck is None:
+            Ck = self.coefficients(*self.ops.grad(self.U), dev=False)[0]
+        super().correctNut(Ck)
+
+
+LES = {"Smagorinsky": Smagorinsky, "WALE": WALE, "kEqn": KEqn, "dynamicKEqn": DynamicKEqn}
 MODELS = {"kOmegaSST": KOmegaSST, "kEpsilon": KEpsilon, "realizableKE": RealizableKE, "SpalartAllmaras": SpalartAllmaras}
 MODELS.update(LES)
