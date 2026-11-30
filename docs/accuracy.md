@@ -512,9 +512,33 @@ device program in single precision on the emulator against the double-precision 
 The contact-angle wall is also graded on its own tutorial, capillaryRise (20 x 400 cells, 1 mm wide): from rest 7.6e-14 and from a
 developed meniscus 3.6e-14 against OpenFOAM, with the wall read as `zeroGradient` p_rgh off by 5.7. On the emulator that case reads
 alpha 2.0e-7 and U 4.4e-7 against the fp64 solver but p_rgh 3.2e-5, just over the 3e-5 bar: the fp32 solver on the host alone is
-1.9e-5 from fp64 there. That reading is open. A single-step reference has to start from a state written with tight solves: from the
-tutorial's own state at 0.05 s, whose flux is not divergence-free (2e-7), OpenFOAM's next step and ours differ by 2e-7 in p_rgh with
-or without the contact angle.
+1.9e-5 from fp64 there. That reading is open.
+
+interFoam corrects the flux it starts from: before the first step it solves `laplacian(pcorr) == div(phi)` (solver entry `pcorr`)
+and subtracts that flux, so a state written with loose solves, or a case with no `phi` file at all, starts divergence-free. With
+that in the solver the tutorial's own capillaryRise state at 0.05 s (flux divergence 2e-7) steps to 2.4e-14 of OpenFOAM; before,
+p_rgh was off by 2e-7. damBreak started at 0.2 s with the `phi` file removed agrees to the bar, and with the correction switched
+off it does not (tests/test_interfoam.py `test_start_without_a_flux_file`).
+
+Wave patches (`waveVelocity`, `waveAlpha`), three steps from OpenFOAM's state, host fp64 against OpenFOAM, bar 1e-9, both backends:
+
+| case | worst of alpha, U, p_rgh, phi | failing arm, first step |
+|---|---|---|
+| StokesI inlet during its ramp (active absorption), `shallowWaterAbsorption` outlet, 3 alpha sub-cycles, 100 x 15 cells | 1.4e-10 | both patches frozen at the start values: U 2.8e-2 |
+| the same case at 12 s, the wave at the outlet | 4.7e-12 | both frozen U 3.2e-2; the outlet alone U 5.0e-3 |
+| StokesII inlet during its ramp, 100 x 11 cells | 7.2e-11 | |
+| StokesII at 12 s | 3.0e-12 | read as StokesI: U 0.22 |
+| StokesI on the tutorial's own mesh (37,500 cells), from 0.97 s | alpha 5.4e-12, p_rgh 5.5e-12, U 1.2e-9, phi 3.2e-9: over the bar | both frozen: U 1.7e-2 |
+
+The inlet model is recomputed whenever the time index changes, and alpha sub-cycling changes it: with three sub-cycles the inlet
+level and velocity are those of each sub-cycle's own time, then of the new time at the momentum assembly. The water level the
+active absorption measures is a sequential sum over the patch faces (the still level sits on a face edge, so the order of the sum
+decides which faces count as wet). The references are written with every solve at 1e-18 and PCG: p_rgh carries the 5880 Pa
+hydrostatic jump, and at 1e-14 the solver tolerance alone shows as 1e-7 in U. On the tutorial's own mesh the last row is over the
+bar by a factor of three in phi; two OpenFOAM runs of that step that differ only in the pressure solver (PCG, GAMG) are themselves
+9.8e-10 apart in phi, so the bar sits at OpenFOAM's own spread there. The row stays a fail. The other seven wave models of the
+tutorials are refused by name, and the device program refuses wave patches (the model's time and the measured water level are not
+traced yet): these rows are host fp64 only.
 
 None of these has run on a chip yet.
 
