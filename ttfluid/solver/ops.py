@@ -143,6 +143,10 @@ class FaceOps:
             i = m.nonOrthDeltaCoeffs * (x[n] - x[o]) + fvm.nonorth_correction(field, g, limit)
         return Surf(i, {k: b.snGrad() for k, b in field.bc.items()})
 
+    def per(self, s, f):
+        """s / f of two face fields."""
+        return Surf(s.i / f.i, {k: v / f.b[k] for k, v in s.b.items()})
+
     def surface_integrate(self, s):
         return fvc.surface_integrate(self.mesh, s.i, s.b)
 
@@ -273,6 +277,8 @@ class EllOps:
         self.device = None        # a device.DeviceSpmv: the pressure solve's SpMV runs on it, and with
         self.device_all = False   # device_all every linear solve's SpMV (U, k, omega BiCGStab too)
         self.grad_limit = {}      # field -> k of its `cellLimited Gauss linear <k>` gradient (fvSchemes gradSchemes)
+        self.lu_limit = {}        # field -> k of its linearUpwind gradient (0: not limited), where that is not
+                                  # grad(field)'s own scheme (supported.lu_limited)
         self.lap_limit = {}       # field name -> coefficient of its `limited corrected` laplacian (None: corrected)
         self.sn_limit = {}        # the same for its snGrad (snGradSchemes)
 
@@ -480,8 +486,9 @@ class EllOps:
             out[r] = _vdot(self.e.Sf[r], self._interp_host(T, Tb, r, g))
         return out
 
-    def grad(self, field):
-        """Gauss linear gradient and its patch values (normal part replaced by the patch snGrad, as gaussGrad)."""
+    def grad(self, field, limited=None):
+        """Gauss linear gradient and its patch values (normal part replaced by the patch snGrad, as gaussGrad).
+        limited: the k of cellLimited, 0 for none; by default as gradSchemes says for the field."""
         e = self.e
         x = field.internal
         xb = {k: b.value for k, b in field.bc.items()}
@@ -502,8 +509,9 @@ class EllOps:
                 else:
                     g[r] = self.rowsum(e.Sf[r][..., :, None] * xf[..., None, :]) / e.V[r, None, None]
             del xf
-        if getattr(field, "name", None) in self.grad_limit:
-            g = self._cell_limited(field, g)
+        k = self.grad_limit.get(getattr(field, "name", None)) if limited is None else limited
+        if k:
+            g = self._cell_limited(field, g, float(k))
         gb = {}
         for k, b in field.bc.items():
             p = b.patch
@@ -518,20 +526,20 @@ class EllOps:
             gb[k] = gb[k].astype(self.dtype)
         return g, gb
 
-    def _cell_limited(self, field, g):
+    def _cell_limited(self, field, g, k):
         """cellLimited<minmod> Gauss linear k (cellLimitedGrad::calcGrad): per cell and component, the extrapolation to
         every face centre may not leave [min, max] of the cell, its face neighbours and its patch values."""
         x = field.internal
         bvd = {k: b.value for k, b in field.bc.items()}
         if hasattr(x, "space") or hasattr(g, "space"):
-            return self._cell_limited_traced(x, g, bvd, field.name)
+            return self._cell_limited_traced(x, g, bvd, k)
         gh = self.ghosts(bvd, x)
         out = np.empty(g.shape, g.dtype)
         for r in self._rows():
-            out[r] = self._cell_limited_rows(x, g, self._bslots_rows(gh, r), r, field.name)
+            out[r] = self._cell_limited_rows(x, g, self._bslots_rows(gh, r), r, k)
         return out
 
-    def _cell_limited_traced(self, x, g, bvd, field_name):
+    def _cell_limited_traced(self, x, g, bvd, k):
         e = self.e
         xo = self.nb(x)
         xs = np.broadcast_to(x[:, None], xo.shape)
@@ -539,7 +547,7 @@ class EllOps:
         nb = np.where(_b(e.internal, xo), xo, np.where(_b(e.boundary, bv), bv, xs))
         maxD = self.rowmax(nb, x) - x
         minD = self.rowmin(nb, x) - x
-        maxD, minD = _widen(maxD, minD, self.grad_limit[field_name])
+        maxD, minD = _widen(maxD, minD, k)
         if x.ndim == 1:
             ext = _dot(e.dlim, g[:, None, :])
         else:
@@ -552,7 +560,7 @@ class EllOps:
         lim = self.rowmin(r, np.ones_like(x))
         return g * lim[:, None] if x.ndim == 1 else g * lim[:, None, :]
 
-    def _cell_limited_rows(self, x, g, bv, r, field_name):
+    def _cell_limited_rows(self, x, g, bv, r, k):
         """_cell_limited on host rows r: the same operations in the same order, one block of slot temporaries."""
         e = self.e
         cn = self.cnbr[r]
@@ -564,7 +572,7 @@ class EllOps:
         del xo
         maxD = self.rowmax(nb, xr) - xr
         minD = self.rowmin(nb, xr) - xr
-        maxD, minD = _widen(maxD, minD, self.grad_limit[field_name])
+        maxD, minD = _widen(maxD, minD, k)
         del nb
         if x.ndim == 1:
             ext = _dot(dlim, gr[:, None, :])
@@ -640,6 +648,10 @@ class EllOps:
                 del c
             out[r] = np.where(e.boundary[r], self._bslots_rows(gb, r), np.where(e.internal[r], i, 0))
         return out
+
+    def per(self, s, f):
+        """s / f per slot; a row's unused slots, where both are 0, stay 0."""
+        return s / np.where(_b(self.e.mask, f), f, 1)
 
     def surface_integrate(self, s):
         return self.rowsum(s) / _b(self.e.V, s[:, 0])
@@ -748,8 +760,8 @@ class EllOps:
         elif scheme == "linear":
             wO = e.wown
         elif isinstance(scheme, tuple) and scheme[0] in ("limitedLinear", "limitedLinearV"):
-            assert (scheme[0] == "limitedLinearV") == (x.ndim == 2), (scheme, x.shape)
-            wO = self._limited_linear_wown(field, phiO, scheme[1])
+            assert scheme[0] == "limitedLinear" or x.ndim == 2, (scheme, x.shape)
+            wO = self._limited_linear_wown(field, phiO, scheme[1], v=scheme[0] == "limitedLinearV")
         else:
             raise ValueError(scheme)
         wS = np.where(own, wO, 1 - wO)               # weight of this row's own value
@@ -764,7 +776,7 @@ class EllOps:
         M.bdiag, M.bsrc = self._scale_bc(pf, ic, bc)
         del pf
         if scheme in fvm.LINEAR_UPWIND:
-            g, _ = self.grad(field)
+            g, _ = self.grad(field, self.lu_limit.get(getattr(field, "name", None)))
             up_self = np.where(own, phiO > 0, phiO <= 0)
             if hasattr(x, "space") or hasattr(g, "space") or hasattr(phi, "space"):
                 ff = self._lu_flux(x, g, phi, phiO, own, up_self, scheme, None, e.dother, e.dself)
@@ -813,16 +825,28 @@ class EllOps:
         ff = _b(phi, corr) * corr * (0.25 if scheme == "LUST" else 1.0)
         return np.where(_b(e.internal[r], ff), ff, 0)
 
-    def _limited_linear_wown(self, field, phiO, k):
-        """limitedLinear(k) owner weight per slot; limitedLinearV for a vector field."""
-        return self._limited_wown(field, phiO, lambda r: np.maximum(np.minimum((2.0 / max(k, 1e-15)) * r, 1.0), 0.0))
+    def _limited_linear_wown(self, field, phiO, k, v=False):
+        """limitedLinear(k) owner weight per slot; limitedLinearV for a vector field when v, else a vector is
+        limited on its squared magnitude (limitFuncs::magSqr), one weight for all components."""
+        return self._limited_wown(field, phiO, lambda r: np.maximum(np.minimum((2.0 / max(k, 1e-15)) * r, 1.0), 0.0),
+                                  mag_sqr=not v)
 
-    def _limited_wown(self, field, phiO, limiter):
+    def _limited_wown(self, field, phiO, limiter, mag_sqr=False):
         """Owner weight per slot of a limited scheme: limiter(r) of the way from upwind to linear (NVDTVD r;
         OpenFOAM's sign(0) = +1). A vector field takes the V schemes' r (NVDVTVDV): both differences projected on the
-        face's own jump phiN - phiP, one weight for the three components."""
+        face's own jump phiN - phiP, one weight for the three components; with mag_sqr the scalar r of its squared
+        magnitude instead."""
         e = self.e
         x = field.internal
+        if x.ndim == 2 and mag_sqr:
+            from .fields import VolField
+            sq = lambda v: v[..., 0] ** 2 + v[..., 1] ** 2 + v[..., 2] ** 2
+            vec = field
+            field = VolField("magSqr", self.mesh, np.zeros(self.e.nCells, self.dtype), {".*": {"type": "fixedValue", "value": 0.0}})
+            field.internal = sq(x)      # assigned, not passed: the constructor would turn a traced array into numbers
+            for n, b in field.bc.items():
+                b.value = sq(vec.bc[n].value)
+            x = field.internal
         g, _ = self.grad(field)
         xo = self.nb(x)
         own = e.side > 0
@@ -959,6 +983,12 @@ class EllMatrix:
 
     def A(self):
         return (self.diag + self.bdiag_av()) / self.e.V
+
+    def explicit(self):
+        """A psi - source over the cells of a scalar: the operator applied to its own field, which turns an fvm term
+        into the fvc one (times the volume)."""
+        x = self.psi.internal
+        return (self.diag + self._rs(self.bdiag)) * x + self.offx(x) - self._rs(self.bsrc) - self.source
 
     def H(self):
         x = self.psi.internal

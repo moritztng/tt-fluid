@@ -180,7 +180,10 @@ def _zfill(tr, space, shape=()):
 # SIMPLE phases of one outer iteration, in order (ttfluid.solver.simple iterate: a marker label opens each; build(phase=True)).
 # "tail" is the state writeback, the outputs and the convergence test after iterate. Index = the device phase id.
 # turb_solve1 and 2 are the turbulence model's solves in its order (omega then k, epsilon then k).
-PHASES = ("mom", "U_solve", "p_asm", "p_solve", "flux", "turb_asm", "turb_solve1", "turb_solve2", "tail")
+# p_l1..p_l3 exist with build(phase=2) only: the multigrid cycle's work on coarse level 1, 2 and 3 or deeper, taken
+# out of p_solve, which keeps the Krylov loop and the fine level (amg.Ops.mark).
+PHASES = ("mom", "U_solve", "p_asm", "p_solve", "flux", "turb_asm", "turb_solve1", "turb_solve2", "tail",
+          "p_l1", "p_l2", "p_l3")
 
 
 class Program:
@@ -255,6 +258,8 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
             tr.label(L)
             tr.phase_at[L] = PHASES.index(name)
         solver.phase_hook = mark
+        if phase == 2:
+            tr.phase_level = lambda l: mark(("p_solve", "p_l1", "p_l2", "p_l3")[min(l, 3)])
     m = solver.mesh
     ops = solver.ops
     assert isinstance(ops, EllOps)
@@ -314,6 +319,9 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
             if hasattr(b, "w"):
                 holders.append((f"{f.name}.{k}.w", (lambda b=b: b.w), (lambda v, b=b: setattr(b, "w", v)), pspace[k]))
     holders.append(("phi", lambda: solver.phi, lambda v: setattr(solver, "phi", v), cells))
+    for name, get, put, patch in getattr(solver, "state_holders", lambda: ())():
+        # state a solver carries beside its fields (a compressible solver's density): cells, or a patch's faces
+        holders.append((name, get, put, cells if patch is None else pspace[patch]))
     if getattr(solver, "ddt", None) == "backward":
         # the level before the old one: fields, U's patch values, flux
         x00, U00b, _ = solver.old_old()
@@ -461,9 +469,12 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
 
 def apply_state(solver, state, iterations):
     """Load a program's state (name -> array) into a host solver, e.g. to write the fields in OpenFOAM format."""
+    level = getattr(solver, "state_levels", lambda: {})()      # a pressure the device holds less its level
     for f in solver.fields():
-        f.internal = np.asarray(state[f.name], np.float64)
+        f.internal = np.asarray(state[f.name], np.float64) + level.get(f.name, 0.0)
         for k, b in f.bc.items():
-            b.value = np.asarray(state[f"{f.name}.{k}"], np.float64)
+            b.value = np.asarray(state[f"{f.name}.{k}"], np.float64) + level.get(f.name, 0.0)
     solver.phi = state["phi"]
+    for name, _, put, _ in getattr(solver, "state_holders", lambda: ())():
+        put(np.asarray(state[name], np.float64))
     solver.time = iterations

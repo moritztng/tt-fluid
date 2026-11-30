@@ -129,11 +129,12 @@ class FixedFluxPressure(FixedGradient):
         if self.constrained:        # the file's value is not re-evaluated before the first pressure equation
             super().evaluate()
 
-    def set_flux_gradient(self, phiHbyA, U, rAU):
-        """(phiHbyA - Sf . U) / (|Sf| rAU) on the patch: zero wherever the velocity condition fixes HbyA's value."""
+    def set_flux_gradient(self, phiHbyA, U, rAU, rho=1.0):
+        """(phiHbyA - rho Sf . U) / (|Sf| rho rAU) on the patch: zero wherever the velocity condition fixes HbyA's
+        value. rho: the patch density when phiHbyA is a mass flux."""
         self.constrained = True
-        phiU = (self.patch.Sf * U.bc[self.patch.name].value).sum(axis=1)
-        self.gradient = (phiHbyA - phiU) / (self.patch.magSf * rAU[self.patch.faceCells])
+        phiU = rho * (self.patch.Sf * U.bc[self.patch.name].value).sum(axis=1)
+        self.gradient = (phiHbyA - phiU) / (self.patch.magSf * (rho * rAU[self.patch.faceCells]))
 
     def relax(self, prev, alpha):
         """GeometricField::relax assigns the patch value too: the file's value fades over the iterations."""
@@ -662,8 +663,9 @@ def _entry(entries, p, width=1):
     if p.parts:      # a merged run: the members' common entry, their values concatenated face by face
         es = [_entry(entries, q, width) for q in p.parts]
         e = dict(es[0])
-        if "value" in e:
-            e["value"] = np.concatenate([np.broadcast_to(np.asarray(x["value"], float),
+        for key in ("value", "gradient"):
+            if e.get(key) is not None and not isinstance(e[key], str):
+                e[key] = np.concatenate([np.broadcast_to(np.asarray(x[key], float),
                                                          (q.size,) if width == 1 else (q.size, width))
                                          for x, q in zip(es, p.parts)])
         return e
@@ -671,7 +673,7 @@ def _entry(entries, p, width=1):
 
 
 def _canon(e):
-    return tuple(sorted((k, repr(v)) for k, v in e.items() if k != "value"))
+    return tuple(sorted((k, repr(v)) for k, v in e.items() if k not in ("value", "gradient") or isinstance(v, str)))
 
 
 def group_runs(mesh, entries):
