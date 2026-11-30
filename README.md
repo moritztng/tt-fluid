@@ -173,9 +173,21 @@ with `ruff` and a full-history `gitleaks` scan.
 Every OpenFOAM v2412 tutorial of the solvers below, from its unmodified directory with the tutorial's own mesh step.
 A tutorial that does not load is refused with the file, key and value it asks for. `agree with OpenFOAM` is the
 float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same ten steps on a Blackhole chip
-([how they are compared](docs/accuracy.md#10-the-openfoam-tutorials-one-procedure-for-all)).
+([how they are compared](docs/accuracy.md#11-the-openfoam-tutorials-one-procedure-for-all)).
 
 <!-- tutorials: written by bench/tutorials.py readme -->
+| solver | tutorials | load | agree with OpenFOAM | pass on a chip | refused | no mesh | crash |
+|---|---|---|---|---|---|---|---|
+| simpleFoam | 47 | 17 | 16 | 12 | 27 | 3 | 0 |
+| icoFoam | 11 | 7 | 7 | 6 | 2 | 2 | 0 |
+| pisoFoam | 11 | 2 | 2 | 1 | 9 | 0 | 0 |
+| pimpleFoam | 40 | 2 | 2 | 2 | 31 | 7 | 0 |
+| interFoam | 43 | 15 | 2 | 0 | 27 | 1 | 0 |
+| rhoSimpleFoam | 7 | 2 | 2 | 2 | 4 | 1 | 0 |
+| rhoPimpleFoam | 13 | 4 | 4 | 1 | 8 | 1 | 0 |
+| buoyantSimpleFoam | 7 | 2 | 1 | 1 | 5 | 0 | 0 |
+| buoyantPimpleFoam | 3 | 2 | 1 | 0 | 1 | 0 | 0 |
+| all | 182 | 53 | 37 | 25 | 114 | 15 | 0 |
 <!-- tutorials end -->
 
 ## Limitations

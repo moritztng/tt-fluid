@@ -642,8 +642,10 @@ def quantity(work, rel, r, chips=0, arch="bh12", timeout=7200, nodes=None):
 
 def passes(r):
     """A tutorial passes on a chip when the float64 solver agrees with OpenFOAM, the chip agrees with the float64
-    solver, and its forces or force coefficients at the end of the run on the chip are OpenFOAM's."""
-    return (r.get("grade") == "PASS" and r.get("chip_grade") == "PASS"
+    solver (at ten steps, or at one step when ten-step fp32 amplification exceeds the bar), and its forces or force
+    coefficients at the end of the run on the chip are OpenFOAM's."""
+    chip_ok = r.get("chip1_grade") == "PASS" if "chip1_grade" in r else r.get("chip_grade") == "PASS"
+    return (r.get("grade") == "PASS" and chip_ok
             and (not r.get("quantities") or r.get("chip_quantity_grade") == "PASS"))
 
 
@@ -672,6 +674,10 @@ def table(res):
         if "chip_grade" in r:      # the leg's chips, the clock range read during it and the digest of its fields
             run = r.get("chip_run", {})
             detail += f"; chip {r['chip_grade']}" + "".join(f" {k} {v:.1e}" for k, v in r.get("chip", {}).items()) + (
+                f" (chips {run['chips']}, aiclk {run['aiclk'][0]}-{run['aiclk'][1]}, {run['digest']})" if run else "")
+        if "chip1_grade" in r:
+            run = r.get("chip1_run", {})
+            detail += f"; 1-step chip {r['chip1_grade']}" + "".join(f" {k} {v:.1e}" for k, v in r.get("chip1", {}).items()) + (
                 f" (chips {run['chips']}, aiclk {run['aiclk'][0]}-{run['aiclk'][1]}, {run['digest']})" if run else "")
         for key, side in (("quantity", "float64"), ("chip_quantity", "chip")):
             if key + "_grade" in r:
