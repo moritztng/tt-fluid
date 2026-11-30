@@ -135,6 +135,16 @@ class TracedOps(EllOps):
         parts = [(phi.c[j], pos[slots == j], cells[slots == j]) for j in range(self.e.S) if (slots == j).any()]
         return T(self.tr, self.pspace[name], np.array(self.tr.gather(self.pspace[name], parts), object))
 
+    def patch_times(self, name, a, s):
+        if not isinstance(s, T):
+            return super().patch_times(name, a, s)
+        sp = self.pspace[name]
+        a = np.asarray(a, self.tr.dtype)
+        c = _obj(a.shape[1:])
+        for i in np.ndindex(*a.shape[1:]):
+            c[i] = self.tr.const(np.ascontiguousarray(a[(slice(None),) + i]), sp)
+        return T(self.tr, sp, c) * s
+
     def bslots(self, d, like):
         """Per-slot array, patch values on each patch's boundary slots, 0 elsewhere."""
         e, tr = self.e, self.tr
