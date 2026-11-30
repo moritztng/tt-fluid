@@ -378,7 +378,7 @@ def _fixed_iter_history(cavity, n=3):
 
 def test_fixed_iteration_pressure_solve_stays_finite_in_fp32(cavity):
     """Past convergence the recursive residual keeps shrinking until rho = r.(M r) underflows and alpha is 0 / 0. The
-    solve ends at |rho| < VSMALL instead."""
+    solve ends at the rounding floor of its system (linsolve.floor), or at |rho| < VSMALL without one."""
     h = _fixed_iter_history(cavity)
     assert len(h) == 3 and all(np.isfinite(v) for r in h for v in r.values()), h[-1]
 
@@ -387,7 +387,7 @@ def test_fixed_iteration_pressure_solve_without_the_rho_exit_fails(cavity, monke
     from ttfluid.resident import krylov
 
     exit_test = krylov._converged
-    monkeypatch.setattr(krylov, "_converged", lambda r, r0, c, rho=None: exit_test(r, r0, c))
+    monkeypatch.setattr(krylov, "_converged", lambda r, r0, c, rho=None, floor=None: exit_test(r, r0, c))
     h = _fixed_iter_history(cavity)
     assert not all(np.isfinite(v) for r in h for v in r.values())
 

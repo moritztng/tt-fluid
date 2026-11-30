@@ -360,3 +360,26 @@ residual falls from 0.20 to 0.029), so its fields depend on the preconditioner. 
 to the residual OpenFOAM's 67 iterations reach, and is compared with a converged OpenFOAM run of the same case. The
 bar is how far OpenFOAM's own 67-iteration run is from that converged run. `bench/fieldgrade.py RUN REF --bar U=1.24e-3 --bar p=9.1e-3`
 prints the grade for a device state or an OpenFOAM time directory.
+
+## 6. Solver tolerances below single precision
+
+Shipped cases often ask a linear solve for more than fp32 holds: `tolerance 1e-8; relTol 0` on PBiCGStab (the bump2D
+tutorial), or a fixed iteration count with `tolerance 0` (the HPC cavity). In fp64 that costs iterations. In fp32 the
+residual stops at the rounding error of `b - A x`, and a BiCGStab that keeps going divides by dot products that are
+noise around zero: pitzDaily with bump2D's entry went NaN at iteration 202.
+
+A Krylov solve now also ends when its normalised residual is under
+
+    eps (sum|d x| + sum|b|) / normFactor / 256
+
+with `d` the matrix diagonal, `x` the starting field and `eps` the machine epsilon of the arithmetic, and it ends on a
+BiCGStab denominator that is exactly zero. The first factor is about where the true residual stops; the 1/256 is there
+because x still improves for some ten iterations after the residual the solver tracks has passed that point.
+
+Measured on 36 systems taken from fp32 runs of pitzDaily and bump2D (U, k and omega at four stages of each run),
+against the float64 solution of the same matrix: x at the exit is within 1.25 times the error of the best iterate the
+solve ever had (3.3 times at 1/64). Of 332 solves started from perturbed fields, 331 reach the exit and one ends on
+the zero denominator, at its best iterate. A tolerance the arithmetic can reach is met exactly as before. In fp64 the
+exit sits near 1e-18 and no case reaches it.
+
+`--floor 0` on `ttfluid run` gives the solvers without the exit; an image lowered before this change is that program.
