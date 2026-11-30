@@ -224,6 +224,20 @@ def smooth_wave(mesh, r, coeff, tol=0.01):
     return np.asarray(cv, dtype=np.asarray(r).dtype)
 
 
+class _Mixture:
+    """The mixture as the `fluid` of a turbulence model with `density variable`: its density and viscosity in the
+    cells and on the patches, and the volumetric flux (the model's divU)."""
+
+    def __init__(self, s):
+        self.s = s
+
+    rho = property(lambda self: self.s.rho.internal)
+    rho_b = property(lambda self: {k: b.value for k, b in self.s.rho.bc.items()})
+    mu = property(lambda self: self.s.mu.internal)
+    mu_b = property(lambda self: {k: b.value for k, b in self.s.mu.bc.items()})
+    volume_flux = property(lambda self: self.s.phi)
+
+
 class InterFoam(PimpleFoam):
     """interFoam, laminar, static mesh, on the face backend or the cell-centric one (backend="ell")."""
 
@@ -318,12 +332,18 @@ class InterFoam(PimpleFoam):
         self.deltaN = 1e-8 / np.cbrt(m.V.mean())
         self.time, self.t = 0, _scalar(c.control.get("startTime"), 0.0)
         self.averages, self.means, self.averaged_time = field_averages(c.control, known=("U",)), {}, 0.0
-        # incompressibleInterPhaseTransportModel without twoPhaseTransport: an incompressible model on the volume
-        # flux with the mixture's nu as a field; only the momentum stress carries rho
+        # incompressibleInterPhaseTransportModel without twoPhaseTransport. `density uniform` (the default): an
+        # incompressible model on the volume flux with the mixture's nu as a field, only the momentum stress carries
+        # rho. `density variable`: the model's equations carry the mixture's density and rhoPhi transports them
+        # (phaseIncompressibleTurbulenceModel); OpenFOAM does not validate() that one, so nut starts as read
         model = turbulence_model(c.path)
+        self.rho_turb = False
         if model != "laminar":
             from .turbulence import MODELS
             M = MODELS[model]
+            tp = c.path / "constant/turbulenceProperties"
+            self.rho_turb = tp.exists() and read_dict(tp).get("density", ["uniform"])[0] == "variable"
+            flux = "rhoPhi" if self.rho_turb else "phi"
             for name in M.solves:
                 v = supported.lookup(c.schemes.get("gradSchemes", {}), f"grad({name})") or ["Gauss"]
                 if v[0] == "cellLimited":
@@ -333,7 +353,14 @@ class InterFoam(PimpleFoam):
                     ops.lu_limit[name] = limited
             self.turb = M(m, self.U, self._nu, c.path, time=start, ops=ops,
                           relax={n: c.relax(n) for n in M.solves},
-                          div={n: c.div_scheme(f"div(phi,{n})") for n in M.solves})
+                          div={n: c.div_scheme(f"div({flux},{n})") for n in M.solves},
+                          fluid=_Mixture(self) if self.rho_turb else None)
+            if self.rho_turb:
+                nut = read_field(t0 / "nut")
+                self.turb.nut.internal[:] = np.broadcast_to(np.asarray(nut["internal"], float), (m.nCells,))
+                for k, b in self.turb.nut.bc.items():
+                    if "value" in nut["boundary"].get(k, {}):
+                        b.value = np.broadcast_to(np.asarray(nut["boundary"][k]["value"], float), b.value.shape).copy()
             self.turb.validate(dtype)
             self.hold_grad()
             for f in self.turb.fields():
@@ -693,10 +720,16 @@ class InterFoam(PimpleFoam):
             self.mixture()
 
     def _ddt(self, f, rDeltaT, old, c):
-        """fvm::ddt(rho, U); the turbulence fields carry no density. Euler only, so c is 1."""
-        if f is not self.U:
+        """fvm::ddt(rho, U); the turbulence fields carry the density with `density variable` only. Euler only, so c
+        is 1."""
+        if f is not self.U and not self.rho_turb:
             return super()._ddt(f, rDeltaT, old, c)
-        return self.ops.ddt(f, rDeltaT, self.rho0.internal[:, None] * old, self.rho.internal)
+        rho0 = self.rho0.internal
+        return self.ops.ddt(f, rDeltaT, (rho0 if np.ndim(old) == 1 else rho0[:, None]) * old, self.rho.internal)
+
+    def model_flux(self):
+        """The flux the turbulence model is transported by."""
+        return self.rhoPhi if self.rho_turb else self.phi
 
     def hold_grad(self):
         """fvSolution's `cache { grad(U); }`: OpenFOAM makes grad(U) anew only when U is assigned, and a matrix's
