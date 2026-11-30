@@ -83,12 +83,13 @@ By default `run` uses cards `0..chips-1`. Set `TT_VISIBLE_DEVICES` to choose oth
 
 ## Your own case
 
-Any steady simpleFoam case with a supported turbulence model and supported boundary conditions (see the README's
-limitations) should run as it is: `constant/polyMesh` from blockMesh or snappyHexMesh, `0/` with U, p and the model's
-fields (k, omega and nut for k-omega SST), and the usual `system/` dictionaries. The schemes and solver tolerances come
-from `fvSchemes` and `fvSolution`. The SIMPLE loop, relaxation factors and residualControl run as in simpleFoam. An
-entry tt-fluid does not implement stops the run with an error that names the file, the key and the value; nothing is
-read past.
+Any simpleFoam, icoFoam, pisoFoam or pimpleFoam case with a supported turbulence model and supported boundary
+conditions (see the README's limitations) should run as it is: `constant/polyMesh` from blockMesh or snappyHexMesh,
+`0/` with U, p and the model's fields (k, omega and nut for k-omega SST), and the usual `system/` dictionaries. The
+solver is the one `application` names in `system/controlDict`. The schemes and solver tolerances come from `fvSchemes`
+and `fvSolution`. The SIMPLE loop, relaxation factors and residualControl run as in simpleFoam. A transient case runs
+its PISO or PIMPLE correctors at the fixed `deltaT` of `controlDict`, and `-n` counts time steps. An entry tt-fluid
+does not implement stops the run with an error that names the file, the key and the value; nothing is read past.
 
 To check a case before running it:
 
@@ -97,8 +98,8 @@ python -m ttfluid.tools.tutorial_census path/to/case
 ```
 
 It prints `PASS` when the solver loads the case, or the first thing the case uses that tt-fluid does not have yet
-(for example `model: RAS kEpsilon` or `patch: cyclic`). Pointed at a directory of cases, such as OpenFOAM's
-`tutorials/`, it lists every case and counts which missing features block the most of them.
+(for example `model: RAS LRR` or `patch: cyclicAMI`). Pointed at a directory of cases, such as OpenFOAM's
+`tutorials/`, it lists every case of the four solvers and counts which missing features block the most of them.
 
 The defaults keep every vector in the cores' SRAM. pitzDaily needs 664 KB of each Blackhole core's 1.5 MB at 112 cells
 per core, so one chip holds a few tens of thousands of cells this way. Larger cases need the DRAM-streamed lowering; see
