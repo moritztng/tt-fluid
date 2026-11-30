@@ -632,10 +632,32 @@ neighbours (largest ratio 1.060355, bound 1.0605) and is never below the unsmoot
 swept field is between -0.85 % and +1.36 % in 11,034 cells and equal elsewhere. Without smoothing the largest ratio is
 469.8.
 
-**One difference from the tutorial as shipped.** Its `fvSolution` has `cache { grad(U); }`, with which OpenFOAM's
-momentum matrix reuses the velocity gradient the turbulence model computed a step earlier. The host solver follows
-that (the numbers above). The device program computes the gradient where it is used. OpenFOAM with and without the
-entry differ by 2.5e-6 in U after one step.
+**Cached velocity gradient.** The tutorial's `fvSolution` has `cache { grad(U); }`, with which OpenFOAM's momentum
+matrix reuses the velocity gradient the turbulence model computed a step earlier. Both the host solver and the device
+program follow that by taking `grad(U)` at the start of each step (before `U` is updated by the momentum or pressure
+steps). Without the hold, OpenFOAM's own 101..200 force mean moves by 5.1 %.
+
+**On the chip.** The 845,539-cell case runs on one Blackhole chip in single precision with `--tsolve jacobi` (monotone
+Jacobi smoother for `k` and `omega`; non-monotone BiCGStab at the tutorial's `relTol 0.1` blows up in air cells beside
+the waterline in both the device program and OpenFOAM v2412 fp64 itself). Over the full 4,000 pseudo-time steps
+(80 legs of 50 steps, 745.70 s device time, 0.1864 s per step; 0.2197 s per step over the first 50 steps, n=3;
+0.1670 s per step at steady state), `alpha.water` stays in `[-1.7e-6, 1 + 7.5e-6]` (inside OpenFOAM's own
+`[-1.1e-3, 1 + 8.1e-4]`) and the wetted hull area matches OpenFOAM to 0.04 % (3.166 vs 3.168 m^2).
+
+Over iterations 3001..4000 (ten batches of 100), the chip reads a mean total x force on `hull` of -15.443 +- 0.040 N
+(pressure -2.762 N, viscous -12.681 N) against OpenFOAM v2412 fp64's -16.894 +- 0.069 N (pressure -3.212 N, viscous
+-13.683 N), a miss of +8.59 % against the 2.0 % bar. The gap comes from the waterline air/interface region: OpenFOAM's
+8-rank `symGaussSeidel` run develops sustained spurious air velocity above the hull (`|U|` up to 26.8 m/s, `k` up to
+5.9..14.0, `bounding k` in 3,276 of 4,000 steps), raising `k` in the waterline water 5.1x and viscous drag by 1.0 N
+after step 1000 (at step 1000 the two agree to 0.7 %: -13.65 vs -13.75 N). With `--tsolve jacobi` the chip keeps
+`|U|` under 7.8 m/s and `k` under 0.53. Started from OpenFOAM's iteration-3900 state for 100 steps, the chip tracks
+OpenFOAM to -1.07 % (-16.976 vs -17.159 N, viscous -14.01 vs -14.01 N). Both failing arms diverge on the chip:
+laminar (`--broken-arm no-sst`) at step 272 and unsmoothed `rDeltaT` (`--broken-arm no-smoothing`) at step 336.
+
+On a filled Blackhole Galaxy (32 one-chip cases at once, 3 batches of 200 steps, 96 runs), the slowest run takes
+41.950 s of device time (0.2097 s per step, spread 0.22 % across all 96 runs, all 32 chips bit-identical in
+`alpha.water`). At the Galaxy's $8.0383/h TCO rate, a 4,000-step run costs $0.0585 at the 200-step packed rate
+($0.0520 at the 4,000-step mean rate). SPUMA does not support interFoam, so no GPU ratio is claimed.
 
 ### RAS damBreak: k-epsilon with variable density
 
