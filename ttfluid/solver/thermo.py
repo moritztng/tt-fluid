@@ -39,6 +39,7 @@ class Thermo:
         self.mu0, self.rPr = _num(tr, "mu"), 1.0 / _num(tr, "Pr")
         self.energy = "e" if d["thermoType"]["energy"][0] == "sensibleInternalEnergy" else "h"
         self.Cpv = self.Cv if self.energy == "e" else self.Cp
+        self.work = self.energy == "e"      # the e equation carries the pressure work: div(phi, K + p / rho)
         self.p = p
         self.T = VolField.read(mesh, Path(case) / "0/T")
         self.T.name = "T"

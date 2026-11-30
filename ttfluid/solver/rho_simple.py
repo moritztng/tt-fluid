@@ -118,7 +118,7 @@ class RhoSimpleFoam(SimpleFoam):
         th.T.correct_bc()      # the energy patches' updateCoeffs evaluate T's first
         bounded, scheme = self.case.div_scheme(f"div(phi,{he.name})")
         EEqn = ops.div(self.phi, he, scheme, bounded=bounded)
-        work = he.name == "e"
+        work = th.work
         K = 0.5 * _sqr(U.internal) + (p.internal / self.rho if work else 0.0)
         Kb = {k: 0.5 * _sqr(b.value) + (p.bc[k].value / self.rho_b[k] if work else 0.0) for k, b in U.bc.items()}
         Kf = self._Kf
