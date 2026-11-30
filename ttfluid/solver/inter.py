@@ -8,12 +8,11 @@ the faces.
 WORK IN PROGRESS: the fp64 face-loop transcription, checked against OpenFOAM v2412 one piece at a time. It still
 carries its own step(); the momentum assembly is SimpleFoam's and the loop moves onto PimpleFoam's next.
 """
-from pathlib import Path
 
 import numpy as np
 
-from . import fvc, fvm, linsolve
-from .fields import FixedGradient, VolField, update_coeffs
+from . import fvc, fvm
+from .fields import FixedGradient, VolField
 from .mesh import NO_BC, Mesh
 from .ops import FaceOps, Surf
 from .simple import Case, _dev2T, _lookup, _scalar
@@ -119,6 +118,8 @@ class InterFoam:
         if self.momentumPredictor or int(_scalar(alg.get("nOuterCorrectors"), 1)) != 1:
             raise NotImplementedError("momentumPredictor yes, nOuterCorrectors > 1")
         self.deltaT = _scalar(c.control["deltaT"])
+        if str(c.control.get("adjustTimeStep", ["no"])[0]) in ("yes", "true", "on"):
+            raise NotImplementedError("interFoam with adjustTimeStep yes (maxCo, maxAlphaCo)")
         self.deltaN = 1e-8 / np.cbrt(m.V.mean())
         self.limit, self.compress = True, True          # the failing arms switch these off
         self.time, self.t = 0, _scalar(c.control.get("startTime"), 0.0)
