@@ -262,6 +262,9 @@ class SALevels(list):
 def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoothed=99, amg_stack=False, amg_lag=1, amg_lag_warm=0,
           amg_chip_cores=None, amg_depth=None, amg_min_core=0, phase=False, amg_vshape=None, start=None):
     """start: a saved state (name -> array, as a run leaves it) to start from in place of the solver's own."""
+    if start is not None and getattr(solver, "adjust", False):
+        # the time step and the averaged time are scalars of the program, not state yet
+        raise NotImplementedError("adjustTimeStep: a run cannot start from a saved state on the device yet")
     tr = Tracer(solver.ops.dtype)
     if phase:   # a label (a block boundary every pass keeps) opens each phase; the encoder puts a marker on it
         tr.phase_at = {}
