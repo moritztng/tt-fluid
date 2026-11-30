@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tt-fluid"
 version = "0.1.0"
-description = "Steady incompressible RANS (OpenFOAM simpleFoam, k-omega SST) on Tenstorrent Wormhole and Blackhole"
+description = "Steady incompressible RANS (OpenFOAM simpleFoam; k-omega SST, k-epsilon, Spalart-Allmaras) on Tenstorrent Wormhole and Blackhole"
 readme = "README.md"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]

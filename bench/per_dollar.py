@@ -54,9 +54,11 @@ def process_wall(log):
     return float(re.search(r"process wall ([\d.]+) s", Path(log).read_text()).group(1))
 
 
-def batch_wall(status, tag):
-    """Batch wall of a Galaxy window: first launch to last exit, as its driver logged it."""
-    return float(re.search(rf"batch {tag} done: \d+ cases, batch wall ([\d.]+) s", Path(status).read_text()).group(1))
+def batch_wall(d, tags):
+    """Mean batch wall of the Galaxy batches `tags`: first launch to last exit, as their driver logged each."""
+    w = [float(re.search(rf"batch {t} done: \d+ cases, batch wall ([\d.]+) s", (d / f"{t}.status").read_text()).group(1))
+         for t in tags]
+    return sum(w) / len(w)
 
 
 def systems(r):
@@ -79,8 +81,8 @@ def systems(r):
              how="measured: one case per board, both boards at once, slower board's process wall",
              price="Tenstorrent store, host included"),
         dict(name="Tenstorrent Blackhole Galaxy (32 Blackhole chips)", capex=160_000, kw=10.0, cases=16,
-             s_batch=batch_wall(r / "tenstorrent/galaxy-blackhole/glx7c.status", "glx7c"),
-             how="measured: 16 cases at once, one per pair of chips, first launch to last exit",
+             s_batch=batch_wall(r / "tenstorrent/galaxy-blackhole", ("glx7c", "lock3", "lock5")),
+             how="measured: 16 cases at once, one per pair of chips, first launch to last exit, mean of 3 batches",
              price="Tenstorrent list price (starting at)"),
         dict(name="8x H100 SXM (HGX)", capex=249_200, kw=8 * (h100_kw / PSU + GPU_HOST_KW), cases=8,
              s_batch=makespan(r / "nvidia/dgx-h100/plan.out", "A SPDP"), board_kw=h100_kw,

@@ -100,6 +100,13 @@ def turbulence_model(case):
     return "laminar"
 
 
+def case_fields(case):
+    """The cell fields a case's model reads from 0/: U, p and the turbulence model's own."""
+    from .turbulence import MODELS
+    M = MODELS.get(turbulence_model(case))
+    return ("U", "p") + (M.names() if M else ())
+
+
 def case_mesh(case, merge_patches=True):
     """The case's mesh as SimpleFoam holds it: runs of patches with the same boundary entries merged."""
     m = Mesh(case)
@@ -107,7 +114,7 @@ def case_mesh(case, merge_patches=True):
         from . import foamio
         from .fields import group_runs
         m.merge_patches(group_runs(m, [foamio.read_field(Path(case) / "0" / f)["boundary"]
-                                       for f in ("U", "p", "k", "omega", "nut") if (Path(case) / "0" / f).exists()]))
+                                       for f in case_fields(case) if (Path(case) / "0" / f).exists()]))
     return m
 
 
@@ -140,14 +147,16 @@ class SimpleFoam:
         self.nu = float(nu[-1]) if isinstance(nu, list) else float(nu)
         self.turb = None
         if turbulence:
-            if model != "kOmegaSST":
+            from .turbulence import MODELS
+            if model not in MODELS and model != "laminar":
                 raise ValueError(f"{self.case.path}: constant/turbulenceProperties asks for {model}; tt-fluid implements "
-                                 "RAS kOmegaSST only (set RASModel kOmegaSST, with 0/k, 0/omega and 0/nut)")
-            from .turbulence import KOmegaSST
-            self.turb = KOmegaSST(m, self.U, self.nu, self.case.path, ops=self.ops,
-                                  relax={n: self.case.relax(n) for n in ("k", "omega")},
-                                  div={n: self.case.div_scheme(f"div(phi,{n})") for n in ("k", "omega")})
-        if turbulence and supported._words(self.case.schemes.get("ddtSchemes", {}).get("default", "")) == "Euler":
+                                 f"laminar and the RAS models {', '.join(MODELS)}")
+        if turbulence and model != "laminar":
+            M = MODELS[model]
+            self.turb = M(m, self.U, self.nu, self.case.path, ops=self.ops,
+                          relax={n: self.case.relax(n) for n in M.solves},
+                          div={n: self.case.div_scheme(f"div(phi,{n})") for n in M.solves})
+        if self.turb is not None and supported._words(self.case.schemes.get("ddtSchemes", {}).get("default", "")) == "Euler":
             dt = self.case.control["deltaT"]
             self.turb.rDeltaT = 1.0 / float(dt[0] if isinstance(dt, list) else dt)   # U and p have no ddt in simpleFoam
         for f in self.fields():
@@ -175,8 +184,7 @@ class SimpleFoam:
         self.time = 0
 
     def fields(self):
-        t = self.turb
-        return [self.U, self.p] + ([t.k, t.omega, t.nut] if t is not None else [])
+        return [self.U, self.p] + (self.turb.fields() if self.turb is not None else [])
 
     def _nuEff(self):
         """(face value, cell values, patch values) of the effective viscosity."""
@@ -196,8 +204,8 @@ class SimpleFoam:
             return
         g = np.empty(e.nGhost)
         g[-1 - e.face[e.boundary]] = phi[e.boundary]
-        for f in (self.U, getattr(self.turb, "k", None), getattr(self.turb, "omega", None)):
-            for name, b in (f.bc.items() if f is not None else ()):
+        for f in self.fields():
+            for name, b in f.bc.items():
                 if isinstance(b, InletOutlet):
                     sl = e.ghost[name]
                     worst = g[sl.start - e.nCells:sl.stop - e.nCells].min()
@@ -276,12 +284,12 @@ class SimpleFoam:
         # --- turbulence
         if self.turb is not None:
             self._phase("turb_asm")
-            res["omega"], res["k"] = self.turb.correct(self.phi, self._solve_turb)
+            res.update(self.turb.correct(self.phi, self._solve_turb))
         self.time += 1
         return res
 
     def _solve_turb(self, M, name):
-        self._phase(name + "_solve")
+        self._phase(f"turb_solve{self.turb.solves.index(name) + 1}")
         r = M.solve(self.case.solver_controls(name))
         self._phase("turb_asm")
         return r
@@ -318,12 +326,8 @@ class SimpleFoam:
         return history, wall
 
     def write(self, case):
-        t = self.time
-        self.U.write(case, t, "U")
-        self.p.write(case, t, "p")
-        if self.turb is not None:
-            for f, n in ((self.turb.k, "k"), (self.turb.omega, "omega"), (self.turb.nut, "nut")):
-                f.write(case, t, n)
+        for f in self.fields():
+            f.write(case, self.time, f.name)
 
 
 def _dev2T(g):

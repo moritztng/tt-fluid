@@ -17,7 +17,9 @@ GRAD = ("Gauss linear", "cellLimited Gauss linear <k>")    # the limited one (0 
 SNGRAD = ("corrected", "uncorrected", "orthogonal", "limited corrected <psi>", "limited <psi>")
 LAPLACIAN = tuple(f"Gauss linear {s}" for s in SNGRAD)
 INTERPOLATION = ("linear",)
-TRANSPORTED = {"kOmegaSST": ("k", "omega")}                 # the fields a turbulence model convects, beside U
+# the fields each turbulence model convects, beside U (laminar: none)
+TRANSPORTED = {"kOmegaSST": ("k", "omega"), "kEpsilon": ("k", "epsilon"), "realizableKE": ("k", "epsilon"),
+               "SpalartAllmaras": ("nuTilda",)}
 FVOPTIONS = ("velocityDampingConstraint",)
 FVOPTION_FILES = ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints")
 # SIMPLE switches solutionControl reads that change the algorithm, with the only value implemented
