@@ -260,14 +260,6 @@ def test_the_case_checker_passes_the_shipped_case():
     assert r["solver"] == "interFoam" and r["unsupported"] == [] and r["verdict"] == "PASS"
 
 
-def test_a_turbulent_case_is_refused(tmp_path):
-    case = _case(tmp_path, 0.001)
-    f = case / "constant" / "turbulenceProperties"
-    f.write_text(re.sub(r"simulationType\s+laminar;", "simulationType RAS;\nRAS { RASModel kOmegaSST; }", f.read_text()))
-    with pytest.raises(NotImplementedError, match="kOmegaSST"):
-        open_case(case)
-
-
 LTS = """    maxCo 1;
     maxAlphaCo 0.5;
     rDeltaTSmoothingCoeff 0.05;
@@ -315,8 +307,9 @@ def _hull_switches(tmp_path):
     """The localEuler case with DTCHull's other switches: alphaApplyPrevCorr, ten limiter iterations, hRef 0.1 m."""
     case = _lts_case(tmp_path)
     f = case / "system" / "fvSolution"
-    text, n = re.subn(r"MULESCorr\s+yes;", "MULESCorr yes;\n alphaApplyPrevCorr yes;\n nLimiterIter 10;", f.read_text())
-    assert n == 1
+    text, n = re.subn(r"MULESCorr\s+yes;", "MULESCorr yes;\n alphaApplyPrevCorr yes;", f.read_text())
+    text, m = re.subn(r"nLimiterIter\s+\d+;", "nLimiterIter 10;", text)
+    assert n == 1 and m == 1
     f.write_text(text)
     (case / "constant" / "hRef").write_text((case / "constant" / "g").read_text().replace("(0 -9.81 0)", "0.1")
                                             .replace("[0 1 -2 0 0 0 0]", "[0 1 0 0 0 0 0]"))
@@ -342,6 +335,112 @@ def test_previous_correction_and_reference_height(tmp_path, arm):
         s.step()
         worst = max(worst, *(maxrel(f.internal, ref[f"{t}/{f.name}"]) for f in s.fields()))
     assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
+
+
+def _sst_case(tmp_path):
+    """_hull_switches with k-omega SST on the mixture: rough-wall functions on the three walls (Ks 1e-3, 1e-4 and
+    1e-2 m), linearUpwind on a cellLimited gradient for k and omega as DTCHull names them."""
+    case = _hull_switches(tmp_path)
+    for f in (DATA / "damBreak_sst").iterdir():
+        shutil.copy(f, case / "0" / f.name)
+    edits = {"constant/turbulenceProperties": [(r"simulationType\s+laminar;", "simulationType RAS;\nRAS { RASModel kOmegaSST; }")],
+             "system/fvSchemes": [(r"(gradSchemes\s*\{[^}]*)\}", r"\1    limitedGrad cellLimited Gauss linear 1;\n}"),
+                                  (r"(divSchemes\s*\{)", r"\1\n    div(phi,k) Gauss linearUpwind limitedGrad;"
+                                                           r"\n    div(phi,omega) Gauss linearUpwind limitedGrad;"),
+                                  (r"\Z", "\nwallDist\n{\n    method meshWave;\n}\n")],
+             "system/fvSolution": [(r"\n    U\n", '\n    "(U|k|omega).*"\n')]}
+    for file, subs in edits.items():
+        text = (case / file).read_text()
+        for pattern, repl in subs:
+            text, n = re.subn(pattern, repl, text, count=1)
+            assert n == 1, (file, pattern)
+        (case / file).write_text(text)
+    return case
+
+
+@pytest.mark.parametrize("arm", [None, "laminar stress", "smooth walls"])
+def test_k_omega_sst_on_the_mixture(tmp_path, arm):
+    """interFoam with k-omega SST, three localEuler steps against OpenFOAM v2412: the model runs on the volume flux
+    with the mixture's viscosity as a field and only the momentum stress carries the density. Without the eddy
+    viscosity in the momentum equation, or with the wall roughness dropped, the bar is missed."""
+    ref = np.load(DATA / "damBreak_lts_sst_v2412.npz")
+    s = InterFoam(_sst_case(tmp_path), log=lambda *a: None, backend="ell")
+    assert [f.name for f in s.fields()] == ["U", "p_rgh", "alpha.water", "k", "omega", "nut"]
+    if arm == "smooth walls":
+        for b in s.turb.nut.bc.values():
+            b.Ks = 0.0 * getattr(b, "Ks", 0.0)
+    worst = 0.0
+    for t in ("1.2", "2.2", "3.2"):
+        s.time_scale = lambda t=t: (setattr(s, "rDeltaT", ref[f"{t}/rDeltaT"]), s.rDeltaT)[1]
+        if arm == "laminar stress":
+            s.turb.nut.internal[:] = 0.0
+        s.step()
+        worst = max(worst, *(maxrel(f.internal, ref[f"{t}/{f.name}"]) for f in s.fields()))
+    assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
+
+
+def _outlet_case(tmp_path):
+    """_sst_case as a through flow with DTCHull's conditions: rightWall an inlet of air, leftWall the outlet
+    (outletPhaseMeanVelocity, variableHeightFlowRate, zeroGradient p_rgh), lowerWall movingWallVelocity; air of
+    density 3 so that totalPressure's density shows."""
+    case = _sst_case(tmp_path)
+    blk = lambda name, body: (name + r"\s*\{[^}]*\}", name + " { " + body + " }")
+    edits = {
+        "constant/polyMesh/boundary": [(side + r"(\s*\{\s*type\s+)wall;\s*inGroups\s+1\(wall\);", side + r"\1patch;")
+                                       for side in ("leftWall", "rightWall")],
+        "0/U": [blk("rightWall", "type fixedValue; value uniform (-0.3 0 0);"),
+                blk("leftWall", "type outletPhaseMeanVelocity; alpha alpha.water; Umean 0.3; value uniform (-0.3 0 0);"),
+                blk("lowerWall", "type movingWallVelocity; value uniform (0 0 0);")],
+        "0/alpha.water": [blk("rightWall", "type fixedValue; value uniform 0;"),
+                          blk("leftWall", "type variableHeightFlowRate; lowerBound 0; upperBound 1; value uniform 0;")],
+        "0/p_rgh": [blk("leftWall", "type zeroGradient;")],
+        "0/k": [blk("rightWall", "type fixedValue; value uniform 1e-3;"),
+                blk("leftWall", "type inletOutlet; inletValue uniform 1e-3; value uniform 1e-3;")],
+        "0/omega": [blk("rightWall", "type fixedValue; value uniform 5;"),
+                    blk("leftWall", "type inletOutlet; inletValue uniform 5; value uniform 5;")],
+        "0/nut": [blk(side, "type calculated; value uniform 0;") for side in ("leftWall", "rightWall")],
+        "constant/transportProperties": [(r"(air\s*\{[^}]*rho\s+)1;", r"\g<1>3;")]}
+    for file, subs in edits.items():
+        text = (case / file).read_text()
+        for pattern, repl in subs:
+            text, n = re.subn(pattern, repl, text, count=1)
+            assert n == 1, (file, pattern)
+        (case / file).write_text(text)
+    return case
+
+
+@pytest.mark.parametrize("arm", [None, "total pressure without the density", "assignable outlet velocity",
+                                 "relaxed outlet alpha"])
+def test_phase_mean_outlet_and_variable_height_inflow(tmp_path, arm):
+    """DTCHull's outlet on a through flow, three localEuler steps against OpenFOAM v2412. The bar is missed when
+    totalPressure drops the mixture's density, when HbyA is extrapolated to the outlet as on an inletOutlet patch
+    (mixedFvPatchField is not assignable), or when the alpha patch follows MULES's 0.5 relaxation of the cells."""
+    ref = np.load(DATA / "damBreak_lts_outlet_v2412.npz")
+    s = InterFoam(_outlet_case(tmp_path), log=lambda *a: None, backend="ell")
+    if arm == "total pressure without the density":
+        s.p_rgh.density = None
+    elif arm == "assignable outlet velocity":
+        s.U.bc["leftWall"].assignable = True
+    elif arm == "relaxed outlet alpha":
+        s.alpha.bc["leftWall"].assignable = True
+    worst = 0.0
+    for t in ("1.2", "2.2", "3.2"):
+        s.time_scale = lambda t=t: (setattr(s, "rDeltaT", ref[f"{t}/rDeltaT"]), s.rDeltaT)[1]
+        s.step()
+        worst = max(worst, *(maxrel(f.internal, ref[f"{t}/{f.name}"]) for f in s.fields()))
+    assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
+
+
+def test_two_phase_transport_and_other_models_are_refused(tmp_path):
+    from ttfluid.solver.supported import Refused
+    case = _sst_case(tmp_path)
+    f = case / "constant" / "turbulenceProperties"
+    text = f.read_text()
+    for sub, model in ((("simulationType RAS", "simulationType twoPhaseTransport"), "twoPhaseTransport"),
+                       (("kOmegaSST", "kEpsilon"), "kEpsilon")):
+        f.write_text(text.replace(*sub))
+        with pytest.raises(Refused, match=f"turbulence model {model}"):
+            open_case(case)
 
 
 def test_local_time_stepping_with_alpha_spreading_and_a_moving_mesh_are_refused(tmp_path):
