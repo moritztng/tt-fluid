@@ -132,6 +132,13 @@ on the same bits and is graded on its own drag ([accuracy.md](accuracy.md)). `bi
 right-hand sides in BiCGStab and in minimal residual) are there for comparison; `bicgstab3` is bit-identical to the
 default. Images lowered for `jacobi3` on the multigrid line use `--l1 2 --lsplit 2`.
 
+Without `--amg-global` the coarse levels of the multigrid stay inside a chip: only the finest level exchanges halo
+values between chips, so the pressure solve needs more CG iterations as the chip count grows. `--amg-global` at
+lowering couples the coarse levels across all chips; their halo exchanges cross the chip gateways like those of the
+finest level. It matters from eight chips up, where the
+per-chip hierarchy costs about 40 % more pressure iterations on HPC_motorbike Small. The iterates change, so a run
+is graded on its own drag. Off by default.
+
 On HPC_motorbike Small on two Blackhole chips the two together take the first 100 iterations of the multigrid line
 from 43.2 s to 40.5 s of device time (legs `L6c` and `L6`). Their two tables need L1 memory the gather cache had, so
 that line is lowered with `--gcache 4`.
