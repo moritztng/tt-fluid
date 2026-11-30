@@ -119,8 +119,9 @@ def test_refuses_other_turbulence_models(tmp_path):
     shutil.copytree(Path(__file__).parents[1] / "cases" / "pitzDaily", case)
     tp = case / "constant" / "turbulenceProperties"
     tp.write_text(tp.read_text().replace("kOmegaSST", "LRR"))
-    with pytest.raises(ValueError, match="LRR"):
+    with pytest.raises(NotImplementedError, match="constant/turbulenceProperties: model LRR") as e:
         SimpleFoam(case)
+    assert e.value.entries[0][:3] == ("constant/turbulenceProperties", "model", "LRR")
 
 
 def test_dictionary_merge_without_semicolon():
@@ -151,3 +152,24 @@ a
     assert a["second"]["CofR"] == ["(", "3.5", "0", "0", ")"] and a["second"]["lRef"] == ["2"]
     for name, point in (("p1", ["(", "1", "2", "3", ")"]), ("p2", ["(", "4", "5", "6", ")"])):
         assert dict(a[name]) == {"type": ["plane"], "normal": ["(", "1", "0", "0", ")"], "point": point}
+
+
+def test_eval_in_a_verbatim_string_and_degrees():
+    """`#eval "#{ 1.0/3.0 * 180 #}"` (pimpleFoam/LES/planeChannel) and degToRad (pimpleFoam/LES/NACA4412)."""
+    d = foamio.parse_dict_text('a #eval "#{ 1.0/3.0 * 180 #}"; b #eval{ degToRad(180) };')
+    assert float(d["a"][0]) == 60.0 and abs(float(d["b"][0]) - 3.141592653589793) < 1e-15
+
+
+def test_unknown_patch_field_type_is_refused_by_name(tmp_path):
+    """pimpleFoam/RAS/TJunction asks for uniformTotalPressure: the file, the patch and the type, not a KeyError."""
+    import shutil
+
+    from ttfluid.solver import supported
+    from ttfluid.solver.simple import SimpleFoam
+    case = tmp_path / "pitzDaily"
+    shutil.copytree(Path(__file__).parents[1] / "cases" / "pitzDaily", case)
+    f = case / "0" / "p"
+    f.write_text(f.read_text().replace("zeroGradient", "uniformTotalPressure", 1))
+    with pytest.raises(supported.Refused) as e:
+        SimpleFoam(case)
+    assert e.value.entries[0][0] == "0/p" and e.value.entries[0][2] == "uniformTotalPressure"
