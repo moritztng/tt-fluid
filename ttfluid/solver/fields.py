@@ -370,28 +370,130 @@ class OutletInlet(InletOutlet):
 
 
 class FlowRateInletVelocity(FixedValue):
-    """flowRateInletVelocity with a constant volumetricFlowRate and the uniform profile: U = -n Q / sum(|Sf|). The
-    value of the file stands until OpenFOAM's first updateCoeffs (createPhi reads the file's value), so it is set
-    when the momentum matrix is first built. massFlowRate, a time-varying rate and extrapolateProfile are refused."""
+    """flowRateInletVelocity with a constant rate and the uniform profile. volumetricFlowRate: U = -n Q / sum(|Sf|);
+    the value of the file stands until OpenFOAM's first updateCoeffs (createPhi reads the file's value), so it is set
+    when the momentum matrix is first built. massFlowRate: U = -n mdot / sum(rho |Sf|) with the density's patch
+    value at every update (`rho`, set by a compressible solver; rhoInlet is OpenFOAM's fallback for a solver without
+    a density field and is not used). A time-varying rate and extrapolateProfile are refused."""
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
-        q = entry.get("volumetricFlowRate")
+        self.mass = "massFlowRate" in entry
+        q = entry.get("massFlowRate" if self.mass else "volumetricFlowRate")
         q = [] if q is None else [str(x) for x in q] if isinstance(q, (list, tuple)) else str(q).split()
         if q[:1] == ["constant"]:
             q = q[1:]
         extrapolate = entry.get("extrapolateProfile", "false")
         extrapolate = str(extrapolate[0] if isinstance(extrapolate, (list, tuple)) else extrapolate)
-        if len(q) != 1 or not _isnum(q[0]) or extrapolate in ("true", "yes", "on"):
+        if len(q) != 1 or not _isnum(q[0]) or extrapolate in ("true", "yes", "on") or entry.get("rho", "rho") != "rho":
             raise NotImplementedError(f"flowRateInletVelocity patch {patch.name}: only a constant volumetricFlowRate "
-                                      "with the uniform profile")
+                                      "or massFlowRate (of the field rho) with the uniform profile")
         self.target = -patch.nf * (float(q[0]) / patch.magSf.sum())
+        self.rho = None           # massFlowRate: a function giving the density on this patch
         self.updated = False
 
     def update_coeffs(self):
-        if not self.updated:
+        if self.mass:
+            if self.rho is None:
+                raise NotImplementedError(f"flowRateInletVelocity patch {self.patch.name}: massFlowRate needs a "
+                                          "compressible solver")
+            m = self.patch.magSf
+            self.value = self.target * (m.sum() / (self.rho() * m).sum())
+        elif not self.updated:
             self.value = self.target.copy()
             self.updated = True
+
+    def evaluate(self):       # correctBoundaryConditions updates a patch not yet updated, here with the density of
+        if self.mass and self.rho is not None:      # that moment (pcEqn.H has just taken the thermo's)
+            self.update_coeffs()
+
+
+WH_M, WH_A = (30269.0, 30307.0, 30323.0), (171.0, 172.0, 170.0)
+
+
+def small_random_seed(shape, seed=0):
+    """Start state of small_random: three integers in [1, m) per number, as floats."""
+    rng = np.random.default_rng(seed)
+    return [rng.integers(1, int(m), size=shape).astype(np.float64) for m in WH_M]
+
+
+def small_random(state, big):
+    """Uniform numbers in [0, 1) from integers that single precision holds exactly (Wichmann and Hill 1982: three
+    generators x' = a x mod m, u = frac(x1 / m1 + x2 / m2 + x3 / m3), period 6.95e12). a x stays below 2^24, the
+    quotient is rounded by adding and subtracting `big` (2^23 in single, 2^52 in double precision) and the
+    remainder is put back into [0, m), so the state is the same integer on the CPU, the emulator and a chip and
+    only add, multiply and where are used. Returns (u, new state)."""
+    new, u = [], 0.0
+    for x, m, a in zip(state, WH_M, WH_A):
+        y = x * a
+        q = (y * (1.0 / m) + big) - big
+        r = y - q * m
+        r = np.where(r < 0.0, r + m, r)
+        r = np.where(r >= m, r - m, r)
+        new.append(r)
+        u = u + r * (1.0 / m)
+    u = np.where(u >= 1.0, u - 1.0, u)
+    u = np.where(u >= 1.0, u - 1.0, u)
+    return u, new
+
+
+class TurbulentInlet(FixedValue):
+    """turbulentInlet: once per time index the patch value moves a fraction alpha towards the reference plus uniform
+    noise, U = (1 - alpha) U + alpha (ref + rmsCorr (r - 0.5) fluctuationScale |ref|), rmsCorr =
+    sqrt(12 (2 alpha - alpha^2)) / alpha. The noise is OpenFOAM's Random (seed 0): a 48-bit linear congruential
+    generator from which every number in [0, 1) takes two 31-bit draws, three numbers a face in x, y, z order, so
+    the patch values are OpenFOAM's own on one process. The first update is at time index 0 (`start`), before the
+    first step. Vector fields only."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        if field.width != 3:
+            raise NotImplementedError(f"turbulentInlet patch {patch.name} of {field.name}: vector fields only")
+        ref = entry.get("referenceField")
+        if ref is None:
+            raise ValueError(f"turbulentInlet patch {patch.name} of {field.name} has no referenceField")
+        self.ref = np.broadcast_to(np.asarray(ref, float), self.value.shape).copy()
+        num = lambda v: [float(x) for x in (v if isinstance(v, (list, tuple, np.ndarray)) else str(v).split())
+                         if _isnum(x) and str(x).strip("()")]
+        self.scale = np.asarray(num(entry["fluctuationScale"])).reshape(3)
+        self.alpha = num(entry.get("alpha", 0.1))[0]
+        self.state = (int(num(entry.get("seed", 0))[0]) << 16) + 0x330E
+        self.index = -1
+        if entry.get("value") is None:
+            self.value = self.ref.copy()
+
+    def use_small_random(self, seed=0):
+        """Draw from small_random instead of OpenFOAM's generator: the numbers a device can make. Other numbers
+        than OpenFOAM's, the same distribution."""
+        self.small = small_random_seed(self.value.shape, seed)
+
+    def _random(self):
+        if getattr(self, "small", None) is not None:
+            x0 = self.small[0]     # the rounding constant goes with the state's own precision, CPU or traced
+            single = np.dtype(x0.tr.dtype if hasattr(x0, "tr") else x0.dtype) == np.float32
+            r, self.small = small_random(self.small, np.float32(2.0 ** 23) if single else 2.0 ** 52)
+            return r
+        x, out = self.state, np.empty(self.value.size)
+        for i in range(out.size):
+            x = (0x5DEECE66D * x + 0xB) & 0xFFFFFFFFFFFF
+            lo = x >> 17
+            x = (0x5DEECE66D * x + 0xB) & 0xFFFFFFFFFFFF
+            out[i] = (lo + (x >> 17) * 2.0 ** 31) / 2.0 ** 62
+        self.state = x
+        return out.reshape(self.value.shape)
+
+    def start(self):
+        self.update_coeffs()
+
+    def update_coeffs(self):
+        index = getattr(self.field, "time_index", 0)
+        if index == self.index:
+            return
+        self.index = index
+        a = self.alpha
+        rms = np.sqrt(12 * (2 * a - a * a)) / a
+        mag = np.sqrt((self.ref ** 2).sum(1))[:, None]
+        self.value = (1 - a) * self.value + a * (self.ref + rms * (self._random() - 0.5) * self.scale * mag)
 
 
 class TotalPressure(FixedValue):
@@ -514,6 +616,7 @@ REGISTRY = {
     "pressureInletOutletVelocity": PressureInletOutletVelocity,
     "totalPressure": TotalPressure,
     "flowRateInletVelocity": FlowRateInletVelocity,
+    "turbulentInlet": TurbulentInlet,
     "surfaceNormalFixedValue": NormalFixedValue,
     "uniformNormalFixedValue": NormalFixedValue,
     "fixedValue": FixedValue,

@@ -149,12 +149,12 @@ def test_a_compressible_case_passes_and_its_gaps_are_named(tmp_path):
     the solver lacks are each named."""
     case = Path(shutil.copytree(AEROFOIL, tmp_path / "aerofoil"))
     assert tc.census(case)["verdict"] == "PASS"
-    _sub(case / "constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", r"RASModel\1kEpsilon")
-    assert tc.census(case)["verdict"] == "model: RAS kEpsilon"
-    _sub(case / "constant/turbulenceProperties", r"RASModel(\s+)kEpsilon", r"RASModel\1kOmegaSST")
-    _sub(case / "constant/thermophysicalProperties", r"transport(\s+)const", r"transport\1sutherland")
+    _sub(case / "constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", r"RASModel\1realizableKE")
+    assert tc.census(case)["verdict"] == "model: RAS realizableKE"
+    _sub(case / "constant/turbulenceProperties", r"RASModel(\s+)realizableKE", r"RASModel\1kOmegaSST")
+    _sub(case / "constant/thermophysicalProperties", r"transport(\s+)const", r"transport\1polynomial")
     v = tc.census(case)["verdict"]
-    assert v.startswith("load: ") and "sutherland" in v
+    assert v.startswith("load: ") and "polynomial" in v
 
 
 def test_a_setups_tutorial_is_one_case_per_setup_and_never_common_alone(case, tmp_path):

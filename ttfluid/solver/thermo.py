@@ -36,7 +36,13 @@ class Thermo:
         self.Tref, self.Hsref = _num(td, "Tref", TSTD), _num(td, "Href", 0.0)
         self.Cv = self.Cp - self.R
         self.gamma = self.Cp / (self.Cp - self.R)
-        self.mu0, self.rPr = _num(tr, "mu"), 1.0 / _num(tr, "Pr")
+        self.sutherland = d["thermoType"]["transport"][0] == "sutherland"
+        if self.sutherland:      # mu = As sqrt(T) / (1 + Ts / T), kappa by the modified Eucken relation
+            self.As, self.Ts = _num(tr, "As"), _num(tr, "Ts")
+        else:
+            self.mu0, self.rPr = _num(tr, "mu"), 1.0 / _num(tr, "Pr")
+        # heRhoThermo stores the density of its last correct(); hePsiThermo's rho() is psi p of the current pressure
+        self.stores_rho = d["thermoType"]["type"][0] == "heRhoThermo"
         self.energy = "e" if d["thermoType"]["energy"][0] == "sensibleInternalEnergy" else "h"
         self.Cpv = self.Cv if self.energy == "e" else self.Cp
         self.work = self.energy == "e"      # the e equation carries the pressure work: div(phi, K + p / rho)
@@ -61,8 +67,10 @@ class Thermo:
                 e["gradient"] = self.Cpv * np.asarray(e["gradient"], float)
             entries[k] = e
         self.he = VolField(self.energy, T.mesh, self.he_of(T.internal), entries)
-        self.mu = self.mu0 + 0.0 * T.internal      # const transport: set once
-        self.mu_b = {k: self.mu0 + 0.0 * b.value for k, b in T.bc.items()}
+        if not self.sutherland:      # const transport: set once
+            self.mu = self.mu0 + 0.0 * T.internal
+            self.mu_b = {k: self.mu0 + 0.0 * b.value for k, b in T.bc.items()}
+            self.alpha, self.alpha_b = self.mu * self.rPr, {k: v * self.rPr for k, v in self.mu_b.items()}
         for k, b in self.he.bc.items():
             b.value = self.he_of(T.bc[k].value)
         self.correct(update_T=False)
@@ -89,6 +97,11 @@ class Thermo:
                     b.value = self.T_of(he.bc[k].value)
         self.psi = 1.0 / (self.R * T.internal)
         self.psi_b = {k: 1.0 / (self.R * b.value) for k, b in T.bc.items()}
+        if self.sutherland:
+            mu = lambda t: self.As * np.sqrt(t) / (1.0 + self.Ts / t)
+            f = self.Cv * (1.32 + 1.77 * self.R / self.Cv) / self.Cp      # alphah = kappa / Cp, kappa = mu Cv (1.32 + 1.77 R / Cv)
+            self.mu, self.mu_b = mu(T.internal), {k: mu(b.value) for k, b in T.bc.items()}
+            self.alpha, self.alpha_b = f * self.mu, {k: f * v for k, v in self.mu_b.items()}
 
     def rho(self):
         """psi p in the cells and on the patches."""
@@ -96,9 +109,9 @@ class Thermo:
         return self.psi * (self.p.internal + p0), {k: v * (self.p.bc[k].value + p0) for k, v in self.psi_b.items()}
 
     def alphaEff(self, alphat=None, alphat_b=None):
-        """CpByCpv (alpha + alphat), alpha = mu / Pr: the diffusivity of he (cells, patches)."""
+        """CpByCpv (alpha + alphat), alpha = kappa / Cp (mu / Pr for const transport): the diffusivity of he (cells, patches)."""
         f = self.gamma if self.energy == "e" else 1.0
-        a, ab = self.mu * self.rPr, {k: v * self.rPr for k, v in self.mu_b.items()}
+        a, ab = self.alpha, dict(self.alpha_b)
         if alphat is not None:
             a, ab = a + alphat, {k: v + alphat_b[k] for k, v in ab.items()}
         return f * a, {k: f * v for k, v in ab.items()}
