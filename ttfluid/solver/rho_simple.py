@@ -37,8 +37,12 @@ class RhoSimpleFoam(SimpleFoam):
             self.Prt = _scalar(_ras_dict(self.case.path).get("Prt", 1.0))
             a = VolField.read(self.mesh, self.case.path / "0/alphat",
                               registry={"compressible::alphatWallFunction": REGISTRY["calculated"]})
+            for k, b in a.bc.items():
+                if b.entry["type"] not in ("calculated", "compressible::alphatWallFunction", "zeroGradient"):
+                    raise NotImplementedError(f"alphat patch {k}: {b.entry['type']}")
             self.Prt_b = {k: _scalar(b.entry.get("Prt", 0.85)) if b.entry["type"] != "calculated" else self.Prt
                           for k, b in a.bc.items()}
+            self._alphat_zg = [k for k, b in a.bc.items() if b.entry["type"] == "zeroGradient"]
         # the explicit convection of K (or K + p / rho) goes through a field with fixedValue patches
         self._Kf = VolField("Ekp" if self.thermo.energy == "e" else "K", self.mesh, np.zeros(self.mesh.nCells, self.ops.dtype),
                             {".*": {"type": "fixedValue", "value": 0.0}})
@@ -136,11 +140,18 @@ class RhoSimpleFoam(SimpleFoam):
         """alphat = rho nut / Prt as the model's correctNut left it (cells, patches); compressible::alphatWallFunction
         is the same expression with the patch's Prt. Read at the energy equation, where rho and nut still are what
         they were then."""
+        return self._alphat(self.rho, self.rho_b)
+
+    def _alphat(self, rho, rho_b):
+        """rho nut / Prt in the cells and on the patches; a zeroGradient patch of 0/alphat takes its cells' value."""
         if self.turb is None:
             return None, None
         nut = self.turb.nut
-        return (self.rho * nut.internal / self.Prt,
-                {k: self.rho_b[k] * b.value / self.Prt_b[k] for k, b in nut.bc.items()})
+        a = rho * nut.internal / self.Prt
+        ab = {k: rho_b[k] * b.value / self.Prt_b[k] for k, b in nut.bc.items()}
+        for k in self._alphat_zg:
+            ab[k] = a[self.mesh.patch[k].faceCells]
+        return a, ab
 
     def _create_phi(self):      # compressibleCreatePhi.H: interpolate(rho U) & Sf
         return self.ops.flux(self.rho[:, None] * self.U.internal,

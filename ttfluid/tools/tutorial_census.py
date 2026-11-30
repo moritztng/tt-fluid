@@ -185,7 +185,7 @@ def _vof(case):
 def _rho_pimple(case):
     """What rhoPimpleFoam's own list refuses in a case's switches and thermo type, as `key value`."""
     try:
-        return [f"{k} {v}" for _, k, v, _ in supported.rho_pimple_refusals(case)]
+        return [f"{k} {v}" for _, k, v, _ in supported.rho_pimple_refusals(case, full=True)]
     except Exception as e:  # noqa: BLE001 - a dictionary the reader rejects is a finding too
         return [f"unreadable: {type(e).__name__}"]
 

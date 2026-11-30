@@ -611,6 +611,20 @@ as a freestreamPressure patch instead of waveTransmissive (p 1.8e-4). The device
 of U, e, p, k and omega over two steps to 1e-3, `tests/test_emulator.py`); the temperature moves by 32 K here, so
 the energy is resolved. It has not run on a chip.
 
+As shipped (its own tolerances, 500 steps from the start to 0.01 s) the host solver's state differs from OpenFOAM's
+by U 9.9e-5 rms (4.2e-3 at the worst cell), p 2.7e-5 rms of its range, T 5.5e-4 rms of its 32 K range, k 9.1e-4 and
+omega 1.8e-3 rms. That is two different linear solvers at loose tolerances in a start-up transient and is not a
+grade.
+
+The third case is the tutorial `compressible/rhoPimpleFoam/LES/pitzDaily` (12,225 cells, the one-equation model
+kEqn with the density in every term, three outer correctors, fixed-temperature walls, waveTransmissive outlet) in
+the part of it the solver has: Euler for backward, `div(phi,e) Gauss limitedLinear 1` for LUST, hConst for eConst
+and a fixedValue inlet for turbulentInlet. Two steps from OpenFOAM's state at 0.002 s, linear solves at 1e-14:
+U 5.3e-12, p 1.6e-12, e 3.7e-13, k 1.3e-12, nut 1.9e-12, where OpenFOAM against itself reads at most 1.1e-12; bar
+1e-10. Arms that fail: the k equation without the density (k 2.9e-2), alphat's zeroGradient walls read as wall
+functions (e 2.6e-5), and the first step's old kinetic energy taken anew in every outer corrector (e 4.8e-7). The
+tutorial as shipped does not load yet (backward, LUST on the energy, eConst).
+
 The device program in single precision follows the host solver on the emulator: over three steps of the same case the
 initial residuals of U, p, k and omega agree to 1e-3, and a program with ddt(U) in place of ddt(rho, U) does not
 (`tests/test_emulator.py`). The enthalpy is not part of that check. The lid moves at 1 m/s, the temperature varies by
