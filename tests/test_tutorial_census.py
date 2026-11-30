@@ -59,7 +59,7 @@ BREAK = {       # one edit to the passing case -> the verdict it must turn into
     "model": ("constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", r"RASModel\1LRR", "model: RAS LRR"),
     "patch": ("constant/polyMesh/boundary", r"type(\s+)patch;", r"type\1cyclicAMI;", "patch: cyclicAMI"),
     "bc": ("0/U", r"type(\s+)fixedValue;", r"type\1codedFixedValue;", "bc: codedFixedValue"),
-    "scheme": ("system/fvSchemes", r"linearUpwind grad\(U\)", "LUST grad(U)", "scheme: div LUST"),
+    "scheme": ("system/fvSchemes", r"linearUpwind grad\(U\)", "QUICK", "scheme: div QUICK"),
     "laplacian": ("system/fvSchemes", r"Gauss linear corrected", "Gauss linear limited corrected", "scheme: laplacian Gauss linear limited corrected"),
 }
 
