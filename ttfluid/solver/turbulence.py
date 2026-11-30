@@ -119,16 +119,34 @@ class KLowReWallFunction(FixedValue):
                                                 (("Ceps2", 1.9), ("Ck", -0.416), ("Bk", 8.366), ("C", 11.0)))
 
 
-class TurbulentIntensityKineticEnergyInlet(FixedValue):
+class _LaggedInlet(FixedValue):
+    """An inlet whose value follows another patch field (`source`). As OpenFOAM's inletOutlet family has it:
+    updateCoeffs, when the field's matrix is built, moves only the value the matrix's boundary coefficients take
+    (`ref`); the stored patch value, which every explicit operator reads (grad, and through it the laplacian's
+    non-orthogonal correction and the limited schemes), follows at evaluate(), after the solve."""
+    source = None
+    ref = None
+
+    def valueBoundaryCoeffs(self, w):
+        return (self.value if self.ref is None else self.ref).copy()
+
+    def gradientBoundaryCoeffs(self):
+        return self._dc() * (self.value if self.ref is None else self.ref)
+
+    def evaluate(self):
+        if self.ref is not None:
+            self.value = self.ref
+
+
+class TurbulentIntensityKineticEnergyInlet(_LaggedInlet):
     """turbulentIntensityKineticEnergyInlet on a patch where every face flows in: k = 1.5 (intensity |U|)^2 of the
     patch velocity. Set by the model at construction where that velocity is constant; where it moves (`source`: a
-    mass flow rate inlet) the file's value stands until the k matrix is built, as OpenFOAM's updateCoeffs has it."""
-    source = None      # the velocity's patch condition when it changes between iterations
+    mass flow rate inlet) the file's value stands until k is evaluated after its first solve."""
 
     def update_coeffs(self):
         if self.source is not None:
             Up = self.source.value
-            self.value = (1.5 * float(self.entry["intensity"]) ** 2) * (Up[:, 0] ** 2 + Up[:, 1] ** 2 + Up[:, 2] ** 2)
+            self.ref = (1.5 * float(self.entry["intensity"]) ** 2) * (Up[:, 0] ** 2 + Up[:, 1] ** 2 + Up[:, 2] ** 2)
 
 
 class TurbulentMixingLengthFrequencyInlet(FixedValue):
@@ -136,15 +154,15 @@ class TurbulentMixingLengthFrequencyInlet(FixedValue):
     the patch k, set by KOmegaSST at construction."""
 
 
-class TurbulentMixingLengthDissipationRateInlet(FixedValue):
+class TurbulentMixingLengthDissipationRateInlet(_LaggedInlet):
     """turbulentMixingLengthDissipationRateInlet on a patch where every face flows in: epsilon = Cmu^0.75 k^1.5 / L
-    of the patch k; at construction beside a constant k, at every update of epsilon's patches beside a moving one."""
-    source = None      # (k's patch condition, Cmu^0.75) when k's value changes between iterations
+    of the patch k's stored value; at construction beside a constant k, at every update of epsilon's patches beside
+    a moving one (`source`: k's patch condition and Cmu^0.75)."""
 
     def update_coeffs(self):
         if self.source is not None:
             kb, Cmu75 = self.source
-            self.value = (Cmu75 / float(self.entry["mixingLength"])) * kb.value ** 1.5
+            self.ref = (Cmu75 / float(self.entry["mixingLength"])) * kb.value ** 1.5
 
 
 REGISTRY = {"omegaWallFunction": OmegaWallFunction, "epsilonWallFunction": EpsilonWallFunction,

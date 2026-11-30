@@ -669,6 +669,34 @@ With PIMPLE `consistent yes` added to those dictionaries (and a fixed inlet), th
 e 2.5e-11; the pressure corrector without SIMPLEC's rAtU is 1.2e-5 off in e, which fails. The emulator check
 below passes with it at the same bars.
 
+The fourth case is the tutorial `compressible/rhoPimpleFoam/RAS/angledDuct` (28,000 cells, k-epsilon, a
+DarcyForchheimer zone, a mass flow rate inlet with turbulentIntensityKineticEnergyInlet and
+turbulentMixingLengthDissipationRateInlet, `SIMPLErho yes`, `turbOnFinalIterOnly no`, p and pFinal relaxed by a
+table of the time, 50 outer correctors under a residualControl), from its start, linear solves at 1e-14 on both
+sides. With the tutorial's own PIMPLE dictionary (the criteria are never met in two steps, so both codes run 50
+outer correctors a step) the state after the second step reads U 1.6e-10, p 5.0e-11, T 1.3e-12, rho 1.4e-12,
+k 1.8e-10, epsilon 8.1e-11, nut 1.2e-10. With three outer correctors and no residualControl, two steps: 4.9e-10 or
+better in every field. The outer residualControl is read on two variants with 12 outer correctors whose criteria
+are met: by `tolerance 0.2` alone OpenFOAM runs 12 correctors in the first step and 2 in the second, by
+`relTol 0.3` alone 7 and 12; the host solver runs the same counts and reads 4.8e-9 and 6.0e-8 at worst after the
+second step. Ignoring the residualControl there runs 24 correctors and is off by 0.6 in U. The repository's test
+is the same case with the duct shortened to 4,400 cells, eight outer correctors and a residualControl met in the
+first step after five: 1.5e-10 or better over two steps, bar 1e-8, corrector counts equal. Arms that fail it: the
+residualControl ignored (U 0.71), SIMPLErho read as no (rho 0.41), p relaxed with the factor of time zero
+(p 0.64), no porous zone (U 0.43), and the two inlets' stored patch value moved when the matrix is built rather
+than after the solve (k 1.8e-4). The last one is what OpenFOAM does with every inletOutlet-like condition:
+updateCoeffs moves the value the matrix takes, and the stored patch value, which the gradient of the laplacian's
+non-orthogonal correction reads, follows at the evaluation after the solve. The device program refuses SIMPLErho,
+`turbOnFinalIterOnly no`, a porosity model, field relaxation of p and a residualControl of the outer correctors
+(its corrector count would depend on the state); these run in the host solver only.
+
+With the tutorial's own linear solver settings (smoothSolver with `relTol 0.1`, which is one or two symGaussSeidel
+sweeps a solve in OpenFOAM) the host solver does not get through the first time step: it solves those entries by
+PBiCGStab to the same relTol, which is not a smoother: after the 24th outer corrector the epsilon it returns is
+negative in places (-417), the eddy viscosity bounded from it is huge, and the next corrector's U and e blow up. With
+U, e, k and epsilon solved to 1e-12 and p as shipped the step completes. So the case is read at tight linear
+tolerances only, and a run with the dictionaries as shipped needs those four entries tightened.
+
 As a device program in single precision on the emulator (the same state with backward, eConst and LUST, a fixed
 inlet since turbulentInlet draws other numbers on a device), three steps against the float64 host solver: U 1.4e-6
 and k 4.3e-7 of their largest value (bar 5e-6), p 1.5e-5, T 4.2e-5 and rho 2.8e-5 of their range (bar 1e-4; the

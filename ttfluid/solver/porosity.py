@@ -38,16 +38,23 @@ def _resistance(v):
 
 
 def _rotation(cs):
-    """Local-to-global rotation of a cartesian coordinateSystem given by e1 and e2 (coordinateRotations::axes)."""
-    known = {"origin", "e1", "e2", "type", "rotation"}
+    """Local-to-global rotation of a cartesian coordinateSystem given by e1 with e2 or e3
+    (coordinateRotations::axes: the first axis of the pair e1 e2 or e3 e1 is kept, the second is made
+    orthogonal to it)."""
+    known = {"origin", "e1", "e2", "e3", "type", "rotation"}
     rot = cs.get("rotation", cs)
-    if set(cs) - known or (rot is not cs and set(rot) - {"type", "e1", "e2"}) or "e1" not in rot or "e2" not in rot:
-        raise NotImplementedError(f"porosity coordinateSystem {sorted(cs)}: only origin, e1, e2")
-    a, b = _vec(rot["e1"]), _vec(rot["e2"])
+    axes = [k for k in ("e1", "e2", "e3") if k in rot]
+    if set(cs) - known or (rot is not cs and set(rot) - {"type", "e1", "e2", "e3"}) or len(axes) != 2:
+        raise NotImplementedError(f"porosity coordinateSystem {sorted(cs)}: only origin and two of e1, e2, e3")
+    if tuple(axes) == ("e2", "e3"):      # the pair no graded case has
+        raise NotImplementedError("porosity coordinateSystem given by e2 and e3: only e1 with e2 or e3")
+    first, second = {("e1", "e2"): ("e1", "e2"), ("e1", "e3"): ("e3", "e1")}[tuple(axes)]
+    a, b = _vec(rot[first]), _vec(rot[second])
     a = a / np.sqrt(a @ a)
     b = b - (b @ a) * a
     b = b / np.sqrt(b @ b)
-    return np.stack([a, b, np.cross(a, b)], axis=1)
+    cols = {"e1": (a, b, np.cross(a, b)), "e3": (b, np.cross(a, b), a)}[first]
+    return np.stack(cols, axis=1)
 
 
 def sources(case_path):
@@ -87,8 +94,11 @@ class Porosity:
             m = c.get(model + "Coeffs", c)
             R = _rotation(m["coordinateSystem"])
             if model == "DarcyForchheimer":
-                c0, c1 = nu * _resistance(m["d"]), 0.5 * _resistance(m["f"])
+                # nu None: a compressible solver, which weighs d by its mu field and f by rho |U| at assembly
+                c0, c1 = (1.0 if nu is None else nu) * _resistance(m["d"]), 0.5 * _resistance(m["f"])
             else:
+                if nu is None:
+                    raise NotImplementedError(f"{name}: porosity model fixedCoeff in a compressible solver")
                 c0, c1 = _resistance(m["alpha"]), _resistance(m["beta"])
             cells = zones[zone]
             V = mesh.V[cells, None, None]
