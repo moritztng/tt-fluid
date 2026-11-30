@@ -638,6 +638,46 @@ anchors p_rgh once to zero in the reference cell. Three iterations of the device
 float64 host solver's residuals to 2.3e-4 (bar 1e-3, `tests/test_emulator.py`); without the buoyancy flux that test
 fails.
 
+### buoyantPimpleFoam (host solver)
+
+The transient solver is graded in the float64 host solver on the tutorial `heatTransfer/buoyantPimpleFoam/hotRoom`
+as shipped (4,000 cells, k-epsilon, energy in h, a closed room with a heated patch of floor and a ceiling with a heat
+capacity, lumpedMassWallTemperature). It does not run on the device yet.
+
+**Two time steps.** From OpenFOAM's own state, every linear solve of both sides at 1e-14. Largest difference per field,
+relative to the field's range (p_rgh, dpdt, h, rho) or largest magnitude:
+
+| from | U | h | rho | p_rgh | k | epsilon | dpdt |
+|---|---|---|---|---|---|---|---|
+| the start | 4.0e-9 | 1.1e-10 | 2.2e-12 | 1.5e-9 | 3.2e-9 | 3.0e-9 | 6.0e-10 |
+| 200 s | 2.8e-7 | 4.2e-9 | 5.9e-11 | 7.1e-8 | 2.1e-8 | 1.2e-8 | 7.5e-8 |
+| OpenFOAM against itself, 200 s | 2.9e-7 | 3.5e-9 | 5.0e-11 | 8.0e-8 | 2.6e-8 | 1.5e-8 | 8.3e-8 |
+
+The last row is OpenFOAM with p_rgh solved by DIC-PCG and by diagonal PCG. At 200 s p_rgh spans 0.04 Pa on a level of
+1e5 Pa. After one step h agrees to 5.5e-14 and the ceiling's temperature to 1e-13 K. The bars of
+`tests/test_buoyant_pimple.py` sit about ten times above OpenFOAM's own differences.
+
+The gate fails when it should. After two steps from 200 s: an energy equation without dpdt is off by 4.1e-2 in h,
+without the work of gravity by 1.5e-3; a momentum equation without the buoyancy flux by 0.22 in U; a pressure equation
+without psi ddt(p_rgh) by 0.37 in p_rgh. After one step, against a bar of 1e-11 in h: the kinetic energy's old level
+taken new reads 6.9e-8, a ceiling whose temperature does not move 2.9e-8, and the turbulent heat diffusivity taken
+with the new density instead of the old 1.9e-7.
+
+**Run to 2000 s.** The room is not steady at the tutorial's end, and its answer there depends on how far each linear
+solve is taken: OpenFOAM as shipped and OpenFOAM with every solve at 1e-10 differ by 3.5 % in the heat through the
+floor. The comparison is therefore made with every solve at 1e-10 on both sides.
+
+| at 2000 s | floor | ceiling | ceiling's rise | T at mid height | U at mid height |
+|---|---|---|---|---|---|
+| OpenFOAM v2412, solves at 1e-10 | 26.420 W | -26.363 W | 0.01902 K | | |
+| host solver, solves at 1e-10 | 26.420 W | -26.363 W | to 1e-5 % | to 3.8e-8 K | to 1e-3 % |
+| host solver, no dpdt | +9.7 % | -18.6 % | -21 % | 0.10 K | 2.4 % |
+| OpenFOAM as shipped | +3.5 % | +8.0 % | +5.1 % | 0.039 K | 4.3 % |
+| OpenFOAM as shipped, diagonal PCG | +2.1 % | +3.9 % | +3.5 % | 0.019 K | 1.6 % |
+| host solver, shipped tolerances | +1.8 % | +3.3 % | +3.0 % | 0.017 K | 1.4 % |
+
+Mid height is the line y 2.5, z 5 through the room; U is relative to its largest magnitude there.
+
 ## 9. Solver tolerances below single precision
 
 Shipped cases often ask a linear solve for more than fp32 holds: `tolerance 1e-8; relTol 0` on PBiCGStab (the bump2D
