@@ -511,7 +511,8 @@ def test_wave_patches(tmp_path, what, ops):
 # (tutorial, start, the next three steps, its inlet model, the model the failing arm reads it as)
 WAVE_MODELS = [("stokesII", "11.97", ("11.98", "11.99", "12"), "StokesII", "StokesI"),
                ("stokesV", "11.97", ("11.98", "11.99", "12"), "StokesV", "StokesII"),
-               ("solitary", "0.97", ("0.98", "0.99", "1"), "Boussinesq", "Grimshaw")]
+               ("solitary", "0.97", ("0.98", "0.99", "1"), "Boussinesq", "Grimshaw"),
+               ("solitaryGrimshaw", "0.97", ("0.98", "0.99", "1"), "Grimshaw", "Boussinesq")]
 
 
 @BACKENDS
@@ -519,7 +520,8 @@ WAVE_MODELS = [("stokesII", "11.97", ("11.98", "11.99", "12"), "StokesII", "Stok
 def test_wave_models(tmp_path, monkeypatch, name, start, times, model, other, ops):
     """The other generation models on coarse meshes of their tutorials, three steps from OpenFOAM's state: StokesII
     (StokesI plus a second harmonic) and StokesV (five harmonics) at full height, the Boussinesq solitary wave as its
-    crest enters. Read as a neighbouring model, the first step is off by orders more than the bar."""
+    crest enters, the Grimshaw one in three dimensions (70 x 4 x 8, slip sides) just after its crest. Read as a
+    neighbouring model, the first step is off by orders more than the bar."""
     from ttfluid.solver import waves
     ref = np.load(DATA / f"{name}_coarse_v2412.npz")
     case = _wave_case(tmp_path, start, name)
@@ -530,6 +532,25 @@ def test_wave_models(tmp_path, monkeypatch, name, start, times, model, other, op
     monkeypatch.setitem(waves.MODELS, model, getattr(waves, other))
     e = next(_errors(InterFoam(case, start=start, log=lambda *a: None, backend=ops), ref, times[:1]))
     assert max(e.values()) > 1e3 * BAR, e
+
+
+@BACKENDS
+def test_open_top_reversing_inside_a_step(tmp_path, monkeypatch, ops):
+    """In the second step of the Grimshaw case four faces of the open top (pressureInletOutletVelocity, totalPressure)
+    turn from outflow to inflow inside the first pressure corrector. The patch names rhoPhi as its flux, which the
+    alpha equation writes and the pressure correctors leave alone, so OpenFOAM's second corrector still holds those
+    faces at p0. Reading phi instead, the second step is off by 3e-6."""
+    from ttfluid.solver.fields import TotalPressure
+    ref, times = np.load(DATA / "solitaryGrimshaw_coarse_v2412.npz"), ("0.98", "0.99")
+    case = _wave_case(tmp_path, "0.97", "solitaryGrimshaw")
+    s = InterFoam(case, start="0.97", log=lambda *a: None, backend=ops)
+    assert isinstance(s.p_rgh.bc["top"], TotalPressure) and s.p_rgh.bc["top"].phi == "rhoPhi" and s.nCorr == 2
+    for e in _errors(s, ref, times):
+        assert max(e.values()) < BAR, e
+    s = InterFoam(case, start="0.97", log=lambda *a: None, backend=ops)
+    s.p_rgh.bc["top"].phi = "phi"
+    first, second = _errors(s, ref, times)
+    assert max(first.values()) < BAR and max(second.values()) > 1e3 * BAR, (first, second)
 
 
 def test_wave_patches_are_not_traced(tmp_path):
