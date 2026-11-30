@@ -84,6 +84,27 @@ def test_a_device_state_gets_its_pressure_level_back(monkeypatch):
         assert np.abs(g.internal - f.internal).max() > 9e4
 
 
+def test_single_precision_follows_the_level_of_a_closed_volume(monkeypatch):
+    """The cavity is closed, so its pressure climbs as it warms (40 Pa in ten iterations here, more than 1000 Pa in
+    the tutorial) while p_rgh spans 1 Pa. The float32 solver moves the climb into its level and holds p_rgh within
+    that span; with the level left where the case started, the field carries the climb and loses the digits."""
+    monkeypatch.setattr(rho_simple.BuoyantSimpleFoam, "device", True)
+
+    def run(n=10, level=None, **kw):
+        s = open_case(CASE, backend="ell", log=lambda *a, **k: None, **kw)
+        if level is not None:
+            s.level = level
+        for _ in range(n):
+            s.iterate()
+        return s
+
+    host, dev, fixed = run(), run(dtype=np.float32), run(dtype=np.float32, level=False)
+    start = rho_simple.BuoyantSimpleFoam.device_level(CASE)
+    assert dev.p_offset - start > 20 and np.abs(dev.p.internal).max() < 2
+    assert abs(np.mean(dev.p.internal + dev.p_offset - host.p.internal)) < 0.05
+    assert fixed.p_offset == start and np.abs(fixed.p.internal).max() > 20      # the arm without the moving level
+
+
 def test_the_device_precision_is_refused_by_name():
     with pytest.raises(NotImplementedError, match="float64 host solver only"):
         open_case(CASE, backend="ell", dtype=np.float32, log=lambda *a, **k: None)
