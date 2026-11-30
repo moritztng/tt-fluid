@@ -203,6 +203,16 @@ def _vol(mesh, su):
 
 # ---- implicit operators ----------------------------------------------------------------------------------------
 
+def ddt(psi, rDeltaT, old, c=1.0):
+    """fvm::ddt(psi) = rDeltaT (c psi - old). Euler: c = 1 and old = psi's old-time value; backward: c = coefft and
+    old = coefft0 psi_0 - coefft00 psi_00."""
+    M = FvMatrix(psi)
+    V = psi.mesh.V
+    M.diag += (c * rDeltaT) * V
+    M.source += _vol(psi.mesh, rDeltaT * old)
+    return M
+
+
 def Sp(coeff, psi):
     """Implicit source coeff*psi (coeff per unit volume)."""
     M = FvMatrix(psi)
