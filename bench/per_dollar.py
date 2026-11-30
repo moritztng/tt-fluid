@@ -9,7 +9,8 @@ Method (the same formula for every system):
     $/case = s/case x $/h / 3600 / cases the box runs at once
 
 s/case is the wall time of a batch that fills the box (8 cases, one per GPU, on 8 GPUs; one case per p300c board on a
-QuietBox 2; 16 cases, one per pair of chips, on a Blackhole Galaxy), taken from the slowest member. The packed GPU rows run k cases at once on each GPU under NVIDIA MPS: one
+QuietBox 2; 16 cases, one per pair of chips, on a Blackhole Galaxy), taken from the slowest member. The current program
+has run on one board of the QuietBox 2 only, and that one case is charged the whole box. The packed GPU rows run k cases at once on each GPU under NVIDIA MPS: one
 H100 was measured with k cases (results/nvidia/h100-packed, bench/nvidia/pack_plan.sh) and the box is taken as 8 such
 GPUs, so their batch is 8 x k cases in the measured batch wall. GPU wall power is the measured mean board power while the GPUs were busy,
 divided by a 0.94 power supply efficiency, plus 0.15 kW of host per GPU. The QuietBox 2 is charged its full 1.3 kW
@@ -76,14 +77,18 @@ def systems(r):
                     price="cheapest documented HGX H100 listing")
 
     return [
-        dict(name="Tenstorrent QuietBox 2 (2x p300c, 4 Blackhole chips)", capex=9_999, kw=1.30, cases=2,
-             s_batch=max(process_wall(qb / "vq3_A.log"), process_wall(qb / "vq3_B.log")),
-             how="measured: one case per board, both boards at once, slower board's process wall",
+        dict(name="Tenstorrent QuietBox 2 (2x p300c, 4 Blackhole chips)", capex=9_999, kw=1.30, cases=1,
+             s_batch=sum(process_wall(qb / f"qb2a_{h}_A.log") for h in ("H1", "H2")) / 2,
+             how="measured: one case on one board, the other board idle, whole box charged, mean of 2 runs",
              price="Tenstorrent store, host included"),
         dict(name="Tenstorrent Blackhole Galaxy (32 Blackhole chips)", capex=160_000, kw=10.0, cases=16,
              s_batch=batch_wall(r / "tenstorrent/galaxy-blackhole", ("glx7c", "lock3", "lock5")),
              how="measured: 16 cases at once, one per pair of chips, first launch to last exit, mean of 3 batches",
              price="Tenstorrent list price (starting at)"),
+        dict(name="Tenstorrent QuietBox 2, v0.1.0 program", capex=9_999, kw=1.30, cases=2,
+             s_batch=max(process_wall(qb / "vq3_A.log"), process_wall(qb / "vq3_B.log")),
+             how="measured: one case per board, both boards at once, slower board's process wall",
+             price="Tenstorrent store, host included"),
         dict(name="8x H100 SXM (HGX)", capex=249_200, kw=8 * (h100_kw / PSU + GPU_HOST_KW), cases=8,
              s_batch=makespan(r / "nvidia/dgx-h100/plan.out", "A SPDP"), board_kw=h100_kw,
              how="measured: 8 cases, one per GPU, SPUMA SPDP, makespan", price="cheapest documented HGX H100 listing"),

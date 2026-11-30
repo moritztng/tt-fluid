@@ -230,7 +230,9 @@ trajectory again. The Galaxy batch behind the cost table (`glx7c`) ran it: sixte
 twice, each start ending in the same final state on both of its chip pairs. One history per start is in the
 repository (`glx7c_*.hist.json`), and the eight pool to -4.2 +- 4.7 counts against the 12.5 bar. The two later batches
 in the cost table (`lock3`, `lock5`) ended every case in the same final state as `glx7c` (the `.sha` files), so they
-carry this grade.
+carry this grade. So do the two QuietBox 2 runs of the cost table: `qb2a_H1_A.hist.json` and `qb2a_H2_A.hist.json`
+are byte-equal to `glx7c_0-1.hist.json` and `glx7c_20-21.hist.json`, the Galaxy's runs from the same two starts
+(`cmp` shows it). Alone the two read +3.7 and -4.3 counts.
 
 ```bash
 G=results/tenstorrent/galaxy-blackhole; Q=results/tenstorrent/quietbox2-p300x4
@@ -244,7 +246,7 @@ python3 bench/cdgrade.py --run $G/d_l0_b0.hist.json:0 $(for f in $G/glx1_*.hist.
     --pool $Q/qb2k2_D1A.hist.json:0 $Q/qb2k2_D2A.hist.json:800
 ```
 
-The QuietBox 2 runs behind the cost table (`vq3_A`, `vq3_B`) ran a later build with three performance changes (gather
+The v0.1.0 QuietBox 2 runs in the cost table (`vq3_A`, `vq3_B`) ran a later build with three performance changes (gather
 order, a gather tile cache and fused SpMV row products). Each change was accepted only if the final state after 800
 iterations stayed bitwise equal, so the cost runs follow the board A history above; `vq3.status` records the bitwise
 comparison of both boards' final states against two earlier builds.
@@ -559,8 +561,23 @@ iterations 100 and 156), and the mass flow through the outlet is within 0.012 % 
 fields differ from OpenFOAM's shipped run by 0.1 % to 0.5 % rms of their scale (U 9.8e-4, p 3.1e-3, T 9.0e-4,
 k 4.6e-3). At iteration 156, where OpenFOAM meets the case's residualControl, they differ by 0.01 % to 0.05 % rms
 (U 1.7e-4, p 5.4e-4, T 8.9e-5, rho 2.9e-4, k 3.6e-4, epsilon 3.2e-4; largest anywhere 2.0e-3, in epsilon), and the
-host's residuals (U 6.8e-5, e 2.7e-4, p 4.5e-5) are at OpenFOAM's (Uz 9.8e-5, e 3.3e-4, p 4.6e-5). The case does not
-run on the device yet.
+host's residuals (U 6.8e-5, e 2.7e-4, p 4.5e-5) are at OpenFOAM's (Uz 9.8e-5, e 3.3e-4, p 4.6e-5). 
+
+**squareBend on the device.** One Blackhole chip runs the tutorial's 112,000 cells in fp32 for the same 156
+iterations (host=anx-glx chip=30 sha=1c6ff28 aiclk=1350, the transonic pressure equation solved by BiCGStab with the
+program's multigrid cycle). With k and epsilon at `relTol 1e-6` and U, e and p as shipped (n=156, 14.2 s, digest
+fafb8110d267b0e5) the fields at 156 differ from OpenFOAM's shipped run by 0.009 % to 0.04 % rms of their scale
+(U 1.2e-4, p 3.6e-4, T 9.0e-5, k 3.0e-4, epsilon 2.2e-4, nut 3.5e-4; largest anywhere 1.4e-3, in nut), and the
+pressure drop is 58,087 Pa against OpenFOAM's 58,120 Pa (-0.06 %). With the case's fvSolution untouched and
+`--tsolve jacobi` (n=156, 7.6 s, digest 8020ccef4fc12020) they differ by 0.04 % to 0.22 % rms (U 6.0e-4, p 2.2e-3,
+T 4.3e-4, k 1.7e-3, epsilon 1.5e-3, nut 1.2e-3; largest 8.6e-3, in epsilon) and the drop is 58,368 Pa (+0.43 %).
+The outlet mass flow is within 0.012 % of OpenFOAM's in both. Both chip states are as near to OpenFOAM as the
+fp64 host's with the same solves (above). There is no band to pass here: OpenFOAM's own drop still moves 2.7 %
+over its last 56 iterations, so these are distances and not a verdict. Over the first three iterations, where
+every solve stops at `relTol 0.1`, chip and fp32 emulator take different iteration counts and their fields differ
+by up to 2.5 % of scale; the 156-iteration states above are what is compared with OpenFOAM. What fails: the
+shipped tolerances with Krylov transport solves diverge at iteration 24 (host, above); that arm was not run on the
+chip.
 
 ### rhoPimpleFoam (host solver)
 
@@ -609,7 +626,12 @@ Arms that fail the bar after one step: the flux correction of the time derivativ
 (p 2.6e-4), alphat with the density of the new step instead of the one it was stored with (e 2.3e-8), and the outlet
 as a freestreamPressure patch instead of waveTransmissive (p 1.8e-4). The device program of this case follows the host solver on the emulator in single precision (initial residuals
 of U, e, p, k and omega over two steps to 1e-3, `tests/test_emulator.py`); the temperature moves by 32 K here, so
-the energy is resolved. It has not run on a chip.
+the energy is resolved. On one Blackhole chip the tutorial as shipped runs its first 500 steps (0.01 s) in 2.5 s
+(host=anx-glx chip=30 sha=42e2bb2 aiclk=1350 n=500 digest 9f248c22209319b7): the chip's fields differ from the fp64
+host solver's at the same step by 8e-6 to 1.3e-4 rms of their scale (U 8.1e-6, p 2.0e-5, T 6.1e-5, k 6.4e-5,
+omega 1.3e-4; largest anywhere 9.3e-3, in omega), where the host itself is 1e-4 to 1.8e-3 rms from OpenFOAM's
+shipped run (both at the tutorial's loose linear tolerances, so that is not a tight comparison). No bar was set
+for the chip run before it was read: it is a distance.
 
 As shipped (its own tolerances, 500 steps from the start to 0.01 s) the host solver's state differs from OpenFOAM's
 by U 9.9e-5 rms (4.2e-3 at the worst cell), p 2.7e-5 rms of its range, T 5.5e-4 rms of its 32 K range, k 9.1e-4 and
@@ -643,6 +665,10 @@ level from the first corrector (e 5.0e-4), the energy before the old level as ze
 files but without `uniform/time`, or with one of them missing, is refused: OpenFOAM takes those differently. On
 the device this start is refused too.
 
+With PIMPLE `consistent yes` added to those dictionaries (and a fixed inlet), three steps: U 8.1e-13, p 1.1e-12,
+e 2.5e-11; the pressure corrector without SIMPLEC's rAtU is 1.2e-5 off in e, which fails. The emulator check
+below passes with it at the same bars.
+
 As a device program in single precision on the emulator (the same state with backward, eConst and LUST, a fixed
 inlet since turbulentInlet draws other numbers on a device), three steps against the float64 host solver: U 1.4e-6
 and k 4.3e-7 of their largest value (bar 5e-6), p 1.5e-5, T 4.2e-5 and rho 2.8e-5 of their range (bar 1e-4; the
@@ -654,8 +680,10 @@ which fails. Not on a chip yet.
 The device program in single precision follows the host solver on the emulator: over three steps of the same case the
 initial residuals of U, p, k and omega agree to 1e-3, and a program with ddt(U) in place of ddt(rho, U) does not
 (`tests/test_emulator.py`). The enthalpy is not part of that check. The lid moves at 1 m/s, the temperature varies by
-3e-5 K, and h then varies by 0.03 J/kg on a level of 3e5, which is one unit of single precision. A chip run is not
-graded yet.
+3e-5 K, and h then varies by 0.03 J/kg on a level of 3e5, which is one unit of single precision. On one chip (host=anx-glx
+chip=30 sha=0350268 aiclk=1350 n=100, 1 s of the tutorial in 0.42 s, digest aa5b565a23923525) U, k and omega are
+within 6.3e-7 rms of the fp64 host solver's, p within 4.5e-4 of its 0.06 Pa range and T within 3.0e-5 of its range,
+which is the unresolved temperature above.
 
 ## 8. Buoyant flow against OpenFOAM v2412 (buoyantSimpleFoam, buoyantCavity)
 

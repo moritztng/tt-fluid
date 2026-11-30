@@ -75,9 +75,9 @@ single run. The copies are the same case for now, and a core has to hold about 2
 ## Part 2: HPC_motorbike Small on a QuietBox 2
 
 This is the largest case in the README's cost table. It needs a host with about 60 GB of free RAM for the one-time lowering
-and a QuietBox 2, or any machine with p300 boards, for the run. The steps below are the fastest
-line measured so far. The README's table was made with the v0.1.0 line, and the logs in
-`results/tenstorrent/quietbox2-p300x4/` hold the exact flags of those runs (the `jsonl` rows record every option).
+and a QuietBox 2, or any machine with p300 boards, for the run. The README's table was made with the
+line below plus `--usolve jacobi3 --tsolve jacobi`, and `results/tenstorrent/quietbox2-p300x4/qb2a_runs.jsonl` holds
+the exact flags of those runs.
 Part 2 was not re-run from a clean clone: it needs the big-memory host and about an hour. If a step does not work as
 written, please open an issue.
 
@@ -162,7 +162,8 @@ python -m ttfluid.device.run_mesh case 800 --case motorbike $FLAGS --from-images
 ```
 
 On two Blackhole chips at 1350 MHz the first 100 iterations take 40.5 s of device time (measured on two chips of a
-Blackhole Galaxy). A QuietBox 2 runs two such cases at once, one per board (`TT_VISIBLE_DEVICES=2,3` for the second).
+Blackhole Galaxy). All 800 took 335 s of process wall on one board of a QuietBox 2 with the two solver flags of the
+README's runs. The second board takes a second case (`TT_VISIBLE_DEVICES=2,3`); both at once have not been timed.
 The run chooses `--bpatch` from counts stored in the images.
 `--dshare 13,13,13,12,13` spreads the dense gathers over all five processors of a core; without it the run uses four.
 It prints each choice.

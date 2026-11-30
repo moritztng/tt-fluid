@@ -300,8 +300,7 @@ def test_emulator_buoyant_pimple_hot_room_follows_the_host_solver(tmp_path, monk
         assert off["U"] < 5e-3 and off["h"] < 1e-3 and off["rho"] < 1e-3 and off["T.ceiling"] < 1e-4, off
 
 
-
-@pytest.mark.parametrize("arm", [None, "euler"])
+@pytest.mark.parametrize("arm", [None, "euler", "consistent"])
 def test_emulator_rho_pimple_les_backward_follows_the_host_solver(tmp_path, monkeypatch, arm):
     """rhoPimpleFoam LES/pitzDaily (kEqn, three outer correctors, eConst, LUST on e) with ddtSchemes backward as a
     device program: the density, pressure, kinetic energy and the outlet's patch pressure before the old level are
@@ -325,9 +324,12 @@ def test_emulator_rho_pimple_les_backward_follows_the_host_solver(tmp_path, monk
             assert old in t
             t = t.replace(old, new)
         (case / f).write_text(t)
+    if arm == "consistent":      # PIMPLE consistent yes: the same bars
+        f = case / "system/fvSolution"
+        f.write_text(f.read_text().replace("nOuterCorrectors 3;", "nOuterCorrectors 3; consistent yes;"))
     host = open_case(case, backend="ell", log=lambda *a, **k: None)
     want = [{k: float(np.max(v)) for k, v in host.step().items()} for _ in range(3)]
-    if arm:
+    if arm == "euler":
         monkeypatch.setattr(rho_pimple.RhoPimpleFoam, "_ddt_coeffs", lambda self: (1.0, 1.0, 0.0))
     monkeypatch.setattr(sys, "argv", sys.argv[:1])
     with pytest.raises(SystemExit):
@@ -339,7 +341,7 @@ def test_emulator_rho_pimple_les_backward_follows_the_host_solver(tmp_path, monk
               "T": host.thermo.T.internal, "rho": host.rho}
     err = {n: float(np.abs(np.asarray(state[n], float).reshape(h.shape) - h).max() / (np.abs(h).max() if n in "Uk" else np.ptp(h)))
            for n, h in fields.items()}
-    if arm:
+    if arm == "euler":
         assert off > 2e-3 and max(err.values()) > 3e-4, (off, err)
     else:
         assert off < 5e-4 and max(err.values()) < 1e-4 and max(err["U"], err["k"]) < 5e-6, (off, err)

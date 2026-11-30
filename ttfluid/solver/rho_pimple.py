@@ -8,7 +8,7 @@ pressure corrector: p_rgh, the buoyancy flux and the gravity work.
 """
 import numpy as np
 
-from .fields import VolField
+from .fields import FixedFluxPressure, VolField
 from .ops import add_source
 from .pimple import PimpleFoam
 from .rho_simple import BuoyantSimpleFoam, RhoSimpleFoam, _sqr
@@ -33,7 +33,7 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         on = lambda d, key: d.get(key, ["no"])[0] in ("yes", "true", "on")
         alg = self.case.solution["PIMPLE"]
         for what, bad in (("ddtSchemes " + self.ddt, self.ddt not in self.ddt_schemes), ("transonic", self.transonic),
-                          ("consistent", self.consistent), ("heRhoThermo", th.stores_rho and not self.rho_thermo),
+                          ("heRhoThermo", th.stores_rho and not self.rho_thermo),
                           ("adjustTimeStep", on(self.case.control, "adjustTimeStep")), ("SIMPLErho", on(alg, "SIMPLErho")),
                           ("PIMPLE residualControl", "residualControl" in alg or "outerCorrectorResidualControl" in alg)):
             if bad:
@@ -114,9 +114,16 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
                 ("K_00", lambda: self._K0, lambda v: setattr(self, "_K0", v), None),
                 *[(f"rho_00.{k}", (lambda k=k: self._rho0_b[k]), (lambda v, k=k: self._rho0_b.__setitem__(k, v)), k)
                   for k in self._rho0_b],
-                *[(f"p_00.{k}", (lambda b=b: b.old), (lambda v, b=b: setattr(b, "old", v)), k) for k, b in wave]]
+                *[(f"p_00.{k}", (lambda b=b: b.old), (lambda v, b=b: setattr(b, "old", v)), k) for k, b in wave],
+                *self._wall_holders()]
         return super().state_holders() + [("dpdt", lambda: self.dpdt, lambda v: setattr(self, "dpdt", v), None),
-                                          ("K", lambda: self._K, lambda v: setattr(self, "_K", v), None)]
+                                          ("K", lambda: self._K, lambda v: setattr(self, "_K", v), None),
+                                          *self._wall_holders()]
+
+    def _wall_holders(self):
+        """The rise of every wall with a heat capacity: its temperature is the start plus this."""
+        return [(f"T.{k}.rise", (lambda b=b: b.rise), (lambda v, b=b: setattr(b, "rise", v)), k)
+                for k, b in self.thermo.T.bc.items() if hasattr(b, "advance")]
 
     def transported(self):
         return super().transported() + [self.thermo.he]
@@ -223,14 +230,21 @@ class BuoyantPimpleFoam(RhoPimpleFoam, BuoyantSimpleFoam):
 
     def __init__(self, case, **kw):
         super().__init__(case, **kw)
-        if self._work or self.pMin is not None or self.pMax is not None:
-            raise NotImplementedError("buoyantPimpleFoam with the energy in e or pressure limits")
+        if self._work or self.consistent or self.pMin is not None or self.pMax is not None:
+            raise NotImplementedError("buoyantPimpleFoam with the energy in e, consistent or pressure limits")
         if self.pref is not None:      # createFields.H: p takes pRefValue in pRefCell; the mass was read before that
             pt = self.thermo.p
             d = _scalar(self.case.solution["PIMPLE"].get("pRefValue"), 0.0) - self.p_offset - float(np.sum(self._hot * pt.internal))
             pt.internal = pt.internal + d
             for b in pt.bc.values():
                 b.value = b.value + d
+
+    def state_holders(self):
+        """The gradient a pressure corrector leaves on p_rgh's fixedFluxPressure patches crosses the step: the next
+        momentum predictor takes snGrad(p_rgh) there before a corrector sets it again."""
+        return super().state_holders() + [
+            (f"{self.p.name}.{k}.gradient", (lambda b=b: b.gradient), (lambda v, b=b: setattr(b, "gradient", v)), k)
+            for k, b in self.p.bc.items() if isinstance(b, FixedFluxPressure)]
 
     def _level_p_rgh(self):
         """thermo.correctRho, rho = thermo.rho(), then p_rgh = p - rho gh with its patches evaluated. Where single

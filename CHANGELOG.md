@@ -12,6 +12,8 @@ All notable changes to this project are documented here. The format follows
   OpenFOAM to 2.8e-7 in U and 4.2e-9 in h, where OpenFOAM with another pressure preconditioner differs from itself by
   2.9e-7 and 3.5e-9. Run to 2000 s with every solve at 1e-10 it gives OpenFOAM's heat through floor and ceiling
   (26.420 W, -26.363 W) to 1e-5 %. Without dpdt in the energy equation the floor reads 9.7 % high.
+- rhoPimpleFoam with PIMPLE `consistent yes` (2.5e-11 against OpenFOAM v2412 over three steps of LES/pitzDaily's
+  state; the corrector without it is 1.2e-5 off), host solver and device program.
 - rhoPimpleFoam with `ddtSchemes backward`, thermo `eConst` and `Gauss LUST` on the energy (host solver): the
   tutorial LES/pitzDaily runs with its own dictionaries and reads 2.6e-11 against OpenFOAM v2412 over three steps
   (bar 1e-10). Its device program holds the levels before the old ones and follows the host on the emulator
@@ -24,12 +26,18 @@ All notable changes to this project are documented here. The format follows
   A zeroGradient patch of alphat is read as one (it was taken for a wall function).
 - waveTransmissive on the pressure of rhoPimpleFoam (host solver), and the tutorial RAS/aerofoilNACA0012 of
   rhoPimpleFoam as a graded case: two time steps read OpenFOAM v2412 to 6e-12, bar 1e-10.
-- rhoPimpleFoam, the transient compressible solver, in the host solver and on the emulator (no chip grade yet): Euler in time,
+- rhoPimpleFoam, the transient compressible solver, in the host solver, on the emulator and on one chip (RAS/cavity 100 steps, RAS/aerofoilNACA0012 500
+  steps, within 4.5e-4 rms of the fp64 host solver): Euler in time,
   energy in h (with dpdt) or in e (with the pressure work `div(phiv,p)`) and the time derivative of the kinetic
   energy, hePsiThermo, PISO correctors with psi ddt(p) in the pressure equation. Two time steps of the tutorial RAS/cavity from OpenFOAM v2412's own state
   read OpenFOAM to 1.4e-9 in U and 1.1e-9 in k, where OpenFOAM with another pressure preconditioner differs from
   itself by 9.4e-10 and 2.0e-9. An enthalpy equation without dpdt, a pressure equation without psi ddt(p) and a
   wrong old kinetic energy each fail the bar.
+- HPC_motorbike Small measured on a QuietBox 2 with the current program: one case on one board in 334.9 s (mean of
+  two runs, AICLK 1343 MHz or more), $0.0590 per case with the whole box charged, 1.58x cheaper than the packed
+  H100 server. Both drag histories are byte-equal to the Galaxy's from the same starts. The second board was idle
+  (one chip held at 800 MHz), so both boards at once are not measured. Raw files `qb2a_*` in
+  `results/tenstorrent/quietbox2-p300x4/`; `bench/per_dollar.py` prices the row.
 - buoyantSimpleFoam runs on the device. The tutorial buoyantCavity (78,750 cells) run to 10000 iterations on one
   Blackhole chip gives the heat through the hot and cold wall within 0.07 % and 0.05 % of OpenFOAM v2412's, where
   OpenFOAM itself moves 0.14 % and 0.37 % over its last 1000 iterations. A device program without the buoyancy
@@ -44,7 +52,9 @@ All notable changes to this project are documented here. The format follows
   for SIMPLEC, a pressure equation without the convection of p, a per-face inlet velocity or a wrong Sutherland
   temperature each fail it (`tests/test_square_bend.py`). On the tutorial's 112,000-cell mesh the first 12 iterations
   agree to 1.6e-9. As shipped (`relTol 0.1`) the host run diverges; it needs `relTol 1e-6` (docs/accuracy.md
-  section 7). Not on the device yet.
+  section 7). On one chip the 112,000 cells run the tutorial's 156 iterations in fp32, 0.009 % to 0.04 % rms
+  from OpenFOAM's fields with that edit (14.2 s) and 0.04 % to 0.22 % with the case untouched and `--tsolve jacobi`
+  (7.6 s).
 
 ### Changed
 - A linear solve asked for more than single precision holds ends at the rounding floor of its system instead of
