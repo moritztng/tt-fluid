@@ -169,12 +169,12 @@ class InterFoam:
                                else None)
         self.t_start, self.write_index = _scalar(ctl.get("startTime"), 0.0), 0
         self.deltaN = 1e-8 / np.cbrt(m.V.mean())
-        self.limit, self.compress = True, True          # the failing arms switch these off
         self.time, self.t = 0, _scalar(c.control.get("startTime"), 0.0)
         self.mixture()
 
     # ---- what the device program (resident/program.py build) asks of a solver -------------------------------------
     turb, ddt, phase_hook = None, "Euler", None
+    limit, compress = True, True          # the failing arms switch these off
 
     def fields(self):
         return [self.U, self.p_rgh, self.alpha]
