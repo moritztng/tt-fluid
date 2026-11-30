@@ -175,3 +175,32 @@ def test_fixed_iteration_pressure_solve_without_the_rho_exit_fails(cavity, monke
     monkeypatch.setattr(krylov, "_converged", lambda r, r0, c, rho=None: exit_test(r, r0, c))
     h = _fixed_iter_history(cavity)
     assert not all(np.isfinite(v) for r in h for v in r.values())
+
+
+def _emulated(cavity, n, scheme):
+    """n steps of the cavity on the emulator of the device program (fp32), linear solves to 1e-7."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+
+    f = cavity / "system" / "fvSchemes"
+    f.write_text(f.read_text().replace("Euler", scheme))
+    f = cavity / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    s = PimpleFoam(str(cavity), backend="ell", dtype=np.float32, **QUIET)
+    me = MachineEmu(Machine(build(s, n), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    return me.state()
+
+
+@pytest.mark.parametrize("scheme,ok", [("backward", True), ("Euler", False)])
+def test_backward_on_the_device_program(cavity, scheme, ok):
+    """backward in the traced program: the level before the old one is extra state (U, its patch values, the flux),
+    and the first step is Euler through a weight on the step counter. Against OpenFOAM's backward run after 5
+    steps; the same program with Euler is the control and misses the bar by far."""
+    ref = np.load(DATA / "cavity_backward_v2412.npz")
+    st = _emulated(cavity, 5, scheme)
+    assert ("U_00" in st and "phi_00" in st) == ok
+    err = max(maxrel(np.asarray(st[f], float).reshape(ref[f"0.025/{f}"].shape), ref[f"0.025/{f}"]) for f in ("U", "p"))
+    print(scheme, err)
+    assert (err < 5e-6) == ok and (ok or err > 1e-3)
