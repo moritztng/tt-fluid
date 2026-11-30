@@ -1,0 +1,443 @@
+"""The transient solvers against OpenFOAM v2412, every linear solve to 1e-14: icoFoam (PISO; Euler and backward) on the
+cavity tutorial, pisoFoam and pimpleFoam with k-omega SST on pitzDaily; and the stock cavity run to its end time."""
+import shutil
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from ttfluid.solver.pimple import PimpleFoam
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = Path(__file__).parent / "data"
+QUIET = dict(log=lambda *a, **k: None)
+
+
+def maxrel(x, ref):
+    return np.abs(x - ref).max() / np.abs(ref).max()
+
+
+@pytest.fixture(scope="module")
+def ref():
+    return np.load(DATA / "cavity_v2412.npz")
+
+
+@pytest.fixture
+def cavity(tmp_path):
+    case = tmp_path / "cavity"
+    shutil.copytree(ROOT / "cases" / "cavity", case)
+    shutil.copy(DATA / "fvSolution.cavity.tight", case / "system" / "fvSolution")
+    return case
+
+
+@pytest.fixture
+def cavity_t01(cavity):
+    """The cavity restarted from OpenFOAM's own fields and flux at t = 0.1."""
+    for f in (DATA / "cavity_t0.1").iterdir():
+        shutil.copy(f, cavity / "0" / f.name)
+    return cavity
+
+
+def _steps(s, ref, times):
+    for t in times:
+        s.step()
+        yield max(maxrel(s.U.internal, ref[f"{t}/U"]), maxrel(s.p.internal, ref[f"{t}/p"]))
+
+
+@pytest.mark.parametrize("backend", ["face", "ell"])
+def test_icofoam_from_rest(cavity, ref, backend):
+    assert max(_steps(PimpleFoam(cavity, backend=backend, **QUIET), ref, ("0.005", "0.01", "0.015"))) < 1e-9
+
+
+@pytest.mark.parametrize("backend", ["face", "ell"])
+def test_icofoam_from_openfoam_state(cavity_t01, ref, backend):
+    assert max(_steps(PimpleFoam(cavity_t01, backend=backend, **QUIET), ref, ("0.105", "0.11"))) < 1e-9
+
+
+@pytest.mark.parametrize("backend", ["face", "ell"])
+def test_icofoam_backward(cavity, backend):
+    """backward: the first step is Euler, then two old levels of U and of the flux."""
+    f = cavity / "system" / "fvSchemes"
+    f.write_text(f.read_text().replace("Euler", "backward"))
+    ref = np.load(DATA / "cavity_backward_v2412.npz")
+    s = PimpleFoam(cavity, backend=backend, **QUIET)
+    assert max(_steps(s, ref, ("0.005", "0.01", "0.015", "0.02", "0.025"))) < 1e-9
+
+
+@pytest.mark.parametrize("dtype,bar", [(np.float64, 2e-6), (np.float32, 5e-6)])
+def test_icofoam_cavity_end_time(dtype, bar):
+    """The stock tutorial (PCG and smoothSolver tolerances as shipped) at t = 0.5 against OpenFOAM's own stock run.
+    The two sides stop their linear solves at different iterates, so the bar is the solver tolerance, not round-off."""
+    ref = np.load(DATA / "cavity_t0.5_v2412.npz")
+    s = PimpleFoam(ROOT / "cases" / "cavity", backend="ell", dtype=dtype, **QUIET)
+    for _ in range(100):
+        s.step()
+    assert abs(s.t - 0.5) < 1e-12
+    assert maxrel(np.asarray(s.U.internal, float), ref["U"]) < bar
+    assert maxrel(np.asarray(s.p.internal, float), ref["p"]) < bar
+
+
+@pytest.mark.parametrize("drop", ["ddt", "ddt_corr"])
+def test_a_dropped_old_time_term_fails(cavity_t01, ref, drop):
+    """The gate can fail: without the old-time velocity in the momentum equation, or without the old-time flux in
+    the pressure equation (ddtCorr), a step leaves OpenFOAM's by far more than the bar."""
+    s = PimpleFoam(cavity_t01, backend="ell", **QUIET)
+    if drop == "ddt":
+        ddt = s.ops.ddt
+        s.ops.ddt = lambda field, rDeltaT, old, c=1.0: ddt(field, rDeltaT, 0.0 * old, c)
+    else:
+        s.ops.ddt_coupling = lambda phiCorr, phi, U: 0.0 * phi
+    assert max(_steps(s, ref, ("0.105",))) > 1e-4
+
+
+def _direct(symmetric):
+    """A sparse direct solve in place of the Krylov loop: the 12,225-cell systems to round-off in a second."""
+    import scipy.sparse.linalg as spl
+    from ttfluid.solver import linsolve
+
+    def solve(A, x, b, c):
+        M = linsolve.to_csr(A).tocsc()
+        r0 = np.abs(b - M @ x).sum()
+        x[:] = spl.spsolve(M, np.asarray(b, np.float64))
+        return linsolve.Perf(r0, 0.0, 1)
+    return solve
+
+
+@pytest.fixture
+def pitz_transient(tmp_path):
+    """pitzDaily at OpenFOAM's own state after one pimpleFoam step of 1e-5 s (U, p, phi, k, omega, nut), with the
+    pimpleFoam tutorial's schemes: Euler, linearUpwind for U, upwind for k and omega."""
+    case = tmp_path / "pitzDaily"
+    shutil.copytree(ROOT / "cases" / "pitzDaily", case)
+    for d in ("0", "system"):
+        for f in (DATA / "pitz_transient" / d).iterdir():
+            shutil.copy(f, case / d / f.name)
+    return case
+
+
+def _pitz_error(case, application, drop_turbulence_old=False):
+    if application == "pisoFoam":
+        f = case / "system" / "fvSolution"
+        f.write_text(f.read_text().replace("PIMPLE", "PISO"))
+    s = PimpleFoam(case, application=application, backend="ell", **QUIET)
+    s.ops.krylov = _direct
+    if drop_turbulence_old:
+        ddt = s.ops.ddt
+        s.ops.ddt = lambda field, rDeltaT, old, c=1.0: ddt(field, rDeltaT, old if field.width == 3 else 0.0 * old, c)
+    ref = np.load(DATA / "pitz_transient" / "step3_v2412.npz")
+    for _ in range(2):
+        s.step()
+    t = s.turb
+    return max(maxrel(x.internal, ref[n]) for n, x in (("U", s.U), ("p", s.p), ("k", t.k), ("omega", t.omega), ("nut", t.nut)))
+
+
+@pytest.mark.parametrize("application", ["pisoFoam", "pimpleFoam"])
+def test_sst_transient_from_openfoam_state(pitz_transient, application):
+    """Steps 2 and 3. OpenFOAM's pisoFoam and pimpleFoam (one outer corrector) write the same fields here."""
+    assert _pitz_error(pitz_transient, application) < 1e-9
+
+
+def test_a_dropped_old_time_k_and_omega_fails(pitz_transient):
+    assert _pitz_error(pitz_transient, "pimpleFoam", drop_turbulence_old=True) > 1e-4
+
+
+@pytest.fixture
+def pitz_rest(tmp_path):
+    """pitzDaily with k-omega SST from the tutorial's initial fields, pimpleFoam, Euler, deltaT 1e-5."""
+    case = tmp_path / "pitzDaily"
+    shutil.copytree(ROOT / "cases" / "pitzDaily", case)
+    for f in (DATA / "pitz_transient" / "system").iterdir():
+        shutil.copy(f, case / "system" / f.name)
+    return case
+
+
+def _edit(case, file, old, new):
+    f = case / file
+    assert old in f.read_text(), (file, old)
+    f.write_text(f.read_text().replace(old, new))
+
+
+def _pimple_error(case, ref, steps):
+    s = PimpleFoam(case, backend="ell", **QUIET)
+    s.ops.krylov = _direct
+    ref = np.load(DATA / "pitz_pimple" / ref)
+    for _ in range(steps):
+        s.step()
+    t = s.turb
+    err = max(maxrel(x.internal, ref[n]) for n, x in (("U", s.U), ("p", s.p), ("k", t.k), ("omega", t.omega), ("nut", t.nut)))
+    return err, abs(s.t - float(ref["t"])) / float(ref["t"])
+
+
+@pytest.mark.parametrize("scheme,ref", [("Euler", "adjE_step3_v2412.npz"), ("backward", "adjB_step3_v2412.npz")])
+def test_adjustable_time_step_against_openfoam(pitz_rest, scheme, ref):
+    """pimpleFoam with adjustTimeStep, maxCo 0.5: OpenFOAM first cuts the step by the initial Courant number, then lets
+    it follow the flux (1.2e-5, 5.42e-6, 5.59e-6 s). Three steps: the time and every field."""
+    _edit(pitz_rest, "system/controlDict", "adjustTimeStep no;", "adjustTimeStep yes;")
+    _edit(pitz_rest, "system/controlDict", "maxCo           5;", "maxCo 0.5;")
+    _edit(pitz_rest, "system/fvSchemes", "Euler", scheme)
+    err, terr = _pimple_error(pitz_rest, ref, 3)
+    assert err < 1e-9 and terr < 1e-10, (err, terr)
+
+
+def test_adjustable_time_step_is_refused_by_the_device_program(pitz_rest):
+    from ttfluid.resident.program import build
+
+    _edit(pitz_rest, "system/controlDict", "adjustTimeStep no;", "adjustTimeStep yes;")
+    s = PimpleFoam(str(pitz_rest), backend="ell", dtype=np.float32, **QUIET)
+    with pytest.raises(NotImplementedError, match="adjustTimeStep yes"):
+        build(s, 1)
+
+
+def test_a_fixed_time_step_against_the_adjusted_run_fails(pitz_rest):
+    err, terr = _pimple_error(pitz_rest, "adjE_step3_v2412.npz", 3)
+    assert err > 1e-2 and terr > 1e-2, (err, terr)
+
+
+def test_three_outer_correctors_against_openfoam(pitz_rest):
+    """PIMPLE with nOuterCorrectors 3 and the momentum equation relaxed by 0.7 except in the final one; turbulence
+    is corrected in the final outer corrector only. Two steps."""
+    _edit(pitz_rest, "system/fvSolution", "nCorrectors         2;", "nCorrectors 2; nOuterCorrectors 3;")
+    _edit(pitz_rest, "system/fvSolution", "PIMPLE\n", "relaxationFactors { equations { U 0.7; UFinal 1; } }\nPIMPLE\n")
+    assert _pimple_error(pitz_rest, "outer3r_step2_v2412.npz", 2)[0] < 1e-9
+
+
+@pytest.mark.parametrize("outer,relax", [(2, True), (3, False)])
+def test_other_outer_correctors_or_relaxation_fail(pitz_rest, outer, relax):
+    """Controls: two outer correctors instead of three; three without the relaxation of U."""
+    _edit(pitz_rest, "system/fvSolution", "nCorrectors         2;", f"nCorrectors 2; nOuterCorrectors {outer};")
+    if relax:
+        _edit(pitz_rest, "system/fvSolution", "PIMPLE\n", "relaxationFactors { equations { U 0.7; UFinal 1; } }\nPIMPLE\n")
+    assert _pimple_error(pitz_rest, "outer3r_step2_v2412.npz", 2)[0] > 1e-4
+
+
+@pytest.mark.parametrize("outer", [3, 1])
+def test_outer_correctors_on_the_device_program(pitz_rest, outer):
+    """The traced program (fp32, emulator) with three outer correctors, two steps against OpenFOAM, on U: this early
+    in the impulsive start fp32 is percents off in p and nut (docs/accuracy.md). One outer corrector is the control."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+
+    _edit(pitz_rest, "system/fvSolution", "nCorrectors         2;", f"nCorrectors 2; nOuterCorrectors {outer};")
+    _edit(pitz_rest, "system/fvSolution", "PIMPLE\n", "relaxationFactors { equations { U 0.7; UFinal 1; } }\nPIMPLE\n")
+    f = pitz_rest / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    s = PimpleFoam(str(pitz_rest), backend="ell", dtype=np.float32, **QUIET)
+    me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    ref, st = np.load(DATA / "pitz_pimple" / "outer3r_step2_v2412.npz"), me.state()
+    err = {f: maxrel(np.asarray(st[f], float).reshape(ref[f].shape), ref[f]) for f in ("U", "p", "nut")}
+    print(outer, err)
+    assert (err["U"] < 5e-4) == (outer == 3) and (outer == 3 or err["U"] > 5e-3)
+
+
+@pytest.fixture
+def pitz_les(pitz_transient):
+    """pitzDaily from the tutorial's initial fields as an LES: Smagorinsky, delta cubeRootVol, nut zeroGradient on
+    the walls, the schemes and tolerances of the fixture above."""
+    case = pitz_transient
+    for f in ("U", "p"):
+        shutil.copy(ROOT / "cases" / "pitzDaily" / "0" / f, case / "0" / f)
+    for f in ("k", "omega", "phi"):
+        (case / "0" / f).unlink()
+    for f in ("0/nut", "constant/turbulenceProperties"):
+        shutil.copy(DATA / "pitz_les" / f, case / f)
+    return case
+
+
+LES_REF = {"Smagorinsky": "step2_v2412.npz", "WALE": "step2_wale_v2412.npz", "kEqn": "step2_keqn_v2412.npz"}
+
+
+def _set_les(case, model, coeffs=""):
+    f = case / "constant" / "turbulenceProperties"
+    f.write_text(f.read_text().replace("LESModel        Smagorinsky;", f"LESModel {model}; {coeffs}"))
+    if model == "kEqn":       # its transported field, from the tutorial's 0/k
+        shutil.copy(ROOT / "cases" / "pitzDaily" / "0" / "k", case / "0" / "k")
+
+
+def _les_error(case, model="Smagorinsky", coeffs=""):
+    _set_les(case, model, coeffs)
+    s = PimpleFoam(case, backend="ell", **QUIET)
+    s.ops.krylov = _direct
+    ref = np.load(DATA / "pitz_les" / LES_REF[model])
+    for _ in range(2):
+        s.step()
+    return {n: maxrel(x.internal, ref[n]) for n, x in (("U", s.U), ("p", s.p), ("nut", s.turb.nut))}
+
+
+def test_les_smagorinsky_against_openfoam(pitz_les):
+    """Two pimpleFoam steps of OpenFOAM v2412 with LESModel Smagorinsky. The case has one empty direction, where
+    OpenFOAM's cubeRootVol delta is sqrt(V / thickness)."""
+    assert max(_les_error(pitz_les).values()) < 1e-9
+
+
+def test_les_with_the_delta_of_a_3d_case_fails(pitz_les, monkeypatch):
+    from ttfluid.solver import turbulence
+    monkeypatch.setattr(turbulence, "cube_root_vol_delta", lambda mesh, les: np.cbrt(mesh.V))
+    assert _les_error(pitz_les)["nut"] > 1e-2
+
+
+def test_les_with_another_model_coefficient_fails(pitz_les):
+    assert _les_error(pitz_les, coeffs="SmagorinskyCoeffs { Ck 0.1; }")["nut"] > 1e-2
+
+
+@pytest.mark.parametrize("old,new,error,says", [
+    ("LESModel        Smagorinsky;", "LESModel dynamicKEqn;", ValueError, "dynamicKEqn"),
+    ("delta           cubeRootVol;", "delta vanDriest;", NotImplementedError, "vanDriest")])
+def test_les_model_or_delta_not_implemented_is_refused(pitz_les, old, new, error, says):
+    f = pitz_les / "constant" / "turbulenceProperties"
+    f.write_text(f.read_text().replace(old, new))
+    with pytest.raises(error, match=says):
+        PimpleFoam(pitz_les, backend="ell", **QUIET)
+
+
+def test_les_wale_against_openfoam(pitz_les):
+    assert max(_les_error(pitz_les, "WALE").values()) < 1e-9
+
+
+def test_les_keqn_against_openfoam(pitz_les):
+    """The one-equation model: k is transported (ddt, convection, diffusion by nut + nu, production, dissipation)."""
+    assert max(_les_error(pitz_les, "kEqn").values()) < 1e-9
+
+
+def test_les_keqn_with_another_dissipation_coefficient_fails(pitz_les):
+    assert _les_error(pitz_les, "kEqn", "kEqnCoeffs { Ce 2; }")["nut"] > 1e-4
+
+
+AVERAGE = """
+functions { fieldAverage1 { type fieldAverage; libs (fieldFunctionObjects); writeControl writeTime;
+    fields ( U { mean on; prime2Mean on; base time; %s } p { mean on; prime2Mean on; base time; } ); } }
+"""
+
+
+def test_field_average_against_openfoam(pitz_les):
+    """controlDict's fieldAverage of U and p over three steps of the Smagorinsky case: UMean, UPrime2Mean, pMean,
+    pPrime2Mean against the fields OpenFOAM v2412 writes. The instantaneous U is the control."""
+    f = pitz_les / "system" / "controlDict"
+    f.write_text(f.read_text() + AVERAGE % "")
+    s = PimpleFoam(pitz_les, backend="ell", **QUIET)
+    s.ops.krylov = _direct
+    for _ in range(3):
+        s.step()
+    ref = np.load(DATA / "pitz_les" / "step3_means_v2412.npz")
+    assert sorted(s.means) == ["UMean", "UPrime2Mean", "pMean", "pPrime2Mean"]
+    assert max(maxrel(x, ref[n].reshape(x.shape)) for n, x in s.means.items()) < 1e-9
+    assert maxrel(s.U.internal, ref["UMean"]) > 1e-2
+
+
+def test_field_average_on_the_device_program(pitz_les):
+    """The means as state of the traced program (fp32, emulator): UMean after three steps against OpenFOAM's file.
+    The instantaneous U of the same state is the control."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+
+    f = pitz_les / "system" / "controlDict"
+    f.write_text(f.read_text() + AVERAGE % "")
+    f = pitz_les / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    s = PimpleFoam(str(pitz_les), backend="ell", dtype=np.float32, **QUIET)
+    me = MachineEmu(Machine(build(s, 3), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    st, ref = me.state(), np.load(DATA / "pitz_les" / "step3_means_v2412.npz")
+    err = {n: maxrel(np.asarray(st[n], float).reshape(ref[n].shape), ref[n]) for n in ("UMean", "UPrime2Mean", "pMean")}
+    print(err)
+    assert err["UMean"] < 5e-4 and maxrel(np.asarray(st["U"], float).reshape(ref["UMean"].shape), ref["UMean"]) > 1e-2
+
+
+def test_field_average_with_a_window_is_refused(pitz_les):
+    f = pitz_les / "system" / "controlDict"
+    f.write_text(f.read_text() + AVERAGE % "window 1e-5;")
+    with pytest.raises(NotImplementedError, match="fieldAverage of U"):
+        PimpleFoam(pitz_les, backend="ell", **QUIET)
+
+
+def test_les_wale_with_another_coefficient_fails(pitz_les):
+    assert _les_error(pitz_les, "WALE", "WALECoeffs { Cw 0.3; }")["nut"] > 1e-2
+
+
+def _fixed_iter_history(cavity, n=3):
+    """icoFoam on the emulator of the device program (fp32) with p at tolerance 0 and a fixed maxIter, the HPC
+    benchmark's setting, on a mesh small enough to converge long before the count is up."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+
+    f = cavity / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "0", 1) + "\n")
+    text = f.read_text()
+    assert "maxIter" not in text.split("pFinal")[0]
+    f.write_text(text.replace("tolerance", "maxIter 1000; tolerance", 1))
+    s = PimpleFoam(str(cavity), backend="ell", dtype=np.float32, **QUIET)
+    c = s.case.solver_controls("pFinal")
+    assert c.tolerance == 0 and c.relTol == 0 and c.maxIter == 1000
+    me = MachineEmu(Machine(build(s, n), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    return me.history
+
+
+def test_fixed_iteration_pressure_solve_stays_finite_in_fp32(cavity):
+    """Past convergence the recursive residual keeps shrinking until rho = r.(M r) underflows and alpha is 0 / 0. The
+    solve ends at |rho| < VSMALL instead."""
+    h = _fixed_iter_history(cavity)
+    assert len(h) == 3 and all(np.isfinite(v) for r in h for v in r.values()), h[-1]
+
+
+def test_fixed_iteration_pressure_solve_without_the_rho_exit_fails(cavity, monkeypatch):
+    from ttfluid.resident import krylov
+
+    exit_test = krylov._converged
+    monkeypatch.setattr(krylov, "_converged", lambda r, r0, c, rho=None: exit_test(r, r0, c))
+    h = _fixed_iter_history(cavity)
+    assert not all(np.isfinite(v) for r in h for v in r.values())
+
+
+def _emulated(cavity, n, scheme):
+    """n steps of the cavity on the emulator of the device program (fp32), linear solves to 1e-7."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+
+    f = cavity / "system" / "fvSchemes"
+    f.write_text(f.read_text().replace("Euler", scheme))
+    f = cavity / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    s = PimpleFoam(str(cavity), backend="ell", dtype=np.float32, **QUIET)
+    me = MachineEmu(Machine(build(s, n), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    return me.state()
+
+
+@pytest.mark.parametrize("scheme,ok", [("backward", True), ("Euler", False)])
+def test_backward_on_the_device_program(cavity, scheme, ok):
+    """backward in the traced program: the level before the old one is extra state (U, its patch values, the flux),
+    and the first step is Euler through a weight on the step counter. Against OpenFOAM's backward run after 5
+    steps; the same program with Euler is the control and misses the bar by far."""
+    ref = np.load(DATA / "cavity_backward_v2412.npz")
+    st = _emulated(cavity, 5, scheme)
+    assert ("U_00" in st and "phi_00" in st) == ok
+    err = max(maxrel(np.asarray(st[f], float).reshape(ref[f"0.025/{f}"].shape), ref[f"0.025/{f}"]) for f in ("U", "p"))
+    print(scheme, err)
+    assert (err < 5e-6) == ok and (ok or err > 1e-3)
+
+
+@pytest.mark.parametrize("model,ck,ok", [("Smagorinsky", None, True), ("Smagorinsky", "Ck 0.1", False),
+                                         ("WALE", None, True), ("WALE", "Cw 0.3", False),
+                                         ("kEqn", None, True), ("kEqn", "Ck 0.1", False)])
+def test_les_on_the_device_program(pitz_les, model, ck, ok):
+    """The traced program (fp32, emulator) after 2 steps against OpenFOAM's nut: the model is arithmetic on grad U,
+    no solve. The same program with another model coefficient is the control (Ck cancels in WALE's nut, so Cw)."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+
+    f = pitz_les / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    _set_les(pitz_les, model, f"{model}Coeffs {{ {ck}; }}" if ck else "")
+    s = PimpleFoam(str(pitz_les), backend="ell", dtype=np.float32, **QUIET)
+    me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    ref = np.load(DATA / "pitz_les" / LES_REF[model])["nut"]
+    err = maxrel(np.asarray(me.state()["nut"], float).reshape(ref.shape), ref)
+    print(model, ck, err)
+    assert (err < 5e-4) == ok and (ok or err > 1e-2)
