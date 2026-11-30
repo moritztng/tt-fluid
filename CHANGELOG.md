@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format follows
   scheme is found through `divSchemes default` as in OpenFOAM.
 
 ### Added
+- `--cores N --pack J` (after `--` in `ttfluid run`): J copies of a small case at once on one chip, each on its own
+  block of N cores with its own state, result row and written case. Twenty copies of k-epsilon pitzDaily on 6 cores
+  each run on one Galaxy Blackhole chip in the 7.2 s one copy takes alone and end in the same state. See the tutorial.
 - LES Smagorinsky (delta `cubeRootVol`) in the host reference solver for pisoFoam and pimpleFoam: two steps on
   pitzDaily read OpenFOAM v2412 to 1e-9 in fp64 (five steps to 5.8e-11), with controls that fail. The
   device program traces it as it is (arithmetic on grad U, no solve). On one Blackhole chip, 100 steps of pitzDaily
