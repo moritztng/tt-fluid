@@ -1182,6 +1182,10 @@ class KEqn(LESEddyViscosity):
     solves = ("k",)
     kMin = SMALL
 
+    def validate(self, dtype):
+        self.bound(self.k, self.kMin)     # kEqn's constructor: a start field of zero takes its patches' share
+        self.correctNut()
+
     def coefficients(self, gU, gUb):
         return self.Ck, self.Ce
 

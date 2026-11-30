@@ -164,12 +164,13 @@ with `ruff` and a full-history `gitleaks` scan.
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
 - Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme and a fixed time step, PIMPLE
   with any number of outer correctors and equation relaxation. Graded against OpenFOAM with laminar flow, k-omega SST
-  and LES with the Smagorinsky, WALE or kEqn model (delta `cubeRootVol`). Not yet on the device: `adjustTimeStep yes`
+  and LES with the Smagorinsky, WALE, kEqn or dynamicKEqn (filter `simple`) model (delta `cubeRootVol`). Not yet on the device: `adjustTimeStep yes`
   (the CPU solver follows it, the device refuses it), other LES models and deltas. The transient solvers refuse field
   relaxation of p, MRF zones and porous zones. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
 - Boundary conditions: fixedValue, uniformFixedValue, surfaceNormalFixedValue, uniformNormalFixedValue (both without a
   ramp), zeroGradient, fixedGradient, totalPressure (incompressible form), inletOutlet, pressureInletOutletVelocity,
-  flowRateInletVelocity (constant volumetric rate, uniform profile), freestream, freestreamVelocity,
+  flowRateInletVelocity (constant volumetric rate, uniform profile), turbulentInlet (velocity, with an LES model,
+  CPU solver only: OpenFOAM's own random numbers on one process), freestream, freestreamVelocity,
   freestreamPressure (subsonic form), outletInlet, fixedFluxPressure (not together with MRF),
   noSlip, slip, symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions.
   inletOutlet and pressureInletOutletVelocity take flow both ways (no tangentialVelocity entry).

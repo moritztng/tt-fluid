@@ -331,6 +331,66 @@ def test_les_dynamic_keqn_against_openfoam(pitz_les):
     assert max(err["U"], err["p"]) < 1e-8 and err["nut"] < 1e-5
 
 
+@pytest.fixture
+def pitz_les_stock(tmp_path):
+    """OpenFOAM's pisoFoam/LES/pitzDaily tutorial as shipped (turbulentInlet, inletOutlet at the outlet, dynamicKEqn,
+    k from zero), with solver tolerances 1e-14."""
+    case = tmp_path / "pitzDaily"
+    shutil.copytree(ROOT / "cases" / "pitzDaily", case, ignore=shutil.ignore_patterns("0"))
+    shutil.copytree(DATA / "pitz_les_stock", case, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.npz"))
+    return case
+
+
+def _les_stock_error(case):
+    s = PimpleFoam(case, backend="ell", **QUIET)
+    s.ops.krylov = _direct
+    ref = np.load(DATA / "pitz_les_stock" / "step2_v2412.npz")
+    for _ in range(2):
+        s.step()
+    err = {n: maxrel(x.internal, ref[n]) for n, x in (("U", s.U), ("p", s.p), ("k", s.turb.k), ("nut", s.turb.nut))}
+    err["inlet"] = float(np.abs(s.U.bc["inlet"].value - ref["inlet"]).max())
+    print(err)
+    return err
+
+
+def test_les_stock_tutorial_against_openfoam(pitz_les_stock):
+    """Two steps of the tutorial as shipped. The inlet's random numbers are OpenFOAM's own (three updates by the
+    end of step 2: one at time index 0, after createPhi and before the first nut), and k starts from bound()'s
+    face average of the inlet value. nut carries the dynamic coefficients' conditioning, as in the test above."""
+    err = _les_stock_error(pitz_les_stock)
+    assert err["inlet"] < 1e-14 and max(err["U"], err["p"]) < 1e-9 and err["k"] < 1e-6 and err["nut"] < 1e-4
+
+
+@pytest.mark.parametrize("old, new", [("referenceField", "seed 1; referenceField"),
+                                      ("fluctuationScale (0.02 0.01 0.01)", "fluctuationScale (0.01 0.01 0.01)"),
+                                      ("referenceField", "alpha 0.2; referenceField")])
+def test_les_stock_tutorial_with_another_inlet_fails(pitz_les_stock, old, new):
+    f = pitz_les_stock / "0" / "U"
+    assert old in f.read_text()
+    f.write_text(f.read_text().replace(old, new, 1))
+    err = _les_stock_error(pitz_les_stock)
+    assert err["inlet"] > 1e-3 and err["U"] > 1e-5
+
+
+def test_turbulent_inlet_is_refused_by_the_device_program(pitz_les_stock):
+    from ttfluid.resident.program import build
+
+    s = PimpleFoam(str(pitz_les_stock), backend="ell", dtype=np.float32, **QUIET)
+    with pytest.raises(NotImplementedError, match="turbulentInlet runs on the CPU solver only"):
+        build(s, 1)
+
+
+def test_turbulent_inlet_with_a_ras_model_is_refused(pitz_transient):
+    f = pitz_transient / "0" / "U"
+    text = f.read_text()
+    i = text.index("inlet")
+    j = text.index("}", i)
+    f.write_text(text[:i] + "inlet\n    {\n        type turbulentInlet;\n        referenceField uniform (10 0 0);\n"
+                 "        fluctuationScale (0.02 0.01 0.01);\n        value uniform (10 0 0);\n    " + text[j:])
+    with pytest.raises(NotImplementedError, match="turbulentInlet with a RAS model"):
+        PimpleFoam(pitz_transient, backend="ell", **QUIET)
+
+
 def test_les_keqn_is_not_dynamic_keqn(pitz_les):
     assert _les_error(pitz_les, "kEqn", ref=LES_REF["dynamicKEqn"])["nut"] > 1e-2
 

@@ -54,6 +54,17 @@ class PimpleFoam(SimpleFoam):
         super().__init__(case, **kw)
         if self.mrf is not None or self.porous is not None:
             raise NotImplementedError(f"{self.application} with MRF or porous zones")
+        # createFields.H: createPhi takes the patch values of the file, then turbulence->validate() evaluates U's
+        # patches (turbulentInlet's first draw, at time index 0) before the first nut
+        starts = [b.start for b in self.U.bc.values() if hasattr(b, "start")]
+        if starts:
+            from .turbulence import LESEddyViscosity
+            if self.turb is not None and not isinstance(self.turb, LESEddyViscosity):
+                raise NotImplementedError("turbulentInlet with a RAS model")
+            for start in starts:
+                start()
+            if self.turb is not None:
+                self.turb.validate(self.U.internal.dtype)
         alg = self.case.solution[self.algorithm]
         self.nCorr = int(_scalar(alg.get("nCorrectors"), 1))
         self.nOuter = int(_scalar(alg.get("nOuterCorrectors"), 1)) if self.algorithm == "PIMPLE" else 1
@@ -118,6 +129,7 @@ class PimpleFoam(SimpleFoam):
         fields = [U, *(turb.fields()[:-1] if turb is not None else ())]
         x0 = {f.name: f.internal.copy() for f in fields}
         U0b, phi0 = {k: b.value.copy() for k, b in U.bc.items()}, self.phi
+        U.time_index = self.time + 1     # turbulentInlet draws once per time index
         # fvc::ddtCorr(U, phi): the part of the old flux that the interpolated old velocity does not carry
         phiCorr0 = phi0 - ops.flux(x0["U"], U0b)
         coupling = ops.ddt_coupling(phiCorr0, phi0, U)

@@ -17,6 +17,18 @@ All notable changes to this project are documented here. The format follows
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Added
+- LES model dynamicKEqn (filter `simple`), the model of OpenFOAM's pisoFoam/LES/pitzDaily tutorial, in the host
+  reference solver and the traced device program. Its coefficients are differences of filtered products that cancel
+  where the flow is smooth, so they are computed as moments about the cell value: two steps read OpenFOAM v2412 to
+  U and p 1e-9 and nut 3.4e-6 in fp64, and the traced program run in fp64 reads the host solver to 3.4e-6 (kEqn in
+  its place fails both). In fp32 the coefficients are ill-conditioned right after an impulsive start, so the model
+  is graded on time-averaged profiles, not per cell; that grade is not done yet.
+- Boundary condition turbulentInlet for U with an LES model, CPU solver only (the device program refuses it): the
+  random numbers are OpenFOAM's own, so the tutorial as shipped (turbulentInlet, inletOutlet, dynamicKEqn, k from
+  zero) reads OpenFOAM v2412 after two steps to U 2.0e-13, p 9.9e-13, k 2.8e-11 and nut 1.7e-10, with the inlet
+  values equal to 3e-17. Another seed, fluctuationScale or alpha fails (U 1.5e-3 or more). kEqn and dynamicKEqn
+  now bound k when the model is set up, as OpenFOAM's constructor does: a k field that starts at zero takes the
+  face average of its patch values.
 - `Gauss LUST grad(U)` for the convection of U (0.75 linear, 0.25 linearUpwind), the scheme of OpenFOAM's LES
   tutorials: three steps of the pitzDaily LES case read OpenFOAM v2412 to 2.4e-11 in fp64, and the device program
   traces it (emulator, two steps: nut 1.0e-4). linearUpwind against the same reference is 6e-2 off and fails.
