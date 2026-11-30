@@ -160,7 +160,13 @@ with `ruff` and a full-history `gitleaks` scan.
 
 ## Limitations
 
-- Incompressible flow only. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
+- Compressible flow: rhoSimpleFoam only, for one gas with hePsiThermo, pureMixture, perfectGas, hConst and constant
+  transport, energy in e or h, laminar or k-omega SST, without the `transonic` and `consistent` switches. Graded on
+  the tutorial aerofoilNACA0012 (Mach 0.72), see [docs/accuracy.md](docs/accuracy.md) section 6. In fp32 the pressure
+  residual of that case stays near 1.5e-3, so a device run ends on its iteration count and not on the case's
+  residualControl. Out of scope: rhoCentralFoam, sonicFoam, buoyant solvers, combustion and species, multi-region
+  conjugate heat transfer, radiation. Each is refused by name.
+- Otherwise incompressible flow. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
 - Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme and a fixed time step, PIMPLE
   with any number of outer correctors and equation relaxation. Graded against OpenFOAM with laminar flow, k-omega SST
