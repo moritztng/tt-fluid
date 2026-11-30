@@ -474,15 +474,30 @@ def test_les_on_the_device_program(pitz_les, model, ck, ok):
     assert (err < 5e-4) == ok and (ok or err > 1e-2)
 
 
-def _les_emulated_error(case, ref):
-    """Two steps of the LES case on the emulator of the device program (fp32, solves to 1e-7) against OpenFOAM."""
+@pytest.mark.parametrize("model,ok", [("dynamicKEqn", True), ("kEqn", False)])
+def test_les_dynamic_keqn_traced_in_fp64(pitz_les, model, ok):
+    """The traced dynamicKEqn program is the model: traced and emulated in float64 it follows OpenFOAM's nut after 2
+    steps in every cell as the CPU solver does. kEqn's constant coefficients are the control. In fp32 the worst
+    cell is not a grade two steps after the impulsive start: most of the domain is uniform below fp32's resolution
+    of U and the coefficient is a ratio of variances there (the fp32 CPU solver is 0.2 of max nut off in 5 % of
+    the cells, with a median of 7.5e-8)."""
+    _set_les(pitz_les, model, DYNAMIC if ok else "")
+    err = _les_emulated_error(pitz_les, LES_REF["dynamicKEqn"], dtype=np.float64)["nut"]
+    print(model, "fp64 trace", err)
+    assert (err < 1e-5) == ok and (ok or err > 1e-2)
+
+
+def _les_emulated_error(case, ref, dtype=np.float32):
+    """Two steps of the LES case on the emulator of the device program (fp32, solves to 1e-7) against OpenFOAM.
+    With dtype float64 the trace itself is checked: the case's 1e-14 tolerances stay."""
     from ttfluid.resident.machine import Machine
     from ttfluid.resident.memu import MachineEmu
     from ttfluid.resident.program import build
 
     f = case / "system" / "fvSolution"
-    f.write_text(f.read_text().replace("1e-14", "1e-7"))
-    s = PimpleFoam(str(case), backend="ell", dtype=np.float32, **QUIET)
+    if dtype == np.float32:
+        f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    s = PimpleFoam(str(case), backend="ell", dtype=dtype, **QUIET)
     me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
     me.run()
     ref, st = np.load(DATA / "pitz_les" / ref), me.state()
