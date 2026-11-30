@@ -155,3 +155,24 @@ def test_a_compressible_case_passes_and_its_gaps_are_named(tmp_path):
     _sub(case / "constant/thermophysicalProperties", r"transport(\s+)const", r"transport\1sutherland")
     v = tc.census(case)["verdict"]
     assert v.startswith("load: ") and "sutherland" in v
+
+
+def test_a_setups_tutorial_is_one_case_per_setup_and_never_common_alone(case, tmp_path):
+    """bump2D's layout: `common` holds the mesh and U, p; each setup brings its model and that model's fields. Read
+    alone, `common` has no turbulenceProperties and would pass as a laminar case."""
+    orig = tmp_path / "bump" / "setups.orig"
+    common = Path(shutil.copytree(case, orig / "common"))
+    for name, model in (("kOmegaSST", "kOmegaSST"), ("LRR", "LRR")):
+        (orig / name / "constant").mkdir(parents=True)
+        (common / "constant/turbulenceProperties").rename(orig / name / "constant/turbulenceProperties")
+        shutil.copy(orig / name / "constant/turbulenceProperties", common / "constant/turbulenceProperties")
+        _sub(orig / name / "constant/turbulenceProperties", r"RASModel\s+\w+", f"RASModel {model}")
+        (orig / name / "0.orig").mkdir()
+    (common / "constant/turbulenceProperties").unlink()
+    for f in ("k", "omega", "nut"):
+        (common / "0" / f).rename(orig / "kOmegaSST/0.orig" / f)
+    assert tc.census(common)["model"] == "laminar"                      # what the count must not be taken on
+    res = tc.run(tmp_path / "bump")
+    assert {k: r["verdict"] for k, r in res.items()} == {"setups.orig/LRR": "model: RAS LRR",
+                                                         "setups.orig/kOmegaSST": "PASS"}
+    assert {"U", "k", "omega", "nut"} <= set(res["setups.orig/kOmegaSST"]["bcs"])       # common's and the setup's

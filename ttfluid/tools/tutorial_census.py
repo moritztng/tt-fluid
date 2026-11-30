@@ -3,7 +3,8 @@
     python -m ttfluid.tools.tutorial_census TUTORIALS [--json out.json] [--solver simpleFoam]
 
 TUTORIALS is a tree of case directories (OpenFOAM's tutorials/, or one case). Every directory with a
-system/controlDict is a case. The cases of the solvers tt-fluid runs are listed one by one (`--solver` for one
+system/controlDict is a case. A tutorial that keeps its variants in `setups.orig` is one case per setup, the files of
+`common` with the setup's own over them as its Allrun assembles them, and never `common` alone. The cases of the solvers tt-fluid runs are listed one by one (`--solver` for one
 solver's only); a single case is listed whatever its solver. Per case the census records what it uses (solver, turbulence model, patch types,
 boundary conditions, fvOptions, schemes, mesh utilities of its Allrun) and a verdict:
 
@@ -18,8 +19,10 @@ A case is only PASS when the solver really loaded it. `unsupported` lists every 
 just the first, so the gaps table can say how many cases one feature alone unblocks.
 """
 import argparse
+import contextlib
 import json
 import re
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -219,9 +222,39 @@ def unsupported(f):
     return out
 
 
+_SETUP = {"0.orig": "0.orig", "0": "0.orig", "constant": "constant", "system": "system"}     # built 0/ = restored 0.orig
+
+
+@contextlib.contextmanager
+def _assembled(case):
+    """The directory to read for a case. For `setups.orig/<setup>` that is what the tutorial's Allrun copies together:
+    `common`, then the setup's 0.orig, constant and system files over it (links in a temporary directory)."""
+    common = case.parent / "common"
+    if case.parent.name != "setups.orig" or case.name == "common" or not common.is_dir():
+        yield case
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        for e in common.iterdir():
+            dst = Path(tmp) / e.name
+            if e.name not in _SETUP or not e.is_dir():
+                dst.symlink_to(e.resolve())
+                continue
+            dst.mkdir()
+            over = case / _SETUP[e.name]
+            own_mesh = (case / "system/blockMeshDict").exists()         # then common's built mesh is not this setup's
+            for f in {f.name: f for f in [*e.iterdir(), *(over.iterdir() if over.is_dir() else ())]}.values():
+                if not (own_mesh and f.name == "polyMesh"):
+                    (dst / f.name).symlink_to(f.resolve())
+        yield Path(tmp)
+
+
 def census(case):
     """One case: its features, every unsupported one, and the verdict (see the module docstring)."""
-    case = Path(case)
+    with _assembled(Path(case)) as d:
+        return _census(d)
+
+
+def _census(case):
     f = features(case)
     bad = unsupported(f)
     r = dict(f, unsupported=[f"{k}: {n}" for k, n in bad])
@@ -243,8 +276,14 @@ def census(case):
 
 
 def find_cases(root):
-    root = Path(root)
-    return sorted(p.parent.parent for p in root.rglob("system/controlDict"))
+    """Every case under root. Below a `setups.orig` the cases are the setups beside `common`, whatever they hold."""
+    root, out = Path(root), []
+    for c in sorted(p.parent.parent for p in root.rglob("system/controlDict")):
+        if c.parent.name != "setups.orig" or c == root:
+            out.append(c)
+        elif c.name == "common":
+            out += sorted(s for s in c.parent.iterdir() if s.is_dir() and s != c)
+    return out
 
 
 def run(root):
