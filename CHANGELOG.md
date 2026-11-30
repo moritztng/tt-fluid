@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Traced `adjustTimeStep yes` (including `maxCo`, `maxAlphaCo` and `writeControl adjustable`) unified in `PimpleFoam`
+  and enabled on the device for `interFoam` and `rhoPimpleFoam` (`compressibleCourantNo.H`). Unmodified
+  `interFoam/laminar/damBreak` and `interFoam/RAS/damBreak` run on one Blackhole chip to t = 0.25 s (99 and 88 steps,
+  wave front within 0.014 % and 0.0070 % of tank length against OpenFOAM v2412, volume within 0.0002 %, n=3
+  bit-identical); `rhoPimpleFoam/RAS/cavity` with `adjustTimeStep yes; maxCo 0.5` runs 10 and 50 steps on one chip
+  with `deltaT` within 2.0e-7 and fields within 1.9e-5 of OpenFOAM v2412 (fixed-step arms fail on both solvers).
 - Hybrid RANS-LES (DDES) turbulence models `SpalartAllmarasDDES` and `kOmegaSSTDDES`, with `cubeRootVol`,
   `maxDeltaxyz` and `maxDeltaxyzCubeRoot` deltas, in the host solver, on the emulator and on Tenstorrent devices
   (`tests/test_ddes.py`, `docs/accuracy.md` section 12). In float64, two tight `pimpleFoam` steps from OpenFOAM
