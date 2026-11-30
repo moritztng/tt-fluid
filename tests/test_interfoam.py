@@ -96,6 +96,25 @@ def test_arms_fail(tmp_path, ref, arm, monkeypatch, ops):
         assert s.alpha.internal.min() < -1e-6 or s.alpha.internal.max() > 1 + 1e-6
 
 
+def _predictor_on(case):
+    f = case / "system" / "fvSolution"
+    f.write_text(re.sub(r"\n    U\n", '\n    "(U|UFinal)"\n', f.read_text().replace("momentumPredictor   no", "momentumPredictor   yes")))
+    return case
+
+
+@BACKENDS
+def test_momentum_predictor(tmp_path, ref, ops):
+    """momentumPredictor yes against OpenFOAM run the same way; with the predictor skipped it must fail."""
+    case = _predictor_on(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"))
+    s = InterFoam(case, log=lambda *a: None, backend=ops)
+    assert s.momentumPredictor
+    for e in _errors(s, ref, ("mp/0.2005", "mp/0.201", "mp/0.2015")):
+        assert max(e.values()) < BAR, e
+    s = InterFoam(case, log=lambda *a: None, backend=ops)
+    s.momentumPredictor = False
+    assert next(_errors(s, ref, ("mp/0.2005",)))["U"] > 1e-5
+
+
 def test_adjustable_run_to_openfoam_state(tmp_path):
     """The tutorial's own time stepping (maxCo 1, maxAlphaCo 1, steps fitted to the write time) from rest to
     t = 0.2 s lands on OpenFOAM's state: the front has reached the obstacle."""
@@ -158,27 +177,31 @@ def test_alpha_equation_on_the_cell_centric_backend(tmp_path):
     assert maxrel(broken.alpha.internal, f.alpha.internal) > 1e-4
 
 
-@pytest.mark.parametrize("arm", [None, "compress", "limit"])
+@pytest.mark.parametrize("arm", [None, "compress", "limit", "predictor"])
 def test_device_program_on_the_emulator(tmp_path, ref, arm):
     """The traced program in fp32 on the emulator of the chip (16 cores), two time steps from OpenFOAM's state at
-    t = 0.2 s against OpenFOAM in fp64, solves to 1e-7. Without the compression flux or the limiter it must fail."""
+    t = 0.2 s against OpenFOAM in fp64, solves to 1e-7. Without the compression flux or the limiter it must fail.
+    "predictor" is the same check with momentumPredictor yes, against OpenFOAM run that way."""
     from ttfluid.resident.machine import Machine
     from ttfluid.resident.memu import MachineEmu
     from ttfluid.resident.program import build
     case = _case(tmp_path, 0.0005, DATA / "damBreak_t0.2")
+    if arm == "predictor":
+        _predictor_on(case)
     f = case / "system" / "fvSolution"
     f.write_text(f.read_text().replace("1e-14", "1e-7"))
     s = open_case(case, log=lambda *a: None, backend="ell", dtype=np.float32)
-    if arm:
+    key, on = ("mp/0.201/", True) if arm == "predictor" else ("0.201/", arm is None)
+    if not on:
         setattr(s, arm, False)
     me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
     me.run()
     st = me.state()
-    err = {n: maxrel(np.asarray(st[n], float).reshape(ref[f"0.201/{n}"].shape), ref[f"0.201/{n}"])
+    err = {n: maxrel(np.asarray(st[n], float).reshape(ref[key + n].shape), ref[key + n])
            for n in ("alpha.water", "U", "p_rgh")}
     print(arm, err)
     a = np.asarray(st["alpha.water"], float)
-    if arm is None:
+    if on:
         assert err["alpha.water"] < 5e-5 and err["U"] < 2e-3 and err["p_rgh"] < 1e-3, err
         assert -1e-6 <= a.min() and a.max() <= 1 + 1e-6
         # those errors are the 1e-7 solves: the fp64 solver at the same tolerance sits much closer to the fp32 program
