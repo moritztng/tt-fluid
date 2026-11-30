@@ -49,8 +49,9 @@ def test_a_transient_les_case_is_not_named_missing(case):
     _sub(case / "system/fvSchemes", r"default(\s+)Euler", r"default\1CrankNicolson 0.9")
     assert ("scheme", "ddt CrankNicolson 0.9") in tc.unsupported(tc.features(case))
     _sub(case / "system/controlDict", r"application\s+pisoFoam", "application simpleFoam")
-    _sub(case / "system/fvSchemes", r"default(\s+)CrankNicolson 0.9", r"default\1Euler")
-    assert ("scheme", "ddt Euler") in tc.unsupported(tc.features(case))
+    assert ("scheme", "ddt CrankNicolson 0.9") in tc.unsupported(tc.features(case))
+    _sub(case / "system/fvSchemes", r"default(\s+)CrankNicolson 0.9", r"default\1Euler")     # Euler in a steady case
+    assert not [u for u in tc.unsupported(tc.features(case)) if u[0] == "scheme"]
 
 
 BREAK = {       # one edit to the passing case -> the verdict it must turn into
@@ -58,9 +59,8 @@ BREAK = {       # one edit to the passing case -> the verdict it must turn into
     "model": ("constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", r"RASModel\1LRR", "model: RAS LRR"),
     "patch": ("constant/polyMesh/boundary", r"type(\s+)patch;", r"type\1cyclicAMI;", "patch: cyclicAMI"),
     "bc": ("0/U", r"type(\s+)fixedValue;", r"type\1codedFixedValue;", "bc: codedFixedValue"),
-    "scheme": ("system/fvSchemes", r"linearUpwind grad\(U\)", "LUST grad(U)", "scheme: div LUST"),
-    "nonOrth": ("system/fvSolution", r"nNonOrthogonalCorrectors\s+0", "nNonOrthogonalCorrectors 2",
-                "scheme: nNonOrthogonalCorrectors"),
+    "scheme": ("system/fvSchemes", r"linearUpwind grad\(U\)", "QUICK", "scheme: div QUICK"),
+    "laplacian": ("system/fvSchemes", r"Gauss linear corrected", "Gauss linear limited corrected", "scheme: laplacian Gauss linear limited corrected"),
 }
 
 
@@ -70,6 +70,17 @@ def test_one_missing_feature_is_named(case, kind):
     _sub(case / file, pattern, repl)
     r = tc.census(case)
     assert r["verdict"] == verdict and r["unsupported"] == [verdict]
+
+
+def test_a_scheme_with_a_number_is_not_named_missing(case):
+    """`limited corrected 0.33` and `cellLimited Gauss linear 1` are the solver's; the same words around a
+    coefficient that is no number, or cellMDLimited, are named."""
+    _sub(case / "system/fvSchemes", r"Gauss linear corrected", "Gauss linear limited corrected 0.33")
+    _sub(case / "system/fvSchemes", r"default(\s+)corrected;", r"default\1limited corrected 0.33;")
+    _sub(case / "system/fvSchemes", r"default(\s+)Gauss linear;", r"default\1cellLimited Gauss linear 1;")
+    assert tc.census(case)["verdict"] == "PASS"
+    _sub(case / "system/fvSchemes", r"cellLimited Gauss linear 1;", "cellMDLimited Gauss linear 1;")
+    assert tc.census(case)["verdict"] == "scheme: grad cellMDLimited Gauss linear 1"
 
 
 def test_an_fvoption_is_named_and_mrf_and_porosity_are_not(case):
