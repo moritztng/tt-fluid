@@ -463,8 +463,10 @@ def test_amg_global_image_roundtrip(tmp_path):
                 assert np.array_equal(ct[i, tab_gw[g] : tab_gw[g] + len(w)], np.array(w, np.uint32))
 
 
-def test_amg_global_emu_check():
-    """End-to-end run_mesh --emuonly --emu-check with --amg-global on 2x2 --block2d matches SimpleFoam."""
+@pytest.mark.parametrize("part", [(), ("--blocks",)])
+def test_amg_global_emu_check(part):
+    """End-to-end run_mesh --emuonly --emu-check with --amg-global on 2x2 --block2d matches SimpleFoam, with the
+    chips cut by the bisection and as the 2x2 grid (--blocks: every chip has a row and a column neighbour)."""
     if not CASE_PITZ.exists():
         pytest.skip("pitzDaily case missing")
     cmd = [
@@ -474,7 +476,7 @@ def test_amg_global_emu_check():
         "--sliced", "--lsched", "--hlate", "1", "--amg", "--amg-kind", "matched", "--amg-stack",
         "--amg-global", "--amg-min-core", "8",
         "--amg-shape", "agg=4,fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.35",
-        "--emuonly", "--emu-check",
+        "--emuonly", "--emu-check", *part,
     ]
     r = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=180)
     assert r.returncode == 0, f"run_mesh --emuonly --emu-check failed:\n{r.stdout}\n{r.stderr}"
