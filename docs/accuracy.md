@@ -636,10 +636,12 @@ step of a run is Euler, as OpenFOAM's is without old-time files; a start from a 
 `rho_0`, ...), where OpenFOAM takes backward at once, is refused.
 
 As a device program in single precision on the emulator (the same state with backward, eConst and LUST, a fixed
-inlet since turbulentInlet draws other numbers on a device): over three steps the initial residuals of p and k
-follow the float64 host solver to 2e-4 (bar 5e-4); with Euler's weights in the program k's residual is off by more than 2e-3
-from the second step on, which fails. U's and e's residuals (3e-7, 1e-5) are below what single precision resolves
-of them and are not in the check. Not on a chip yet.
+inlet since turbulentInlet draws other numbers on a device), three steps against the float64 host solver: U 1.4e-6
+and k 4.3e-7 of their largest value (bar 5e-6), p 1.5e-5, T 4.2e-5 and rho 2.8e-5 of their range (bar 1e-4; the
+host itself is 4e-11 from OpenFOAM here). The initial residuals of p and k follow the host's to 1.5e-4 (bar 5e-4);
+U's and e's residuals (3e-7, 1e-5) are below what single precision resolves of them and are not in the check, the
+fields are. With Euler's weights in the program the fields are off by up to 2.0e-3 (p) and k's residual by 4.6e-3,
+which fails. Not on a chip yet.
 
 The device program in single precision follows the host solver on the emulator: over three steps of the same case the
 initial residuals of U, p, k and omega agree to 1e-3, and a program with ddt(U) in place of ddt(rho, U) does not
