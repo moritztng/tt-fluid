@@ -4,9 +4,11 @@ A time step is the momentum equation with the time derivative, then PISO pressur
 PIMPLE repeats the pair nOuterCorrectors times. The momentum assembly and the pressure corrector are SimpleFoam's.
 """
 
+import numpy as np
+
 from .simple import SimpleFoam, _scalar
 
-GREAT = 1e15
+GREAT, SMALL = 1e15, 1e-15
 
 
 class PimpleFoam(SimpleFoam):
@@ -32,6 +34,11 @@ class PimpleFoam(SimpleFoam):
         self.deltaT = _scalar(self.case.control["deltaT"])
         self.deltaT0 = GREAT             # backward's first step is Euler (backwardDdtScheme::deltaT0_)
         self.t = _scalar(self.case.control.get("startTime"), 0.0)
+        # pimpleFoam alone adjusts the time step (setInitialDeltaT.H, setDeltaT.H); icoFoam and pisoFoam ignore the key
+        ctl = self.case.control
+        self.adjust = (self.application == "pimpleFoam"
+                       and str(ctl.get("adjustTimeStep", ["no"])[0]) in ("yes", "true", "on"))
+        self.maxCo, self.maxDeltaT = _scalar(ctl.get("maxCo"), 1.0), _scalar(ctl.get("maxDeltaT"), GREAT)
         self.old = None                  # [fields, U patch values, phi] of the step before the last one, for backward
         self.w00 = 0.0                   # 0 until that level exists (the first step is Euler), then 1
 
@@ -53,9 +60,26 @@ class PimpleFoam(SimpleFoam):
                         self.phi]
         return self.old
 
+    def courant(self):
+        """CourantNo.H: 0.5 max(sum over a cell's faces of |phi| / V) deltaT."""
+        phi, ops = self.phi, self.ops
+        mag = ops.surface(np.abs(phi.i), {k: np.abs(v) for k, v in phi.b.items()}) if hasattr(phi, "b") else np.abs(phi)
+        return 0.5 * float(np.max(ops.surface_integrate(mag))) * self.deltaT
+
+    def set_deltaT(self):
+        """The time step of the coming step from the Courant number of the current flux."""
+        if self.time == 0:                                   # setInitialDeltaT.H
+            co = self.courant()
+            if co > SMALL:
+                self.deltaT = min(self.maxCo * self.deltaT / co, min(self.deltaT, self.maxDeltaT))
+        f = self.maxCo / (self.courant() + SMALL)            # setDeltaT.H
+        self.deltaT = min(min(min(f, 1.0 + 0.1 * f), 1.2) * self.deltaT, self.maxDeltaT)
+
     def step(self):
         ops, U, turb = self.ops, self.U, self.turb
         res = {}
+        if self.adjust:
+            self.set_deltaT()
         rDeltaT = 1.0 / self.deltaT
         c, c0, c00 = self._ddt_coeffs()
         # the old-time level: every transported field, U's patch values and the flux

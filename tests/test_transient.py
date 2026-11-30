@@ -142,6 +142,96 @@ def test_a_dropped_old_time_k_and_omega_fails(pitz_transient):
 
 
 @pytest.fixture
+def pitz_rest(tmp_path):
+    """pitzDaily with k-omega SST from the tutorial's initial fields, pimpleFoam, Euler, deltaT 1e-5."""
+    case = tmp_path / "pitzDaily"
+    shutil.copytree(ROOT / "cases" / "pitzDaily", case)
+    for f in (DATA / "pitz_transient" / "system").iterdir():
+        shutil.copy(f, case / "system" / f.name)
+    return case
+
+
+def _edit(case, file, old, new):
+    f = case / file
+    assert old in f.read_text(), (file, old)
+    f.write_text(f.read_text().replace(old, new))
+
+
+def _pimple_error(case, ref, steps):
+    s = PimpleFoam(case, backend="ell", **QUIET)
+    s.ops.krylov = _direct
+    ref = np.load(DATA / "pitz_pimple" / ref)
+    for _ in range(steps):
+        s.step()
+    t = s.turb
+    err = max(maxrel(x.internal, ref[n]) for n, x in (("U", s.U), ("p", s.p), ("k", t.k), ("omega", t.omega), ("nut", t.nut)))
+    return err, abs(s.t - float(ref["t"])) / float(ref["t"])
+
+
+@pytest.mark.parametrize("scheme,ref", [("Euler", "adjE_step3_v2412.npz"), ("backward", "adjB_step3_v2412.npz")])
+def test_adjustable_time_step_against_openfoam(pitz_rest, scheme, ref):
+    """pimpleFoam with adjustTimeStep, maxCo 0.5: OpenFOAM first cuts the step by the initial Courant number, then lets
+    it follow the flux (1.2e-5, 5.42e-6, 5.59e-6 s). Three steps: the time and every field."""
+    _edit(pitz_rest, "system/controlDict", "adjustTimeStep no;", "adjustTimeStep yes;")
+    _edit(pitz_rest, "system/controlDict", "maxCo           5;", "maxCo 0.5;")
+    _edit(pitz_rest, "system/fvSchemes", "Euler", scheme)
+    err, terr = _pimple_error(pitz_rest, ref, 3)
+    assert err < 1e-9 and terr < 1e-10, (err, terr)
+
+
+def test_adjustable_time_step_is_refused_by_the_device_program(pitz_rest):
+    from ttfluid.resident.program import build
+
+    _edit(pitz_rest, "system/controlDict", "adjustTimeStep no;", "adjustTimeStep yes;")
+    s = PimpleFoam(str(pitz_rest), backend="ell", dtype=np.float32, **QUIET)
+    with pytest.raises(NotImplementedError, match="adjustTimeStep yes"):
+        build(s, 1)
+
+
+def test_a_fixed_time_step_against_the_adjusted_run_fails(pitz_rest):
+    err, terr = _pimple_error(pitz_rest, "adjE_step3_v2412.npz", 3)
+    assert err > 1e-2 and terr > 1e-2, (err, terr)
+
+
+def test_three_outer_correctors_against_openfoam(pitz_rest):
+    """PIMPLE with nOuterCorrectors 3 and the momentum equation relaxed by 0.7 except in the final one; turbulence
+    is corrected in the final outer corrector only. Two steps."""
+    _edit(pitz_rest, "system/fvSolution", "nCorrectors         2;", "nCorrectors 2; nOuterCorrectors 3;")
+    _edit(pitz_rest, "system/fvSolution", "PIMPLE\n", "relaxationFactors { equations { U 0.7; UFinal 1; } }\nPIMPLE\n")
+    assert _pimple_error(pitz_rest, "outer3r_step2_v2412.npz", 2)[0] < 1e-9
+
+
+@pytest.mark.parametrize("outer,relax", [(2, True), (3, False)])
+def test_other_outer_correctors_or_relaxation_fail(pitz_rest, outer, relax):
+    """Controls: two outer correctors instead of three; three without the relaxation of U."""
+    _edit(pitz_rest, "system/fvSolution", "nCorrectors         2;", f"nCorrectors 2; nOuterCorrectors {outer};")
+    if relax:
+        _edit(pitz_rest, "system/fvSolution", "PIMPLE\n", "relaxationFactors { equations { U 0.7; UFinal 1; } }\nPIMPLE\n")
+    assert _pimple_error(pitz_rest, "outer3r_step2_v2412.npz", 2)[0] > 1e-4
+
+
+@pytest.mark.parametrize("outer", [3, 1])
+def test_outer_correctors_on_the_device_program(pitz_rest, outer):
+    """The traced program (fp32, emulator) with three outer correctors, two steps against OpenFOAM, on U: this early
+    in the impulsive start fp32 is percents off in p and nut (docs/accuracy.md). One outer corrector is the control."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+
+    _edit(pitz_rest, "system/fvSolution", "nCorrectors         2;", f"nCorrectors 2; nOuterCorrectors {outer};")
+    _edit(pitz_rest, "system/fvSolution", "PIMPLE\n", "relaxationFactors { equations { U 0.7; UFinal 1; } }\nPIMPLE\n")
+    f = pitz_rest / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    s = PimpleFoam(str(pitz_rest), backend="ell", dtype=np.float32, **QUIET)
+    me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    ref, st = np.load(DATA / "pitz_pimple" / "outer3r_step2_v2412.npz"), me.state()
+    err = {f: maxrel(np.asarray(st[f], float).reshape(ref[f].shape), ref[f]) for f in ("U", "p", "nut")}
+    print(outer, err)
+    assert (err["U"] < 5e-4) == (outer == 3) and (outer == 3 or err["U"] > 5e-3)
+
+
+@pytest.fixture
 def pitz_les(pitz_transient):
     """pitzDaily from the tutorial's initial fields as an LES: Smagorinsky, delta cubeRootVol, nut zeroGradient on
     the walls, the schemes and tolerances of the fixture above."""

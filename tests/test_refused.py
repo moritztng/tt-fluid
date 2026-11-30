@@ -135,7 +135,8 @@ TRANSIENT_ENTRIES = [
     (SCHEMES, "Euler;", "steadyState;", "ddtSchemes default steadyState"),
     (SCHEMES, "default         orthogonal;", "default         corrected;", "laplacianSchemes default Gauss linear orthogonal"),
     (SCHEMES, "Gauss linear orthogonal;", "Gauss linear limited 0.5;", "laplacianSchemes default Gauss linear limited 0.5"),
-    ("system/controlDict", "deltaT ", "adjustTimeStep yes;\ndeltaT ", "adjustTimeStep yes"),
+    ("system/fvSolution", "PISO\n", "relaxationFactors { fields { p 0.3; } }\nPISO\n", "relaxationFactors fields p 0.3"),
+    ("system/fvSolution", "PISO\n{", "PISO\n{ turbOnFinalIterOnly no;", "PISO turbOnFinalIterOnly no"),
 ]
 
 
