@@ -159,6 +159,16 @@ the program still reaches its end, so a bad program returns a diagnosis instead 
 order. A device run without `--no-check` runs the emulator first and records the largest difference (`vs_emu` in the
 result row). The test suite runs the emulator on pitzDaily on one and two chips.
 
+### Time stepping
+
+For icoFoam, pisoFoam and pimpleFoam the traced unit is one time step of `PimpleFoam` (`ttfluid/solver/pimple.py`),
+which shares its assembly and its pressure corrector with `SimpleFoam`. The time loop stays on the device like the
+SIMPLE loop. With the Euler scheme a step adds no state: the old velocity and flux are the step's own inputs, kept
+live until the last corrector. The backward scheme keeps one more time level as state: three cell vectors for the
+velocity, one vector per face slot for the flux, and one each for k and omega with k-omega SST. On the cavity with
+1,000,000 cells (icoFoam, one chip) that is 9 more vectors in DRAM, 104 instead of 95, about 36 MB, and no more L1:
+both programs use the same 183 tiles per core.
+
 ## Chips, boards and meshes
 
 `--chips K` maps to a ttnn mesh: 1 = `1,1`, 2 = `1,2` (a p300 board), 4 = `2,2`, 8 = `2,4`, 32 = `4,8` (a Galaxy).
