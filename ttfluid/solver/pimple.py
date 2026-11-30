@@ -129,6 +129,10 @@ class PimpleFoam(SimpleFoam):
         """fvm::ddt(f): c f / deltaT against `old`, the old levels with their coefficients folded in."""
         return self.ops.ddt(f, rDeltaT, old, c)
 
+    def time_scale(self):
+        """1 / deltaT of the coming step: one number here, a cell field under interFoam's localEuler."""
+        return 1.0 / self.deltaT
+
     def before_momentum(self, rDeltaT):
         """What an outer corrector transports before its momentum equation: nothing here, interFoam's alpha."""
 
@@ -137,7 +141,7 @@ class PimpleFoam(SimpleFoam):
         res = {}
         if self.adjust:
             self.set_deltaT()
-        rDeltaT = 1.0 / self.deltaT
+        rDeltaT = self.time_scale()
         c, c0, c00 = self._ddt_coeffs()
         # the old-time level: every transported field, U's patch values and the flux
         fields = [U, *(turb.fields()[:-1] if turb is not None else ())]
@@ -152,7 +156,7 @@ class PimpleFoam(SimpleFoam):
             x00, U00b, phi00 = self.old_old()
             old = {n: x - c00 * x00[n] for n, x in old.items()}
             phiCorr = phiCorr - c00 * (phi00 - ops.flux(x00["U"], U00b))
-        ddt_corr = coupling * rDeltaT * phiCorr
+        ddt_corr = coupling * (rDeltaT if np.ndim(rDeltaT) == 0 else ops.interp(rDeltaT)) * phiCorr
         ddt = lambda f: self._ddt(f, rDeltaT, old[f.name], c)
         if turb is not None:
             turb.ddt = ddt

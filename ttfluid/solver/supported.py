@@ -32,14 +32,16 @@ DDT = {False: ("steadyState", "Euler"), True: ("Euler", "backward")}
 # interFoam (two phases, MULES): the schemes of each fvSchemes section and of its three convection terms, then the
 # fvSolution switches under PIMPLE and under the alpha solver entry
 VOF = ("interFoam",)
-VOF_SCHEMES = {"ddtSchemes": ("Euler",), "gradSchemes": ("Gauss linear",), "laplacianSchemes": ("Gauss linear corrected",),
+VOF_SCHEMES = {"ddtSchemes": ("Euler", "localEuler"), "gradSchemes": ("Gauss linear",), "laplacianSchemes": ("Gauss linear corrected",),
                "snGradSchemes": ("corrected",), "interpolationSchemes": ("linear",)}
 VOF_DIV = {"div(rhoPhi,U)": ("Gauss upwind", "Gauss linear", "Gauss linearUpwind grad(U)"),
            "div(phi,alpha)": ("Gauss vanLeer",), "div(phirb,alpha)": ("Gauss linear",),
            "div(((rho*nuEff)*dev2(T(grad(U)))))": ("Gauss linear",)}
 # key: (the value implemented, what OpenFOAM takes when the key is missing)
 VOF_PIMPLE = {"nOuterCorrectors": ("1", "1"), "nNonOrthogonalCorrectors": ("0", "0")}
-VOF_ALPHA = {"nAlphaSubCycles": ("1", "1"), "MULESCorr": ("yes", "no"), "alphaApplyPrevCorr": ("no", "no")}
+# under localEuler: the two alpha-driven reshapings of the time-step field (OpenFOAM runs 1 and 5 sweeps by default)
+VOF_LTS = {"nAlphaSpreadIter": ("0", "1"), "nAlphaSweepIter": ("0", "5")}
+VOF_ALPHA = {"nAlphaSubCycles": ("1", "1"), "MULESCorr": ("yes", "no")}
 INTERPOLATION = ("linear",)
 # the fields each turbulence model convects, beside U (laminar: none)
 TRANSPORTED = {"kOmegaSST": ("k", "omega"), "kEpsilon": ("k", "epsilon"), "realizableKE": ("k", "epsilon"),
@@ -281,7 +283,9 @@ def vof_refusals(case):
         if model != "Newtonian":
             out.append(("constant/transportProperties", f"{ph} transportModel", model, "Newtonian"))
     alpha = lookup(sol.get("solvers", {}), f"alpha.{phases[0]}") if phases else None
-    for sec, d, wants in (("PIMPLE", sol.get("PIMPLE", {}), VOF_PIMPLE), ("solvers alpha", alpha or {}, VOF_ALPHA)):
+    lts = _words(S.get("ddtSchemes", {}).get("default", "")) == "localEuler"
+    for sec, d, wants in (("PIMPLE", sol.get("PIMPLE", {}), {**VOF_PIMPLE, **(VOF_LTS if lts else {})}),
+                          ("solvers alpha", alpha or {}, VOF_ALPHA)):
         out += [("system/fvSolution", f"{sec} {k}", v, want) for k, (want, default) in wants.items()
                 for v in [_words(d.get(k, default))] if not _same(v, want)]
     for name, f in sol.get("relaxationFactors", {}).get("fields", {}).items():

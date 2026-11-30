@@ -225,7 +225,7 @@ REFUSED = {     # one edit to the shipped case -> the entry InterFoam must refus
     "snGrad": (SCHEMES, r"default(\s+)corrected", r"default\1uncorrected", "snGradSchemes default", "uncorrected"),
     "grad": (SCHEMES, r"default(\s+)Gauss linear;", r"default\1cellLimited Gauss linear 1;", "gradSchemes default", "cellLimited Gauss linear 1"),
     "interpolation": (SCHEMES, r"default(\s+)linear;", r"default\1cubic;", "interpolationSchemes default", "cubic"),
-    "ddt": (SCHEMES, r"default(\s+)Euler", r"default\1localEuler", "ddtSchemes default", "localEuler"),
+    "ddt": (SCHEMES, r"default(\s+)Euler", r"default\1CrankNicolson 0.9", "ddtSchemes default", "CrankNicolson 0.9"),
     "sub-cycles": (SOLUTION, r"nAlphaSubCycles\s+1", "nAlphaSubCycles 2", "solvers alpha nAlphaSubCycles", "2"),
     "explicit MULES": (SOLUTION, r"MULESCorr\s+yes", "MULESCorr no", "solvers alpha MULESCorr", "no"),
     "outer correctors": (SOLUTION, r"nOuterCorrectors\s+1", "nOuterCorrectors 2", "PIMPLE nOuterCorrectors", "2"),
@@ -268,16 +268,89 @@ def test_a_turbulent_case_is_refused(tmp_path):
         open_case(case)
 
 
-def test_local_time_stepping_and_a_moving_mesh_are_refused(tmp_path):
-    case = _case(tmp_path, 0.001)
-    open_case(case, log=lambda *a: None)
+LTS = """    maxCo 1;
+    maxAlphaCo 0.5;
+    rDeltaTSmoothingCoeff 0.05;
+    rDeltaTDampingCoeff 0.5;
+    nAlphaSpreadIter 0;
+    nAlphaSweepIter 0;
+    maxDeltaT 1;
+"""
+
+
+def _lts_case(tmp_path, pimple=LTS):
+    """damBreak from OpenFOAM's t = 0.2 s state under `ddtSchemes default localEuler`."""
+    case = _case(tmp_path, 1, DATA / "damBreak_t0.2")
     f = case / "system" / "fvSchemes"
-    text = f.read_text()
-    f.write_text(re.sub(r"(ddtSchemes\s*\{\s*default\s+)Euler", r"\1localEuler", text))
-    with pytest.raises(NotImplementedError, match="localEuler"):
-        open_case(case)
+    f.write_text(re.sub(r"(ddtSchemes\s*\{\s*default\s+)Euler", r"\1localEuler", f.read_text()))
+    f = case / "system" / "fvSolution"
+    f.write_text(re.sub(r"(PIMPLE\s*\{)", r"\1\n" + pimple, f.read_text()))
+    return case
+
+
+@BACKENDS
+def test_local_time_stepping(tmp_path, ops):
+    """Three localEuler steps against OpenFOAM v2412 (the same case, 1e-14 solves). With OpenFOAM's own time-step
+    field the fields agree to the bar. The field itself is OpenFOAM's or up to 1 % above it: fvc::smooth stops
+    inside FaceCellWave's 1 % propagation tolerance, `inter.smooth` goes to the fixed point. Without the smoothing
+    it is not that field."""
+    ref = np.load(DATA / "damBreak_lts_v2412.npz")
+    quiet = lambda *a: None
+    s = InterFoam(_lts_case(tmp_path), log=quiet, backend=ops)
+    off = s.time_scale() / ref["1.2/rDeltaT"] - 1.0
+    assert -1e-12 < off.min() and off.max() < 1e-2 and s.smooth_sweeps > 10
+    s.smoothing = False
+    assert np.abs(s.time_scale() / ref["1.2/rDeltaT"] - 1.0).max() > 0.5
+    own = s.time_scale
+    for t in ("1.2", "2.2", "3.2"):
+        s.time_scale = lambda t=t: (setattr(s, "rDeltaT", ref[f"{t}/rDeltaT"]), s.rDeltaT)[1]
+        s.step()
+        for f in s.fields():
+            assert maxrel(f.internal, ref[f"{t}/{f.name}"]) < BAR, (t, f.name)
+    s.time_scale = own          # from the third step on the field may fall by at most half a step
+    assert (s.time_scale() >= 0.5 * ref["3.2/rDeltaT"]).all()
+
+
+def _hull_switches(tmp_path):
+    """The localEuler case with DTCHull's other switches: alphaApplyPrevCorr, ten limiter iterations, hRef 0.1 m."""
+    case = _lts_case(tmp_path)
+    f = case / "system" / "fvSolution"
+    text, n = re.subn(r"MULESCorr\s+yes;", "MULESCorr yes;\n alphaApplyPrevCorr yes;\n nLimiterIter 10;", f.read_text())
+    assert n == 1
     f.write_text(text)
+    (case / "constant" / "hRef").write_text((case / "constant" / "g").read_text().replace("(0 -9.81 0)", "0.1")
+                                            .replace("[0 1 -2 0 0 0 0]", "[0 1 0 0 0 0 0]"))
+    return case
+
+
+@pytest.mark.parametrize("arm", [None, "previous correction", "hRef", "limiter iterations"])
+def test_previous_correction_and_reference_height(tmp_path, arm):
+    """Three steps with the last step's flux correction applied first and p_rgh measured from hRef, against OpenFOAM
+    v2412; each piece left out misses the bar."""
+    ref = np.load(DATA / "damBreak_lts_prev_v2412.npz")
+    case = _hull_switches(tmp_path)
+    if arm == "hRef":
+        (case / "constant" / "hRef").unlink()
+    s = InterFoam(case, log=lambda *a: None, backend="ell")
+    if arm == "previous correction":
+        s.prev_corr = False
+    if arm == "limiter iterations":
+        s.nLimiterIter = 3
+    worst = 0.0
+    for t in ("1.2", "2.2", "3.2"):
+        s.time_scale = lambda t=t: (setattr(s, "rDeltaT", ref[f"{t}/rDeltaT"]), s.rDeltaT)[1]
+        s.step()
+        worst = max(worst, *(maxrel(f.internal, ref[f"{t}/{f.name}"]) for f in s.fields()))
+    assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
+
+
+def test_local_time_stepping_with_alpha_spreading_and_a_moving_mesh_are_refused(tmp_path):
+    from ttfluid.solver.supported import Refused
+    with pytest.raises(Refused, match="nAlphaSpreadIter 1") as e:      # OpenFOAM's defaults: 1 spread, 5 sweeps
+        open_case(_lts_case(tmp_path, pimple=""))
+    assert [x[1] for x in e.value.entries] == ["PIMPLE nAlphaSpreadIter", "PIMPLE nAlphaSweepIter"]
+    case = _case(tmp_path / "moving", 0.001)
+    open_case(case, log=lambda *a: None)
     (case / "constant" / "dynamicMeshDict").write_text("FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\n")
     with pytest.raises(NotImplementedError, match="moving mesh"):
         open_case(case)
-
