@@ -338,6 +338,26 @@ def limited_linear_weights(psi, phi, k=1.0, v=False):
     return limited_weights(psi, phi, lambda r: np.maximum(np.minimum(2.0 / max(k, SMALL) * r, 1.0), 0.0), v=v)
 
 
+def filtered_linear3_weights(psi, phi, k, v=False):
+    """filteredLinear3(k) / filteredLinear3V(k) face weights (OpenFOAM filteredLinear3[V].H)."""
+    mesh = psi.mesh
+    o, n = mesh.owner[:mesh.nInternalFaces], mesh.neighbour
+    d = mesh.C[n] - mesh.C[o]
+    g, _ = fvc.grad(psi)
+    if psi.width == 1:
+        df = psi.internal[n] - psi.internal[o]
+        dP = 2.0 * _dot(d, g[o])
+        dN = 2.0 * _dot(d, g[n])
+    else:
+        assert v, "filteredLinear3 on a vector field requires filteredLinear3V"
+        dfV = psi.internal[n] - psi.internal[o]
+        df = _dot(dfV, dfV)
+        dP = 2.0 * _dot(dfV, _vdot(d, g[o]))
+        dN = 2.0 * _dot(dfV, _vdot(d, g[n]))
+    lim = np.clip(1.0 - k * (dN - df) * (dP - df) / np.maximum((dN + dP) ** 2, 1e-15), 0.0, 1.0)
+    return lim * mesh.weights + (1.0 - lim) * upwind_weights(phi)
+
+
 def div(phi, phib, psi, scheme, bounded=True):
     """Gauss convection fvm::div(phi, psi). scheme: 'upwind' | 'linearUpwind' | 'LUST' | ('limitedLinear', k) | 'linear'."""
     mesh = psi.mesh
@@ -361,6 +381,8 @@ def div(phi, phib, psi, scheme, bounded=True):
             w, corr = 0.75 * mesh.weights + 0.25 * w, 0.25 * corr
     elif isinstance(scheme, tuple) and scheme[0] in ("limitedLinear", "limitedLinearV"):
         w = limited_linear_weights(psi, phi, scheme[1], v=scheme[0] == "limitedLinearV")
+    elif isinstance(scheme, tuple) and scheme[0] in ("filteredLinear3", "filteredLinear3V"):
+        w = filtered_linear3_weights(psi, phi, scheme[1], v=scheme[0] == "filteredLinear3V")
     elif scheme == "vanLeerV":
         w = limited_weights(psi, phi, van_leer, v=True)
     else:
