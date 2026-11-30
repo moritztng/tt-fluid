@@ -160,6 +160,8 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
         bad(f"divSchemes {key}", lookup(divs, key) or "(no entry)", "Gauss linear")
     for sec, ok in (("laplacianSchemes", LAPLACIAN), ("snGradSchemes", SNGRAD), ("interpolationSchemes", INTERPOLATION)):
         for key, v in S.get(sec, {}).items():
+            if key == "default" and _words(v) == "none" and sec != "interpolationSchemes":
+                continue        # every term then needs its own entry: checked per field below
             if not (_words(v) in ok if sec == "interpolationSchemes" else _corrected(_words(v), sec == "laplacianSchemes")):
                 bad(f"{sec} {key}", v, " | ".join(ok))
     for name in transported + ("p",):
@@ -168,6 +170,8 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
         except ValueError as e:
             if str(e).startswith("laplacianSchemes:"):
                 bad(f"laplacianSchemes laplacian(*,{name})", str(e).split(": ", 1)[1], "one scheme per field")
+            elif str(e) == "none":      # `default none` and no entry for this field's laplacian or snGrad
+                bad(f"laplacianSchemes / snGradSchemes for {name}", "none", "an entry for the field")
     if turbulence:
         wd = S.get("wallDist", {})
         if _words(wd.get("method", "meshWave")) != "meshWave":
