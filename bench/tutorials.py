@@ -339,6 +339,15 @@ def solve(case, out, edit=None, steps=None):
     np.savez(out, **{f.name: np.asarray(f.internal) for f in s.fields()})
 
 
+def written(ref, names):
+    """(the fields of `names` OpenFOAM wrote into its time directory ref, those it did not): a compressible solver
+    carries its energy and OpenFOAM writes the temperature only, so the energy is compared through T."""
+    there = [n for n in names if (Path(ref) / n).exists() or (Path(ref) / f"{n}.gz").exists()]
+    if not {"U", "p"} & set(there):
+        raise FileNotFoundError(f"{ref} holds none of U, p")
+    return there, [n for n in names if n not in there]
+
+
 def last_time(case):
     """The newest time directory of a case that is not its start."""
     times = sorted((float(d.name), d) for d in Path(case).iterdir() if d.is_dir() and re.fullmatch(r"[\d.eE+-]+", d.name))
@@ -444,7 +453,7 @@ def grade(work, res, timeout=7200, save=lambda res: None):
         elif p.returncode:
             r["grade"] = "CRASHES: " + " ".join(p.stderr.split())[-160:]
         else:
-            names = list(np.load(d / "ours.npz"))
+            names, r["unwritten"] = written(ref, list(np.load(d / "ours.npz")))
             r["vs_openfoam"] = e = distance(d / "ours.npz", ref, names)
             r["self"] = f = distance(ref2, ref, names, level=pinned(d)) if ref2 else {}
             r["grade"] = verdict(e, f)
