@@ -9,6 +9,7 @@ AICLK 1350 MHz sampled during each run (recorded in each row), three runs per ro
 | `PIM100.jsonl` | pimpleFoam, pitzDaily with k-omega SST (12,225 cells), deltaT 1e-5 | 100 | 22.1 ms |
 | `PISO100.jsonl` | pisoFoam, same case | 100 | 22.1 ms |
 | `BWPIM100.jsonl` | pimpleFoam, same case, backward time scheme | 100 | 22.3 ms |
+| `LES100.jsonl` | pimpleFoam, same mesh, LES Smagorinsky (sha 34e275d, chip 9, AICLK 1350, 3 runs) | 100 | 21.4 ms |
 | `H1M.jsonl` | icoFoam, HPC lid-driven cavity 3D, 1 M cells | 15 | 58.7 ms |
 | `CAVBAD.jsonl`, `PIMBAD.jsonl` | controls: `--broken-arm ddt-old` drops the old-time value | | fail their accuracy gate, as they must |
 
