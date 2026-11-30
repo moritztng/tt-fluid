@@ -14,6 +14,17 @@ All notable changes to this project are documented here. The format follows
   scheme is found through `divSchemes default` as in OpenFOAM.
 
 ### Added
+- Cyclic patches with matching faces, translational and rotational.
+- `constant/MRFProperties` zones with a constant omega, and a pressure pinned by `pRefCell` / `pRefValue`.
+- Porous zones: fvOptions `explicitPorositySource` with the DarcyForchheimer or fixedCoeff model on a cellZone.
+- Boundary conditions surfaceNormalFixedValue and uniformNormalFixedValue (constant value, no ramp), and
+  inletOutlet and pressureInletOutletVelocity with flow entering and leaving through the patch.
+- Boundary condition totalPressure in its incompressible form (p0 minus the dynamic head where the flow enters).
+- Boundary condition flowRateInletVelocity for a constant volumetric flow rate with the uniform profile.
+- `relaxationFactors { fields { p } }` is applied. It was ignored before, so a SIMPLE case without `consistent yes`
+  ran with unrelaxed pressure.
+- A case with a cyclicAMI, cyclicACMI, cyclicSlip, mixingPlane or wedge patch, or with an fvOption the solver does not
+  model, is refused by name instead of running as something else.
 - Turbulence models beside k-omega SST: k-epsilon, realizable k-epsilon, Spalart-Allmaras and laminar flow, in the
   reference solver and on the device. `RASModel` or `simulationType laminar` in `constant/turbulenceProperties`
   selects one, and the stock simpleFoam pitzDaily tutorial (k-epsilon) runs as shipped. Each model matches OpenFOAM
