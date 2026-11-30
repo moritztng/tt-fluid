@@ -79,7 +79,8 @@ class PimpleFoam(SimpleFoam):
         the second-order part, so the device program holds one scalar instead of branching on the step number."""
         if self.ddt == "Euler":
             return 1.0, 1.0, 0.0
-        dt, dt0 = self.deltaT, self.deltaT if self.deltaT0 == GREAT else self.deltaT0
+        dt = self.deltaT
+        dt0 = dt if not hasattr(self.deltaT0, "tr") and self.deltaT0 == GREAT else self.deltaT0
         c00 = self.w00 * (dt * dt / (dt0 * (dt + dt0)))
         c = 1.0 + self.w00 * (dt / (dt + dt0))
         return c, c + c00, c00
