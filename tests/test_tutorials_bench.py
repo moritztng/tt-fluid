@@ -251,7 +251,45 @@ def test_a_chip_leg_hands_the_sysfs_nodes_to_the_device_runner(tmp_path, monkeyp
     seen = []
     monkeypatch.setattr(subprocess, "run", lambda argv, **k: seen.append(argv) or types.SimpleNamespace(
         returncode=2, stdout="", stderr="usage"))
-    row, why = tutorials._device(tmp_path, 10, 2, "bh12", 5, "8,9")
+    row, why = tutorials._device(tmp_path / "case", tmp_path / "out", 10, 2, "bh12", 5, "8,9")
     argv = seen[0]
     assert row == {} and why.startswith("RUN-FAILS rc 2")
     assert argv[argv.index("--") + 1:] == ["--sysfs-nodes", "8,9"] and "--sysfs-nodes" not in argv[:argv.index("--")]
+
+
+def _vol(kind, value):
+    cls = "volVectorField" if kind == "vector" else "volScalarField"
+    return (f"FoamFile {{ version 2.0; format ascii; class {cls}; object f; }}\ndimensions [0 0 0 0 0 0 0];\n"
+            f"internalField uniform {value};\nboundaryField {{ }}\n")
+
+
+def test_a_chip_leg_runs_the_tight_copy_and_its_arm_reads_a_changed_copy(tmp_path, monkeypatch):
+    """Bar b (DECISIONS tut T21) runs the copy bar a' graded and compares with OpenFOAM's run of it; a tutorial
+    without that copy gets no leg, and the arm changes one text in a copy of its own, never in the tight copy."""
+    d = tmp_path / "tight/t/a"
+    for t, u in (("0", 1.0), ("10", 2.0)):
+        (d / t).mkdir(parents=True)
+        (d / t / "U").write_text(_vol("vector", f"({u} 0 0)"))
+        (d / t / "p").write_text(_vol("scalar", "0"))
+    (d / "system").mkdir()
+    (d / "system/fvSchemes").write_text("div(phi,k) bounded Gauss limitedLinear 1;\n")
+    np.savez(d / "ours.npz", U=np.array([[2.0, 0, 0]]), p=np.array([0.0]))
+    out = tmp_path / "dev"
+    (out / "0").mkdir(parents=True)
+    (out / "0/U").write_text(_vol("vector", "(2.001 0 0)"))
+    (out / "0/p").write_text(_vol("scalar", "0"))
+    seen = []
+    monkeypatch.setattr(tutorials, "_device", lambda case, o, *a: seen.append(case) or (
+        {"written": str(out / "0"), "aiclk": [{"min": 1350, "max": 1350}]}, None))
+    r = {"vs_openfoam": {"U": 1e-9}, "self": {"U": 1e-9}}
+    tutorials.chip(tmp_path, "t/a", r)
+    assert seen == [d] and r["chip_grade"] == "PASS" and r["chip"]["U"] == pytest.approx(5e-4)
+    assert r["chip_moved"]["U"] == pytest.approx(0.5) and r["chip_run"]["start"] == "tight"
+    (out / "0/U").write_text(_vol("vector", "(1 0 0)"))       # a chip that did nothing
+    tutorials.chip(tmp_path, "t/a", r)
+    assert r["chip_grade"] == "FAIL"
+    tutorials.chip(tmp_path, "t/a", r, edit=("system/fvSchemes", "limitedLinear 1", "upwind"))
+    arm = tmp_path / "chipt/t/a/arm"
+    assert seen[-1] == arm and "upwind" in (arm / "system/fvSchemes").read_text() and not (arm / "10").exists()
+    assert "limitedLinear" in (d / "system/fvSchemes").read_text() and r["chip_arm_grade"] == "FAIL"
+    assert tutorials.chip(tmp_path, "t/b", {})["chip_grade"].startswith("NO-TIGHT-COPY")

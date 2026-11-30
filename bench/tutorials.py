@@ -31,8 +31,10 @@ that copy serially and on two ranks, the float64 reference solver runs it too, a
 max |ours - OpenFOAM| / max |OpenFOAM| over the cells (a vector by its magnitude). `self` is the same distance between OpenFOAM's two runs.
 PASS is every field of both inside BAR; a field of ours outside it is a FAIL when OpenFOAM reproduces itself ten
 times better than BAR, and no verdict otherwise. The comparison starts from OpenFOAM's own end state because
-from a uniform initial field OpenFOAM does not reproduce itself (docs/accuracy.md). `chip` runs one tutorial as shipped for STEPS steps on the device and compares it
-with the float64 solver's STEPS steps of the same case: every field inside BAR_CHIP. `quantity` takes a tutorial
+from a uniform initial field OpenFOAM does not reproduce itself (docs/accuracy.md). `chip` runs that same tight copy on the device (fp32 solves end at
+maxIter, at their own floor) and compares it with OpenFOAM's serial run: every field inside BAR_CHIP, verdict by
+`self` as above. Ten steps as shipped from the initial fields are no grade: OpenFOAM's loose solves do not reproduce
+themselves there either. `quantity` takes a tutorial
 whose controlDict has a forces or forceCoeffs function object, runs it as shipped to its end (at most CAP steps) and
 compares the force or the coefficients with the last row OpenFOAM wrote: inside BAR_QUANTITY of OpenFOAM's. Such a
 tutorial passes on a chip only with that. `arm` repeats one tutorial with one
@@ -405,12 +407,12 @@ def _why(d):
     return " ".join((d / "log.openfoam").read_text(errors="replace").split())[-160:] if (d / "log.openfoam").exists() else "no log"
 
 
-def verdict(e, f):
-    """PASS: every field of e (ours from OpenFOAM's serial run) inside BAR. FAIL: a field outside it (a NaN too) while
-    OpenFOAM on two ranks reproduces its serial run to BAR / 10 (f), so the distance is ours. Else no verdict."""
-    if e and all(v <= BAR for v in e.values()):
+def verdict(e, f, bar=BAR):
+    """PASS: every field of e (ours from OpenFOAM's serial run) inside bar. FAIL: a field outside it (a NaN too) while
+    OpenFOAM on two ranks reproduces its serial run to bar / 10 (f), so the distance is ours. Else no verdict."""
+    if e and all(v <= bar for v in e.values()):
         return "PASS"
-    return "FAIL" if f and max(f.values()) <= BAR / 10 else "OPENFOAM-DIFFERS from itself"
+    return "FAIL" if f and max(f.values()) <= bar / 10 else "OPENFOAM-DIFFERS from itself"
 
 
 def records(paths):
@@ -537,16 +539,18 @@ def arm(work, rel, edit):
     return distance(d / "arm.npz", last_time(d), list(np.load(d / "arm.npz")))
 
 
-def _device(d, n, chips, arch, timeout, nodes):
-    """`ttfluid run` of d/case for at most n steps on `chips` chips: (its result row, None) or ({}, why it failed)."""
-    out, rows = d / f"k{chips}", d / f"k{chips}.jsonl"
-    shutil.rmtree(out, ignore_errors=True)
+def _device(case, out, n, chips, arch, timeout, nodes):
+    """`ttfluid run` of case for at most n steps on `chips` chips, written under out: (its result row, None) or
+    ({}, why it failed)."""
+    out.mkdir(parents=True, exist_ok=True)
+    fields, rows = out / f"k{chips}", out / f"k{chips}.jsonl"
+    shutil.rmtree(fields, ignore_errors=True)
     rows.unlink(missing_ok=True)
-    p = subprocess.run([sys.executable, "-m", "ttfluid", "run", str(d / "case"), "-n", str(n), "--arch", arch, "--chips",
-                        str(chips), "--no-check", "--out", str(rows), "--write", str(out)]
+    p = subprocess.run([sys.executable, "-m", "ttfluid", "run", str(case), "-n", str(n), "--arch", arch, "--chips",
+                        str(chips), "--no-check", "--out", str(rows), "--write", str(fields)]
                        + (["--", "--sysfs-nodes", nodes] if nodes else []), capture_output=True, text=True,
                        timeout=timeout, cwd=Path(__file__).resolve().parents[1])
-    (d / f"k{chips}.log").write_text(p.stdout + p.stderr)
+    (out / f"k{chips}.log").write_text(p.stdout + p.stderr)
     row = json.loads(rows.read_text().splitlines()[-1]) if rows.exists() else {}
     if p.returncode or "written" not in row:
         return {}, f"RUN-FAILS rc {p.returncode}: " + " ".join(p.stderr.split())[-160:]
@@ -557,25 +561,44 @@ def _clock(row):
     return {"aiclk": [min(c["min"] for c in row["aiclk"]), max(c["max"] for c in row["aiclk"])]}
 
 
-def chip(work, rel, r, chips=1, arch="bh12", timeout=3600, nodes=None):
-    """Bar b for one tutorial: STEPS steps as shipped on `chips` chips against the float64 solver. Adds `chip`
-    {field: distance}, `chip_grade` and `chip_run` (chips, the clock read during the run, a digest of the fields)."""
+def chip(work, rel, r, chips=1, arch="bh12", timeout=3600, nodes=None, edit=None):
+    """Bar b for one tutorial (DECISIONS tut T21): the tight copy bar a' grades (OpenFOAM's end state, every solve
+    at TIGHT, STEPS steps) on `chips` chips against OpenFOAM's serial run of it, every field inside BAR_CHIP, verdict
+    by `self` as bar a's. Adds `chip` {field: distance}, `chip_moved` (OpenFOAM's last step from the start state:
+    what a chip that did nothing would read), `chip_grade` and `chip_run` (chips, the clock read during the run, a
+    digest of the fields). edit = (file, old, new): the chip reads a copy with that text changed, the arm."""
     import numpy as np
-    d = Path(work).resolve() / "chip" / rel
-    if not (d / "ours.npz").exists():
-        shipped(built_dir(Path(work).resolve() / "tutorials", rel), d / "case", cap=STEPS)
-        solve(d / "case", d / "ours.npz", steps=STEPS)
-    if not chips:        # the float64 side only, so that no chip is held for it
+    d = Path(work).resolve() / "tight" / rel
+    ref = last_time(d) if d.exists() else None
+    if ref is None or "vs_openfoam" not in r:
+        r["chip_grade"] = "NO-TIGHT-COPY: bar a' first"
         return r
-    row, why = _device(d, STEPS, chips, arch, timeout, nodes)
+    case, out = d, Path(work).resolve() / "chipt" / rel
+    if edit:
+        case = out / "arm"
+        shutil.rmtree(case, ignore_errors=True)
+        _copy(d, case)
+        for x in _time_dirs(case):
+            if x.name != "0":
+                shutil.rmtree(x)
+        f = case / edit[0]
+        if edit[1] not in f.read_text():
+            raise SystemExit(f"arm: {edit[1]!r} not in {f}")
+        _rewrite(f, lambda t: t.replace(edit[1], edit[2]))
+    if not chips:
+        return r
+    row, why = _device(case, out, STEPS, chips, arch, timeout, nodes)
     if why:
         r["chip_grade"] = why
         return r
-    names = list(np.load(d / "ours.npz"))
-    r["chip"] = e = distance(row["written"], d / "ours.npz", names)
-    r["chip_grade"] = "PASS" if all(v <= BAR_CHIP for v in e.values()) else "FAIL"
+    names, _ = written(ref, list(np.load(d / "ours.npz")))
+    e = distance(row["written"], ref, names)
+    r["chip_moved"] = distance(d / "0", ref, names)
+    key = "chip_arm" if edit else "chip"
+    r[key] = e
+    r[key + "_grade"] = verdict(e, r.get("self"), BAR_CHIP)
     digest = hashlib.sha256(b"".join(np.ascontiguousarray(_field(row["written"], n)).tobytes() for n in names)).hexdigest()[:12]
-    r["chip_run"] = dict(_clock(row), chips=chips, steps=STEPS, digest=digest)
+    r[key + "_run"] = dict(_clock(row), chips=chips, steps=STEPS, digest=digest, start="tight")
     return r
 
 
@@ -594,7 +617,7 @@ def quantity(work, rel, r, chips=0, arch="bh12", timeout=7200, nodes=None):
     start, end, dt = _times(d / "case")
     key = "chip_quantity" if chips else "quantity"
     if chips:
-        row, why = _device(d, round((end - start) / dt), chips, arch, timeout, nodes)
+        row, why = _device(d / "case", d, round((end - start) / dt), chips, arch, timeout, nodes)
         if why:
             r[key + "_grade"] = why
             return r
@@ -717,7 +740,7 @@ def main(argv=None):
     ap.add_argument("--tutorial", help="arm, chip: the tutorial, as the table names it")
     ap.add_argument("--chips", type=int, default=1, help="chip: how many chips the case runs on; 0 prepares the float64 side only")
     ap.add_argument("--sysfs-nodes", help="chip: the /sys/class/tenstorrent node of each visible chip, comma list")
-    ap.add_argument("--edit", nargs=3, metavar=("FILE", "OLD", "NEW"), help="arm: the one text the solver reads changed")
+    ap.add_argument("--edit", nargs=3, metavar=("FILE", "OLD", "NEW"), help="arm, chip: the one text the solver (or the chip) reads changed")
     a = ap.parse_args(argv)
     if a.command == "build":
         return build(a.work)
@@ -731,9 +754,12 @@ def main(argv=None):
         return print({"refusals": refusals, "shares": shares, "table": table}[a.command](records(a.json)), end="")
     if a.command in ("chip", "quantity"):
         res = records(a.json)
-        r = {"chip": chip, "quantity": quantity}[a.command](a.work, a.tutorial, res[a.tutorial], a.chips, nodes=a.sysfs_nodes)
+        if a.command == "chip":
+            r = chip(a.work, a.tutorial, res[a.tutorial], a.chips, nodes=a.sysfs_nodes, edit=a.edit)
+        else:
+            r = quantity(a.work, a.tutorial, res[a.tutorial], a.chips, nodes=a.sysfs_nodes)
         Path(a.json[0]).write_text(json.dumps(res, indent=1, sort_keys=True))
-        key = "chip" if a.command == "chip" else "chip_quantity" if a.chips else "quantity"
+        key = ("chip_arm" if a.edit else "chip") if a.command == "chip" else "chip_quantity" if a.chips else "quantity"
         print(r.get(key + "_grade", "prepared"), " ".join(f"{k} {v:.1e}" for k, v in r.get(key, {}).items()), r.get(key + "_run", ""))
         return
     if a.command == "arm":
