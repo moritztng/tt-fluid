@@ -150,7 +150,7 @@ class SimpleFoam:
         elif turbulence:
             if model != "kOmegaSST":
                 raise ValueError(f"{self.case.path}: constant/turbulenceProperties asks for {model}; tt-fluid implements "
-                                 "RAS kOmegaSST only (set RASModel kOmegaSST, with 0/k, 0/omega and 0/nut)")
+                                 "RAS kOmegaSST (with 0/k, 0/omega and 0/nut) and LES " + ", ".join(LES_MODELS))
             from .turbulence import KOmegaSST
             self.turb = KOmegaSST(m, self.U, self.nu, self.case.path, ops=self.ops,
                                   relax={n: self.case.relax(n) for n in ("k", "omega")},

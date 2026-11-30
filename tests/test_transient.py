@@ -182,6 +182,16 @@ def test_les_with_another_model_coefficient_fails(pitz_les):
     assert _les_error(pitz_les, coeffs="SmagorinskyCoeffs { Ck 0.1; }")["nut"] > 1e-2
 
 
+@pytest.mark.parametrize("old,new,error,says", [
+    ("LESModel        Smagorinsky;", "LESModel kEqn;", ValueError, "kEqn"),
+    ("delta           cubeRootVol;", "delta vanDriest;", NotImplementedError, "vanDriest")])
+def test_les_model_or_delta_not_implemented_is_refused(pitz_les, old, new, error, says):
+    f = pitz_les / "constant" / "turbulenceProperties"
+    f.write_text(f.read_text().replace(old, new))
+    with pytest.raises(error, match=says):
+        PimpleFoam(pitz_les, backend="ell", **QUIET)
+
+
 def test_les_wale_against_openfoam(pitz_les):
     assert max(_les_error(pitz_les, "WALE").values()) < 1e-9
 
