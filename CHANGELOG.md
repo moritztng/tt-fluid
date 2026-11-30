@@ -74,7 +74,8 @@ All notable changes to this project are documented here. The format follows
   is graded on time-averaged profiles, not per cell (`bench/profilegrade.py`): the tutorial as shipped, 50,000 time
   steps on one chip, has its mean velocity and Reynolds-stress profiles within 1.78 batch errors of OpenFOAM v2412
   at the 95th percentile (bar 3; two OpenFOAM runs that differ by 1e-6 in the start field read 2.12, OpenFOAM with
-  k-omega SST 17.8).
+  k-omega SST 17.8). The same tutorial with Smagorinsky and with WALE reads 1.40 and 1.73 against OpenFOAM's runs
+  of those models (k-omega SST as control: 35.3 and 14.4).
 - Boundary condition turbulentInlet for U with an LES model. In double precision the
   random numbers are OpenFOAM's own, so the tutorial as shipped (turbulentInlet, inletOutlet, dynamicKEqn, k from
   zero) reads OpenFOAM v2412 after two steps to U 2.0e-13, p 9.9e-13, k 2.8e-11 and nut 1.7e-10, with the inlet
