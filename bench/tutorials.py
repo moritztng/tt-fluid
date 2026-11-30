@@ -182,11 +182,11 @@ def one(case):
     from ttfluid.solver.pimple import open_case
     case, r = Path(case), {}
     with tutorial_census._assembled(case) as d, tempfile.TemporaryDirectory() as tmp:
-        if supported.start_time(d):                                            # see start0: opened as OpenFOAM starts it
-            _copy(d, Path(tmp) / "case")
-            d = Path(tmp) / "case" if start0(Path(tmp) / "case") else d
         app = application(d)
         try:
+            if supported.start_time(d):                                        # see start0: opened as OpenFOAM starts it
+                _copy(d, Path(tmp) / "case")
+                d = Path(tmp) / "case" if start0(Path(tmp) / "case") else d
             if not tutorial_census._boundary(d) or not (d / "0").is_dir():
                 r = {"status": "NO-MESH", "detail": "no constant/polyMesh" if (d / "0").is_dir() else "no 0/"}
             else:

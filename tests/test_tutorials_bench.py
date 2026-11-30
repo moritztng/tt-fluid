@@ -230,3 +230,14 @@ def test_a_tight_solve_ends_on_its_tolerance_not_on_an_iteration_count(tmp_path,
         tutorials.solve(ROOT / "cases" / "pitzDaily", tmp_path / "o.npz", converge=converge)
     assert [c.maxIter for c in seen] == [1000, tutorials.MAXITER]
     assert seen[0].tolerance == seen[1].tolerance and seen[0].relTol == seen[1].relTol
+
+
+def test_a_control_dict_that_cannot_be_read_is_a_refusal_not_a_crash(tmp_path, capsys):
+    """lumpedPointMotion's controlDict names an undefined variable: the record says REFUSED with the file and the variable."""
+    case = tmp_path / "pitzDaily"
+    shutil.copytree(Path(__file__).resolve().parents[1] / "cases" / "pitzDaily", case)
+    f = case / "system/controlDict"
+    f.write_text(f.read_text().replace("writeCompression", "libs ($missing);\nwriteCompression"))
+    tutorials.one(case)
+    r = json.loads(capsys.readouterr().out)
+    assert r["status"] == "REFUSED" and r["entries"][0][:2] == ["system/controlDict", "variable"]
