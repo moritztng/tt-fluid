@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from .ops import FaceOps, add_source
-from .fields import FixedGradient, FixedValue, VolField
+from .fields import FixedGradient, FixedValue, VolField, update_coeffs
 
 SMALL = 1e-15
 SMALL_F32 = 1e-6    # floatScalarSMALL: what SMALL is in an OpenFOAM single-precision build
@@ -746,6 +746,7 @@ class RAS:
         """omegaWallFunction / epsilonWallFunction::updateCoeffs on f's wall-function patches `names`: sets the
         wall-cell G (from the log law) and f, and the patch values. value(w, y, k, sqrt k) is one face's share of
         its cell's value (w: the corner weight)."""
+        update_coeffs(f)     # f.boundaryFieldRef().updateCoeffs() reaches every patch of f, not only the walls
         m = self.mesh
         k = self.k.internal
         G0 = np.zeros_like(k, dtype=float)

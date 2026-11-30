@@ -20,7 +20,8 @@ INTERPOLATION = ("linear",)
 # the fields each turbulence model convects, beside U (laminar: none)
 TRANSPORTED = {"kOmegaSST": ("k", "omega"), "kEpsilon": ("k", "epsilon"), "realizableKE": ("k", "epsilon"),
                "SpalartAllmaras": ("nuTilda",)}
-FVOPTIONS = ("velocityDampingConstraint",)
+FVOPTIONS = ("velocityDampingConstraint", "explicitPorositySource")
+FVOPTION_SELECTION = {"velocityDampingConstraint": ("all",), "explicitPorositySource": ("cellZone",)}
 FVOPTION_FILES = ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints")
 # SIMPLE switches solutionControl reads that change the algorithm, with the only value implemented
 SIMPLE = {"momentumPredictor": True, "frozenFlow": False, "transonic": False}
@@ -181,14 +182,11 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
         if _words(wd.get("correctWalls", "true")) not in _TRUE:
             bad("wallDist correctWalls", wd["correctWalls"], "true")
 
-    # relaxationFactors: only `equations` is read. A field factor (the `fields` block, or a factor written flat
-    # beside it, which OpenFOAM applies to both) would be skipped, and the case would run unrelaxed.
-    for key, v in read_dict(case / "system/fvSolution").get("relaxationFactors", {}).items():
-        for name, f in (v.items() if key == "fields" and isinstance(v, dict) else
-                        () if isinstance(v, dict) else ((key, v),)):
-            if _words(f) not in ("1", "1.0"):
-                where = "relaxationFactors" if key != "fields" else "relaxationFactors fields"
-                out.append(("system/fvSolution", f"{where} {name}", _words(f), "equations { ... } only"))
+    # relaxationFactors: the equation factors and the field factor of p are applied (simpleFoam relaxes no other
+    # field). A field factor on another name is not what the solver would do with it, so it is refused.
+    for name, f in read_dict(case / "system/fvSolution").get("relaxationFactors", {}).get("fields", {}).items():
+        if name != "p" and _words(f) not in ("1", "1.0"):
+            out.append(("system/fvSolution", f"relaxationFactors fields {name}", _words(f), "fields { p ... } only"))
     simple = read_dict(case / "system/fvSolution").get("SIMPLE", {})
     for key, want in SIMPLE.items():
         if key in simple and _words(simple[key]) not in (_TRUE if want else _FALSE):
@@ -202,8 +200,8 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
         mode = _words(c.get("selectionMode", d.get("selectionMode", "all")))
         if typ not in FVOPTIONS:
             out.append((f, f"{name} type", typ, " | ".join(FVOPTIONS)))
-        elif mode != "all":
-            out.append((f, f"{name} selectionMode", mode, "all"))
+        elif mode not in FVOPTION_SELECTION[typ]:
+            out.append((f, f"{name} selectionMode", mode, " | ".join(FVOPTION_SELECTION[typ])))
 
     tp = case / "constant/transportProperties"
     model = _words(read_dict(tp).get("transportModel", "Newtonian")) if tp.exists() else "Newtonian"

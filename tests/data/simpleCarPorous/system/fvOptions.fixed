@@ -1,0 +1,42 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+FoamFile
+{
+    version         2;
+    format          ascii;
+    class           dictionary;
+    object          fvOptions;
+}
+
+porosity1
+{
+    type            explicitPorositySource;
+    active          true;
+    explicitPorositySourceCoeffs
+    {
+        type            fixedCoeff;
+        selectionMode   cellZone;
+        cellZone        porousZone;
+        fixedCoeffCoeffs
+        {
+            alpha           ( 500 -1000 -1000 );
+            beta            ( 20 -0.5 -0.5 );
+            rhoRef          1;
+            coordinateSystem
+            {
+                origin          ( 0 0 0 );
+                e1              ( 0.866025 0.5 0 );
+                e2              ( -0.5 0.866025 0 );
+            }
+        }
+    }
+}
+
+
+// ************************************************************************* //
