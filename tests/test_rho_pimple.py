@@ -24,7 +24,7 @@ def _steps(n=2, arm=None):
     if arm == "psi":        # the pressure equation without psi ddt(p): incompressible in the correction
         s._p_ddt = lambda pEqn: None
     if arm == "K":          # the kinetic energy's time derivative against the K of the state the run started from
-        s._K = 0.5 * rho_pimple._sqr(s.U.internal)
+        s.steps = 1.0
     try:
         for _ in range(n):
             s.step()
@@ -54,9 +54,3 @@ def test_a_wrong_equation_fails_the_bar(arm, field):
     err = _steps(2, arm)
     assert err[field] > 10 * BAR[field], err
 
-
-def test_the_device_program_refuses_the_solver():
-    from ttfluid.resident import program
-    s = open_case(CASE, backend="ell", dtype=np.float32, log=lambda *a, **k: None)
-    with pytest.raises(NotImplementedError, match="host solver only"):
-        program.build(s)

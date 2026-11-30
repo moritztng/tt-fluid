@@ -585,6 +585,12 @@ tutorial as shipped (`relTol 0.1` smoothers) is not graded yet: after 100 steps 
 by 0.25 % rms, which is two different linear solvers at loose tolerances in a start-up transient. The test is
 `tests/test_rho_pimple.py`.
 
+The device program in single precision follows the host solver on the emulator: over three steps of the same case the
+initial residuals of U, p, k and omega agree to 1e-3, and a program with ddt(U) in place of ddt(rho, U) does not
+(`tests/test_emulator.py`). The enthalpy is not part of that check. The lid moves at 1 m/s, the temperature varies by
+3e-5 K, and h then varies by 0.03 J/kg on a level of 3e5, which is one unit of single precision. A chip run is not
+graded yet.
+
 ## 8. Buoyant flow against OpenFOAM v2412 (buoyantSimpleFoam, buoyantCavity)
 
 **One iteration, host solver in float64.** One iteration of the tutorial buoyantCavity (closed cavity, hot and cold wall, k-omega SST, energy in h), started
