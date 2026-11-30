@@ -179,16 +179,18 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
   `transonic` and `consistent` switches. Graded on the tutorials aerofoilNACA0012 (Mach 0.72) and squareBend, see
   [docs/accuracy.md](docs/accuracy.md) section 7. squareBend's pieces (the transonic pressure equation, SIMPLEC, a
   mass-flow inlet, k-epsilon with a variable density, heRhoThermo, Sutherland) run in the host solver and not yet
-  on the device. squareBend as shipped (`relTol 0.1`) diverges on the host: set `relTol 1e-6`, `tolerance 1e-12` and
-  `maxIter 20000` in its `system/fvSolution`. In fp32 the pressure
-  residual of that case stays near 1.5e-3, so a device run ends on its iteration count and not on the case's
-  residualControl. Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
+  on the device. squareBend as shipped (`relTol 0.1`) diverges on the host: give k and epsilon their own
+  entry with `relTol 1e-6`, `tolerance 1e-12` and `maxIter 20000` in its `system/fvSolution`; U, e and p can stay as
+  shipped. In fp32 the solver
+  holds the pressure less the case's level, so its digits go to the variation: the aerofoil then meets its
+  residualControl on the device (at iteration 2796). Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
   transfer, radiation. Each is refused by name.
-- Buoyant flow: buoyantSimpleFoam runs in the float64 host solver only (`open_case(case, backend="ell")`), not yet on
-  the device, where it is refused by name. heRhoThermo with the same gas model, gravity through p_rgh with
-  fixedFluxPressure walls, `momentumPredictor no`, no `hRef`. Graded on the tutorial buoyantCavity, see
-  [docs/accuracy.md](docs/accuracy.md) section 8. Give the p_rgh solver a `maxIter` well above the default 1000 when
-  its tolerance is tight: the host solver is a Jacobi-preconditioned PCG.
+- Buoyant flow: buoyantSimpleFoam, on the device and in the host solver. heRhoThermo with the same gas model,
+  gravity through p_rgh with fixedFluxPressure walls, `momentumPredictor no`, no `hRef`. Graded on the tutorial
+  buoyantCavity, see [docs/accuracy.md](docs/accuracy.md) section 8: the heat through its walls is within 0.07 % of
+  OpenFOAM's on one chip. That tutorial is not steady at its `endTime` of 1000, run it to 10000. Give the p_rgh
+  entry a `maxIter` well above the default 1000 when its tolerance is tight (the graded run used 5000): the host
+  solver's is a Jacobi-preconditioned PCG.
 - Otherwise incompressible flow. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
 - Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme, PIMPLE with any number of
@@ -215,8 +217,10 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
   blending, n 2), nutk, nutLowRe and nutUSpalding wall functions. inletOutlet and pressureInletOutletVelocity take
   flow both ways (no tangentialVelocity entry).
 - Cyclic patches, translational and rotational, with matching faces on the two sides. cyclicAMI and wedge patches are
-  not supported yet. Translational pairs run on the device. A rotational pair has run on the CPU solver only: the
-  small tutorial sector with one does not fit one chip's memory.
+  not supported yet. Both kinds run on the device. A small 3D case, such as the 1950-cell pipe sector, does not fit
+  one chip's memory yet; the same sector meshed at 191 k cells runs. How MRF,
+  porous zones, cyclic pairs and the inlet and outlet conditions compare with OpenFOAM on the device is in
+  [docs/accuracy.md](docs/accuracy.md) section 10.
 - `constant/MRFProperties` zones (constant omega) and a pressure pinned by `pRefCell`.
 - Porous zones: `explicitPorositySource` in fvOptions with the DarcyForchheimer or fixedCoeff model on a cellZone.
 - `relaxationFactors { fields { p } }` is applied, as are the equation factors.

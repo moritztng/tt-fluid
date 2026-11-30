@@ -367,6 +367,9 @@ On one Blackhole chip (fp32):
 | control: the 100-step means against OpenFOAM's means after 5 steps | as above | UMean 0.70, pMean 0.95 | fails, as it must |
 | pisoFoam, OpenFOAM's LES pitzDaily tutorial as shipped (dynamicKEqn, turbulentInlet, backward) | 0.5 s, 50,000 steps; profiles of the mean velocity and the Reynolds stresses over 0.1 to 0.5 s | 95th percentile 1.78 batch errors, median 0.63 | 3 batch errors |
 | control: the same device run against OpenFOAM with k-omega SST | as above | 17.8 batch errors | fails, as it must |
+| the same tutorial with `LESModel Smagorinsky`, against OpenFOAM with Smagorinsky | as above | 95th percentile 1.40 batch errors, median 0.33 | 3 batch errors |
+| the same tutorial with `LESModel WALE`, against OpenFOAM with WALE | as above | 95th percentile 1.73 batch errors, median 0.51 | 3 batch errors |
+| control: the Smagorinsky and WALE device runs against OpenFOAM with k-omega SST | as above | 35.3 / 14.4 batch errors | fails, as it must |
 
 The pitzDaily bar is five times what OpenFOAM itself moves between solver tolerances of 1e-13 and the case's 1e-6 to
 1e-7. In the first steps of that case fp32 is further off (nut 3e-3 after 5 steps): the flow starts impulsively, the
@@ -382,6 +385,12 @@ inlet velocity, so that is the spread the bar has to allow; OpenFOAM with k-omeg
 fails. One Blackhole chip reads 1.78 (25.1 ms per time step at 1350 MHz, ten runs of 5,000 steps, each started from
 the state of the one before). The inlet's random fluctuations come from a different generator on the device than
 OpenFOAM's, with the same distribution. `bench/profilegrade.py REF RUN` prints the grade.
+
+With only `LESModel` changed in the tutorial, the chip reads 1.40 against OpenFOAM's Smagorinsky run and 1.73 against
+its WALE run (24.2 ms per time step each). The grade tells Smagorinsky from the other two models on this mesh:
+OpenFOAM's own Smagorinsky run reads 10.4 against its dynamicKEqn run, and the chip's Smagorinsky run reads 10.0
+against it. WALE and dynamicKEqn are within each other's batch error here (OpenFOAM against OpenFOAM 2.16, the chip's
+WALE run against OpenFOAM's dynamicKEqn 2.23), so for WALE the k-omega SST run is the control.
 
 The HPC cavity is a benchmark that fixes the pressure solver at 67 PCG iterations, which does not converge it (the
 residual falls from 0.20 to 0.029), so its fields depend on the preconditioner. tt-fluid instead solves the pressure
@@ -502,15 +511,19 @@ OpenFOAM's own movement over iterations 2000 to 3000 as the band (Cd 2.2e-7, Cl 
 | host fp32 | 1500 | 3.7107e-4 | -1.57e-4 | 3.7191e-4, +1.76e-4 | 0.23 % |
 | one Blackhole chip | 1000 | 3.9234e-4 | +1.72e-4 | 3.9137e-4, +1.04e-4 | 0.25 % |
 | host fp64 | 3000 | 3.703456e-4 | -4.15e-4 | 3.70349e-4, +4.18e-4 | 0.001 % |
-| one Blackhole chip | 3000 | 3.70376e-4 | -4.08e-4 | 3.70349e-4, +4.18e-4 | 0.007 % |
+| one Blackhole chip, absolute pressure | 3000 | 3.70376e-4 | -4.08e-4 | 3.70349e-4, +4.18e-4 | 0.007 % |
+| one Blackhole chip, residualControl | 2796 | 3.703434e-4 | +3.88e-4 | 3.703394e-4, +4.03e-4 | 0.001 % |
 
 The sign of Cl is not set by the case (a symmetric section at zero incidence): the asymmetry grows from round-off, and
 the fp64 host run and the device end on the other sign with the same magnitude.
 
-**fp32 and the pressure equation.** The pressure is about 1e5 Pa, where fp32 values are 0.008 Pa apart. The initial
-residual of the pressure equation stops near 1.5e-3 on the device while U, e, k and omega fall below 1e-4, so the
-case's residualControl is never met in fp32 and a device run ends on its iteration count. The drag above does not
-show it.
+**fp32 and the pressure equation.** The pressure is about 1e5 Pa, where fp32 values are 0.008 Pa apart. Held as an
+absolute pressure, the initial residual of the pressure equation stops near 1.5e-3 on the device while U, e, k and
+omega fall below 1e-4, so the case's residualControl is never met and the run ends on its iteration count (the row
+"absolute pressure" above; the drag does not show it). The fp32 solver therefore holds the pressure less the
+case's level, the mean of `0/p`, and the thermodynamics and the pressure work add the level back. The pressure
+residual then falls to 1e-4 and the device meets the case's residualControl at iteration 2796 (last row). OpenFOAM
+in fp64 meets it at 668, with a drag that is still falling.
 
 **Speed.** The same tutorial meshed at eight times its cell counts in both directions (1,024,000 hexahedra, from its
 own blockMeshDict) runs 100 iterations in 14.1 s on one Blackhole chip at 1350 MHz, three runs within a millisecond
@@ -533,8 +546,16 @@ iteration 2; 4.8e-11 at iteration 12).
 **squareBend as shipped needs a tighter relTol on the host.** The tutorial solves every equation with GAMG to
 `relTol 0.1`. The host solver uses Krylov methods, and a Krylov solve stopped that early leaves k negative where it
 is small (k spans four decades in this case): k is bounded from iteration 5 and the run diverges at iteration 24.
-`relTol 0.01` fails the same way. With `relTol 1e-6`, `tolerance 1e-12` and `maxIter 20000` in `system/fvSolution`
-the run converges as OpenFOAM's does: at iteration 100, where both are still converging (residual of e 3e-3), the
+`relTol 0.01` and `relTol 1e-3` fail the same way. Only k and epsilon need the tighter solve: with
+`"(k|epsilon)"` at `relTol 1e-6`, `tolerance 1e-12`, `maxIter 20000` and U, e and p as shipped, the fields at
+iteration 156 differ from OpenFOAM's shipped run by 0.02 % to 0.09 % rms of their scale (U 2.3e-4, p 8.0e-4,
+T 2.4e-4, k 8.8e-4, epsilon 7.2e-4). OpenFOAM's own entry is a sweep solver, and a sweep keeps a positive field
+positive where a Krylov step does not: with Jacobi sweeps for the transport equations at the shipped `relTol 0.1`
+k stays positive and the run converges too (0.06 % to 0.3 % rms at 156: U 8.2e-4, p 3.0e-3, k 2.5e-3). The
+pressure drop from inlet to outlet at 156 is 58,221 Pa with the tighter k and epsilon solve and 58,440 Pa with the
+sweeps, against OpenFOAM's 58,120 Pa (+0.18 % and +0.55 %; OpenFOAM's own drop still falls 2.7 % between its
+iterations 100 and 156), and the mass flow through the outlet is within 0.012 % of OpenFOAM's 0.50038 kg/s. With
+`relTol 1e-6`, `tolerance 1e-12` and `maxIter 20000` on every equation the run converges as OpenFOAM's does: at iteration 100, where both are still converging (residual of e 3e-3), the
 fields differ from OpenFOAM's shipped run by 0.1 % to 0.5 % rms of their scale (U 9.8e-4, p 3.1e-3, T 9.0e-4,
 k 4.6e-3). At iteration 156, where OpenFOAM meets the case's residualControl, they differ by 0.01 % to 0.05 % rms
 (U 1.7e-4, p 5.4e-4, T 8.9e-5, rho 2.9e-4, k 3.6e-4, epsilon 3.2e-4; largest anywhere 2.0e-3, in epsilon), and the
@@ -543,9 +564,7 @@ run on the device yet.
 
 ## 8. Buoyant flow against OpenFOAM v2412 (buoyantSimpleFoam, buoyantCavity)
 
-Host solver in float64 only; the device does not run this solver yet.
-
-One iteration of the tutorial buoyantCavity (closed cavity, hot and cold wall, k-omega SST, energy in h), started
+**One iteration, host solver in float64.** One iteration of the tutorial buoyantCavity (closed cavity, hot and cold wall, k-omega SST, energy in h), started
 from OpenFOAM's own state, every linear solve of both sides at 1e-14. Largest difference per field, relative to the
 field's range (p, p_rgh, h, T) or largest magnitude:
 
@@ -563,6 +582,28 @@ iterations with a residual of 2.9e-10.
 The gate fails when it should: without the work of gravity in the energy equation h is off by more than 1e-5,
 without the buoyancy flux U is off by more than 1e-3. A velocity corrector that takes the flux of the unrelaxed
 pressure reads 4.2e-3 in U.
+
+**Heat through the walls, one Blackhole chip.** The tutorial stops at iteration 1000, where OpenFOAM's hot and cold
+wall still carry 46.6 W and -25.2 W. At 10000 they balance (35.951 W and -35.956 W), so the comparison is made
+there, with OpenFOAM's own movement over its last 1000 iterations as the band.
+
+| run to 10000 iterations | hot wall | cold wall | against OpenFOAM |
+|---|---|---|---|
+| OpenFOAM v2412 fp64 | 35.951 W | -35.956 W | band 0.14 %, 0.37 % |
+| one Blackhole chip | 35.928 W | -35.940 W | -0.065 %, -0.045 % |
+| chip, climb held in p_rgh | 35.592 W | -35.803 W | -1.00 %, -0.43 % |
+| chip, no buoyancy flux | 15.18 W | -12.89 W | fails |
+
+The temperature field differs from OpenFOAM's by 0.006 K rms (0.08 K at most; OpenFOAM's own iterations 9000 and
+10000 differ by 0.007 K rms). Against the experiment's profiles shipped with the tutorial the chip reads T 0.864 K
+rms and V 0.0283 m/s rms, OpenFOAM 0.855 K and 0.0282 m/s. The 10000 iterations take 80 s on the chip at 1350 MHz.
+
+**fp32 and a closed volume.** The cavity is closed, so its pressure climbs as the gas warms: 1180 Pa by iteration
+2000, while p_rgh spans 1.4 Pa and only its gradient moves the flow. An fp32 p_rgh that carries the climb loses the
+digits of that span (third row of the table: the walls no longer balance). The fp32 solver keeps the climb in p and
+anchors p_rgh once to zero in the reference cell. Three iterations of the device program's emulator then read the
+float64 host solver's residuals to 2.3e-4 (bar 1e-3, `tests/test_emulator.py`); without the buoyancy flux that test
+fails.
 
 ## 9. Solver tolerances below single precision
 
@@ -585,9 +626,55 @@ solve ever had (3.3 times at 1/64). Of 330 solves started from perturbed fields,
 the zero denominator, at its best iterate. A tolerance the arithmetic can reach is met exactly as before. In fp64 the
 exit sits near 1e-18 and no case reaches it.
 
+On a Blackhole chip (anx-glx chip 8, 1350 MHz), both cases run with their shipped solver entries:
+
+| case as shipped | rel. L2 against OpenFOAM v2412 | without the exit |
+|---|---|---|
+| HPC cavity3D 1M, PCG `tolerance 0; maxIter 67`, 15 steps | U 2.4e-6, p 2.1e-5 (bars 1.24e-3, 9.1e-3) | same state: 67 iterations end before the floor |
+| simpleFoam bump2D, PBiCGStab `tolerance 1e-8; relTol 0`, 2000 iterations | U 7.2e-4, p 1.1e-3, omega 4.0e-5 (fp64 of this solver: 6.6e-4, 7.6e-4, 6.3e-6) | NaN at iteration 1356 |
+
+The cavity reference has p solved to 1e-10. bump2D is compared at a fixed 2000 iterations with `residualControl`
+removed; it is not settled there, and k (1.05e-2) and nut (4.1e-2) read what fp64 reads.
+
+A solve that never gets to the floor is unchanged. occDrivAer Small on two chips, 100 iterations with and without the
+exit, ends in the same state bit for bit, and the time on the chips is 36.507 s against 36.499 s (1.0002x, two runs
+each, 1343 MHz).
+
 `--floor 0` on `ttfluid run` gives the solvers without the exit; an image lowered before this change is that program.
 
-## 10. The OpenFOAM tutorials, one procedure for all
+## 10. Rotating frames, porous zones, cyclic pairs and open patches against OpenFOAM v2412
+
+Each feature is checked twice. The float64 solver is compared with OpenFOAM field by field over single iterations
+(every linear solve at 1e-13; all agree to 1e-8 or better, see `tests/test_mrf.py`, `test_porosity.py`,
+`test_cyclic.py`, `test_cyclic_duct.py`, `test_inlet_outlet.py`, `test_freestream.py`, `test_pressure_bcs.py`). Then one
+chip runs the case to convergence in fp32 and one engineering quantity is compared with OpenFOAM in fp64, whose
+solves are run to 1e-11 for this. The bar was set before each device result was read: 1e-4, or three standard
+deviations of OpenFOAM's own value over its last 1000 iterations where that is larger.
+
+| feature | case | quantity | device against OpenFOAM | bar | |
+|---|---|---|---|---|---|
+| MRF, `pRefCell` | rotatingCylinders, k-omega SST, 6.4 k cells | inner-wall torque | 3.0e-7 | 1e-6 | pass |
+| cyclic, translational | sheared duct, laminar, 1.6 k cells | inlet pressure | 6.4e-7 | 1e-5 | pass |
+| cyclic, rotational | pipe sector, k-omega SST, 191 k cells | inlet pressure | 1.05e-4 | 1e-3 | pass |
+| freestream, freestreamVelocity, freestreamPressure | airFoil2D as shipped (Spalart-Allmaras) | lift, drag | 3.1e-5, 3.2e-5 | 2e-4, 5e-4 | pass |
+| flowRateInletVelocity | porous car, k-omega SST, 12.9 k cells | inlet pressure | 1.3e-7 | 1e-4 | pass |
+| pressureInletOutletVelocity, flow both ways | same mesh, open upper patch | inlet pressure | 1.6e-4 | 1e-3 | pass |
+| totalPressure | same | inlet pressure | 1.9e-4 | 1e-3 | pass |
+| outletInlet | same | inlet pressure | 8.9e-5 | 1.5e-4 | pass |
+| inletOutlet on k and omega, with inflow | same | inlet pressure | 1.7e-4 | 3.3e-4 | pass |
+| porous zone, DarcyForchheimer, axes turned 30 degrees | porous car | pressure drop | 2.2e-4 | 1e-4 | miss |
+| porous zone, fixedCoeff | porous car | pressure drop | 1.1e-4 | 1e-4 | miss |
+| fixedFluxPressure | porous car | pressure drop | 2.0e-4 | 1e-4 | miss |
+
+The three misses are single precision, not the features: the float64 solver is 6.3e-5, 9.8e-6 and 5.6e-5 from OpenFOAM
+on the same cases, and the CPU solver in fp32 lands between -1.5e-5 and +2.7e-4 depending on the order of its
+rounding. Expect the pressure drop over a porous zone on the device to be good to about 2e-4.
+
+Every row has an arm that fails: the device state after 20 or 200 iterations is between 0.4 % and 35 % off the same
+reference, and the tests break each feature once (a rotational pair without its rotation, MRF without the Coriolis
+term, a porous zone with its axes not turned) and require the comparison to fail.
+
+## 11. The OpenFOAM tutorials, one procedure for all
 
 `bench/tutorials.py` builds every v2412 tutorial of the solvers tt-fluid runs with the tutorial's own Allrun, loads
 each, and compares the ones that load with OpenFOAM v2412 in double precision. OpenFOAM first runs the tutorial as

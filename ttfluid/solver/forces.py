@@ -140,7 +140,7 @@ def solver_forces(solver, patches, CofR, rhoInf=1.0, pRef=0.0):
     if hasattr(solver, "rho_b"):
         nut_b = {w: (solver.rho_b[w] * nut[w].value if nut else 0.0 * solver.mu_b[w]) for w in patches}
         return forces(solver.mesh, solver.p, solver.U, nut_b, {w: solver.mu_b[w] for w in patches}, patches, CofR,
-                      pRef=pRef, grad_limit=limit)
+                      pRef=pRef - solver.p_offset, grad_limit=limit)      # p is held less p_offset
     nut_b = {w: (nut[w].value if nut else np.zeros(solver.mesh.patch[w].size)) for w in patches}
     return forces(solver.mesh, solver.p, solver.U, nut_b, solver.nu, patches, CofR, rhoInf=rhoInf, pRef=pRef,
                   grad_limit=limit)
@@ -198,6 +198,7 @@ def coeff_hook(solver, func="forceCoeffsAll"):
         fd = solver.case.control["functions"][func]
     f1 = lambda k, d: _num(fd.get(k, d))[-1]
     rho, pref = f1("rhoInf", 1.0), f1("pRef", 0.0) / f1("rhoInf", 1.0)
+    pref -= getattr(solver, "p_offset", 0.0)      # a compressible solver in single precision holds p less this
     scale = rho / (0.5 * rho * f1("magUInf", None) ** 2 * f1("Aref", None) + SMALL)
     R = axes(_num(fd["dragDir"]), _num(fd["liftDir"]))
     mesh, dt = solver.mesh, solver.ops.dtype
