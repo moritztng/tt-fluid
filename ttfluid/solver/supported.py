@@ -397,7 +397,7 @@ RHO_PIMPLE = {"transonic": ("no", "no")}
 
 def rho_pimple_refusals(case, full=False):
     """What rhoPimpleFoam's solver refuses at construction, read from the dictionaries: the PIMPLE switches of
-    RHO_PIMPLE, an outerCorrectorResidualControl, a stored density (heRhoThermo) and adjustTimeStep.
+    RHO_PIMPLE, an outerCorrectorResidualControl and a stored density (heRhoThermo).
     `full` adds what `refusals` and `check_thermo` name themselves (the time scheme, the energy's convection scheme
     and the thermo model), for the tutorial census, which reads this list alone."""
     case = Path(case)
@@ -409,8 +409,6 @@ def rho_pimple_refusals(case, full=False):
     tt = read_dict(case / "constant/thermophysicalProperties").get("thermoType", {})
     if _words(tt.get("type", "hePsiThermo")) != "hePsiThermo":
         out.append(("constant/thermophysicalProperties", "thermoType type", _words(tt["type"]), "hePsiThermo"))
-    if _words(control(case).get("adjustTimeStep", "no")) in _TRUE:
-        out.append(("system/controlDict", "adjustTimeStep", "yes", "no"))
     if full:
         S = read_dict(case / "system/fvSchemes")
         ddt = _words(S.get("ddtSchemes", {}).get("default", "Euler"))
