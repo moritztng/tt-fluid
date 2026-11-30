@@ -624,7 +624,12 @@ Arms that fail the bar after one step: the flux correction of the time derivativ
 (p 2.6e-4), alphat with the density of the new step instead of the one it was stored with (e 2.3e-8), and the outlet
 as a freestreamPressure patch instead of waveTransmissive (p 1.8e-4). The device program of this case follows the host solver on the emulator in single precision (initial residuals
 of U, e, p, k and omega over two steps to 1e-3, `tests/test_emulator.py`); the temperature moves by 32 K here, so
-the energy is resolved. It has not run on a chip.
+the energy is resolved. On one Blackhole chip the tutorial as shipped runs its first 500 steps (0.01 s) in 2.5 s
+(host=anx-glx chip=30 sha=42e2bb2 aiclk=1350 n=500 digest 9f248c22209319b7): the chip's fields differ from the fp64
+host solver's at the same step by 8e-6 to 1.3e-4 rms of their scale (U 8.1e-6, p 2.0e-5, T 6.1e-5, k 6.4e-5,
+omega 1.3e-4; largest anywhere 9.3e-3, in omega), where the host itself is 1e-4 to 1.8e-3 rms from OpenFOAM's
+shipped run (both at the tutorial's loose linear tolerances, so that is not a tight comparison). No bar was set
+for the chip run before it was read: it is a distance.
 
 As shipped (its own tolerances, 500 steps from the start to 0.01 s) the host solver's state differs from OpenFOAM's
 by U 9.9e-5 rms (4.2e-3 at the worst cell), p 2.7e-5 rms of its range, T 5.5e-4 rms of its 32 K range, k 9.1e-4 and
@@ -673,8 +678,10 @@ which fails. Not on a chip yet.
 The device program in single precision follows the host solver on the emulator: over three steps of the same case the
 initial residuals of U, p, k and omega agree to 1e-3, and a program with ddt(U) in place of ddt(rho, U) does not
 (`tests/test_emulator.py`). The enthalpy is not part of that check. The lid moves at 1 m/s, the temperature varies by
-3e-5 K, and h then varies by 0.03 J/kg on a level of 3e5, which is one unit of single precision. A chip run is not
-graded yet.
+3e-5 K, and h then varies by 0.03 J/kg on a level of 3e5, which is one unit of single precision. On one chip (host=anx-glx
+chip=30 sha=0350268 aiclk=1350 n=100, 1 s of the tutorial in 0.42 s, digest aa5b565a23923525) U, k and omega are
+within 6.3e-7 rms of the fp64 host solver's, p within 4.5e-4 of its 0.06 Pa range and T within 3.0e-5 of its range,
+which is the unresolved temperature above.
 
 ## 8. Buoyant flow against OpenFOAM v2412 (buoyantSimpleFoam, buoyantCavity)
 
