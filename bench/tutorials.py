@@ -17,6 +17,7 @@ Each case is opened in its own process, so one that runs out of memory or time i
 
     python3 bench/tutorials.py grade WORK --json OUT.json  # needs docker; reads and extends OUT.json
     python3 bench/tutorials.py chip WORK --json OUT.json --tutorial T [--chips K]   # needs Tenstorrent chips
+    python3 bench/tutorials.py quantity WORK --json OUT.json --tutorial T [--chips K]     # K = 0: float64 on the host
     python3 bench/tutorials.py arm WORK --tutorial T --edit FILE OLD NEW
     python3 bench/tutorials.py readme README.md --json OUT.json
     python3 bench/tutorials.py refusals|shares|table . --json OUT.json [CHIP.json]     # markdown to stdout
@@ -30,7 +31,10 @@ max |ours - OpenFOAM| / max |OpenFOAM| over the cells (a vector by its magnitude
 PASS is every field of both inside BAR; a field of ours outside it is a FAIL when OpenFOAM reproduces itself ten
 times better than BAR, and no verdict otherwise. The comparison starts from OpenFOAM's own end state because
 from a uniform initial field OpenFOAM does not reproduce itself (docs/accuracy.md). `chip` runs one tutorial as shipped for STEPS steps on the device and compares it
-with the float64 solver's STEPS steps of the same case: every field inside BAR_CHIP. `arm` repeats one tutorial with one
+with the float64 solver's STEPS steps of the same case: every field inside BAR_CHIP. `quantity` takes a tutorial
+whose controlDict has a forces or forceCoeffs function object, runs it as shipped to its end (at most CAP steps) and
+compares the force or the coefficients with the last row OpenFOAM wrote: inside BAR_QUANTITY of OpenFOAM's. Such a
+tutorial passes on a chip only with that. `arm` repeats one tutorial with one
 text of one dictionary changed on the solver's side only, to show the check fails on a wrong entry. `readme` writes
 the counts per solver between the two marker lines of a document; `refusals` ranks the refused entries by the
 tutorials each stops and `shares` counts per solver class.
@@ -72,7 +76,8 @@ echo "ALL-DONE $(date -u +%H:%M:%S)"
 """
 
 
-STEPS, BAR, BAR_CHIP, CAP = 10, 1e-6, 1e-3, 2000
+STEPS, BAR, BAR_CHIP, BAR_QUANTITY, CAP = 10, 1e-6, 1e-3, 1e-2, 2000
+QUANTITIES = ("forces", "forceCoeffs")      # the function objects whose value is a tutorial's engineering quantity
 OUTPUT = "writeFormat ascii;\nwritePrecision 16;\npurgeWrite 0;\n"
 # runs in the container: every directory of /work/RUN.txt by its own application, CPUS at a time; a directory with a
 # decomposeParDict.tut runs on its two ranks and is reconstructed
@@ -159,7 +164,8 @@ def one(case):
                 r = {"status": "NO-MESH", "detail": "no constant/polyMesh" if (d / "0").is_dir() else "no 0/"}
             else:
                 s = open_case(d, backend="ell", dtype=np.float32, log=lambda *a, **k: None)
-                r = {"status": "LOADS", "cells": int(s.mesh.nCells), "detail": type(s).__name__}
+                r = {"status": "LOADS", "cells": int(s.mesh.nCells), "detail": type(s).__name__, "quantities": sorted(
+                    n for n, f in supported.function_objects(s.case.control)[0].items() if f["type"][0] in QUANTITIES)}
         except supported.Refused as e:
             r = {"status": "REFUSED", "entries": [list(map(str, x[:3])) for x in e.entries],
                  "detail": " | ".join(map(str, e.entries[0][:3]))}
@@ -345,12 +351,89 @@ def grade(work, res, timeout=7200, save=lambda res: None):
     return res
 
 
+def _open(case):
+    """The float64 solver of a case with every patch its own, so that a function object finds its patches."""
+    import numpy as np
+
+    from ttfluid.solver.pimple import open_case
+    return open_case(case, backend="ell", dtype=np.float64, merge_patches=False, log=lambda *a, **k: None)
+
+
+def quantities(case, state=None):
+    """The case's own forces and forceCoeffs function objects, computed by the float64 solver from the fields of the
+    time directory `state` (default: the case's 0/; `case` may be an open solver, then from its state):
+    {"<name> Cd": c, "<name> Cl": c} or {"<name> F": [x, y, z]}."""
+    from ttfluid.solver import forces
+    if state is not None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _copy(case, Path(tmp) / "case")
+            shutil.rmtree(Path(tmp) / "case/0")
+            shutil.copytree(state, Path(tmp) / "case/0", ignore=shutil.ignore_patterns("uniform"))
+            return quantities(Path(tmp) / "case")
+    s, out = case if hasattr(case, "mesh") else _open(case), {}
+    for name, d in supported.function_objects(s.case.control)[0].items():
+        if d["type"][0] not in QUANTITIES:
+            continue
+        num = lambda k, default: forces._num(d[k]) if k in d else default      # noqa: E731, B023
+        rho = num("rhoInf", [1.0])[-1]
+        F = forces.solver_forces(s, forces.select_patches(s.mesh, [w for w in d["patches"] if w not in "()"]),
+                                 num("CofR", [0.0] * 3), rhoInf=rho, pRef=num("pRef", [0.0])[-1])
+        if d["type"][0] == "forces":
+            out[f"{name} F"] = (F["Fp"] + F["Fv"]).tolist()
+        else:
+            c = forces.force_coeffs(F, num("magUInf", 0)[-1], num("lRef", 0)[-1], num("Aref", 0)[-1],
+                                    num("dragDir", 0), num("liftDir", 0), rhoInf=rho)
+            out.update({f"{name} Cd": c["Cd"], f"{name} Cl": c["Cl"]})
+    return out
+
+
+def openfoam_quantities(case):
+    """The same quantities from the last row OpenFOAM's function objects wrote under case/postProcessing."""
+    out = {}
+    for f in sorted(f for n in ("coefficient", "force") for f in Path(case).glob(f"postProcessing/*/*/{n}.dat")):
+        lines = f.read_text().splitlines()
+        head = [ln for ln in lines if ln.startswith("#")][-1].lstrip("# ").split()
+        row = dict(zip(head, map(float, re.sub(r"[()]", " ", lines[-1]).split())))
+        name = f.parts[-3]
+        if f.name == "coefficient.dat":
+            out.update({f"{name} Cd": row["Cd"], f"{name} Cl": row["Cl"]})
+        elif f.name == "force.dat":
+            out[f"{name} F"] = [row[f"total_{x}"] for x in "xyz"]
+    return out
+
+
+def apart(ours, ref):
+    """{quantity: |ours - ref| / |ref|}, a force by its vector."""
+    import numpy as np
+    return {k: float(np.linalg.norm(np.subtract(ours[k], v)) / np.linalg.norm(v)) for k, v in ref.items()}
+
+
 def arm(work, rel, edit):
     """One tutorial's bar a' with one entry changed on the solver's side only: {field: distance}. It must fail."""
     import numpy as np
     d = Path(work).resolve() / "tight" / rel
     solve(d, d / "arm.npz", edit)
     return distance(d / "arm.npz", last_time(d), list(np.load(d / "arm.npz")))
+
+
+def _device(d, n, chips, arch, timeout, nodes):
+    """`ttfluid run` of d/case for at most n steps on `chips` chips: (its result row, None) or ({}, why it failed)."""
+    out, rows = d / f"k{chips}", d / f"k{chips}.jsonl"
+    shutil.rmtree(out, ignore_errors=True)
+    rows.unlink(missing_ok=True)
+    p = subprocess.run([sys.executable, "-m", "ttfluid", "run", str(d / "case"), "-n", str(n), "--arch", arch, "--chips",
+                        str(chips), "--no-check", "--out", str(rows), "--write", str(out)]
+                       + (["--sysfs-nodes", nodes] if nodes else []), capture_output=True, text=True,
+                       timeout=timeout, cwd=Path(__file__).resolve().parents[1])
+    (d / f"k{chips}.log").write_text(p.stdout + p.stderr)
+    row = json.loads(rows.read_text().splitlines()[-1]) if rows.exists() else {}
+    if p.returncode or "written" not in row:
+        return {}, f"RUN-FAILS rc {p.returncode}: " + " ".join(p.stderr.split())[-160:]
+    return row, None
+
+
+def _clock(row):
+    return {"aiclk": [min(c["min"] for c in row["aiclk"]), max(c["max"] for c in row["aiclk"])]}
 
 
 def chip(work, rel, r, chips=1, arch="bh12", timeout=3600, nodes=None):
@@ -363,29 +446,58 @@ def chip(work, rel, r, chips=1, arch="bh12", timeout=3600, nodes=None):
         solve(d / "case", d / "ours.npz")
     if not chips:        # the float64 side only, so that no chip is held for it
         return r
-    out, rows = d / f"k{chips}", d / f"k{chips}.jsonl"
-    shutil.rmtree(out, ignore_errors=True)
-    rows.unlink(missing_ok=True)
-    p = subprocess.run([sys.executable, "-m", "ttfluid", "run", str(d / "case"), "-n", str(STEPS), "--arch", arch, "--chips",
-                        str(chips), "--no-check", "--out", str(rows), "--write", str(out)]
-                       + (["--sysfs-nodes", nodes] if nodes else []), capture_output=True, text=True,
-                       timeout=timeout, cwd=Path(__file__).resolve().parents[1])
-    (d / f"k{chips}.log").write_text(p.stdout + p.stderr)
-    row = json.loads(rows.read_text().splitlines()[-1]) if rows.exists() else {}
-    if p.returncode or "written" not in row:
-        r["chip_grade"] = f"RUN-FAILS rc {p.returncode}: " + " ".join(p.stderr.split())[-160:]
+    row, why = _device(d, STEPS, chips, arch, timeout, nodes)
+    if why:
+        r["chip_grade"] = why
         return r
     names = list(np.load(d / "ours.npz"))
     r["chip"] = e = distance(row["written"], d / "ours.npz", names)
     r["chip_grade"] = "PASS" if all(v <= BAR_CHIP for v in e.values()) else "FAIL"
     digest = hashlib.sha256(b"".join(np.ascontiguousarray(_field(row["written"], n)).tobytes() for n in names)).hexdigest()[:12]
-    r["chip_run"] = {"chips": chips, "aiclk": [min(c["min"] for c in row["aiclk"]), max(c["max"] for c in row["aiclk"])],
-                     "steps": STEPS, "digest": digest}
+    r["chip_run"] = dict(_clock(row), chips=chips, steps=STEPS, digest=digest)
     return r
 
 
+def quantity(work, rel, r, chips=0, arch="bh12", timeout=7200, nodes=None):
+    """Bar c for one tutorial whose controlDict has a forces or forceCoeffs function object: the case as shipped to
+    its end (at most CAP steps) on `chips` chips, or with the float64 solver on the host for chips = 0, against the
+    last row OpenFOAM wrote in its own shipped run. Adds `quantity_openfoam` and, per side, `quantity` {name:
+    distance} and `quantity_grade` (host) or `chip_quantity`, `chip_quantity_grade`, `chip_quantity_run`."""
+    work = Path(work).resolve()
+    r["quantity_openfoam"] = ref = openfoam_quantities(work / "shipped" / rel)
+    d = work / "end" / rel
+    if not ref:
+        return r
+    if not (d / "case").exists():
+        shipped(built_dir(work / "tutorials", rel), d / "case")
+    start, end, dt = _times(d / "case")
+    key = "chip_quantity" if chips else "quantity"
+    if chips:
+        row, why = _device(d, round((end - start) / dt), chips, arch, timeout, nodes)
+        if why:
+            r[key + "_grade"] = why
+            return r
+        ours = quantities(d / "case", row["written"])
+        r[key + "_run"] = dict(_clock(row), chips=chips, steps=row.get("iterations"))
+    else:
+        from ttfluid.solver.pimple import PimpleFoam
+        s = _open(d / "case")
+        s.run() if isinstance(s, PimpleFoam) else s.run(write=False)
+        ours = quantities(s)
+    r[key] = e = apart(ours, ref)
+    r[key + "_grade"] = "PASS" if all(v <= BAR_QUANTITY for v in e.values()) else "FAIL"
+    return r
+
+
+def passes(r):
+    """A tutorial passes on a chip when the float64 solver agrees with OpenFOAM, the chip agrees with the float64
+    solver, and its forces or force coefficients at the end of the run on the chip are OpenFOAM's."""
+    return (r.get("grade") == "PASS" and r.get("chip_grade") == "PASS"
+            and (not r.get("quantities") or r.get("chip_quantity_grade") == "PASS"))
+
+
 COLUMNS = (("tutorials", lambda r: True), ("load", lambda r: r["status"] == "LOADS"),
-           ("agree with OpenFOAM", lambda r: r.get("grade") == "PASS"), ("pass on a chip", lambda r: r.get("chip_grade") == "PASS"),
+           ("agree with OpenFOAM", lambda r: r.get("grade") == "PASS"), ("pass on a chip", lambda r: passes(r)),
            ("refused", lambda r: r["status"] == "REFUSED"), ("no mesh", lambda r: r["status"] == "NO-MESH"),
            ("crash", lambda r: r["status"] == "CRASHES"))
 
@@ -410,6 +522,10 @@ def table(res):
             run = r.get("chip_run", {})
             detail += f"; chip {r['chip_grade']}" + "".join(f" {k} {v:.1e}" for k, v in r.get("chip", {}).items()) + (
                 f" (chips {run['chips']}, aiclk {run['aiclk'][0]}-{run['aiclk'][1]}, {run['digest']})" if run else "")
+        for key, side in (("quantity", "float64"), ("chip_quantity", "chip")):
+            if key + "_grade" in r:
+                detail += f"; at the end, {side} from OpenFOAM {r[key + '_grade']}" + "".join(
+                    f" {k} {v:.1e}" for k, v in r.get(key, {}).items())
         more = f" (+{len(r['entries']) - 1} more)" if len(r.get("entries", ())) > 1 else ""
         lines.append(f"| {rel} | {r['solver']} | {r['status']} | {r.get('cells', '')} | {detail}{more} |")
     return "\n".join(lines) + "\n"
@@ -454,7 +570,7 @@ def shares(res):
     lines = ["| cell | class | pass on a chip | agree with OpenFOAM | load | tutorials |", "|---|---|---|---|---|---|"]
     for n, (name, test) in enumerate(CELLS, 3):
         mine = [r for r in res.values() if test(r)]
-        count = [sum(map(c, mine)) for c in (COLUMNS[3][1], COLUMNS[2][1], COLUMNS[1][1])]
+        count = [sum(map(c, mine)) for c in (passes, COLUMNS[2][1], COLUMNS[1][1])]
         lines.append(f"| {n} | {name} | {count[0]} of {len(mine)} | {count[1]} | {count[2]} | {len(mine)} |")
     return "\n".join(lines) + "\n"
 
@@ -471,7 +587,7 @@ def readme(res, path):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("command", choices=("build", "load", "grade", "chip", "arm", "readme", "refusals", "shares", "table", "one", "solve"))
+    ap.add_argument("command", choices=("build", "load", "grade", "chip", "quantity", "arm", "readme", "refusals", "shares", "table", "one", "solve"))
     ap.add_argument("work", help="working directory (build, load) or a case (one)")
     ap.add_argument("--json", nargs="+", help="every tutorial's record: written to the first file, read from all")
     ap.add_argument("--md", help="write the table here")
@@ -491,11 +607,12 @@ def main(argv=None):
         return readme(records(a.json), a.work)
     if a.command in ("refusals", "shares", "table"):
         return print({"refusals": refusals, "shares": shares, "table": table}[a.command](records(a.json)), end="")
-    if a.command == "chip":
+    if a.command in ("chip", "quantity"):
         res = records(a.json)
-        r = chip(a.work, a.tutorial, res[a.tutorial], a.chips, nodes=a.sysfs_nodes)
+        r = {"chip": chip, "quantity": quantity}[a.command](a.work, a.tutorial, res[a.tutorial], a.chips, nodes=a.sysfs_nodes)
         Path(a.json[0]).write_text(json.dumps(res, indent=1, sort_keys=True))
-        print(r.get("chip_grade", "prepared"), " ".join(f"{k} {v:.1e}" for k, v in r.get("chip", {}).items()), r.get("chip_run", ""))
+        key = "chip" if a.command == "chip" else "chip_quantity" if a.chips else "quantity"
+        print(r.get(key + "_grade", "prepared"), " ".join(f"{k} {v:.1e}" for k, v in r.get(key, {}).items()), r.get(key + "_run", ""))
         return
     if a.command == "arm":
         e = arm(a.work, a.tutorial, a.edit)

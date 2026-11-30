@@ -80,10 +80,11 @@ def test_table_counts_per_solver():
 def test_readme_block_is_replaced_between_its_markers(tmp_path):
     doc = tmp_path / "README.md"
     doc.write_text("before\n" + tutorials.MARKS[0] + "stale\n" + tutorials.MARKS[1] + "after\n")
-    tutorials.readme({"t/a": {"status": "LOADS", "solver": "icoFoam", "chip_grade": "PASS"}}, doc)
+    tutorials.readme({"t/a": {"status": "LOADS", "solver": "icoFoam", "grade": "PASS", "chip_grade": "PASS"},
+                      "t/b": {"status": "LOADS", "solver": "icoFoam", "grade": "PASS", "chip_grade": "PASS", "quantities": ["forces"]}}, doc)
     text = doc.read_text()
     assert text.startswith("before\n") and text.endswith("after\n") and "stale" not in text
-    assert "| icoFoam | 1 | 1 | 0 | 1 | 0 | 0 | 0 |" in text
+    assert "| icoFoam | 2 | 2 | 2 | 1 | 0 | 0 | 0 |" in text      # t/b names a force and has no run to its end
 
 
 def test_refusals_are_ranked_by_tutorials_stopped_and_shares_count_per_class():
@@ -119,3 +120,16 @@ def test_records_merge_the_chip_legs_over_the_grades(tmp_path):
     res = tutorials.records([tmp_path / "g.json", tmp_path / "c.json"])
     assert res["t/a"]["grade"] == "PASS" and res["t/a"]["chip_grade"] == "PASS" and res["t/a"]["solver"] == "icoFoam"
     assert "PASS U 1.0e-09 (1e-09); chip PASS U 2.0e-05 (chips 1, aiclk 1350-1350, 0123456789ab) |" in tutorials.table(res)
+
+
+def test_openfoam_quantities_are_the_last_rows(tmp_path):
+    c, f = tmp_path / "postProcessing/forceCoeffs/0", tmp_path / "postProcessing/forces1/0"
+    c.mkdir(parents=True), f.mkdir(parents=True)
+    (c / "coefficient.dat").write_text("# Aref : 1\n# Time Cd Cd(f) Cd(r) Cl\n100 0.5 0.25 0.25 0.1\n200 0.4 0.2 0.2 0.2\n")
+    (f / "force.dat").write_text("# Time total_x total_y total_z pressure_x\n1 (3 4 0) (1 1 1)\n")
+    (tmp_path / "postProcessing/residuals/0").mkdir(parents=True)
+    (tmp_path / "postProcessing/residuals/0/solverInfo.dat").write_text("# Time U_solver\n1 PBiCG\n")
+    q = tutorials.openfoam_quantities(tmp_path)
+    assert q == {"forceCoeffs Cd": 0.4, "forceCoeffs Cl": 0.2, "forces1 F": [3.0, 4.0, 0.0]}
+    e = tutorials.apart({"forceCoeffs Cd": 0.404, "forceCoeffs Cl": 0.2, "forces1 F": [3.0, 4.5, 0.0]}, q)
+    assert e["forceCoeffs Cd"] == pytest.approx(0.01) and e["forceCoeffs Cl"] == 0 and e["forces1 F"] == pytest.approx(0.1)
