@@ -115,6 +115,47 @@ def test_momentum_predictor(tmp_path, ref, ops):
     assert next(_errors(s, ref, ("mp/0.2005",)))["U"] > 1e-5
 
 
+# fvSolution's alpha entries: (reference, MULESCorr, nAlphaSubCycles), each run by OpenFOAM from the t = 0.2 s state
+ALPHA = {"explicit MULES": ("ex", "no", 1), "two sub-cycles": ("sub2", "yes", 2),
+         "explicit MULES in three sub-cycles": ("exsub3", "no", 3)}
+
+
+@pytest.fixture(scope="module")
+def alpha_ref():
+    return np.load(DATA / "damBreak_alpha_v2412.npz")
+
+
+def _alpha_entries(case, corr, sub):
+    f = case / "system" / "fvSolution"
+    text, n = re.subn(r"MULESCorr\s+yes", f"MULESCorr {corr}", f.read_text())
+    text, m = re.subn(r"nAlphaSubCycles\s+1", f"nAlphaSubCycles {sub}", text)
+    assert n == m == 1
+    f.write_text(text)
+    return case
+
+
+@BACKENDS
+@pytest.mark.parametrize("what", ALPHA)
+def test_alpha_entries(tmp_path, alpha_ref, what, ops):
+    """MULESCorr no (MULES::explicitSolve) and nAlphaSubCycles above 1 against OpenFOAM run with the same entries;
+    read as MULESCorr yes or as one sub-cycle the same step is off by orders more than the bar."""
+    name, corr, sub = ALPHA[what]
+    s = InterFoam(_alpha_entries(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), corr, sub), log=lambda *a: None,
+                  backend=ops)
+    assert (s.MULESCorr, s.nAlphaSubCycles) == (corr == "yes", sub)
+    times = [k.split("/")[1] for k in alpha_ref if k.startswith(name + "/") and k.endswith("/U")]
+    for e in _errors(s, alpha_ref, [f"{name}/{t}" for t in times]):
+        assert max(e.values()) < BAR, e
+    for arm in ({"MULESCorr": True}, {"nAlphaSubCycles": 1}):
+        s = InterFoam(s.case.path, log=lambda *a: None, backend=ops)
+        if all(getattr(s, k) == v for k, v in arm.items()):
+            continue
+        for k, v in arm.items():
+            setattr(s, k, v)
+        e = next(_errors(s, alpha_ref, (f"{name}/0.2005",)))
+        assert max(e.values()) > 1e3 * BAR, (arm, e)
+
+
 def test_adjustable_run_to_openfoam_state(tmp_path):
     """The tutorial's own time stepping (maxCo 1, maxAlphaCo 1, steps fitted to the write time) from rest to
     t = 0.2 s lands on OpenFOAM's state: the front has reached the obstacle."""
@@ -177,11 +218,12 @@ def test_alpha_equation_on_the_cell_centric_backend(tmp_path):
     assert maxrel(broken.alpha.internal, f.alpha.internal) > 1e-4
 
 
-@pytest.mark.parametrize("arm", [None, "compress", "limit", "predictor"])
-def test_device_program_on_the_emulator(tmp_path, ref, arm):
+@pytest.mark.parametrize("arm", [None, "compress", "limit", "predictor", "explicit", "explicit read as corrected"])
+def test_device_program_on_the_emulator(tmp_path, ref, alpha_ref, arm):
     """The traced program in fp32 on the emulator of the chip (16 cores), two time steps from OpenFOAM's state at
     t = 0.2 s against OpenFOAM in fp64, solves to 1e-7. Without the compression flux or the limiter it must fail.
-    "predictor" is the same check with momentumPredictor yes, against OpenFOAM run that way."""
+    "predictor" is the same check with momentumPredictor yes, against OpenFOAM run that way; "explicit" the one with
+    MULESCorr no and three alpha sub-cycles, which must fail when the program is built with MULESCorr yes."""
     from ttfluid.resident.machine import Machine
     from ttfluid.resident.memu import MachineEmu
     from ttfluid.resident.program import build
@@ -190,9 +232,15 @@ def test_device_program_on_the_emulator(tmp_path, ref, arm):
         _predictor_on(case)
     f = case / "system" / "fvSolution"
     f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    explicit = arm is not None and arm.startswith("explicit")
+    if explicit:
+        _alpha_entries(case, "no", 3)
+        ref = {k[7:]: v for k, v in alpha_ref.items() if k.startswith("exsub3/")}
     s = open_case(case, log=lambda *a: None, backend="ell", dtype=np.float32)
-    key, on = ("mp/0.201/", True) if arm == "predictor" else ("0.201/", arm is None)
-    if not on:
+    key, on = ("mp/0.201/", True) if arm == "predictor" else ("0.201/", arm in (None, "explicit"))
+    if explicit and not on:
+        s.MULESCorr = True
+    elif not on:
         setattr(s, arm, False)
     me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
     me.run()
@@ -203,7 +251,7 @@ def test_device_program_on_the_emulator(tmp_path, ref, arm):
     a = np.asarray(st["alpha.water"], float)
     if on:
         assert err["alpha.water"] < 5e-5 and err["U"] < 2e-3 and err["p_rgh"] < 1e-3, err
-        assert -1e-6 <= a.min() and a.max() <= 1 + 1e-6
+        assert -(3e-6 if explicit else 1e-6) <= a.min() and a.max() <= 1 + 1e-6     # OpenFOAM's explicit minimum: -1.8e-6
         # those errors are the 1e-7 solves: the fp64 solver at the same tolerance sits much closer to the fp32 program
         d = InterFoam(case, log=lambda *a: None, backend="ell")
         d.step(), d.step()
@@ -212,7 +260,7 @@ def test_device_program_on_the_emulator(tmp_path, ref, arm):
         print(fp32)
         assert fp32["alpha.water"] < 3e-6 and fp32["U"] < 3e-5 and fp32["p_rgh"] < 3e-5, fp32
     else:
-        assert err["alpha.water"] > 1e-2, err
+        assert err["alpha.water"] > (1e-3 if explicit else 1e-2), err
 
 
 SCHEMES, SOLUTION = "system/fvSchemes", "system/fvSolution"
@@ -226,8 +274,6 @@ REFUSED = {     # one edit to the shipped case -> the entry InterFoam must refus
     "grad": (SCHEMES, r"default(\s+)Gauss linear;", r"default\1cellLimited Gauss linear 1;", "gradSchemes default", "cellLimited Gauss linear 1"),
     "interpolation": (SCHEMES, r"default(\s+)linear;", r"default\1cubic;", "interpolationSchemes default", "cubic"),
     "ddt": (SCHEMES, r"default(\s+)Euler", r"default\1localEuler", "ddtSchemes default", "localEuler"),
-    "sub-cycles": (SOLUTION, r"nAlphaSubCycles\s+1", "nAlphaSubCycles 2", "solvers alpha nAlphaSubCycles", "2"),
-    "explicit MULES": (SOLUTION, r"MULESCorr\s+yes", "MULESCorr no", "solvers alpha MULESCorr", "no"),
     "outer correctors": (SOLUTION, r"nOuterCorrectors\s+1", "nOuterCorrectors 2", "PIMPLE nOuterCorrectors", "2"),
     "non-orthogonal correctors": (SOLUTION, r"nNonOrthogonalCorrectors\s+0", "nNonOrthogonalCorrectors 1",
                                   "PIMPLE nNonOrthogonalCorrectors", "1"),
