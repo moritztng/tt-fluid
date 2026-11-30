@@ -499,6 +499,22 @@ class EllOps:
         e = self.e
         return self.rowsum(s * e.magSf) / self.rowsum(e.magSf)
 
+    def reconstruct(self, s):
+        """fvc::reconstruct of a face flux: inv(sum(Sf Sf / |Sf|)) & sum(Sf / |Sf| s) over each cell's faces. A
+        direction the mesh does not solve has no faces in the sum and reconstructs to zero."""
+        if getattr(self, "_rec", None) is None:
+            e = self.e
+            mag = np.asarray(e.magSf, np.float64)
+            n = np.where(mag[..., None] > 0, np.asarray(e.Sf, np.float64) / np.where(mag > 0, mag, 1.0)[..., None], 0.0)
+            T = np.einsum("csi,csj->cij", n, np.asarray(e.Sf, np.float64))
+            for d in np.flatnonzero(~np.asarray(self.mesh.solutionD)):
+                T[:, d, :] = T[:, :, d] = 0.0
+                T[:, d, d] = 1.0
+            self._rec = (n.astype(self.dtype), np.linalg.inv(T).astype(self.dtype))
+        n, iT = self._rec
+        b = [self.rowsum(s * n[..., i]) for i in range(3)]
+        return np.stack([iT[:, i, 0] * b[0] + iT[:, i, 1] * b[1] + iT[:, i, 2] * b[2] for i in range(3)], -1)
+
     # ---- matrices ------------------------------------------------------------------------------------------------------
     def _scale_bc(self, s, ic, bc):
         """(s ic, -s bc) per slot; in place on numpy operands (s ic == ic s and -(s bc) == (-s) bc, bit for bit)."""
