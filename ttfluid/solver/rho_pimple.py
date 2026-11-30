@@ -7,6 +7,7 @@ PISO correctors whose pressure equation carries psi ddt(p).
 import numpy as np
 
 from .fvm import SMALL
+from .fields import VolField
 from .ops import add_source
 from .pimple import PimpleFoam
 from .rho_simple import RhoSimpleFoam, _sqr
@@ -22,13 +23,19 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         super().__init__(case, **kw)
         th = self.thermo
         for what, bad in (("ddtSchemes " + self.ddt, self.ddt != "Euler"), ("transonic", self.transonic),
-                          ("consistent", self.consistent), ("energy " + th.energy, th.energy != "h"),
-                          ("heRhoThermo", th.stores_rho)):
+                          ("consistent", self.consistent), ("heRhoThermo", th.stores_rho)):
             if bad:
                 raise NotImplementedError(f"rhoPimpleFoam with {what}")
         self.dpdt = np.zeros(self.mesh.nCells, self.ops.dtype)      # fvc::ddt(p) of the last pressure corrector
         self._K = 0.5 * _sqr(self.U.internal)      # the kinetic energy it left: the next step's old level
         self._began = None
+        # EEqn.H in e: the pressure work is fvc::div(phi / interpolate(rho), p) beside div(phi, K), not div(phi, K + p / rho)
+        self._work, th.work = th.work, False
+        self._Kf.name = "K"
+        self._pf = VolField("p", self.mesh, self.p.internal, {".*": {"type": "fixedValue", "value": 0.0}})
+
+    def _scalars(self):
+        return super()._scalars()[0], "K"
 
     def state_holders(self):
         return super().state_holders() + [("dpdt", lambda: self.dpdt, lambda v: setattr(self, "dpdt", v), None),
@@ -64,7 +71,17 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         """dpdt - fvc::ddt(rho, K). OpenFOAM makes K's old level at its first use, after the first momentum predictor:
         on the first step it is the new K."""
         w = float(self.time > 0) if self.steps is None else np.minimum(self.steps, 1.0)
-        return self.dpdt - self._rD * (self.rho * K - self._rho0 * (w * self._K0 + (1.0 - w) * K))
+        dKdt = self._rD * (self.rho * K - self._rho0 * (w * self._K0 + (1.0 - w) * K))
+        if not self._work:
+            return self.dpdt - dKdt
+        ops, p, pf = self.ops, self.p, self._pf
+        phiv = ops.per(self.phi, ops.interp(self.rho, self.rho_b))
+        pf.internal = p.internal
+        for k, b in pf.bc.items():
+            b.value = p.bc[k].value
+        bounded, scheme = self.case.div_scheme("div(phiv,p)")
+        div = ops.div(phiv, pf, scheme, bounded=bounded).explicit() / ops.V      # p is held less p_offset
+        return -dKdt - div - self.p_offset * ops.surface_integrate(phiv)
 
     def correct_pressure(self, UEqn, res, ddt_corr=None, name=None):
         """pEqn.H: fvc::ddt(rho) + psi correction(fvm::ddt(p)) joins the pressure equation of simple.py."""

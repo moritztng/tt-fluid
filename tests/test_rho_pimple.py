@@ -54,3 +54,43 @@ def test_a_wrong_equation_fails_the_bar(arm, field):
     err = _steps(2, arm)
     assert err[field] > 10 * BAR[field], err
 
+
+
+def _steps_e(tmp_path, n, arm=None):
+    """The same cavity with the energy in e (sensibleInternalEnergy, div(phi,e) and div(phiv,p) Gauss linear), from
+    OpenFOAM's 0.5 s state of that run (tests/data/rhoPimpleCavityE/0)."""
+    import shutil
+    case = tmp_path / "cavity"
+    shutil.copytree(CASE, case)
+    shutil.rmtree(case / "0")
+    shutil.copytree(DATA / "rhoPimpleCavityE" / "0", case / "0")
+    for f, a, b in (("constant/thermophysicalProperties", "sensibleEnthalpy", "sensibleInternalEnergy"),
+                    ("system/fvSchemes", "div(phi,h) ", "div(phiv,p) Gauss linear;\n    div(phi,e) "),
+                    ("system/fvSolution", "(U|h|R", "(U|e|R")):
+        t = (case / f).read_text()
+        assert a in t
+        (case / f).write_text(t.replace(a, b))
+    s = open_case(case, backend="ell", log=lambda *a, **k: None)
+    if arm == "work":       # the e equation without the pressure work
+        s._work = False
+        s.dpdt = 0 * s.dpdt
+    for _ in range(n):
+        s.step()
+    ref = np.load(DATA / "rhoPimpleCavityE_v2412.npz")
+    got = {"U": s.U.internal[:, :2], "e": s.thermo.he.internal, "rho": s.rho, "k": s.turb.k.internal}
+    return {name: np.abs(v - ref[f"{name}_{n}"][:, :2] if name == "U" else v - ref[f"{name}_{n}"]).max()
+            / np.abs(ref[f"{name}_{n}"]).max() for name, v in got.items()}
+
+
+def test_energy_in_e_matches_openfoam(tmp_path):
+    """One step: e is solved before the pressure and reads OpenFOAM to round-off. Two steps: OpenFOAM against itself
+    with another pressure preconditioner differs e 1.5e-9 and rho 6.0e-10 (the work term carries p = 1e5 Pa times the
+    divergence of a velocity good to 1e-9)."""
+    one, two = _steps_e(tmp_path / "a", 1), _steps_e(tmp_path / "b", 2)
+    assert one["e"] < 1e-12 and one["U"] < 1e-8 and one["k"] < 1e-8, one
+    assert two["e"] < 2e-8 and two["rho"] < 1e-8 and two["U"] < 1e-8, two
+
+
+def test_e_without_the_pressure_work_fails(tmp_path):
+    err = _steps_e(tmp_path, 1, "work")
+    assert err["e"] > 1e-10, err

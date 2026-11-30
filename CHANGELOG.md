@@ -7,8 +7,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 - rhoPimpleFoam, the transient compressible solver, in the host solver and on the emulator (no chip grade yet): Euler in time,
-  energy in h with the time derivatives of the kinetic energy and of the pressure, hePsiThermo, PISO correctors with
-  psi ddt(p) in the pressure equation. Two time steps of the tutorial RAS/cavity from OpenFOAM v2412's own state
+  energy in h (with dpdt) or in e (with the pressure work `div(phiv,p)`) and the time derivative of the kinetic
+  energy, hePsiThermo, PISO correctors with psi ddt(p) in the pressure equation. Two time steps of the tutorial RAS/cavity from OpenFOAM v2412's own state
   read OpenFOAM to 1.4e-9 in U and 1.1e-9 in k, where OpenFOAM with another pressure preconditioner differs from
   itself by 9.4e-10 and 2.0e-9. An enthalpy equation without dpdt, a pressure equation without psi ddt(p) and a
   wrong old kinetic energy each fail the bar.
