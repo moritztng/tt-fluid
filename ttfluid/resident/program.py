@@ -177,7 +177,10 @@ def _zfill(tr, space, shape=()):
 # SIMPLE phases of one outer iteration, in order (ttfluid.solver.simple iterate: a marker label opens each; build(phase=True)).
 # "tail" is the state writeback, the outputs and the convergence test after iterate. Index = the device phase id.
 # turb_solve1 and 2 are the turbulence model's solves in its order (omega then k, epsilon then k).
-PHASES = ("mom", "U_solve", "p_asm", "p_solve", "flux", "turb_asm", "turb_solve1", "turb_solve2", "tail")
+# p_l1..p_l3 exist with build(phase=2) only: the multigrid cycle's work on coarse level 1, 2 and 3 or deeper, taken
+# out of p_solve, which keeps the Krylov loop and the fine level (amg.Ops.mark).
+PHASES = ("mom", "U_solve", "p_asm", "p_solve", "flux", "turb_asm", "turb_solve1", "turb_solve2", "tail",
+          "p_l1", "p_l2", "p_l3")
 
 
 class Program:
@@ -251,6 +254,8 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
             tr.label(L)
             tr.phase_at[L] = PHASES.index(name)
         solver.phase_hook = mark
+        if phase == 2:
+            tr.phase_level = lambda l: mark(("p_solve", "p_l1", "p_l2", "p_l3")[min(l, 3)])
     m = solver.mesh
     ops = solver.ops
     assert isinstance(ops, EllOps)
