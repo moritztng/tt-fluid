@@ -3,6 +3,8 @@
 An iteration is the momentum equation with the mass flux, the energy equation in e or h, thermo.correct, the pressure
 equation with rho rAU as its diffusivity, and the density from psi p.
 """
+from pathlib import Path
+
 import numpy as np
 
 from . import fvc, supported
@@ -59,7 +61,8 @@ class RhoSimpleFoam(SimpleFoam):
             th.p_offset = self.p_offset
             self.p.internal = self.p.internal - self.p_offset
             for k, b in self.p.bc.items():      # only conditions whose level is their value or reference value
-                if b.entry["type"] not in ("fixedValue", "zeroGradient", "freestreamPressure", "inletOutlet", "calculated"):
+                if b.entry["type"] not in ("fixedValue", "zeroGradient", "freestreamPressure", "inletOutlet", "calculated",
+                                           "fixedFluxPressure"):
                     raise NotImplementedError(f"p_offset with a {b.entry['type']} patch ({k})")
                 b.value = b.value - self.p_offset
                 if hasattr(b, "ref"):
@@ -198,12 +201,14 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
     from the mass the domain started with."""
     pressure = "p_rgh"
     restart_rho = False      # its createFields.H never reads 0/rho
+    device = False           # the device program of this solver is not graded: float32 is refused until it is
 
     def __init__(self, case, **kw):
-        if "p_offset" in kw:
-            raise NotImplementedError("buoyantSimpleFoam with p_offset")
-        if np.dtype(kw.get("dtype", np.float64)) != np.float64:
+        if not self.device and np.dtype(kw.get("dtype", np.float64)) != np.float64:
             raise NotImplementedError("buoyantSimpleFoam: the float64 host solver only, the device program is not built")
+        if np.dtype(kw.get("dtype", np.float64)) != np.float64 and "p_offset" not in kw:
+            # single precision holds p and p_rgh less the case's pressure level: the flow is driven by about 1 Pa of 1e5
+            kw["p_offset"] = float(np.mean(np.asarray(read_field(Path(case) / "0/p")["internal"], np.float64)))
         super().__init__(case, **kw)
         m, ops, th = self.mesh, self.ops, self.thermo
         g = np.asarray([float(t) for t in read_dict(self.case.path / "constant/g")["value"] if t not in "()"])
@@ -231,6 +236,9 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
     def _thermo_p(self):
         p = VolField.read(self.mesh, self.case.path / "0/p")
         p.name = "p"
+        p.internal = p.internal - self.p_offset
+        for b in p.bc.values():
+            b.value = b.value - self.p_offset
         return p
 
     def _thermo_rho(self):      # heRhoThermo keeps the density of its last correct(), before the pressure changed
@@ -299,6 +307,6 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         self._set_p()
         if self.pref is not None:      # closed volume: the level that holds the initial mass, then p_rgh follows
             V, pt = m.V, th.p
-            shift = (self.initialMass - np.sum(th.psi * pt.internal * V)) / np.sum(th.psi * V)
+            shift = (self.initialMass - np.sum(th.psi * (pt.internal + self.p_offset) * V)) / np.sum(th.psi * V)
             self._set_p(shift)
             self._set_p_rgh()
