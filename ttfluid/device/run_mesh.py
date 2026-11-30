@@ -384,6 +384,10 @@ if a.from_images:   # the device run from per-chip images (lower/image_dev.py): 
     from ttfluid.lower import image_dev  # noqa: E402
     assert a.noemu or a.ref, "--from-images: no lowering to emulate (--noemu, or --ref a saved reference)"
     IMG, m, E, gtab, info, cells, place, SHS, NSH = image_dev.setup(a.from_images, LOWER, K, P, R, C)
+    if a.state_in and "deltaT" in E.out_names:
+        # the time step and the averaged time are scalars of the program, not state: a restart would begin again at
+        # the case file's deltaT and repeat setInitialDeltaT
+        sys.exit("--state-in: a run with adjustTimeStep cannot start from a saved state on the device yet")
     ttfluid.resident.encode.WIDE = a.wide or m.T > 64   # the images were lowered so (below)
     if LOWER["page"] != a.page:   # --l1 auto raised --page at the lowering (setup took the images' value)
         a.page = LOWER["page"]
