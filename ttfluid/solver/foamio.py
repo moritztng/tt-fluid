@@ -537,6 +537,25 @@ def _cut_binary_lists(body):
     return b"".join(out), blobs
 
 
+_UNITS = ("kg", "m", "s", "K", "mol", "A", "cd")
+
+
+def _dimensions(tokens):
+    """The seven exponents of `[0 2 -2 0 0 0 0]`, or of the form by unit name (`[m^2/s^2]`, `[m s^-1]`), where a
+    `/` divides by the one unit after it."""
+    text = " ".join(str(t) for t in tokens).strip("[] ")
+    try:
+        return [float(t) for t in text.split()]
+    except ValueError:
+        dims = [0.0] * len(_UNITS)
+        terms = re.findall(r"(/?)\s*([A-Za-z]+)(?:\^([-+]?[\d.]+))?", text)
+        if re.sub(r"(/?)\s*([A-Za-z]+)(?:\^([-+]?[\d.]+))?", "", text).strip() or {u for _, u, _ in terms} - set(_UNITS):
+            raise ValueError(f"dimensions [{text}]") from None
+        for slash, unit, power in terms:
+            dims[_UNITS.index(unit)] += (-1.0 if slash else 1.0) * float(power or 1)
+        return dims
+
+
 def read_field(path):
     """Read an ASCII or binary vol*Field. Returns dict(cls, dimensions, internal (array or scalar), boundary {patch: dict})."""
     raw = Path(path).read_bytes()
@@ -546,11 +565,13 @@ def read_field(path):
         body, blobs = _cut_binary_lists(body)
     width = _FIELD_WIDTH[head["class"]]
     d = parse_dict_text(body.decode(errors="replace"), path=path, case=_case_of(path))
-    dims = [float(t) for t in d["dimensions"] if t not in "[]"]
+    dims = _dimensions(d["dimensions"])
     kind, internal = _value(d["internalField"], width, blobs)
     boundary = FoamDict()
     boundary.patterns = list(d["boundaryField"].patterns)
     for name, pd in d["boundaryField"].items():
+        if not isinstance(pd, dict):      # a variable the patches refer to ($kappa), no patch
+            continue
         e = {}
         for k, v in pd.items():
             if isinstance(v, dict):

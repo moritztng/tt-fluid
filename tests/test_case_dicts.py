@@ -173,3 +173,33 @@ def test_unknown_patch_field_type_is_refused_by_name(tmp_path):
     with pytest.raises(supported.Refused) as e:
         SimpleFoam(case)
     assert e.value.entries[0][0] == "0/p" and e.value.entries[0][2] == "uniformTotalPressure"
+
+
+def test_field_files_as_three_tutorials_write_them(tmp_path):
+    """snappyHexMesh/addLayersToFaceZone writes dimensions by unit name, atmDownstreamDevelopment keeps variables
+    beside the patches of boundaryField, and turbulentFlatPlate's k-epsilon setup asks epsilonWallFunction for
+    lowReCorrection: the first two are read as OpenFOAM reads them, the third is refused by file, patch and key."""
+    import shutil
+
+    from ttfluid.solver import supported
+    from ttfluid.solver.simple import SimpleFoam
+    assert foamio._dimensions(["[", "m^2/s^2", "]"]) == foamio._dimensions("[ 0 2 -2 0 0 0 0 ]".split())
+    assert foamio._dimensions(["[", "m", "s^-1", "]"]) == [0, 1, -1, 0, 0, 0, 0]
+    assert foamio._dimensions(["[", "kg/m/s^2", "]"]) == [1, -1, -2, 0, 0, 0, 0]
+    with pytest.raises(ValueError, match="furlong"):
+        foamio._dimensions(["[", "furlong", "]"])
+    case = tmp_path / "pitzDaily"
+    shutil.copytree(Path(__file__).parents[1] / "cases" / "pitzDaily", case)
+    p, eps = case / "0" / "p", case / "0" / "epsilon"
+    plain = foamio.read_field(p)
+    p.write_text(p.read_text().replace("[0 2 -2 0 0 0 0]", "[m^2/s^2]").replace("boundaryField\n{", "boundaryField\n{\n    kappa 0.4;"))
+    named = foamio.read_field(p)
+    assert "[m^2/s^2]" in p.read_text() and "kappa 0.4;" in p.read_text()
+    assert named["dimensions"] == plain["dimensions"] and list(named["boundary"]) == list(plain["boundary"])
+    from conftest import set_model
+    set_model(case, "kEpsilon")
+    SimpleFoam(case)
+    eps.write_text(eps.read_text().replace("epsilonWallFunction;", "epsilonWallFunction; lowReCorrection on;", 1))
+    with pytest.raises(supported.Refused) as e:
+        SimpleFoam(case)
+    assert e.value.entries[0][0] == "0/epsilon" and e.value.entries[0][1].endswith(" lowReCorrection")
