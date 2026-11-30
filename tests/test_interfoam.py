@@ -73,3 +73,20 @@ def test_arms_fail(tmp_path, ref, arm, monkeypatch):
     assert max(e.values()) > 1e3 * BAR, e
     if arm == "limit":      # the unlimited flux leaves [0, 1] in one step
         assert s.alpha.internal.min() < -1e-6 or s.alpha.internal.max() > 1 + 1e-6
+
+
+def test_adjustable_run_to_openfoam_state(tmp_path):
+    """The tutorial's own time stepping (maxCo 1, maxAlphaCo 1, steps fitted to the write time) from rest to
+    t = 0.2 s lands on OpenFOAM's state: the front has reached the obstacle."""
+    from ttfluid.solver.foamio import read_field
+    case = tmp_path / "damBreak"
+    shutil.copytree(ROOT / "cases" / "damBreak", case)
+    shutil.copy(DATA / "fvSolution.damBreak.tight", case / "system" / "fvSolution")
+    ctl = case / "system" / "controlDict"
+    ctl.write_text(re.sub(r"writeInterval\s+\S+;", "writeInterval 0.2;", ctl.read_text()))
+    s = InterFoam(case, log=lambda *a: None)
+    s.run(end=0.2)
+    assert s.time == 78 and abs(s.t - 0.2) < 1e-12
+    for f in (s.alpha, s.U, s.p_rgh):
+        want = np.asarray(read_field(DATA / "damBreak_t0.2" / f.name)["internal"], float)
+        assert maxrel(f.internal, want) < 1e-7, f.name
