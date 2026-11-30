@@ -283,14 +283,13 @@ def _lts_case(tmp_path, pimple=LTS):
 @BACKENDS
 def test_local_time_stepping(tmp_path, ops):
     """Three localEuler steps against OpenFOAM v2412 (the same case, 1e-14 solves). With OpenFOAM's own time-step
-    field the fields agree to the bar. The field itself is OpenFOAM's or up to 1 % above it: fvc::smooth stops
-    inside FaceCellWave's 1 % propagation tolerance, `inter.smooth` goes to the fixed point. Without the smoothing
-    it is not that field."""
+    field the fields agree to the bar, and the field `time_scale` builds is OpenFOAM's (the outlet case below has a
+    state on which the smoothing's 1 % threshold shows). Without the smoothing it is not that field."""
     ref = np.load(DATA / "damBreak_lts_v2412.npz")
     quiet = lambda *a: None
     s = InterFoam(_lts_case(tmp_path), log=quiet, backend=ops)
     off = s.time_scale() / ref["1.2/rDeltaT"] - 1.0
-    assert -1e-12 < off.min() and off.max() < 1e-2 and s.smooth_sweeps > 10
+    assert np.abs(off).max() < 1e-12 and s.smooth_sweeps > 10
     s.smoothing = False
     assert np.abs(s.time_scale() / ref["1.2/rDeltaT"] - 1.0).max() > 0.5
     own = s.time_scale
@@ -429,6 +428,20 @@ def test_phase_mean_outlet_and_variable_height_inflow(tmp_path, arm):
         s.step()
         worst = max(worst, *(maxrel(f.internal, ref[f"{t}/{f.name}"]) for f in s.fields()))
     assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
+
+
+@pytest.mark.parametrize("tol", [0.01, 0.0])
+def test_time_scale_smoothing_stops_where_openfoams_wave_does(tmp_path, monkeypatch, tol):
+    """The time-scale field of the through flow's first step against OpenFOAM's. fvc::smooth raises a cell only when
+    a neighbour's value is more than 1 % above what the cell has (FaceCellWave's propagation tolerance); sweeps
+    with that threshold give OpenFOAM's field, the fixed point without it lies above."""
+    from functools import partial
+    from ttfluid.solver import inter
+    monkeypatch.setattr(inter, "smooth", partial(inter.smooth, tol=tol))
+    ref = np.load(DATA / "damBreak_lts_outlet_v2412.npz")
+    s = InterFoam(_outlet_case(tmp_path), log=lambda *a: None, backend="ell")
+    off = np.abs(s.time_scale() / ref["1.2/rDeltaT"] - 1.0).max()
+    assert (off < 1e-12) if tol else (off > 1e-4), off
 
 
 @pytest.mark.parametrize("arm", [None, "p_rgh for p", "laminar stress"])

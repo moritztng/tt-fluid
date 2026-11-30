@@ -109,20 +109,22 @@ def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0
     return lam
 
 
-def smooth(ops, r, coeff, sweeps=None):
-    """fvc::smooth: the smallest field above r in which no cell is below a neighbour's value / (1 + coeff). One sweep
-    raises every cell to its largest neighbour / (1 + coeff); sweeps past the fixed point change nothing, so a fixed
-    count (the device's) only has to be large enough. Returns (field, sweeps that changed a cell). OpenFOAM's wave
-    stops 1 % short of this (FaceCellWave's propagation tolerance) in an order that follows its face numbering."""
+def smooth(ops, r, coeff, sweeps=None, tol=0.01):
+    """fvc::smooth: r raised until no cell is below a neighbour's value / (1 + coeff), as OpenFOAM's wave does it: a
+    cell takes its largest neighbour / (1 + coeff) only when that is more than `tol` above its own value
+    (FaceCellWave's propagation tolerance, 1 %). One sweep is a gather, a divide, a row maximum and a select; sweeps
+    past the last change do nothing, so a fixed count (the device's) only has to be large enough. Returns (field,
+    sweeps that changed a cell). tol = 0 is the fixed point itself, up to a few percent above OpenFOAM's field."""
     ratio, n = 1.0 + coeff, 0
     while sweeps is None or n < sweeps:
         if ops.name == "face":
             m = ops.mesh
             o, nb = m.owner[:m.nInternalFaces], m.neighbour
-            new = r.copy()
-            np.maximum.at(new, o, r[nb] / ratio); np.maximum.at(new, nb, r[o] / ratio)
+            cand = np.zeros_like(r)
+            np.maximum.at(cand, o, r[nb] / ratio); np.maximum.at(cand, nb, r[o] / ratio)
         else:
-            new = ops.rowmax(np.where(ops.e.internal, ops.nb(r) / ratio, 0.0), r)
+            cand = ops.rowmax(np.where(ops.e.internal, ops.nb(r) / ratio, 0.0), 0.0 * r)
+        new = np.where(cand > (1.0 + tol) * r, cand, r)
         if sweeps is None and (new == r).all():
             break
         r, n = new, n + 1
