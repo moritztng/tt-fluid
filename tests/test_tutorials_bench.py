@@ -83,3 +83,20 @@ def test_readme_block_is_replaced_between_its_markers(tmp_path):
     text = doc.read_text()
     assert text.startswith("before\n") and text.endswith("after\n") and "stale" not in text
     assert "| icoFoam | 1 | 1 | 0 | 1 | 0 | 0 | 0 |" in text
+
+
+def test_refusals_are_ranked_by_tutorials_stopped_and_shares_count_per_class():
+    res = {"a": {"status": "REFUSED", "solver": "simpleFoam", "model": "RAS kEpsilon", "patches": ["cyclicAMI"],
+                 "entries": [["constant/polyMesh/boundary", "left", "cyclicAMI"], ["constant/polyMesh/boundary", "right", "cyclicAMI"],
+                             ["system/fvSchemes", "div(phi,U)", "Gauss QUICK"]]},
+           "b": {"status": "REFUSED", "solver": "pimpleFoam", "model": "laminar", "patches": ["cyclicAMI"],
+                 "entries": [["constant/polyMesh/boundary", "ami", "cyclicAMI"]]},
+           "c": {"status": "LOADS", "solver": "simpleFoam", "model": "RAS SpalartAllmaras", "patches": ["wall"], "fvOptions": [],
+                 "grade": "PASS", "chip_grade": "PASS"},
+           "d": {"status": "LOADS", "solver": "simpleFoam", "model": "RAS kEpsilon", "patches": ["wall"], "fvOptions": ["MRF"],
+                 "grade": "PASS", "chip_grade": "FAIL"}}
+    rows = tutorials.refusals(res).splitlines()[2:]
+    assert rows == ["| 2 | 1 | constant/boundary |  | cyclicAMI | a |", "| 1 | 0 | system/fvSchemes | div(phi,U) | Gauss QUICK | a |"]
+    share = {line.split(" | ")[0].strip("| "): line.split(" | ")[2] for line in tutorials.shares(res).splitlines()[2:]}
+    assert share == {"3": "0 of 1", "4": "0 of 2", "5": "1 of 3", "6": "0 of 0", "7": "0 of 3", "8": "0 of 0", "9": "0 of 0",
+                     "10": "0 of 0", "11": "1 of 1"}
