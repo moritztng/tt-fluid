@@ -159,13 +159,16 @@ with `ruff` and a full-history `gitleaks` scan.
 
 - Steady incompressible flow only: simpleFoam with k-omega SST on the device. The laminar path runs on the CPU solver.
 - Boundary conditions: fixedValue, uniformFixedValue, zeroGradient, fixedGradient, inletOutlet, noSlip, slip,
-  symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions. Cyclic and wedge
-  patches are not supported yet.
+  symmetry, symmetryPlane, empty, calculated, fixedMean (mean 0), turbulentIntensityKineticEnergyInlet and
+  turbulentMixingLengthFrequencyInlet (on an inlet with a fixed velocity), and the kqR, kLowRe, omega (binomial
+  blending, n 2), nutk, nutLowRe and nutUSpalding wall functions. The six that the conicalDiffuser case adds are
+  checked on the CPU reference solver and have not run on a card yet. Cyclic and wedge patches are not supported.
 - Schemes: `Gauss linear` gradients (`cellLimited Gauss linear <k>` on a named field), `upwind`, `linear`,
-  `linearUpwind`, `linearUpwindV`, `limitedLinear` and `limitedLinearV` convection, `Gauss linear` laplacians and snGrad with the
-  `corrected`, `uncorrected`, `orthogonal` and `limited corrected <psi>` treatment of non-orthogonality and
-  `nNonOrthogonalCorrectors`. On a card so far: `corrected` and `limited corrected`; the others are checked against
-  OpenFOAM on the CPU reference solver. The only fvOption is `velocityDampingConstraint`. A case that asks for
+  `linearUpwind`, `linearUpwindV`, `limitedLinear` and `limitedLinearV` convection, `Gauss linear` laplacians and
+  snGrad with the `corrected`, `uncorrected`, `orthogonal` and `limited corrected <psi>` treatment of
+  non-orthogonality, `nNonOrthogonalCorrectors`, and `ddtSchemes default Euler` in a steady case. Each is checked
+  against OpenFOAM v2412 on the CPU reference solver and has run on a card. The only fvOption is
+  `velocityDampingConstraint`. A case that asks for
   anything else is refused with the file, the key and the value, so a case that loads solves what its dictionaries
   state.
 - The device works in fp32. Results differ from OpenFOAM's fp64 at the level shown in the accuracy table, and a

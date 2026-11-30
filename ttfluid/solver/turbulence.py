@@ -70,6 +70,10 @@ class OmegaWallFunction(FixedValue):
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
+        blend, n = entry.get("blending"), entry.get("n")
+        if not (blend in (None, "binomial2") or (blend == "binomial" and n is not None and float(n) == 2.0)):
+            raise NotImplementedError(f"omegaWallFunction on patch {patch.name}: blending {blend!r} n {n!r}; "
+                                      "implemented: binomial2 (the default) or binomial with n 2")
         self.value = field.internal[patch.faceCells].copy()
 
 
@@ -81,8 +85,38 @@ class NutUSpaldingWallFunction(FixedValue):
     """nutUSpaldingWallFunction: fixedValue; values computed by KOmegaSST.nutU_spalding() from the previous values."""
 
 
+class NutLowReWallFunction(FixedValue):
+    """nutLowReWallFunction: nut is zero on the wall (calcNut)."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        self.value[:] = 0.0
+
+
+class KLowReWallFunction(FixedValue):
+    """kLowReWallFunction: fixedValue; values computed by KOmegaSST.k_lowre_wall() when the k equation is built."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        self.Ceps2, self.Ck, self.Bk, self.C = (float(entry.get(n, d)) for n, d in
+                                                (("Ceps2", 1.9), ("Ck", -0.416), ("Bk", 8.366), ("C", 11.0)))
+
+
+class TurbulentIntensityKineticEnergyInlet(FixedValue):
+    """turbulentIntensityKineticEnergyInlet on a patch where every face flows in: k = 1.5 (intensity |U|)^2 of the
+    patch velocity, set by KOmegaSST at construction (it holds that the patch is an inlet)."""
+
+
+class TurbulentMixingLengthFrequencyInlet(FixedValue):
+    """turbulentMixingLengthFrequencyInlet on a patch where every face flows in: omega = sqrt(k) / (Cmu^0.25 L) of
+    the patch k, set by KOmegaSST at construction."""
+
+
 REGISTRY = {"omegaWallFunction": OmegaWallFunction, "nutkWallFunction": NutkWallFunction,
-            "nutUSpaldingWallFunction": NutUSpaldingWallFunction}
+            "nutUSpaldingWallFunction": NutUSpaldingWallFunction, "nutLowReWallFunction": NutLowReWallFunction,
+            "kLowReWallFunction": KLowReWallFunction,
+            "turbulentIntensityKineticEnergyInlet": TurbulentIntensityKineticEnergyInlet,
+            "turbulentMixingLengthFrequencyInlet": TurbulentMixingLengthFrequencyInlet}
 
 
 # ---- geometry helpers (exact transcriptions) ------------------------------------------------------------------------
@@ -602,6 +636,21 @@ class KOmegaSST:
             self.yPlusLam = math.log(max(self.E * self.yPlusLam, 1.0)) / self.kappa
         self.Cmu25 = self.Cmu ** 0.25
 
+        # the two inlet conditions: constant once the patch velocity is (inletOutlet with valueFraction 1 on inflow)
+        for n, b in self.k.bc.items():
+            if isinstance(b, TurbulentIntensityKineticEnergyInlet):
+                Up, Sf = np.asarray(U.bc[n].value, float), mesh.patch[n].Sf
+                if not U.bc[n].fixes_value or ((Up * Sf).sum(axis=1) >= 0).any():
+                    raise NotImplementedError(f"turbulentIntensityKineticEnergyInlet on patch {n}: implemented for "
+                                              "a fixed velocity that flows in on every face")
+                b.value = 1.5 * float(b.entry["intensity"]) ** 2 * (Up * Up).sum(axis=1)
+        for n, b in self.omega.bc.items():
+            if isinstance(b, TurbulentMixingLengthFrequencyInlet):
+                if not isinstance(self.k.bc[n], FixedValue) or isinstance(self.k.bc[n], KLowReWallFunction):
+                    raise NotImplementedError(f"turbulentMixingLengthFrequencyInlet on patch {n}: implemented beside "
+                                              "a fixed k on the same patch")
+                b.value = np.sqrt(self.k.bc[n].value) / (self.Cmu25 * float(b.entry["mixingLength"]))
+
         # omegaWallFunction corner weights: 1 / (number of omegaWallFunction faces on the face cell)
         self.owf = [n for n, b in self.omega.bc.items() if isinstance(b, OmegaWallFunction)]
         cnt = np.zeros(mesh.nCells)
@@ -704,6 +753,16 @@ class KOmegaSST:
                 b.evaluate()   # zeroGradient, and slip / symmetry on a scalar: the cell's nut (correctBoundaryConditions)
             else:
                 b.value = self.a1 * kb[n] / np.maximum(self.a1 * ob[n], self.b1 * F2_b[n] * np.sqrt(S2_b[n]))
+
+    def k_lowre_wall(self, name, b):
+        """kLowReWallFunction::updateCoeffs: k on the wall from the wall cell's k (log law above yPlusLam, the
+        low-Reynolds fit below), never under SMALL."""
+        kc = self.k.internal[self.mesh.patch[name].faceCells]
+        uTau = self.Cmu25 * np.sqrt(kc)
+        yPlus = uTau * self.wd.near[name] / self.nu
+        log = b.Ck / self.kappa * np.log(np.maximum(yPlus, SMALL)) + b.Bk
+        low = 2400.0 / b.Ceps2 ** 2 * (1.0 / (yPlus + b.C) ** 2 + 2.0 * yPlus / b.C ** 3 - 1.0 / b.C ** 2)
+        return np.maximum(np.where(yPlus > self.yPlusLam, log, low) * (uTau * uTau), SMALL)
 
     def omega_wall_update(self, G):
         """omegaWallFunction::updateCoeffs on all omegaWallFunction patches: sets wall-cell G and omega and the
@@ -826,6 +885,9 @@ class KOmegaSST:
         D = aK * nut.internal + nu
         D_b = {n: aK_b[n] * nut.bc[n].value + nu for n in aK_b}
         om = omega.internal
+        for n, b in k.bc.items():           # kLowReWallFunction::updateCoeffs, when OpenFOAM builds the k matrix
+            if isinstance(b, KLowReWallFunction):
+                b.value = self.k_lowre_wall(n, b)
         eq = ops.div(phi, k, self.div["k"][1], bounded=self.div["k"][0])
         if hasattr(ops, "sub_laplacian"):
             ops.sub_laplacian(eq, ops.interp(D, D_b), k)                 # eq -= laplacian, never whole
