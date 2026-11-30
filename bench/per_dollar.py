@@ -127,10 +127,43 @@ EPYC = dict(name="1x EPYC 9355P server (32 cores), OpenFOAM v2412 fp64", capex=1
 
 def cpu_best(out):
     """The CPU server at its best on one case: bench/cpu/bench.sh times K copies at once with R ranks each, several
-    (K, R) and three runs of each. Returns (K, R, s) of the packing with the lowest time per case, fastest run."""
+    (K, R) and up to three runs of each. Returns (K, R, s) of the packing with the lowest time per case, fastest run."""
     c = [(int(k), int(r), float(w)) for k, r, w in re.findall(
         r"^CELL \S+ case=\S+ cases=(\d+) ranks=(\d+) .* rc=0 .*loop_makespan_s=([\d.]+)", Path(out).read_text(), re.M)]
     return min(c, key=lambda x: x[2] / x[0])
+
+
+def cpu_server(r):
+    """Cases of 1 M to 8 M cells on a quiet CPU server against a Galaxy: (case, CPU row, Galaxy row) each. Both
+    sides are the time of the solver loop for the same number of steps, without mesh read or lowering."""
+    r = Path(r)
+    tt, of = r / "tenstorrent", r / "openfoam"
+
+    def grade(f):       # slowest run of a filled-box batch, s
+        return float(re.search(r"^ms_device min \S+ median \S+ max ([\d.]+)", (tt / f).read_text(), re.M).group(1)) / 1e3
+
+    def runs(pattern, key):
+        return [x for f in glob.glob(str(tt / pattern)) for x in json.loads(Path(f).read_text().splitlines()[-1])[key]]
+
+    cells = [
+        ("icoFoam, HPC cavity3D 1M, 15 time steps", "cavity3d-1m-cpu", 32, grade("transient/batch1M/batch1M.grade"),
+         "measured: 32 cases at once, one per chip, slowest of 192 runs"),
+        ("icoFoam, HPC cavity3D 8M, 15 time steps", "cavity3d-8m-cpu", 8, grade("transient/batch8M/batch8M.grade"),
+         "measured: 8 cases at once, four chips each, slowest of 48 runs"),
+        ("interFoam, damBreak at 1.0 M cells, 600 time steps", "dambreak-1m-cpu", 32,
+         max(runs("galaxy-dambreak/b*_c*.jsonl", "walls")), "measured: 32 cases at once, one per chip, slowest of 192 runs"),
+        ("rhoSimpleFoam, aerofoilNACA0012 at 1.0 M cells, 100 iterations", "naca0012-1m-cpu", 32,
+         max(runs("naca0012-1m/P1M.jsonl", "ms_device")) / 1e3,
+         "derived: one case on one chip measured, 32 chips assumed to run 32 such cases in the same time"),
+    ]
+    out = []
+    for case, d, n, s, how in cells:
+        k, ranks, w = cpu_best(of / d / "cells.out")
+        out.append((case,
+                    dict(EPYC, cases=k, s_batch=w, how=f"measured on a quiet EPYC 9354P: {k} case{"s" * (k > 1)}{" at once" * (k > 1)} "
+                         f"on {ranks} rank{'s' * (ranks > 1)}{' each' * (k > 1)}, every rank on its own core, fastest run"),
+                    dict(GALAXY, cases=n, s_batch=s, how=how)))
+    return out
 
 
 def main():
@@ -163,8 +196,20 @@ def main():
         s["galaxy_advantage"] = s["usd_case"] / small[1]["usd_case"]
         print(f"| {s['name']} | {s['capex']:,.0f} | {s['kw']:.2f} | {s['usd_h']:.3f} | {s['cases']} | {s['s_batch']:.2f} | "
               f"{s['s_case']:.4f} | {s['usd_case']:.7f} | {s['galaxy_advantage']:.2f}x | {s['how']} |")
+    big = cpu_server(a.results)
+    print("\nAgainst a CPU server (1 M to 8 M cells)\n")
+    print("| case | system | $/h | cases at once | solver time s | s/case | $/case | Galaxy per $ advantage | how |")
+    print("|---|---|---|---|---|---|---|---|---|")
+    for case, *pair in big:
+        for s in pair:
+            s["case"], s["usd_h"], s["s_case"] = case, tco_h(s["capex"], s["kw"]), s["s_batch"] / s["cases"]
+            s["usd_case"] = s["s_case"] / 3600 * s["usd_h"]
+        for s in pair:
+            s["galaxy_advantage"] = s["usd_case"] / pair[1]["usd_case"]
+            print(f"| {case} | {s['name']} | {s['usd_h']:.3f} | {s['cases']} | {s['s_batch']:.2f} | {s['s_case']:.4f} | "
+                  f"{s['usd_case']:.6f} | {s['galaxy_advantage']:.2f}x | {s['how']} |")
     if a.json:
-        Path(a.json).write_text(json.dumps(rows + small, indent=1) + "\n")
+        Path(a.json).write_text(json.dumps(rows + small + [s for _, *pair in big for s in pair], indent=1) + "\n")
 
 
 if __name__ == "__main__":
