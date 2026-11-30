@@ -513,3 +513,26 @@ iterations with a residual of 2.9e-10.
 The gate fails when it should: without the work of gravity in the energy equation h is off by more than 1e-5,
 without the buoyancy flux U is off by more than 1e-3. A velocity corrector that takes the flux of the unrelaxed
 pressure reads 4.2e-3 in U.
+
+## 9. Solver tolerances below single precision
+
+Shipped cases often ask a linear solve for more than fp32 holds: `tolerance 1e-8; relTol 0` on PBiCGStab (the bump2D
+tutorial), or a fixed iteration count with `tolerance 0` (the HPC cavity). In fp64 that costs iterations. In fp32 the
+residual stops at the rounding error of `b - A x`, and a BiCGStab that keeps going divides by dot products that are
+noise around zero: pitzDaily with bump2D's entry went NaN at iteration 202.
+
+A Krylov solve now also ends when its normalised residual is under
+
+    eps (sum|d x| + sum|b|) / normFactor / 256
+
+with `d` the matrix diagonal, `x` the starting field and `eps` the machine epsilon of the arithmetic, and it ends on a
+BiCGStab denominator that is exactly zero. The first factor is about where the true residual stops; the 1/256 is there
+because x still improves for some ten iterations after the residual the solver tracks has passed that point.
+
+Measured on 36 systems taken from fp32 runs of pitzDaily and bump2D (U, k and omega at four stages of each run),
+against the float64 solution of the same matrix: x at the exit is within 1.3 times the error of the best iterate the
+solve ever had (3.3 times at 1/64). Of 330 solves started from perturbed fields, 329 reach the exit and one ends on
+the zero denominator, at its best iterate. A tolerance the arithmetic can reach is met exactly as before. In fp64 the
+exit sits near 1e-18 and no case reaches it.
+
+`--floor 0` on `ttfluid run` gives the solvers without the exit; an image lowered before this change is that program.

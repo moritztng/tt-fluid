@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Changed
+- A linear solve asked for more than single precision holds ends at the rounding floor of its system instead of
+  going NaN: `tolerance 1e-8; relTol 0` on PBiCGStab (as the bump2D tutorial ships it) and fixed iteration counts with
+  `tolerance 0` run unedited in fp32. The exit and what it was measured against are in
+  [docs/accuracy.md](docs/accuracy.md#9-solver-tolerances-below-single-precision). `--floor 0` turns it off; images
+  lowered before this change need that flag.
 - `inletOutlet` and `pressureInletOutletVelocity` patches now count as fixing their value in the flux correction of
   the time derivative (ddtCorr), as OpenFOAM's mixed patches do. It changes transient runs wherever U has such a
   patch (8e-5 in U on damBreak's open top after one step).
