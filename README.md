@@ -194,17 +194,24 @@ with `ruff` and a full-history `gitleaks` scan.
   and LES with the Smagorinsky, WALE, kEqn or dynamicKEqn (filter `simple`) model (delta `cubeRootVol`). Not yet on the device: other LES models and deltas,
   and starting an adjustable-step run from a saved state. The transient solvers refuse field
   relaxation of p, MRF zones and porous zones. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
-- Free surface: interFoam with two incompressible phases on a fixed mesh, laminar or with k-omega SST on the mixture,
-  with a fixed time step (`Euler`) or local time stepping to a steady state (`localEuler` with `maxCo`, `maxAlphaCo`,
-  `rDeltaTSmoothingCoeff` and `rDeltaTDampingCoeff`). `MULESCorr yes`, one alpha sub-cycle, `alphaApplyPrevCorr`, the
-  momentum predictor on or off, one outer corrector; alpha by `Gauss vanLeer` with the `Gauss linear` compression flux,
-  momentum by upwind, linear or `linearUpwind grad(U)`, `Gauss linear` gradients, `corrected` laplacians; anything
-  else is refused by name. Graded against OpenFOAM v2412 on the damBreak tutorial and on the DTCHull tutorial as
-  shipped (a ship hull in a stream, 845,539 cells, k-omega SST, `localEuler`;
-  [docs/accuracy.md](docs/accuracy.md) section 6). Not supported: moving or refining meshes (DTCHullMoving), waves
-  (DTCHullWave), interIsoFoam (isoAdvector), more than two phases (multiphaseInterFoam), phase change and cavitation
-  (interPhaseChangeFoam), compressible phases, turbulence models other than k-omega SST with interFoam, and
-  `nAlphaSpreadIter` or `nAlphaSweepIter` above 0 under `localEuler`. `adjustTimeStep yes` runs on the CPU solver only.
+- Free surface: interFoam with two incompressible phases on a fixed mesh, laminar, with k-omega SST on the mixture
+  (`density uniform`, the default) or with k-epsilon carrying the mixture's density (`density variable`).
+  Time stepping: a fixed step (`Euler`; `adjustTimeStep yes` runs on the CPU solver only) or local time stepping to a
+  steady state (`localEuler` with `maxCo`, `maxAlphaCo`, `rDeltaTSmoothingCoeff` and `rDeltaTDampingCoeff`; there
+  `MULESCorr yes`, one alpha sub-cycle and one outer corrector). With `Euler`: `MULESCorr yes` or `no`, any
+  `nAlphaSubCycles`, any number of outer correctors. Always: `alphaApplyPrevCorr`, the momentum predictor on or off;
+  alpha by `Gauss vanLeer` with the compression flux by `Gauss linear`, `vanLeer` or `interfaceCompression`, momentum
+  by upwind, linear, `linearUpwind grad(U)`, `vanLeerV` or `limitedLinear`; `Gauss linear` gradients, laplacians and
+  surface-normal gradients `corrected`, `uncorrected`, `orthogonal` or `limited`, any `nNonOrthogonalCorrectors`;
+  `constantAlphaContactAngle` walls. Anything else is refused by name. Graded against OpenFOAM v2412 on the damBreak
+  tutorial and on the DTCHull tutorial as shipped (a ship hull in a stream, 845,539 cells, k-omega SST, `localEuler`;
+  [docs/accuracy.md](docs/accuracy.md) section 6). The wave patches of the nine laminar/waves tutorials are read
+  (`waveVelocity`, `waveAlpha` for StokesI, StokesII, StokesV, Boussinesq, Grimshaw, McCowan, cnoidal, streamFunction
+  and irregularMultiDirectional, with `shallowWaterAbsorption`); in single precision a deep column of still water
+  needs `--h-ref auto` (OpenFOAM's hRef). Not supported: moving or refining meshes (DTCHullMoving), interIsoFoam
+  (isoAdvector), more than two phases (multiphaseInterFoam), phase change and cavitation (interPhaseChangeFoam),
+  compressible phases, other turbulence models or `density` settings with interFoam, and `nAlphaSpreadIter` or
+  `nAlphaSweepIter` above 0 under `localEuler`.
 - Boundary conditions: fixedValue, uniformFixedValue, surfaceNormalFixedValue, uniformNormalFixedValue (both without a
   ramp), zeroGradient, fixedGradient, totalPressure (incompressible form), inletOutlet, pressureInletOutletVelocity,
   flowRateInletVelocity (constant volumetric rate, uniform profile), turbulentInlet (velocity, with an LES model;
