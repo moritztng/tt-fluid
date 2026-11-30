@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from . import fvc, linsolve, supported
-from .fields import InletOutlet, VolField
+from .fields import FixedMean, InletOutlet, VolField
 from .foamio import read_dict
 from .mesh import Mesh
 from .ops import EllOps, FaceOps, add_source
@@ -255,6 +255,9 @@ class SimpleFoam:
         for corr in range(self.nNonOrth + 1):
             if corr:
                 self._phase("p_asm")
+            for b in p.bc.values():
+                if isinstance(b, FixedMean):
+                    b.update()
             pEqn = ops.laplacian(rAtUf, p)
             add_source(pEqn, divHbyA)
             if self.matrix_hook is not None:  # e.g. drivaer/grade_pmatrix.py: the p system as handed to the solver

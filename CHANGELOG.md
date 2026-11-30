@@ -26,6 +26,11 @@ All notable changes to this project are documented here. The format follows
   boundary condition and now is, with the one normal of the plane.
 
 ### Added
+- The boundary conditions of the HPC conicalDiffuser case: `fixedMean` for pressure (mean 0),
+  `turbulentIntensityKineticEnergyInlet`, `turbulentMixingLengthFrequencyInlet`, `kLowReWallFunction`,
+  `nutLowReWallFunction`, and `omegaWallFunction` read with `blending binomial2` or `binomial` with `n 2` (any other
+  blending is refused by name; before it was read past). All six together on pitzDaily agree with OpenFOAM v2412 to
+  5e-11 over two iterations, and each one replaced by the plain condition fails. CPU reference solver only so far.
 - `ddtSchemes default Euler` in a steady case: k and omega carry OpenFOAM's 1 / deltaT term (velocity and pressure
   have no time derivative in simpleFoam). Two steps on pitzDaily with a slip wall agree with OpenFOAM v2412 to 1e-8;
   without the term the same run fails. Not yet run on the device.

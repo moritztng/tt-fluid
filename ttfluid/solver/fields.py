@@ -197,7 +197,26 @@ class InletOutlet(ZeroGradient):
         self.inletValue = entry.get("inletValue")
 
 
+class FixedMean(FixedValue):
+    """fixedMean with meanValue 0: the cell values shifted so that their area average over the patch is the mean
+    (fixedMeanFvPatchField::updateCoeffs, its additive branch). OpenFOAM recomputes it when the field's equation is
+    built, so the solver calls `update` before each pressure matrix and nowhere else."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        mean = np.unique(np.asarray(entry.get("meanValue", np.nan), float))
+        if field.width != 1 or mean.size != 1 or abs(mean[0]) > 1e-15:
+            raise NotImplementedError(f"fixedMean on patch {patch.name}: meanValue {entry.get('meanValue')!r}; "
+                                      "only a scalar field with meanValue 0 is implemented")
+        self.mean = float(mean[0])
+
+    def update(self):
+        x, a = self.internal(), self.patch.magSf
+        self.value = x + (self.mean - (a * x).sum() / a.sum())
+
+
 REGISTRY = {
+    "fixedMean": FixedMean,
     "slip": slip,
     "symmetry": slip,          # symmetryFvPatchField and slipFvPatchField are both basicSymmetryFvPatchField
     "symmetryPlane": slip,     # the same with the one normal of the plane (symmetry_normal)
