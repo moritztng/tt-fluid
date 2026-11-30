@@ -1,8 +1,10 @@
-"""Transient compressible flow: OpenFOAM's rhoPimpleFoam, the time step of pimple.py on the equations of rho_simple.py.
+"""Transient compressible flow: OpenFOAM's rhoPimpleFoam and buoyantPimpleFoam, the time step of pimple.py on the
+equations of rho_simple.py.
 
 A step solves the continuity equation for the density its momentum and energy equations see, then per outer corrector
 the momentum equation, the energy equation with the time derivative of the kinetic energy and of the pressure, and
-PISO correctors whose pressure equation carries psi ddt(p).
+PISO correctors whose pressure equation carries psi ddt(p). buoyantPimpleFoam is the same step on buoyantSimpleFoam's
+pressure corrector: p_rgh, the buoyancy flux and the gravity work.
 """
 import numpy as np
 
@@ -10,12 +12,14 @@ from .fvm import SMALL
 from .fields import VolField
 from .ops import add_source
 from .pimple import PimpleFoam
-from .rho_simple import RhoSimpleFoam, _sqr
+from .rho_simple import BuoyantSimpleFoam, RhoSimpleFoam, _sqr
+from .simple import _scalar
 
 
 class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
     iterate = PimpleFoam.step
     needs_reference = False
+    rho_thermo = False     # heRhoThermo: only where the pressure corrector ends in thermo.correctRho (buoyantPimpleFoam)
     counts_steps = True    # the device program carries `steps`, the steps done over all runs
     steps = None
 
@@ -23,9 +27,10 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         super().__init__(case, **kw)
         th = self.thermo
         for what, bad in (("ddtSchemes " + self.ddt, self.ddt != "Euler"), ("transonic", self.transonic),
-                          ("consistent", self.consistent), ("heRhoThermo", th.stores_rho)):
+                          ("consistent", self.consistent), ("heRhoThermo", th.stores_rho and not self.rho_thermo),
+                          ("adjustTimeStep", str(self.case.control.get("adjustTimeStep", ["no"])[0]) in ("yes", "true", "on"))):
             if bad:
-                raise NotImplementedError(f"rhoPimpleFoam with {what}")
+                raise NotImplementedError(f"{self.application} with {what}")
         self.dpdt = np.zeros(self.mesh.nCells, self.ops.dtype)      # fvc::ddt(p) of the last pressure corrector
         self._K = 0.5 * _sqr(self.U.internal)      # the kinetic energy it left: the next step's old level
         self._began = None
@@ -44,6 +49,15 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
     def transported(self):
         return super().transported() + [self.thermo.he]
 
+    def alphat(self):
+        """alphat is stored by the model's correctNut, at the end of the step before: with the density of the old
+        level, not the one the continuity equation has moved since."""
+        rho, self.rho = self.rho, self._rho0
+        try:
+            return super().alphat()
+        finally:
+            self.rho = rho
+
     def _old_flux(self, U0, U0b):      # ddtCorr(rho, U, phi): of interpolate(rho0 U0)
         return self.ops.flux(self.rho[:, None] * U0, {k: self.rho_b[k][:, None] * v for k, v in U0b.items()})
 
@@ -61,10 +75,18 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
     def before_momentum(self, rDeltaT):
         if self._began != self.time:      # the first outer corrector: the old levels, then rhoEqn.H
             self._began, self._rD = self.time, rDeltaT
-            self._rho0, self._p0, self._K0 = self.rho, self.p.internal.copy(), self._K
+            self._rho0, self._p0, self._K0 = self.rho, self.thermo.p.internal.copy(), self._K
             self.rho = self.rho - self.deltaT * self.ops.surface_integrate(self.phi)
+            self._walls = True
 
     def after_momentum(self, res):
+        if self._walls:      # a wall with a heat capacity moves once per time step, when the energy equation first asks
+            th, (_, at) = self.thermo, self.alphat()
+            for k, b in th.T.bc.items():
+                if hasattr(b, "advance"):
+                    b.advance(th.Cp * (th.alpha_b[k] + (at[k] if at else 0.0)), self.deltaT)
+                    th.he.bc[k].value = th.he_of(b.value)
+            self._walls = False
         self.energy(res)
 
     def _energy_source(self, K):
@@ -72,6 +94,9 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         on the first step it is the new K."""
         w = float(self.time > 0) if self.steps is None else np.minimum(self.steps, 1.0)
         dKdt = self._rD * (self.rho * K - self._rho0 * (w * self._K0 + (1.0 - w) * K))
+        more = super()._energy_source(K)      # buoyantPimpleFoam: the gravity work
+        if more is not None:
+            dKdt = dKdt - more
         if not self._work:
             return self.dpdt - dKdt
         ops, p, pf = self.ops, self.p, self._pf
@@ -93,9 +118,40 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         self._K = 0.5 * _sqr(self.U.internal)
         self._limit_p()
         self.rho, self.rho_b = th.rho()
-        self.dpdt = self._rD * (p.internal - self._p0)
+        self.dpdt = self._rD * (th.p.internal - self._p0)
 
     def _p_ddt(self, pEqn):
         M = getattr(pEqn, "M", pEqn)
         M.diag = M.diag - self._pddt[0]
         add_source(pEqn, self._pddt[1])
+
+
+class BuoyantPimpleFoam(RhoPimpleFoam, BuoyantSimpleFoam):
+    """buoyantPimpleFoam: rhoPimpleFoam's time step with buoyantSimpleFoam's pressure corrector. The corrector ends in
+    thermo.correctRho, which leaves heRhoThermo's density at psi p of the new pressure, as hePsiThermo's is."""
+    needs_reference = True
+    rho_thermo = True
+    on_device = False      # the lumped-mass wall and the density update are not in the device program yet
+
+    def __init__(self, case, **kw):
+        super().__init__(case, **kw)
+        if self._work or self.pMin is not None or self.pMax is not None:
+            raise NotImplementedError("buoyantPimpleFoam with the energy in e or pressure limits")
+        if self.pref is not None:      # createFields.H: p takes pRefValue in pRefCell; the mass was read before that
+            pt = self.thermo.p
+            d = _scalar(self.case.solution["PIMPLE"].get("pRefValue"), 0.0) - self.p_offset - float(np.sum(self._hot * pt.internal))
+            pt.internal = pt.internal + d
+            for b in pt.bc.values():
+                b.value = b.value + d
+
+    def _level_p_rgh(self):
+        """thermo.correctRho, rho = thermo.rho(), then p_rgh = p - rho gh with its patches evaluated. Where single
+        precision keeps the level out of p_rgh, p_rgh takes the change of rho gh alone."""
+        rho, rho_b = self.thermo.rho()
+        p = self.p
+        if self.level:
+            p.internal = p.internal - (rho - self.rho) * self.gh
+        self.rho, self.rho_b = rho, rho_b
+        if not self.level:
+            self._set_p_rgh()
+        p.correct_bc()

@@ -86,6 +86,24 @@ def _isnum(x):
         return False
 
 
+class LumpedMassWallTemperature(FixedValue):
+    """lumpedMassWallTemperature: a wall of one heat capacity `mass Cp`. Once per time step its temperature moves by
+    the heat the fluid conducts into it over deltaT (`advance`); within the step it is a fixed value."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        word = lambda k: entry[k][0] if isinstance(entry.get(k), list) else entry.get(k, "(no entry)")
+        if word("kappaMethod") != "fluidThermo":
+            raise NotImplementedError(f"lumpedMassWallTemperature on {patch.name}: kappaMethod {word('kappaMethod')} "
+                                      "(implemented: fluidThermo)")
+        num = lambda k: float(word(k))
+        self.capacity = num("mass") * num("Cp")
+
+    def advance(self, kappa, deltaT):
+        """updateCoeffs: Tp -= sum(kappa snGrad(T) |Sf|) deltaT / (mass Cp), kappa the patch's effective conductivity."""
+        self.value = self.value - (kappa * self.snGrad() * self.patch.magSf).sum() * deltaT / self.capacity
+
+
 class FixedGradient(BC):
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
@@ -622,6 +640,7 @@ REGISTRY = {
     "uniformNormalFixedValue": NormalFixedValue,
     "fixedValue": FixedValue,
     "uniformFixedValue": UniformFixedValue,
+    "lumpedMassWallTemperature": LumpedMassWallTemperature,
     "noSlip": NoSlip,
     "zeroGradient": ZeroGradient,
     "fixedGradient": FixedGradient,

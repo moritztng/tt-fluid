@@ -6,6 +6,7 @@ PIMPLE repeats the pair nOuterCorrectors times. The momentum assembly and the pr
 
 import numpy as np
 
+from . import supported
 from .simple import SimpleFoam, _scalar
 
 GREAT, SMALL = 1e15, 1e-15
@@ -47,7 +48,7 @@ class PimpleFoam(SimpleFoam):
         from .simple import Case
         c = Case(case)
         self.application = application or c.control["application"][0]
-        if self.application not in ("icoFoam", "pisoFoam", "pimpleFoam", "rhoPimpleFoam"):
+        if self.application not in supported.TRANSIENT:
             raise ValueError(f"{case}: application {self.application} is not a transient solver")
         self.algorithm = "PISO" if self.application in ("icoFoam", "pisoFoam") else "PIMPLE"
         if self.application == "icoFoam":     # laminar by definition: no turbulence model, no stress term
@@ -230,17 +231,16 @@ class PimpleFoam(SimpleFoam):
 
 
 def open_case(case, **kw):
-    """The solver of a case: InterFoam or PimpleFoam when controlDict's application is one of theirs, RhoSimpleFoam and
-    BuoyantSimpleFoam for theirs, else SimpleFoam."""
+    """The solver of a case: InterFoam, PimpleFoam, RhoPimpleFoam, BuoyantPimpleFoam, RhoSimpleFoam or
+    BuoyantSimpleFoam when controlDict's application is one of theirs, else SimpleFoam."""
     from .simple import Case
     app = Case(case).control.get("application", ["simpleFoam"])[0]
     if app == "interFoam":
         from .inter import InterFoam
         return InterFoam(case, **kw)
-    if app == "rhoPimpleFoam":
-        from .rho_pimple import RhoPimpleFoam
-        return RhoPimpleFoam(case, **kw)
-    from . import supported
+    if app in ("rhoPimpleFoam", "buoyantPimpleFoam"):
+        from .rho_pimple import BuoyantPimpleFoam, RhoPimpleFoam
+        return (BuoyantPimpleFoam if app in supported.BUOYANT else RhoPimpleFoam)(case, **kw)
     if app in supported.COMPRESSIBLE:
         from .rho_simple import BuoyantSimpleFoam, RhoSimpleFoam
         return (BuoyantSimpleFoam if app in supported.BUOYANT else RhoSimpleFoam)(case, **kw)
