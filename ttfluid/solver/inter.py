@@ -29,6 +29,40 @@ def _calculated(mesh, name, internal, patches):
     return f
 
 
+class ContactAngle(FixedGradient):
+    """constantAlphaContactAngle: a wall the interface meets at theta0 degrees. InterFoam.mixture turns the interface
+    normal on the wall to that angle and sets the gradient from it; `limit` keeps the wall value in [0, 1]."""
+
+    def __init__(self, field, patch, entry):
+        self.theta, self.limit = np.deg2rad(_scalar(entry["theta0"])), str(entry["limit"])
+        self.clip = False                       # the file's gradient gives the first value as it stands
+        super().__init__(field, patch, entry)
+        self.clip = True
+
+    def evaluate(self):
+        unit, dc = (lambda x: np.minimum(np.maximum(x, 0.0), 1.0)), self._dc()
+        if self.clip and self.limit == "gradient":      # from the wall value of the last evaluation, as OpenFOAM does
+            self.gradient = dc * (unit(self.value + self.gradient / dc) - self.value)
+        elif self.clip and self.limit == "zeroGradient":
+            self.gradient = self.gradient * 0.0
+        super().evaluate()
+        if self.clip and self.limit == "alpha":
+            self.value = unit(self.value)
+
+    def turn(self, g, deltaN):
+        """interfaceProperties::correctContactAngle on the wall's gradient of alpha `g`: returns the vector whose unit
+        (v / (|v| + deltaN)) is the normal at the contact angle, and sets the gradient that goes with it."""
+        nf, mag = self.patch.nf, np.sqrt(fvm._dot(g, g))
+        n = g / (mag + deltaN)[:, None]
+        a12, b1 = fvm._dot(n, nf), np.cos(self.theta)
+        det = 1.0 - a12 * a12
+        b2 = a12 * b1 + np.sqrt(det) * np.sin(self.theta)        # cos(acos(a12) - theta)
+        v = nf * ((b1 - a12 * b2) / det)[:, None] + n * ((b2 - a12 * b1) / det)[:, None]
+        self.gradient = fvm._dot(v, nf) / (np.sqrt(fvm._dot(v, v)) + deltaN) * mag
+        self.evaluate()
+        return v
+
+
 van_leer = fvm.van_leer
 # div(phirb,alpha): the limiter of the compression flux's two interpolations (None: linear)
 ALPHAR = {"linear": None, "vanLeer": fvm.van_leer, "interfaceCompression": fvm.interface_compression}
@@ -131,7 +165,7 @@ class InterFoam(PimpleFoam):
         self.U = VolField.read(m, t0 / "U")
         self.p = self.p_rgh = VolField.read(m, t0 / "p_rgh", registry={"fixedFluxPressure": FixedGradient})
         ph = [x for x in c.transport["phases"] if x not in ("(", ")")]
-        self.alpha = VolField.read(m, t0 / f"alpha.{ph[0]}")
+        self.alpha = VolField.read(m, t0 / f"alpha.{ph[0]}", registry={"constantAlphaContactAngle": ContactAngle})
         self.U.name, self.p_rgh.name, self.alpha.name = "U", "p_rgh", f"alpha.{ph[0]}"
         self.rho1, self.rho2 = (_scalar(c.transport[p]["rho"]) for p in ph)
         self.nu1, self.nu2 = (_scalar(c.transport[p]["nu"]) for p in ph)
@@ -180,25 +214,38 @@ class InterFoam(PimpleFoam):
     def fields(self):
         return [self.U, self.p_rgh, self.alpha]
 
+    def state_holders(self):
+        """What a step reads from the last one beside the fields and the flux: a contact-angle wall's gradient, and
+        without MULESCorr the interface flux, which the first explicit alpha flux uses before anything rebuilds it."""
+        out = [(f"{self.alpha.name}.{k}.gradient", (lambda b=b: b.gradient), (lambda v, b=b: setattr(b, "gradient", v)), k)
+               for k, b in self.alpha.bc.items() if isinstance(b, ContactAngle)]
+        return out if self.MULESCorr else out + [("nHatf", lambda: self.nHatf, lambda v: setattr(self, "nHatf", v), None)]
+
     # ---- the mixture -----------------------------------------------------------------------------------------
     def _alpha_b(self):
         return {k: b.value for k, b in self.alpha.bc.items()}
 
     def mixture(self):
         """The interface of the current alpha: nHatf = Sf . interpolate(grad alpha) / (|.| + deltaN), curvature
-        K = -div(nHatf)."""
+        K = -div(nHatf). On a contact-angle wall the normal is turned to the angle first."""
         g, gb = self.ops.grad(self.alpha)
+        for k, b in self.alpha.bc.items():
+            if isinstance(b, ContactAngle):
+                gb[k] = b.turn(gb[k], self.deltaN)
         self.nHatf = self.ops.unit_flux(g, gb, self.deltaN)
         self.K = -self.ops.surface_integrate(self.nHatf)
 
     def _props(self):
         """(rho, mu) as calculated fields of the current alpha."""
         a, ab = self.alpha.internal, self._alpha_b()
-        rho = lambda x: x * self.rho1 + (1.0 - x) * self.rho2
+        rho = lambda x, x2=None: x * self.rho1 + (1.0 - (x if x2 is None else x2)) * self.rho2
         lim = lambda x: np.minimum(np.maximum(x, 0.0), 1.0)
-        mu = lambda x: (lim(x) * self.rho1 * self.nu1 + (1.0 - lim(x)) * self.rho2 * self.nu2) / rho(lim(x)) * rho(x)
-        return (_calculated(self.mesh, "rho", rho(a), {k: rho(v) for k, v in ab.items()}),
-                _calculated(self.mesh, "mu", mu(a), {k: mu(v) for k, v in ab.items()}))
+        mu = lambda x, r: (lim(x) * self.rho1 * self.nu1 + (1.0 - lim(x)) * self.rho2 * self.nu2) / rho(lim(x)) * r
+        # alphaEqn.H takes the second phase's fraction before it corrects the mixture: on a contact-angle wall the
+        # density has the first phase's value from after that correction and the second's from before it
+        rb = {k: rho(v, self.alpha2b.get(k)) for k, v in ab.items()}
+        return (_calculated(self.mesh, "rho", rho(a), rb),
+                _calculated(self.mesh, "mu", mu(a, rho(a)), {k: mu(v, rb[k]) for k, v in ab.items()}))
 
     # ---- alpha -------------------------------------------------------------------------------------------------
     def _limit(self, rDeltaT, un, corr, **explicit):
@@ -252,6 +299,7 @@ class InterFoam(PimpleFoam):
                     aphi = bounded + dphi * lam
                 a.internal = (a0 * rDeltaT - ops.surface_integrate(aphi)) / rDeltaT
                 a.correct_bc()
+            self.alpha2b = {k: b.value for k, b in a.bc.items() if isinstance(b, ContactAngle)}
             self.mixture()
         return aphi
 
@@ -299,6 +347,7 @@ class InterFoam(PimpleFoam):
 
     # ---- what goes into PimpleFoam's step -----------------------------------------------------------------------
     def step(self):
+        self.alpha2b = {}
         self.alpha0, (self.rho0, _) = self.alpha.internal.copy(), self._props()        # the old time level
         return super().step()
 
@@ -306,14 +355,16 @@ class InterFoam(PimpleFoam):
 
     def before_momentum(self, rDeltaT):
         """alpha with the current flux, then the mass flux and the mixture properties of the new alpha."""
-        if not self.MULESCorr:      # the first explicit flux needs the interface of the old alpha, which is the last
-            self.mixture()          # step's: rebuilt, since a device program carries the fields between steps and no more
         n = self.nAlphaSubCycles         # alphaEqnSubCycle.H: n steps of deltaT / n with the one flux, rhoPhi their mean
         aphi = self.alpha_step(rDeltaT * n, self.alpha0)      # every outer corrector starts from the time step's old alpha
         for _ in range(n - 1):
             aphi = aphi + self.alpha_step(rDeltaT * n, self.alpha.internal.copy())
         self.rhoPhi = aphi * ((self.rho1 - self.rho2) / n) + self.phi * self.rho2
         self.rho, self.mu = self._props()
+        if any(isinstance(b, ContactAngle) for b in self.alpha.bc.values()):
+            # interFoam.C corrects the mixture once more after the alpha equation. That moves nothing but a
+            # contact-angle wall (its gradient and value); the density and the viscosity are of the wall value before
+            self.mixture()
 
     def _ddt(self, f, rDeltaT, old, c):
         """fvm::ddt(rho, U). Euler only, so c is 1."""
