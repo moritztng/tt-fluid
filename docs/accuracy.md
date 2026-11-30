@@ -524,7 +524,10 @@ is small (k spans four decades in this case): k is bounded from iteration 5 and 
 iteration 156 differ from OpenFOAM's shipped run by 0.02 % to 0.09 % rms of their scale (U 2.3e-4, p 8.0e-4,
 T 2.4e-4, k 8.8e-4, epsilon 7.2e-4). OpenFOAM's own entry is a sweep solver, and a sweep keeps a positive field
 positive where a Krylov step does not: with Jacobi sweeps for the transport equations at the shipped `relTol 0.1`
-k stays positive and the run converges too (0.06 % to 0.3 % rms at 156: U 8.2e-4, p 3.0e-3, k 2.5e-3). With
+k stays positive and the run converges too (0.06 % to 0.3 % rms at 156: U 8.2e-4, p 3.0e-3, k 2.5e-3). The
+pressure drop from inlet to outlet at 156 is 58,221 Pa with the tighter k and epsilon solve and 58,440 Pa with the
+sweeps, against OpenFOAM's 58,120 Pa (+0.18 % and +0.55 %; OpenFOAM's own drop still falls 2.7 % between its
+iterations 100 and 156), and the mass flow through the outlet is within 0.012 % of OpenFOAM's 0.50038 kg/s. With
 `relTol 1e-6`, `tolerance 1e-12` and `maxIter 20000` on every equation the run converges as OpenFOAM's does: at iteration 100, where both are still converging (residual of e 3e-3), the
 fields differ from OpenFOAM's shipped run by 0.1 % to 0.5 % rms of their scale (U 9.8e-4, p 3.1e-3, T 9.0e-4,
 k 4.6e-3). At iteration 156, where OpenFOAM meets the case's residualControl, they differ by 0.01 % to 0.05 % rms
