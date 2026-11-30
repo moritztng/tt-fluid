@@ -71,7 +71,10 @@ All notable changes to this project are documented here. The format follows
   where the flow is smooth, so they are computed as moments about the cell value: two steps read OpenFOAM v2412 to
   U and p 1e-9 and nut 3.4e-6 in fp64, and the traced program run in fp64 reads the host solver to 3.4e-6 (kEqn in
   its place fails both). In fp32 the coefficients are ill-conditioned right after an impulsive start, so the model
-  is graded on time-averaged profiles, not per cell; that grade is not done yet.
+  is graded on time-averaged profiles, not per cell (`bench/profilegrade.py`): the tutorial as shipped, 50,000 time
+  steps on one chip, has its mean velocity and Reynolds-stress profiles within 1.78 batch errors of OpenFOAM v2412
+  at the 95th percentile (bar 3; two OpenFOAM runs that differ by 1e-6 in the start field read 2.12, OpenFOAM with
+  k-omega SST 17.8).
 - Boundary condition turbulentInlet for U with an LES model. In double precision the
   random numbers are OpenFOAM's own, so the tutorial as shipped (turbulentInlet, inletOutlet, dynamicKEqn, k from
   zero) reads OpenFOAM v2412 after two steps to U 2.0e-13, p 9.9e-13, k 2.8e-11 and nut 1.7e-10, with the inlet
