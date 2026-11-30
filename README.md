@@ -164,7 +164,18 @@ with `ruff` and a full-history `gitleaks` scan.
 
 ## Limitations
 
-- Incompressible flow only. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
+- Compressible flow: rhoSimpleFoam only, for one gas with hePsiThermo, pureMixture, perfectGas, hConst and constant
+  transport, energy in e or h, laminar or k-omega SST, without the `transonic` and `consistent` switches. Graded on
+  the tutorial aerofoilNACA0012 (Mach 0.72), see [docs/accuracy.md](docs/accuracy.md) section 7. In fp32 the pressure
+  residual of that case stays near 1.5e-3, so a device run ends on its iteration count and not on the case's
+  residualControl. Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
+  transfer, radiation. Each is refused by name.
+- Buoyant flow: buoyantSimpleFoam runs in the float64 host solver only (`open_case(case, backend="ell")`), not yet on
+  the device, where it is refused by name. heRhoThermo with the same gas model, gravity through p_rgh with
+  fixedFluxPressure walls, `momentumPredictor no`, no `hRef`. Graded on the tutorial buoyantCavity, see
+  [docs/accuracy.md](docs/accuracy.md) section 8. Give the p_rgh solver a `maxIter` well above the default 1000 when
+  its tolerance is tight: the host solver is a Jacobi-preconditioned PCG.
+- Otherwise incompressible flow. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
 - Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme and a fixed time step, PIMPLE
   with any number of outer correctors and equation relaxation. Graded against OpenFOAM with laminar flow, k-omega SST
@@ -172,8 +183,9 @@ with `ruff` and a full-history `gitleaks` scan.
   (the CPU solver follows it, the device refuses it), other LES models and deltas. The transient solvers refuse field
   relaxation of p, MRF zones and porous zones. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
 - Free surface: interFoam with two incompressible phases, laminar, on a fixed mesh and with a fixed time step on the
-  device (`MULESCorr yes`, one alpha sub-cycle, no momentum predictor, one outer corrector; anything else is refused by
-  name). Graded on the damBreak tutorial against OpenFOAM v2412 ([docs/accuracy.md](docs/accuracy.md) section 6). Not
+  device (`MULESCorr yes`, one alpha sub-cycle, the momentum predictor on or off, one outer corrector; alpha by
+  `Gauss vanLeer` with the `Gauss linear` compression flux, momentum by upwind, linear or `linearUpwind grad(U)`,
+  `Gauss linear` gradients, `corrected` laplacians; anything else is refused by name). Graded on the damBreak tutorial against OpenFOAM v2412 ([docs/accuracy.md](docs/accuracy.md) section 6). Not
   supported: moving or refining meshes (DTCHullMoving), local time stepping (`localEuler`: the DTCHull tutorial, which
   is also k-omega SST), interIsoFoam (isoAdvector),
   more than two phases (multiphaseInterFoam), phase change and cavitation (interPhaseChangeFoam), compressible phases,
@@ -200,6 +212,9 @@ with `ruff` and a full-history `gitleaks` scan.
   `velocityDampingConstraint` and `explicitPorositySource`. A case that asks for
   anything else is refused with the file, the key and the value, so a case that loads solves what its dictionaries
   state.
+- Linear solver tolerances are read from `fvSolution`. A GAMG pressure solve with a fixed iteration count
+  (`minIter` equal to `maxIter`, as the HPC conicalDiffuser case sets) is refused: the count is in OpenFOAM's
+  multigrid cycles, and tt-fluid's preconditioner needs more of its own. Give `p` a `relTol` instead (0.1 for that case).
 - `controlDict` function objects that only write output (sampling, probes, images, `coded` that reads) are skipped
   and named in one line at start. `forces` and `forceCoeffs` are read by `--forces`. Those that change the solution or
   end the run (`runTimeControl`, `abort`, `setTimeStep`, `timeActivatedFileUpdate`, `setFlow`, `limitFields`, `coded`

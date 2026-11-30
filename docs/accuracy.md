@@ -313,7 +313,8 @@ done
 ```
 
 `--means` prints the window means of both runs with their batch errors and no grade: the band of section 3 is measured
-on the motorbike and does not carry over to another case.
+on the motorbike and does not carry over to another case. Once a case has a band of its own, `--band N` grades Cd against
+max(N, 2 sigma) counts and exits 1 on a fail.
 
 The device run was split into checkpointed segments on two chips; a second chip run with different segment lengths
 is bitwise identical to it through iteration 3199, so restarts are exact.
@@ -380,6 +381,9 @@ in double precision. Error is the largest difference over the internal field div
 reproduces OpenFOAM's time steps to below 1e-9 in alpha.water, U and p_rgh, with face loops and with the cell-centric
 operators the device program is traced from (`tests/test_interfoam.py`). The controls fail the same test: without
 interface compression alpha is 3.4e-2 off, without the MULES limiter 4.1e-2, with sigma = 0 the velocity 2.4e-3.
+With `momentumPredictor yes` in both codes the steps agree to 1e-10 (U), and skipping the predictor then is 2.5e-4 off.
+The chip rows below ran the tutorial's setting, predictor off. With the predictor on the chip is within 1.3e-6 (U) of the
+fp64 solver run with the predictor at the chip's solve tolerance, and 3.9e-4 from the one without it.
 
 **The device program.** Two steps from OpenFOAM's t = 0.2 s state (dt 0.0005 s, solves to 1e-7), one Blackhole chip
 of a Galaxy, fp32:
@@ -427,16 +431,85 @@ on the same mesh and step:
 | steps | alpha.water | U | p_rgh | device time, one Blackhole chip (n=3, aiclk 1350) |
 |---|---|---|---|---|
 | 5 | 2.2e-4 | 5.5e-2 | 2.4e-4 | 411.9 ms |
-| 15 | 5.8e-5 | 8.5e-3 | 1.2e-4 | 1003.2 ms, 66.9 ms a step |
-| 600 | not compared yet | | | 38,579.9 ms, 64.3 ms a step |
+| 15 | 5.8e-5 | 8.5e-3 | 1.3e-4 | 986.1 ms, 65.7 ms a step |
+| 600 | 8.7e-3 | 2.5e-1 | 3.6e-3 | 38,579.9 ms, 64.3 ms a step |
 
 U is relative to OpenFOAM's largest velocity, which is 0.064 m/s after 5 steps and 0.083 m/s after 15: the flow is
 starting from rest, so the velocity is small against the pressure (2,900 Pa) it is corrected from. No bar was set for
 this table before it was measured, and the share of the solve tolerance in the U column (the first two pressure
 correctors stop at a relative 0.05 in both codes, with different preconditioners) has not been separated from fp32.
-As a control, the chip's field after 5 steps is 0.37 from OpenFOAM's after 15. After 600 steps alpha is within 4.2e-6
-of [0, 1] and the water volume within 2.8e-6 of the initial one. With Jacobi-preconditioned PCG instead of the
+As a control, the chip's field after 5 steps is 0.37 from OpenFOAM's after 15. The 5 and 600 step rows were timed on a
+build that took 1003.2 ms for the 15 steps.
+
+After 600 steps (t = 0.012 s, the column's foot has started to move) no cell's alpha is more than 0.01 from
+OpenFOAM's, the mean difference is 7.8e-7 and the water volume agrees to 2.8e-6; on the chip alpha stays within 4.2e-6
+of [0, 1]. The velocity does not agree everywhere: in the water it is within 0.7 % of the largest water velocity and
+the rms difference over all cells is 1.0 % of the rms velocity, but in 40 air cells at the foot of the column, where
+the air is pushed out along the floor at 0.47 m/s, it is off by more than 10 % of that (worst cell 23 %). Against
+OpenFOAM's state 100 steps earlier the same chip field is 0.78 off in alpha and 0.62 in U. Whether the air jet's
+difference is fp32 or the solve tolerance is not separated, as above. With Jacobi-preconditioned PCG instead of the
 multigrid the same 15 steps take 5,931 ms (395 ms a step).
 
 Not graded: any other interFoam case, turbulence with interFoam, the adjustable time step on the device.
 
+## 7. Compressible flow against OpenFOAM v2412 (rhoSimpleFoam, aerofoilNACA0012)
+
+The tutorial as shipped: 16,000 cells, Mach 0.72 at zero incidence, k-omega SST, energy in e.
+
+**One iteration.** Started from OpenFOAM's iteration-20 fields, with both sides at 1e-14 linear tolerances, the fp64
+host solver's next iteration differs from OpenFOAM's by at most 1.1e-11 of each field's scale (U 5.1e-13, p 5.7e-12,
+e 1.8e-14, rho 3.1e-14, k 2.2e-12, omega 1.7e-12, nut 1.1e-11, alphat 1.1e-11). The bar is 1e-9
+(`tests/test_rho_simple.py`). Two wrong energy equations fail it: a turbulent Prandtl number of 0.85 instead of the
+case's 1 (e 3.8e-4) and no pressure work (e 9.9e-2). From the uniform start the same comparison gives 1.6e-7 in nut,
+because the first iterations amplify round-off through the limiters, so the gate is taken from iteration 20.
+
+**Forces of a fixed state.** Cd of OpenFOAM's iteration-20 fields from `forces.solver_coeffs` equals OpenFOAM's
+forceCoeffs value (1.7103069899660813e-03) to 1e-9 relative; without the wall shear stress it is more than 1 % off.
+
+**Converged forces.** The case's residualControl (1e-4) stops OpenFOAM at iteration 668, where Cd is 4.957e-4 and
+still falling by 6.5e-7 per iteration. Without it Cd reaches 3.7034e-4 at 2500 and 3.70349e-4 at 3000, and Cl, zero
+by symmetry at first, grows to 4.18e-4 at 3000. Forces are therefore compared at equal iteration counts, with
+OpenFOAM's own movement over iterations 2000 to 3000 as the band (Cd 2.2e-7, Cl 2.0e-4).
+
+| run | iterations | Cd | Cl | OpenFOAM, same count | Cd difference |
+|---|---|---|---|---|---|
+| host fp64, residualControl | 671 (OpenFOAM 668) | 4.9515e-4 | -5e-11 | 4.9572e-4, -1.0e-8 | 0.12 % |
+| host fp32 | 1500 | 3.7107e-4 | -1.57e-4 | 3.7191e-4, +1.76e-4 | 0.23 % |
+| one Blackhole chip | 1000 | 3.9234e-4 | +1.72e-4 | 3.9137e-4, +1.04e-4 | 0.25 % |
+| host fp64 | 3000 | 3.703456e-4 | -4.15e-4 | 3.70349e-4, +4.18e-4 | 0.001 % |
+| one Blackhole chip | 3000 | 3.70376e-4 | -4.08e-4 | 3.70349e-4, +4.18e-4 | 0.007 % |
+
+The sign of Cl is not set by the case (a symmetric section at zero incidence): the asymmetry grows from round-off, and
+the fp64 host run and the device end on the other sign with the same magnitude.
+
+**fp32 and the pressure equation.** The pressure is about 1e5 Pa, where fp32 values are 0.008 Pa apart. The initial
+residual of the pressure equation stops near 1.5e-3 on the device while U, e, k and omega fall below 1e-4, so the
+case's residualControl is never met in fp32 and a device run ends on its iteration count. The drag above does not
+show it.
+
+**Speed.** The same tutorial meshed at eight times its cell counts in both directions (1,024,000 hexahedra, from its
+own blockMeshDict) runs 100 iterations in 14.1 s on one Blackhole chip at 1350 MHz, three runs within a millisecond
+of each other. This is a timing: the comparison with OpenFOAM above is on the mesh as shipped.
+
+## 8. Buoyant flow against OpenFOAM v2412 (buoyantSimpleFoam, buoyantCavity)
+
+Host solver in float64 only; the device does not run this solver yet.
+
+One iteration of the tutorial buoyantCavity (closed cavity, hot and cold wall, k-omega SST, energy in h), started
+from OpenFOAM's own state, every linear solve of both sides at 1e-14. Largest difference per field, relative to the
+field's range (p, p_rgh, h, T) or largest magnitude:
+
+| mesh | from iteration | h, T | rho | p_rgh | U | k | omega | nut |
+|---|---|---|---|---|---|---|---|---|
+| 35 x 150 x 15 (tutorial) | 1000 | 8.4e-13 | 5.1e-14 | 1.0e-8 | 1.4e-8 | 1.4e-8 | 1.1e-7 | 1.2e-8 |
+| 12 x 48 x 6 (test) | 100 | 1.4e-13 | 8.2e-15 | 2.6e-8 | 2.6e-8 | 4.6e-8 | 1.3e-7 | 6.6e-8 |
+
+The fields solved after the pressure stop near 1e-7, and so does OpenFOAM against itself: the same iteration on the
+tutorial mesh with p_rgh solved by DIC-PCG and by diagonal PCG, both to 1e-14, differs by 1.3e-8 in U and 1.6e-7 in
+omega. p_rgh sits at 1e5 Pa and no patch fixes its value. The bar of `tests/test_buoyant_simple.py` is therefore
+1e-6, with h, T and rho held to 1e-11. OpenFOAM's reference must solve p_rgh with PCG: its GAMG stops at 1000
+iterations with a residual of 2.9e-10.
+
+The gate fails when it should: without the work of gravity in the energy equation h is off by more than 1e-5,
+without the buoyancy flux U is off by more than 1e-3. A velocity corrector that takes the flux of the unrelaxed
+pressure reads 4.2e-3 in U.
