@@ -20,7 +20,7 @@ SNGRAD = ("corrected", "orthogonal")
 TRANSIENT = ("icoFoam", "pisoFoam", "pimpleFoam")
 DDT = {False: ("steadyState",), True: ("Euler", "backward")}
 INTERPOLATION = ("linear",)
-TRANSPORTED = {"kOmegaSST": ("k", "omega")}                 # the fields a turbulence model convects, beside U
+TRANSPORTED = {"kOmegaSST": ("k", "omega"), "Smagorinsky": ()}                 # the fields a turbulence model convects, beside U
 FVOPTIONS = ("velocityDampingConstraint",)
 FVOPTION_FILES = ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints")
 # SIMPLE switches solutionControl reads that change the algorithm, with the only value implemented

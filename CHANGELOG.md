@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format follows
   scheme is found through `divSchemes default` as in OpenFOAM.
 
 ### Added
+- LES Smagorinsky (delta `cubeRootVol`) in the host reference solver for pisoFoam and pimpleFoam: two steps on
+  pitzDaily read OpenFOAM v2412 to 1e-9 in fp64 (five steps to 5.8e-11), with controls that fail. Host only: the
+  device program does not trace it yet.
 - `orthogonal` laplacian and snGrad schemes are solved as stated (1 / |d|, no non-orthogonal correction) when every
   laplacianSchemes and snGradSchemes entry of the case names them; a mix is refused. The refusal list follows the
   application: icoFoam, pisoFoam and pimpleFoam take Euler or backward and refuse steadyState, `adjustTimeStep yes`

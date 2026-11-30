@@ -549,6 +549,74 @@ def _gbynu0(g):
     return (g * d).sum(axis=(-1, -2))
 
 
+# ---- LES ----------------------------------------------------------------------------------------------------------
+
+def _les_dict(case_dir):
+    from . import foamio
+    for name in ("turbulenceProperties", "momentumTransport"):
+        f = Path(case_dir) / "constant" / name
+        if f.exists():
+            return foamio.read_dict(f).get("LES", {})
+    return {}
+
+
+def cube_root_vol_delta(mesh, les):
+    """LES delta `cubeRootVol`: deltaCoeff cbrt(V); on a 2-D case (one empty direction) OpenFOAM takes
+    deltaCoeff sqrt(V / thickness) with the thickness of the bounding box in that direction."""
+    coeff = _entry_scalar(les.get("cubeRootVolCoeffs", {}), "deltaCoeff", 1.0)
+    empty = np.flatnonzero(~np.asarray(mesh.solutionD, bool))
+    if empty.size == 0:
+        return coeff * np.cbrt(mesh.V)
+    if empty.size > 1:
+        raise NotImplementedError("LES delta cubeRootVol on a case with two empty directions")
+    span = np.ptp(mesh.points[:, empty[0]])
+    return coeff * np.sqrt(mesh.V / span)
+
+
+class Smagorinsky:
+    """OpenFOAM's LES Smagorinsky model: no transport equation. k solves Ce k^1.5 / delta + (2/3) tr(D) k
+    = 2 Ck delta sqrt(k) (dev(D) && D) with D = symm(grad U), and nut = Ck delta sqrt(k)."""
+
+    transported = ()
+    ddt = None
+
+    def __init__(self, mesh, U, nu, case_dir, time="0", ops=None):
+        self.mesh, self.U, self.nu = mesh, U, float(nu)
+        self.ops = ops or FaceOps(mesh)
+        les = _les_dict(case_dir)
+        if _words(les.get("delta", "cubeRootVol")) != "cubeRootVol":
+            raise NotImplementedError(f"LES delta {_words(les['delta'])} (implemented: cubeRootVol)")
+        c = les.get("SmagorinskyCoeffs", {})
+        self.Ck, self.Ce = _entry_scalar(c, "Ck", 0.094), _entry_scalar(c, "Ce", 1.048)
+        self.delta = cube_root_vol_delta(mesh, les)
+        self.nut = VolField.read(mesh, Path(case_dir) / str(time) / "nut", registry=REGISTRY)
+        self.nut.name = "nut"
+
+    def k_sgs(self, g):
+        D = 0.5 * (g + np.swapaxes(g, -1, -2))
+        tr = D[..., 0, 0] + D[..., 1, 1] + D[..., 2, 2]
+        delta = self.delta.astype(g.dtype)
+        a, b = self.Ce / delta, (2.0 / 3.0) * tr
+        c = 2 * self.Ck * delta * ((D * D).sum(axis=(-1, -2)) - tr * tr / 3.0)
+        return ((-b + np.sqrt(b * b + 4 * a * c)) / (2 * a)) ** 2
+
+    def correctNut(self):
+        g, _ = self.ops.grad(self.U)
+        self.nut.internal = self.Ck * self.delta.astype(g.dtype) * np.sqrt(self.k_sgs(g))
+        self.nut.correct_bc()
+
+    def nuEff(self):
+        return self.ops.interp(self.nut.internal + self.nu, {n: b.value + self.nu for n, b in self.nut.bc.items()})
+
+    def correct(self, phi, solver):
+        self.correctNut()
+        return None
+
+
+def _words(v):
+    return " ".join(str(x) for x in (v if isinstance(v, list) else [v]))
+
+
 # ---- the model --------------------------------------------------------------------------------------------------
 
 class KOmegaSST:
@@ -759,6 +827,10 @@ class KOmegaSST:
 
     # ---- kOmegaSSTBase::correct ------------------------------------------------------------------------------------
     ddt = None   # a transient solver sets it: field -> its fvm::ddt matrix (pimple.PimpleFoam.step)
+
+    @property
+    def transported(self):
+        return (self.k, self.omega)
 
     def correct(self, phi, solver):
         m = self.mesh

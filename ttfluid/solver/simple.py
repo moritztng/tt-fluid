@@ -93,8 +93,11 @@ def turbulence_model(case):
         f = Path(case) / "constant" / name
         if f.exists():
             d = foamio.read_dict(f)
-            if d.get("simulationType", ["RAS"])[0] != "RAS":
-                return d["simulationType"][0]
+            sim = d.get("simulationType", ["RAS"])[0]
+            if sim == "LES":
+                return (d.get("LES", {}).get("LESModel") or d.get("LES", {}).get("model") or ["?"])[0]
+            if sim != "RAS":
+                return sim
             ras = d.get("RAS", d)
             return (ras.get("RASModel") or ras.get("model") or ["?"])[0]
     return "laminar"
@@ -141,7 +144,10 @@ class SimpleFoam:
         nu = self.case.transport["nu"]
         self.nu = float(nu[-1]) if isinstance(nu, list) else float(nu)
         self.turb = None
-        if turbulence:
+        if turbulence and model == "Smagorinsky":
+            from .turbulence import Smagorinsky
+            self.turb = Smagorinsky(m, self.U, self.nu, self.case.path, ops=self.ops)
+        elif turbulence:
             if model != "kOmegaSST":
                 raise ValueError(f"{self.case.path}: constant/turbulenceProperties asks for {model}; tt-fluid implements "
                                  "RAS kOmegaSST only (set RASModel kOmegaSST, with 0/k, 0/omega and 0/nut)")
@@ -152,7 +158,9 @@ class SimpleFoam:
         for f in self.fields():
             f.internal = f.internal.astype(dtype)
             f.correct_bc()
-        if self.turb is not None and dtype != np.float64:
+        if model == "Smagorinsky" and turbulence:
+            self.turb.correctNut()      # turbulence->validate()
+        elif self.turb is not None and dtype != np.float64:
             t = self.turb
             t.y = t.y.astype(dtype)
             t.y_b = {k: v.astype(dtype) for k, v in t.y_b.items()}
@@ -183,7 +191,7 @@ class SimpleFoam:
 
     def fields(self):
         t = self.turb
-        return [self.U, self.p] + ([t.k, t.omega, t.nut] if t is not None else [])
+        return [self.U, self.p] + ([*t.transported, t.nut] if t is not None else [])
 
     def _nuEff(self):
         """(face value, cell values, patch values) of the effective viscosity."""
@@ -297,7 +305,9 @@ class SimpleFoam:
         # --- turbulence
         if self.turb is not None:
             self._phase("turb_asm")
-            res["omega"], res["k"] = self.turb.correct(self.phi, self._solve_turb)
+            r = self.turb.correct(self.phi, self._solve_turb)
+            if r is not None:
+                res["omega"], res["k"] = r
         self.time += 1
         return res
 
@@ -343,8 +353,8 @@ class SimpleFoam:
         self.U.write(case, t, "U")
         self.p.write(case, t, "p")
         if self.turb is not None:
-            for f, n in ((self.turb.k, "k"), (self.turb.omega, "omega"), (self.turb.nut, "nut")):
-                f.write(case, t, n)
+            for f in (*self.turb.transported, self.turb.nut):
+                f.write(case, t, f.name)
 
 
 def _dev2T(g):
