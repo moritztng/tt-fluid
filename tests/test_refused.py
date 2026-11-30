@@ -55,6 +55,8 @@ ENTRIES = [
     (SCHEMES, "default         linear;", "default cubic;", "interpolationSchemes default cubic"),
     (SCHEMES, "method          meshWave;", "method Poisson;", "wallDist method Poisson"),
     (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors -1;", "SIMPLE nNonOrthogonalCorrectors -1"),
+    (SCHEMES, "default         Gauss linear corrected;", "default none; laplacian(nuEff,U) Gauss linear corrected;",
+     "laplacianSchemes / snGradSchemes for p none"),
     (SOLUTION, "relaxationFactors\n{", "relaxationFactors\n{\n    fields { p 0.2; }", "relaxationFactors fields p 0.2"),
     (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 0; momentumPredictor no;", "SIMPLE momentumPredictor no"),
     (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 0; frozenFlow yes;", "SIMPLE frozenFlow yes"),
@@ -119,3 +121,14 @@ def test_what_openfoam_does_not_apply_is_not_refused(tmp_path):
     s = SimpleFoam(case, backend="ell")
     assert s.case.div_scheme("div(phi,k)") == (True, "upwind") and s.damping == []
     assert s.case.div_scheme("div(phi,U)") == (True, "linearUpwind")
+
+
+def test_laplacian_default_none_with_every_term_named(tmp_path):
+    """The conicalDiffuser's form: `default none` and one laplacian entry per field (with ones for fields the solver
+    never builds) is not refused, and each field gets its own scheme."""
+    case = _case(tmp_path, SCHEMES, "default         Gauss linear corrected;",
+                 "default none; laplacian(nuEff,U) Gauss linear limited corrected 0.33; "
+                 "laplacian((1|A(U)),p) Gauss linear corrected; laplacian(DkEff,k) Gauss linear uncorrected; "
+                 "laplacian(DomegaEff,omega) Gauss linear corrected; laplacian(1,Phi) Gauss linear corrected;")
+    s = SimpleFoam(case, backend="ell")
+    assert (s.ops.lap_limit["U"], s.ops.lap_limit["p"], s.ops.lap_limit["k"]) == (0.33, None, 0.0)

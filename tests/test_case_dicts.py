@@ -118,7 +118,8 @@ def test_refuses_other_turbulence_models(tmp_path):
 def test_dictionary_merge_without_semicolon():
     """`Phi { $p }` (HPC conicalDiffuser fvSolution): OpenFOAM merges the dictionary p in, semicolon or not."""
     from ttfluid.solver.foamio import parse_dict_text
-    for text in ("s { p { solver PCG; maxIter 2; } Phi { $p } U { solver smooth; } }",
+    for text in ("s { p { solver PCG; maxIter 2; }; Phi { $p }; U { solver smooth; }; }",
+                 "s { p { solver PCG; maxIter 2; } Phi { $p } U { solver smooth; } }",
                  "s { p { solver PCG; maxIter 2; } Phi { $p; } U { solver smooth; } }"):
         d = parse_dict_text(text)["s"]
         assert dict(d["Phi"]) == dict(d["p"]) and d["U"]["solver"] == ["smooth"]
