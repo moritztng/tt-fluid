@@ -479,6 +479,17 @@ show it.
 own blockMeshDict) runs 100 iterations in 14.1 s on one Blackhole chip at 1350 MHz, three runs within a millisecond
 of each other. This is a timing: the comparison with OpenFOAM above is on the mesh as shipped.
 
+**squareBend, one iteration.** The tutorial squareBend adds the transonic pressure equation, SIMPLEC, a mass-flow
+inlet, k-epsilon with wall functions, heRhoThermo and Sutherland transport. On a 1,775-cell mesh of its geometry,
+started from OpenFOAM's iteration-1 fields with both sides at 1e-14 linear tolerances, the fp64 host solver's next
+iteration differs from OpenFOAM's by at most 3.2e-13 of each field's scale (U 5.7e-14, p 6.3e-14, e 8.8e-15,
+rho 3.6e-15, k 1.1e-13, epsilon 7.8e-14, nut 2.5e-13, alphat 3.2e-13). The bar is 1e-9 (`tests/test_square_bend.py`).
+Four wrong pieces fail it: SIMPLE's corrector for SIMPLEC, the pressure equation without the convection of p, an
+inlet velocity from each face's density, and a Sutherland temperature of 110.4 K for 116 K. The same comparison with
+`transonic no`, with and without `consistent`, and over the first two iterations from the tutorial's uniform start,
+reads 5e-13 or less. This is the host solver: the case is not yet graded on the device or on its full 112,000-cell
+mesh.
+
 ## 8. Buoyant flow against OpenFOAM v2412 (buoyantSimpleFoam, buoyantCavity)
 
 Host solver in float64 only; the device does not run this solver yet.

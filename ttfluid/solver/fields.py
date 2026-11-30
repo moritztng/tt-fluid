@@ -370,28 +370,42 @@ class OutletInlet(InletOutlet):
 
 
 class FlowRateInletVelocity(FixedValue):
-    """flowRateInletVelocity with a constant volumetricFlowRate and the uniform profile: U = -n Q / sum(|Sf|). The
-    value of the file stands until OpenFOAM's first updateCoeffs (createPhi reads the file's value), so it is set
-    when the momentum matrix is first built. massFlowRate, a time-varying rate and extrapolateProfile are refused."""
+    """flowRateInletVelocity with a constant rate and the uniform profile. volumetricFlowRate: U = -n Q / sum(|Sf|);
+    the value of the file stands until OpenFOAM's first updateCoeffs (createPhi reads the file's value), so it is set
+    when the momentum matrix is first built. massFlowRate: U = -n mdot / sum(rho |Sf|) with the density's patch
+    value at every update (`rho`, set by a compressible solver; rhoInlet is OpenFOAM's fallback for a solver without
+    a density field and is not used). A time-varying rate and extrapolateProfile are refused."""
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
-        q = entry.get("volumetricFlowRate")
+        self.mass = "massFlowRate" in entry
+        q = entry.get("massFlowRate" if self.mass else "volumetricFlowRate")
         q = [] if q is None else [str(x) for x in q] if isinstance(q, (list, tuple)) else str(q).split()
         if q[:1] == ["constant"]:
             q = q[1:]
         extrapolate = entry.get("extrapolateProfile", "false")
         extrapolate = str(extrapolate[0] if isinstance(extrapolate, (list, tuple)) else extrapolate)
-        if len(q) != 1 or not _isnum(q[0]) or extrapolate in ("true", "yes", "on"):
+        if len(q) != 1 or not _isnum(q[0]) or extrapolate in ("true", "yes", "on") or entry.get("rho", "rho") != "rho":
             raise NotImplementedError(f"flowRateInletVelocity patch {patch.name}: only a constant volumetricFlowRate "
-                                      "with the uniform profile")
+                                      "or massFlowRate (of the field rho) with the uniform profile")
         self.target = -patch.nf * (float(q[0]) / patch.magSf.sum())
+        self.rho = None           # massFlowRate: a function giving the density on this patch
         self.updated = False
 
     def update_coeffs(self):
-        if not self.updated:
+        if self.mass:
+            if self.rho is None:
+                raise NotImplementedError(f"flowRateInletVelocity patch {self.patch.name}: massFlowRate needs a "
+                                          "compressible solver")
+            m = self.patch.magSf
+            self.value = self.target * (m.sum() / (self.rho() * m).sum())
+        elif not self.updated:
             self.value = self.target.copy()
             self.updated = True
+
+    def evaluate(self):       # correctBoundaryConditions updates a patch not yet updated, here with the density of
+        if self.mass and self.rho is not None:      # that moment (pcEqn.H has just taken the thermo's)
+            self.update_coeffs()
 
 
 class TotalPressure(FixedValue):
