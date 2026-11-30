@@ -6,15 +6,32 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Changed
+- `inletOutlet` and `pressureInletOutletVelocity` patches now count as fixing their value in the flux correction of
+  the time derivative (ddtCorr), as OpenFOAM's mixed patches do. It changes transient runs wherever U has such a
+  patch (8e-5 in U on damBreak's open top after one step).
 - A case is refused when `fvSchemes`, `fvSolution`, `fvOptions` or `transportProperties` asks for something the solver
   does not implement, with one error naming every such entry by file, key and value. Before, a gradient scheme given
   as `default`, the laplacian, snGrad and interpolation schemes, `ddtSchemes`, `nNonOrthogonalCorrectors`,
   `momentumPredictor no`, a non-Newtonian `transportModel` and every fvOption other than `velocityDampingConstraint`
-  were read past and the case ran as something else. An fvOption with `active no` is now skipped, and a convection
+  were read past and the case ran as something else. A field relaxation factor (`relaxationFactors.fields`, or a
+  factor written flat) is refused too: only `equations` is applied, so such a case ran with its pressure unrelaxed. An fvOption with `active no` is now skipped, and a convection
   scheme is found through `divSchemes default` as in OpenFOAM.
 - `controlDict` function objects: the ones that only write output are skipped and named in one line, also when
   their own includes or variables do not resolve without an OpenFOAM installation (windAroundBuildings stopped
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
+
+### Fixed
+- k-omega SST beside a `slip`, `symmetry` or `zeroGradient` patch of `nut`: the patch value of nut is the cell's
+  value, as OpenFOAM's `correctBoundaryConditions` leaves it. tt-fluid computed it from the SST formula with the
+  patch's own strain rate, as on a calculated patch. On pitzDaily with its upper wall turned into a slip patch the
+  third iteration was off by 6e-2 in velocity and now agrees with OpenFOAM v2412 to 4e-11. HPC_motorbike is not affected: its
+  velocity slips on the sides and the roof, but its `nut` there is `calculated`, and the lowered Small image is
+  byte-identical with and without the change.
+- A `symmetry` patch gave a velocity gradient that differed from OpenFOAM's: on a symmetry patch OpenFOAM's `grad(U)`
+  carries a symmetry patch field, the tensor (T + R T R)/2 with R = I - 2nn, and tt-fluid used the cell's tensor as on
+  a plain patch. Velocity was off by 2.4e-3 from the second iteration on a 500-cell sheared channel; it now agrees to
+  4e-13. Cases without a symmetry patch are unchanged. `symmetryPlane`, listed as supported, was not readable as a
+  boundary condition and now is, with the one normal of the plane.
 
 ### Added
 - `--cores N --pack J` (after `--` in `ttfluid run`): J copies of a small case at once on one chip, each on its own
@@ -24,34 +41,93 @@ All notable changes to this project are documented here. The format follows
   Galaxy (640 cases at once, three batches) against a 32-core EPYC server running OpenFOAM v2412. The CPU server is
   three times cheaper per case (Galaxy 0.32x per dollar); `docs/performance.md` says where the time goes. Raw data in
   `results/tenstorrent/galaxy-pitzdaily/` and `results/openfoam/pitzdaily-cpu/`.
+- `gradSchemes default cellLimited Gauss linear <k>`: every gradient of the case is limited, the pressure gradient
+  included. Three laminar iterations on the sheared channel agree with OpenFOAM v2412 to 4e-13, and two k-omega SST
+  iterations on pitzDaily with a symmetry patch to 1e-10 (the gradients of p, k and omega limited too); limiting the
+  velocity gradient alone fails against both runs. On one Blackhole chip three iterations of that pitzDaily case
+  follow the fp32 CPU solver to 1.6 % in the residuals; a converged run on a card has not been compared with OpenFOAM.
+- A gradient scheme under a name of its own (`limited cellLimited Gauss linear 1; grad(U) $limited;` with
+  `linearUpwind limited`, as windAroundBuildings writes it) is read; before, the name itself was refused. linearUpwind
+  on a name whose scheme is not the field's own stays refused. The windAroundBuildings tutorial loads unmodified: two of
+  its iterations agree with OpenFOAM v2412 to 2e-10 on the CPU reference solver, and with the limiter read as plain
+  `Gauss linear` they fail.
+- `fixedMean` under `relaxationFactors { fields { p } }`: the patch value is relaxed with the cells, as OpenFOAM's
+  `p.relax()` does. With p relaxed at 0.3 two iterations agree with OpenFOAM v2412 to 2e-10; with the patch left out
+  of the relaxation the run is off by 7e-3. A field factor on any name but p is refused by name.
+- The limited and uncorrected laplacians, the symmetry patch, `ddtSchemes default Euler`, `kLowReWallFunction` and
+  the two turbulence inlets now sit in what the RAS models share, so k-epsilon, realizable k-epsilon and
+  Spalart-Allmaras take them as k-omega SST does. k-epsilon beside a symmetry patch with `limited corrected 0.33`
+  agrees with OpenFOAM v2412 to 6e-12 over two iterations; solved as plain `corrected` it is off by 7e-3.
+  `epsilonWallFunction` with a blending other than `stepwise`, or with `lowReCorrection`, is refused by name.
+- The conicalDiffuser dictionaries are read as written: a `$name` merge without a semicolon, stray semicolons, and
+  `laplacianSchemes default none` with one entry per field (a field with no entry is refused by name).
+- The boundary conditions of the HPC conicalDiffuser case: `fixedMean` for pressure (mean 0),
+  `turbulentIntensityKineticEnergyInlet`, `turbulentMixingLengthFrequencyInlet`, `kLowReWallFunction`,
+  `nutLowReWallFunction`, and `omegaWallFunction` read with `blending binomial2` or `binomial` with `n 2` (any other
+  blending is refused by name; before it was read past). All six together on pitzDaily agree with OpenFOAM v2412 to
+  5e-11 over two iterations, and each one replaced by the plain condition fails. CPU reference solver only so far.
+- `ddtSchemes default Euler` in a steady case: k and omega carry OpenFOAM's 1 / deltaT term (velocity and pressure
+  have no time derivative in simpleFoam). Two steps on pitzDaily with a slip wall agree with OpenFOAM v2412 to 1e-8;
+  without the term the same run fails. Not yet run on the device.
+- `limitedLinearV` convection of velocity (`div(phi,U) bounded Gauss limitedLinearV <k>`), on the ELL backend. Three
+  iterations on the sheared channel agree with OpenFOAM v2412 to 6e-13. Not yet run on the device.
+- The coefficient of a limited gradient: `cellLimited Gauss linear <k>` with 0 < k <= 1 on a named field (only 1 was
+  taken before). With `grad(U)` limited at 0.5 on the sheared channel, three iterations agree with OpenFOAM v2412 to
+  5e-13; solved with coefficient 1 the same run is off by 6e-2.
+- Laplacian and snGrad schemes `uncorrected`, `orthogonal`, `limited corrected <psi>` and its old spelling `limited
+  <psi>`, per field as `fvSchemes` states them, and `nNonOrthogonalCorrectors` in the pressure step. Against OpenFOAM
+  v2412 on a channel sheared by 40 and by 70 degrees, three iterations agree to 2e-12; the same case solved with the
+  full correction is off by 6e-2, with no corrector instead of two it fails as well. `limited corrected 0.33` has run
+  on a Blackhole chip (pitzDaily with a symmetry patch); the others on the CPU reference solver and, for one
+  corrector, the emulator.
 - A gzip-compressed mesh (`constant/polyMesh/points.gz` and the rest, as `writeCompression on` writes them and as
   the airFoil2D tutorial ships) is read directly. It had to be unpacked by hand before.
+- `Gauss LUST grad(U)` for the convection of U (0.75 linear, 0.25 linearUpwind), the scheme of OpenFOAM's LES
+  tutorials: three steps of the pitzDaily LES case read OpenFOAM v2412 to 2.4e-11 in fp64, and the device program
+  traces it (emulator, two steps: nut 1.0e-4). linearUpwind against the same reference is 6e-2 off and fails.
+- interFoam (two incompressible phases with a free surface, volume of fluid with MULES) in the host solver and as a
+  device program: the alpha predictor, vanLeer and interface-compression fluxes under the MULES limiter
+  (`MULESCorr yes`, `nAlphaCorr`, `nLimiterIter`, `cAlpha`), mixture density and viscosity, surface tension,
+  `p_rgh` with `fixedFluxPressure`, and the adjustable time step (`maxCo`, `maxAlphaCo`) on the host. On the damBreak
+  tutorial (`cases/damBreak`) single time steps read OpenFOAM v2412 to 1e-9 in fp64 on both backends, and the
+  tutorial's own 494 steps to 1 s follow OpenFOAM step for step with converged solves. The fp32 device program on the
+  emulator sits 3.3e-6 from the fp64 solver after two steps; without the compression flux or the limiter it fails.
+  On one Blackhole chip two steps from OpenFOAM's t = 0.2 s state are 6.2e-6 (alpha), 3.2e-4 (U) and 1.0e-4 (p_rgh)
+  from OpenFOAM and 1.1e-6 from the emulator; the water front over 0.1 to 0.45 s (fixed step) is within 0.001 % of the
+  tank length of OpenFOAM's (docs/accuracy.md section 6). damBreak refined to 1,000,188 cells runs at 66.9 ms a time
+  step on one chip (15 steps from rest; alpha 5.8e-5, U 8.5e-3 from OpenFOAM). The device program takes a fixed time step. Refused: `nAlphaSubCycles` above 1, `MULESCorr no`,
+  `momentumPredictor yes`, more than one outer corrector, a turbulence model, `ddtSchemes` other than Euler
+  (`localEuler`), a moving mesh (`constant/dynamicMeshDict`). Not implemented: moving meshes,
+  interIsoFoam, more than two phases, phase change.
 - LES Smagorinsky (delta `cubeRootVol`) in the host reference solver for pisoFoam and pimpleFoam: two steps on
   pitzDaily read OpenFOAM v2412 to 1e-9 in fp64 (five steps to 5.8e-11), with controls that fail. The
   device program traces it as it is (arithmetic on grad U, no solve). On one Blackhole chip, 100 steps of pitzDaily
   against OpenFOAM: U 2.0e-5, p 4.0e-5, nut 1.1e-5 (bar 5e-4), 21.4 ms per time step. pitzDaily is one cell thick,
   so this grades the model's arithmetic, not a resolved LES. WALE the same way on the host (1e-9 against OpenFOAM)
-  and on the emulator of the device program (nut 1.7e-4 after two steps); no chip run of WALE yet. kEqn, the
-  one-equation model with its transported k, likewise: host 9.2e-11 over five steps, emulator nut 8.5e-5 after two.
+  and on one chip (100 steps: U 2.2e-5, p 3.8e-5, nut 2.0e-5, 20.9 ms per time step). kEqn, the one-equation
+  model with its transported k, likewise: host 9.2e-11 over five steps, one chip U 1.2e-5, p 2.3e-5, k 1.1e-5,
+  nut 6.2e-6 after 100 steps, 21.5 ms per time step.
 - pimpleFoam with `nOuterCorrectors` above 1 and equation relaxation (`U`, `UFinal`): three outer correctors on
-  pitzDaily read OpenFOAM v2412 to 1e-9 in fp64, and the device program runs them (emulator, U 1.1e-4 after two
-  steps; one outer corrector is 0.10 off and fails). Field relaxation of p and `turbOnFinalIterOnly no` are refused.
+  pitzDaily read OpenFOAM v2412 to 1e-9 in fp64, and the device program runs them: on one chip, 100 steps are
+  U 9.8e-6 and nut 1.1e-4 from OpenFOAM (bar 5e-4, 67.3 ms per time step), and 4e-2 from the one-corrector run. Field relaxation of p and `turbOnFinalIterOnly no` are refused.
 - `adjustTimeStep yes` in the CPU solver for pimpleFoam, Euler and backward (icoFoam and pisoFoam ignore the key, as
   in OpenFOAM): twelve steps on pitzDaily follow OpenFOAM's time to 2e-12 and its fields to 1.3e-10. The device
   program refuses it by name: the Courant number is a maximum over the cells and the device reduces by sums.
 - controlDict's `fieldAverage` of U and p (mean and prime2Mean, base time, no window) in the CPU solver's transient
   runs, as `solver.means`: three steps against the UMean, UPrime2Mean, pMean and pPrime2Mean OpenFOAM v2412 writes,
-  1e-9. The device program carries the means as state (emulator, three steps: UMean 2.2e-4, UPrime2Mean 3.3e-4
-  from OpenFOAM's files) and returns them with the fields; they are not written to the time directory yet.
-- `orthogonal` laplacian and snGrad schemes are solved as stated (1 / |d|, no non-orthogonal correction) when every
-  laplacianSchemes and snGradSchemes entry of the case names them; a mix is refused. The refusal list follows the
-  application: icoFoam, pisoFoam and pimpleFoam take Euler or backward and refuse steadyState, and the device
-  program refuses `adjustTimeStep yes`.
+  1e-9. The device program carries the means as state and returns them with the fields. On one chip, 100 steps of
+  the Smagorinsky case: UMean 2.3e-5, pMean 3.9e-6, UPrime2Mean 2.8e-5, pPrime2Mean 2.5e-4 from OpenFOAM's files
+  (bar 5e-4), and the flow's final state is bit-equal to the run without averaging. The means are not written to
+  the time directory yet.
+- In icoFoam, pisoFoam and pimpleFoam the laplacian and snGrad schemes are `corrected` or `orthogonal`, the same one
+  in every entry; a mix is refused (simpleFoam takes them per field, above). The refusal list follows the
+  application: the transient solvers take Euler or backward and refuse steadyState, and the device program refuses
+  `adjustTimeStep yes`.
 - Transient solvers on the device: icoFoam, pisoFoam and pimpleFoam (PISO correctors, ddtCorr, one outer corrector,
   laminar or k-omega SST, Euler or backward). On one Blackhole chip against OpenFOAM v2412: the
   cavity tutorial at t = 0.5 s to 1.9e-6, pitzDaily with SST after 100 steps to 2.7e-4, and the HPC lid-driven cavity
   3D with 1 M cells in 0.0587 s per time step, and 0.0589 s on the slowest chip with 32 such cases at once on a
-  Galaxy ($6.2e-5 per 15-step run). Rows in `results/tenstorrent/transient`, grades in docs/accuracy.md
+  Galaxy ($6.2e-5 per 15-step run). The 8 M cell cavity runs as one case on four chips in 0.220 s per time step. Rows in `results/tenstorrent/transient`, grades in docs/accuracy.md
   section 5, `bench/fieldgrade.py` prints one.
 - Cyclic patches with matching faces, translational and rotational.
 - `constant/MRFProperties` zones with a constant omega, and a pressure pinned by `pRefCell` / `pRefValue`.
