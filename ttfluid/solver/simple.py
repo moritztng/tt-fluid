@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from . import fvc, linsolve, supported
-from .fields import PressureInletOutletVelocity, TotalPressure, VolField
+from .fields import PressureInletOutletVelocity, VolField
 from .foamio import read_dict
 from .mesh import Mesh
 from .ops import EllOps, FaceOps
@@ -297,7 +297,7 @@ class SimpleFoam:
             HbyA = HbyA - (rAU - rAtU)[:, None] * gp
         alpha = self.case.relax("p", "fields")
         p0 = p.internal.copy() if 0 < alpha < 1 else None
-        pb0 = {n: b.value.copy() for n, b in p.bc.items() if isinstance(b, TotalPressure)} if p0 is not None else {}
+        pb0 = {n: b.value.copy() for n, b in p.bc.items() if hasattr(b, "relax")} if p0 is not None else {}
         pEqn = ops.laplacian(ops.interp(rAtU), p)
         pEqn.source += V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
         if self.pref is not None:             # setReference: source += diag * value, diag += diag in the cell

@@ -161,7 +161,8 @@ with `ruff` and a full-history `gitleaks` scan.
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
 - Boundary conditions: fixedValue, uniformFixedValue, surfaceNormalFixedValue, uniformNormalFixedValue (both without a
   ramp), zeroGradient, fixedGradient, totalPressure (incompressible form), inletOutlet, pressureInletOutletVelocity,
-  flowRateInletVelocity (constant volumetric rate, uniform profile),
+  flowRateInletVelocity (constant volumetric rate, uniform profile), freestream, freestreamVelocity,
+  freestreamPressure (subsonic form),
   noSlip, slip, symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions.
   inletOutlet and pressureInletOutletVelocity take flow both ways (no tangentialVelocity entry).
 - Cyclic patches, translational and rotational, with matching faces on the two sides. cyclicAMI and wedge patches are
