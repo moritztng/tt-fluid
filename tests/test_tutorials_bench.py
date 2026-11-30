@@ -50,7 +50,7 @@ def test_tight_copy_changes_the_solves_the_count_and_the_start_only(tmp_path):
     assert "relTol          0.1" in (ROOT / "cases/pitzDaily/system/fvSolution").read_text()
 
 
-def test_tight_copy_keeps_a_tolerance_per_component_and_writes_an_adjustable_run_at_its_end(tmp_path):
+def test_tight_copy_keeps_a_tolerance_per_component_and_stops_an_adjustable_run_at_its_tenth_step(tmp_path):
     src = tmp_path / "src"
     shutil.copytree(ROOT / "cases/damBreak", src)
     assert "adjustTimeStep  yes" in (src / "system/controlDict").read_text()
@@ -61,9 +61,39 @@ def test_tight_copy_keeps_a_tolerance_per_component_and_writes_an_adjustable_run
     solution, control = (tmp_path / "tight/system/fvSolution").read_text(), tutorials.supported.control(tmp_path / "tight")
     T = tutorials.TIGHT
     assert f"tolerance ({T} {T} {T});" in solution and "relTol (0 0 0);" in solution and "1e-05" not in solution
-    dt = tutorials._times(src)[2]
-    assert control["writeControl"][0] == "adjustable" and float(control["writeInterval"][0]) == pytest.approx(tutorials.STEPS * dt)
-    assert float(control["endTime"][0]) == pytest.approx(tutorials.STEPS * dt)
+    assert [control[k][0] for k in ("stopAt", "writeControl", "writeInterval")] == ["nextWrite", "timeStep", str(tutorials.STEPS)]
+    assert float(control["endTime"][0]) > 1e3 * tutorials.STEPS * tutorials._times(src)[2]       # never the stop
+
+
+def test_a_case_that_starts_later_is_copied_with_its_start_as_zero(tmp_path):
+    """cavityClipped: startTime 0.5, endTime 0.6, the start fields in 0.5/ beside the 0/ the tutorial ships."""
+    src = tmp_path / "src"
+    shutil.copytree(ROOT / "cases/cavity", src)
+    shutil.copytree(src / "0", src / "0.5")
+    (src / "0.5/marker").write_text("")
+    f = src / "system/controlDict"
+    f.write_text(f.read_text().replace("startTime       0;", "startTime       0.5;").replace("endTime         0.5;", "endTime         0.6;"))
+    assert tutorials.supported.start_time(src)
+    tutorials.shipped(src, tmp_path / "s")
+    assert (tmp_path / "s/0/marker").exists() and not (tmp_path / "s/0.5").exists()
+    assert tutorials._times(tmp_path / "s")[:2] == [0.0, pytest.approx(0.1)] and not tutorials.supported.start_time(tmp_path / "s")
+    tutorials.tighten(src, src / "0", tmp_path / "t")
+    assert not (tmp_path / "t/0/marker").exists() and [d.name for d in tutorials._time_dirs(tmp_path / "t")] == ["0"]
+    assert not (src / "0/marker").exists() and (src / "0.5/marker").exists()         # the built case is left as it is
+
+
+def test_distance_of_a_zero_field_is_absolute_and_a_pinned_pressure_is_compared_up_to_its_level(tmp_path):
+    rng = np.random.default_rng(0)
+    p = rng.normal(size=50)
+    np.savez(tmp_path / "a.npz", p=p + 0.07, q=np.full(50, 3e-13), U=np.zeros((50, 3)))
+    np.savez(tmp_path / "b.npz", p=p, q=np.zeros(50), U=np.zeros((50, 3)))
+    a, b = tmp_path / "a.npz", tmp_path / "b.npz"
+    d = tutorials.distance(a, b, ["p", "q", "U"])
+    assert d["p"] == pytest.approx(0.07 / np.abs(p).max()) and d["q"] == pytest.approx(3e-13) and d["U"] == 0.0
+    assert tutorials.distance(a, b, ["p"], level=("p",))["p"] < 1e-14
+    np.savez(tmp_path / "c.npz", p=p + 0.07 + 1e-3 * rng.normal(size=50))        # not a level: it stays a distance
+    assert tutorials.distance(tmp_path / "c.npz", b, ["p"], level=("p",))["p"] > 1e-4
+    assert tutorials.pinned(ROOT / "cases/cavity") == ("p", "p_rgh") and tutorials.pinned(ROOT / "cases/pitzDaily") == ()
 
 
 def test_shipped_copy_is_capped(tmp_path, monkeypatch):

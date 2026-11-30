@@ -310,3 +310,14 @@ def test_a_capped_pressure_solve_that_can_end_on_tolerance_is_not_refused(tmp_pa
     case = _case(tmp_path, SOLUTION, "relTol          0.1;\n        smoother        GaussSeidel;",
                  "relTol 0.1; minIter 1; maxIter 50;\n        smoother        GaussSeidel;")
     assert refusals(case) == []
+
+
+def test_a_start_time_other_than_zero_is_refused(tmp_path):
+    """icoFoam/cavity/cavityClipped's form: startTime 0.5 with the fields mapFields wrote into 0.5/. The fields are
+    read from 0/, so that start is refused rather than replaced by another."""
+    from ttfluid.solver.supported import refusals
+    case = _cavity(tmp_path, "system/controlDict", "startTime       0;", "startTime       0.5;")
+    assert ("system/controlDict", "startTime", "0.5") in [e[:3] for e in refusals(case)]
+    f = case / "system/controlDict"
+    f.write_text(f.read_text().replace("startTime       0.5;", "startTime       0;"))
+    assert [e for e in refusals(case) if e[0] == "system/controlDict"] == []
