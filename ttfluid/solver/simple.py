@@ -53,7 +53,7 @@ class Case:
     def __init__(self, case):
         self.path = Path(case)
         self.solution = _dict(self.path / "system/fvSolution")
-        self.schemes = _dict(self.path / "system/fvSchemes")
+        self.schemes = supported.schemes(self.path)
         self.control = supported.control(self.path)
         tp = self.path / "constant/transportProperties"       # a compressible case has thermophysicalProperties
         self.transport = _dict(tp) if tp.exists() else {}

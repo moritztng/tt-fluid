@@ -132,6 +132,18 @@ def test_what_openfoam_does_not_apply_is_not_refused(tmp_path):
     assert s.case.div_scheme("div(phi,U)") == (True, "linearUpwind")
 
 
+def test_fused_gauss_is_read_as_gauss(tmp_path):
+    """pitzDaily_fused's form: every `Gauss` written `fusedGauss`. The case loads with the schemes of the plain one,
+    and a scheme that is refused under `Gauss` stays refused."""
+    f = _case(tmp_path) / SCHEMES
+    plain = SimpleFoam(f.parents[1], backend="ell").case.schemes
+    f.write_text(f.read_text().replace("Gauss", "fusedGauss"))
+    assert "fusedGauss" in f.read_text() and SimpleFoam(f.parents[1], backend="ell").case.schemes == plain
+    f.write_text(f.read_text().replace("fusedGauss limitedLinear 1", "fusedGauss vanLeer"))
+    with pytest.raises(supported.Refused, match="Gauss vanLeer"):
+        SimpleFoam(f.parents[1], backend="ell")
+
+
 def test_a_named_gradient_scheme_is_the_fields_own(tmp_path):
     """windAroundBuildings' form: `limited cellLimited Gauss linear 1` is a name, grad(U) and linearUpwind both take
     it. (The same name under linearUpwind while grad(U) stays `Gauss linear` is refused: the table above.)"""

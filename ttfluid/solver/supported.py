@@ -89,6 +89,14 @@ def lookup(d, name):
     return hit
 
 
+def schemes(case):
+    """system/fvSchemes as the solver reads it. `fusedGauss` (v2412) is `Gauss` computed in one face loop: the same
+    gradient, divergence and laplacian, so it is read as `Gauss`."""
+    gauss = lambda v: ({k: gauss(x) for k, x in v.items()} if isinstance(v, dict) else
+                       ["Gauss" if x == "fusedGauss" else x for x in v] if isinstance(v, list) else v)
+    return gauss(read_dict(Path(case) / "system/fvSchemes"))
+
+
 def active(entry):
     """False for an fvOption switched off with `active no`."""
     return _words(entry.get("active", "yes")) not in _FALSE
@@ -228,7 +236,7 @@ def application(case):
 def sn_grad(case):
     """The surface-normal gradient scheme of a case, one of TRANSIENT_SNGRAD, or None when its laplacianSchemes and
     snGradSchemes entries do not all name the same implemented one."""
-    S = read_dict(Path(case) / "system/fvSchemes")
+    S = schemes(case)
     names = {_words(v) for v in S.get("snGradSchemes", {}).values()}
     for v in S.get("laplacianSchemes", {}).values():
         w = _words(v)
@@ -265,7 +273,7 @@ def _same(value, want):
 def vof_refusals(case):
     """`refusals` for interFoam: a laminar case of two Newtonian phases on a fixed mesh, with the schemes of VOF_*."""
     case, out = Path(case), []
-    S, sol = read_dict(case / "system/fvSchemes"), read_dict(case / "system/fvSolution")
+    S, sol = schemes(case), read_dict(case / "system/fvSolution")
     for sec, ok in VOF_SCHEMES.items():
         out += [("system/fvSchemes", f"{sec} {k}", _words(v), " | ".join(ok)) for k, v in S.get(sec, {}).items()
                 if _words(v) not in ok]
@@ -302,7 +310,7 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     """[(file, key, value, implemented)] of every dictionary entry of `case` the solver does not implement.
     `transported`: the fields with a convection term (U first); `backend`: cellLimited gradients need 'ell'."""
     case, out = Path(case), []
-    S = read_dict(case / "system/fvSchemes")
+    S = schemes(case)
     bad = lambda key, value, ok: out.append(("system/fvSchemes", key, _words(value), ok))
     app = application(case)
     if app not in APPLICATIONS:      # any other solver's equations are not the ones solved here

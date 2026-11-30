@@ -223,7 +223,8 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
 - Schemes: `Gauss linear` gradients (`cellLimited Gauss linear <k>` on a named field or as the default), `upwind`, `linear`,
   `linearUpwind`, `linearUpwindV`, `LUST`, `limitedLinear` and `limitedLinearV` convection, `Gauss linear` laplacians and
   snGrad with the `corrected`, `uncorrected`, `orthogonal` and `limited corrected <psi>` treatment of
-  non-orthogonality, `nNonOrthogonalCorrectors`, and `ddtSchemes default Euler` in a steady case. Each is checked
+  non-orthogonality, `nNonOrthogonalCorrectors`, and `ddtSchemes default Euler` in a steady case. `fusedGauss` is read
+  as `Gauss`. Each is checked
   against OpenFOAM v2412 on the CPU reference solver and, LUST apart, has run on a card. The fvOptions read are
   `velocityDampingConstraint` and `explicitPorositySource`. A case that asks for
   anything else is refused with the file, the key and the value, so a case that loads solves what its dictionaries
