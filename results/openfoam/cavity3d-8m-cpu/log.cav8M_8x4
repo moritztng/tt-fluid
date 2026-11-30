@@ -1,0 +1,190 @@
+/*---------------------------------------------------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+Build  : _45e7c4a0-20241224 OPENFOAM=2412 version=2412
+Arch   : "LSB;label=32;scalar=64"
+Exec   : icoFoam -parallel
+Date   : Nov 30 2026
+Time   : 08:56:15
+Host   : 4fc7c17e05c4
+PID    : 282
+I/O    : uncollated
+Case   : /r/c0
+nProcs : 4
+Hosts  :
+(
+    (4fc7c17e05c4 4)
+)
+Pstream initialized with:
+    floatTransfer      : false
+    maxCommsSize       : 0
+    nProcsSimpleSum    : 0
+    nonBlockingExchange: 0 (tuning: 0)
+    exchange algorithm : 0
+    commsType          : nonBlocking
+    polling iterations : 0
+trapFpe: Floating point exception trapping enabled (FOAM_SIGFPE).
+fileModificationChecking : Monitoring run-time modified files using timeStampMaster (fileModificationSkew 5, maxFileModificationPolls 20)
+allowSystemOperations : Allowing user-supplied system call operations
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+Create time
+
+Create mesh for time = 0
+
+
+PISO: Operating solver in PISO mode
+
+Reading transportProperties
+
+Reading field p
+
+Reading field U
+
+Reading/calculating face flux field phi
+
+
+Starting time loop
+
+Time = 0.0005
+
+Courant Number mean: 7.6796208284738e-18 max: 2.77555756156304e-14
+DICPCG:  Solving for p, Initial residual = 0.9999999999999997, Final residual = 1.663032250837533, No Iterations 116
+time step continuity errors : sum local = 2.355980670662355e-05, global = -2.373677485882475e-20, cumulative = -2.373677485882475e-20
+DICPCG:  Solving for p, Initial residual = 0.6209641225733695, Final residual = 0.01777693751134056, No Iterations 116
+time step continuity errors : sum local = 1.300875303129036e-06, global = -7.080666043753133e-22, cumulative = -2.444484146320007e-20
+ExecutionTime = 38.66 s  ClockTime = 38 s
+
+Time = 0.001
+
+Courant Number mean: 0.006271918792226409 max: 0.4410746190856234
+DICPCG:  Solving for p, Initial residual = 0.3002551651564332, Final residual = 0.06228945398133452, No Iterations 116
+time step continuity errors : sum local = 3.737368875222302e-06, global = -4.632211430492704e-23, cumulative = -2.449116357750499e-20
+DICPCG:  Solving for p, Initial residual = 0.1486651176644582, Final residual = 0.04727547409269546, No Iterations 116
+time step continuity errors : sum local = 2.542733012849327e-06, global = 8.281732293230883e-21, cumulative = -1.620943128427411e-20
+ExecutionTime = 75.22 s  ClockTime = 75 s
+
+Time = 0.0015
+
+Courant Number mean: 0.01000592334471336 max: 0.6068518261478201
+DICPCG:  Solving for p, Initial residual = 0.07733533120540563, Final residual = 0.03420555076260197, No Iterations 116
+time step continuity errors : sum local = 1.865429875160213e-06, global = 2.752857078692806e-21, cumulative = -1.34565742055813e-20
+DICPCG:  Solving for p, Initial residual = 0.05189424692172131, Final residual = 0.02272568674958148, No Iterations 116
+time step continuity errors : sum local = 1.270705542459134e-06, global = -2.001777082462918e-22, cumulative = -1.36567519138276e-20
+ExecutionTime = 111.55 s  ClockTime = 111 s
+
+Time = 0.002
+
+Courant Number mean: 0.01273142691420865 max: 0.6865573037769229
+DICPCG:  Solving for p, Initial residual = 0.03406957267513471, Final residual = 0.01743776598788419, No Iterations 116
+time step continuity errors : sum local = 1.00039595428925e-06, global = -1.737079286434764e-23, cumulative = -1.367412270669195e-20
+DICPCG:  Solving for p, Initial residual = 0.02797385965615237, Final residual = 0.01311568312675437, No Iterations 116
+time step continuity errors : sum local = 7.679675888870889e-07, global = -2.202781971321798e-21, cumulative = -1.587690467801374e-20
+ExecutionTime = 147.77 s  ClockTime = 147 s
+
+Time = 0.0025
+
+Courant Number mean: 0.01493850009668275 max: 0.7328376638441229
+DICPCG:  Solving for p, Initial residual = 0.02140583367880808, Final residual = 0.01015546795481349, No Iterations 116
+time step continuity errors : sum local = 6.053329194014658e-07, global = -1.781747039514515e-21, cumulative = -1.765865171752826e-20
+DICPCG:  Solving for p, Initial residual = 0.01739608575740329, Final residual = 0.00841473937945352, No Iterations 116
+time step continuity errors : sum local = 5.086811621755701e-07, global = -1.567093670547933e-21, cumulative = -1.922574538807619e-20
+ExecutionTime = 185.22 s  ClockTime = 185 s
+
+Time = 0.003
+
+Courant Number mean: 0.01682308062904693 max: 0.7633848889252899
+DICPCG:  Solving for p, Initial residual = 0.01474385838300006, Final residual = 0.006875774613242254, No Iterations 116
+time step continuity errors : sum local = 4.207317233919577e-07, global = 6.621580803766802e-22, cumulative = -1.856358730769951e-20
+DICPCG:  Solving for p, Initial residual = 0.01231376606894551, Final residual = 0.005870985864895774, No Iterations 116
+time step continuity errors : sum local = 3.629653001845943e-07, global = 2.8703167256803e-22, cumulative = -1.827655563513148e-20
+ExecutionTime = 221.24 s  ClockTime = 221 s
+
+Time = 0.0035
+
+Courant Number mean: 0.01847957465800247 max: 0.7853417058573161
+DICPCG:  Solving for p, Initial residual = 0.01066204545858212, Final residual = 0.005001299999697288, No Iterations 116
+time step continuity errors : sum local = 3.119493792690401e-07, global = 1.063340677481852e-21, cumulative = -1.721321495764963e-20
+DICPCG:  Solving for p, Initial residual = 0.009215710681235551, Final residual = 0.004387204245075583, No Iterations 116
+time step continuity errors : sum local = 2.7576015767285e-07, global = 1.797049880847393e-22, cumulative = -1.703350996956489e-20
+ExecutionTime = 258.46 s  ClockTime = 258 s
+
+Time = 0.004
+
+Courant Number mean: 0.01998558493294803 max: 0.8020686893667278
+DICPCG:  Solving for p, Initial residual = 0.008171127001456877, Final residual = 0.003823962527318714, No Iterations 116
+time step continuity errors : sum local = 2.419999975471891e-07, global = -1.55013646798988e-21, cumulative = -1.858364643755477e-20
+DICPCG:  Solving for p, Initial residual = 0.007233944223846141, Final residual = 0.003426057079962373, No Iterations 116
+time step continuity errors : sum local = 2.181180758995791e-07, global = -8.275942028942767e-22, cumulative = -1.941124064044905e-20
+ExecutionTime = 294.75 s  ClockTime = 294 s
+
+Time = 0.0045
+
+Courant Number mean: 0.02135965810363287 max: 0.8153478574890515
+DICPCG:  Solving for p, Initial residual = 0.006549798337041331, Final residual = 0.003047251753654349, No Iterations 116
+time step continuity errors : sum local = 1.950520250217381e-07, global = -6.410649747556865e-23, cumulative = -1.947534713792461e-20
+DICPCG:  Solving for p, Initial residual = 0.005879836265752865, Final residual = 0.002764685175986836, No Iterations 116
+time step continuity errors : sum local = 1.778195175502865e-07, global = 2.210640187141384e-22, cumulative = -1.925428311921048e-20
+ExecutionTime = 331.08 s  ClockTime = 331 s
+
+Time = 0.005
+
+Courant Number mean: 0.02262712044881951 max: 0.826216804314814
+DICPCG:  Solving for p, Initial residual = 0.005377954979081468, Final residual = 0.002492843185952416, No Iterations 116
+time step continuity errors : sum local = 1.610415385972618e-07, global = 2.101038755973476e-22, cumulative = -1.904417924361313e-20
+DICPCG:  Solving for p, Initial residual = 0.004879162750683738, Final residual = 0.002287722764334256, No Iterations 116
+time step continuity errors : sum local = 1.483795944784072e-07, global = -3.380893958800233e-21, cumulative = -2.242507320241336e-20
+ExecutionTime = 367.3 s  ClockTime = 367 s
+
+Time = 0.0055
+
+Courant Number mean: 0.02382063985316945 max: 0.8353245491754792
+DICPCG:  Solving for p, Initial residual = 0.004507628305993438, Final residual = 0.002080891188291741, No Iterations 116
+time step continuity errors : sum local = 1.354619004020403e-07, global = -5.114044137325203e-22, cumulative = -2.293647761614588e-20
+DICPCG:  Solving for p, Initial residual = 0.004118560484485959, Final residual = 0.001930607232231477, No Iterations 116
+time step continuity errors : sum local = 1.261005192769371e-07, global = 3.108131151799345e-22, cumulative = -2.262566450096595e-20
+ExecutionTime = 403.58 s  ClockTime = 403 s
+
+Time = 0.006
+
+Courant Number mean: 0.0249431901448797 max: 0.8430996948079396
+DICPCG:  Solving for p, Initial residual = 0.003847564058192425, Final residual = 0.001759002174583086, No Iterations 116
+time step continuity errors : sum local = 1.152546984959254e-07, global = 3.794691060247371e-22, cumulative = -2.224619539494121e-20
+DICPCG:  Solving for p, Initial residual = 0.003535868036537693, Final residual = 0.00165751772587733, No Iterations 116
+time step continuity errors : sum local = 1.089146064821643e-07, global = -8.219073361827344e-22, cumulative = -2.306810273112394e-20
+ExecutionTime = 439.8 s  ClockTime = 440 s
+
+Time = 0.0065
+
+Courant Number mean: 0.02600130613166836 max: 0.8498379636910507
+DICPCG:  Solving for p, Initial residual = 0.003349106794333579, Final residual = 0.001496255477018097, No Iterations 116
+time step continuity errors : sum local = 9.859297201474079e-08, global = -5.057175470209779e-22, cumulative = -2.357382027814492e-20
+DICPCG:  Solving for p, Initial residual = 0.003065029361874749, Final residual = 0.001443547297121638, No Iterations 116
+time step continuity errors : sum local = 9.534959841454212e-08, global = -3.141218376302865e-22, cumulative = -2.388794211577521e-20
+ExecutionTime = 476.03 s  ClockTime = 476 s
+
+Time = 0.007
+
+Courant Number mean: 0.02700258445450777 max: 0.8557507824877379
+DICPCG:  Solving for p, Initial residual = 0.002951426114706588, Final residual = 0.001347523357534469, No Iterations 116
+time step continuity errors : sum local = 8.922228715157762e-08, global = -7.378451064284806e-22, cumulative = -2.462578722220369e-20
+DICPCG:  Solving for p, Initial residual = 0.002747219621362074, Final residual = 0.001274480173639437, No Iterations 116
+time step continuity errors : sum local = 8.457274018853587e-08, global = -1.69913237583229e-21, cumulative = -2.632491959803598e-20
+ExecutionTime = 512.33 s  ClockTime = 512 s
+
+Time = 0.0075
+
+Courant Number mean: 0.02796431195896322 max: 0.8609938175281806
+DICPCG:  Solving for p, Initial residual = 0.002611729795835, Final residual = 0.001186283168508784, No Iterations 116
+time step continuity errors : sum local = 7.888803633744044e-08, global = -6.742555968357793e-22, cumulative = -2.699917519487176e-20
+DICPCG:  Solving for p, Initial residual = 0.002433949880092261, Final residual = 0.001131202099049384, No Iterations 116
+time step continuity errors : sum local = 7.537231809007965e-08, global = -2.002759359440366e-21, cumulative = -2.900193455431212e-20
+ExecutionTime = 543.77 s  ClockTime = 544 s
+
+End
+
+Finalising parallel run

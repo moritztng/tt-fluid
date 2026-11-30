@@ -1,0 +1,6 @@
+# line 3 (14:45Z..16:45Z): NACA with p on DIC-PCG to n=3 and its 8 x 4 fill mode; cell 1 (HPC_motorbike Small, 800 its,
+# p on GAMG, the cheaper of the two 100-it probes of line 2) n=3; last a 100-it probe of two Small cases at once.
+nacaP 1 32 3 70
+nacaP 8 4 1 1500
+smallG 1 32 3 1800
+smallG100 2 16 1 900
