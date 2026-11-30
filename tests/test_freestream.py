@@ -1,6 +1,5 @@
 """freestreamVelocity, freestreamPressure and freestream against OpenFOAM v2412 on the airFoil2D tutorial as shipped
 (Spalart-Allmaras, 10720 cells; every solve to 1e-13, iteration 2; tests/data/airFoil2D_v2412.npz)."""
-import gzip
 import shutil
 from pathlib import Path
 
@@ -14,12 +13,8 @@ DATA = Path(__file__).parent / "data"
 
 
 def make(tmp_path):
-    case = tmp_path / "airFoil2D"
-    shutil.copytree(DATA / "airFoil2D", case)
-    for z in (case / "constant/polyMesh").glob("*.gz"):
-        z.with_suffix("").write_bytes(gzip.decompress(z.read_bytes()))
-        z.unlink()
-    return case
+    """The tutorial as OpenFOAM ships it, its polyMesh gzip-compressed."""
+    return Path(shutil.copytree(DATA / "airFoil2D", tmp_path / "airFoil2D"))
 
 
 def worst(case):

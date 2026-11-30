@@ -74,8 +74,8 @@ single run. The copies are the same case for now, and a core has to hold about 2
 
 ## Part 2: HPC_motorbike Small on a QuietBox 2
 
-This is the largest case in the README's cost table. It needs a host with about 90 GB of RAM for the one-time lowering
-(it peaks at 84 GB) and a QuietBox 2, or any machine with p300 boards, for the run. The steps below are the fastest
+This is the largest case in the README's cost table. It needs a host with about 60 GB of free RAM for the one-time lowering
+and a QuietBox 2, or any machine with p300 boards, for the run. The steps below are the fastest
 line measured so far. The README's table was made with the v0.1.0 line, and the logs in
 `results/tenstorrent/quietbox2-p300x4/` hold the exact flags of those runs (the `jsonl` rows record every option).
 Part 2 was not re-run from a clean clone: it needs the big-memory host and about an hour. If a step does not work as
