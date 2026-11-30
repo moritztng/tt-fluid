@@ -10,7 +10,12 @@ AICLK 1350 MHz sampled during each run (recorded in each row), three runs per ro
 | `PISO100.jsonl` | pisoFoam, same case | 100 | 22.1 ms |
 | `BWPIM100.jsonl` | pimpleFoam, same case, backward time scheme | 100 | 22.3 ms |
 | `LES100.jsonl` | pimpleFoam, same mesh, LES Smagorinsky (sha 34e275d, chip 9, AICLK 1350, 3 runs) | 100 | 21.4 ms |
+| `WALE100.jsonl` | pimpleFoam, same mesh, LES WALE (sha 5fa8c9c, chip 9, AICLK 1350, 3 runs) | 100 | 20.9 ms |
+| `KEQN100.jsonl` | pimpleFoam, same mesh, LES kEqn (sha 94b12ef, chip 9, AICLK 1350, 3 runs) | 100 | 21.5 ms |
+| `AVG100.jsonl` | the Smagorinsky case with `fieldAverage` of U and p (sha 8ba63f6, chip 9, AICLK 1350, 3 runs) | 100 | 21.4 ms |
+| `OUT3.jsonl` | pimpleFoam, pitzDaily with k-omega SST, 3 outer correctors, U relaxed by 0.7 (sha 1dda4f7, chip 9, AICLK 1350, 3 runs) | 100 | 67.3 ms |
 | `H1M.jsonl` | icoFoam, HPC lid-driven cavity 3D, 1 M cells | 15 | 58.7 ms |
+| `H8M.jsonl` | icoFoam, HPC lid-driven cavity 3D, 8 M cells, one case on four chips (sha b4dc09a, chips 4-7, AICLK 1350, 3 runs) | 15 | 220.3 ms |
 | `CAVBAD.jsonl`, `PIMBAD.jsonl` | controls: `--broken-arm ddt-old` drops the old-time value | | fail their accuracy gate, as they must |
 
 Each final state is graded against OpenFOAM v2412 in double precision; the numbers and the bars are in
@@ -34,3 +39,17 @@ the 15 steps, clock samples, error against the converged OpenFOAM run, digest of
 
 The cost counts the time steps only, as the benchmark does (mesh, lowering and I/O excluded). A whole process, which
 loads the lowered case and runs it twice, takes 7.8 s. There is no GPU number for this case yet.
+
+`batch8M/`: the 8 M cell cavity as eight cases at once, each on four chips of the Galaxy, three batches of two runs
+each after a reset (48 runs, sha b4dc09a). `batch8M.grade` has one line per case and batch, `batch8M.status` the
+batch log.
+
+| | |
+|---|---|
+| device time for 15 steps | 3303.5 ms fastest, 3305.3 ms median, 3306.4 ms slowest |
+| per time step, slowest case | 0.2204 s |
+| final states | 24, one digest, the single case's (`H8M.jsonl`), so its grade holds for all: U 1.0e-3, p 7.2e-3 against converged OpenFOAM (bars 1.3e-3, 9.3e-3) |
+| AICLK during the runs | 1350 MHz in 47 runs, 1343 MHz in 1 |
+| cost | $9.2e-4 per 15-step run: 3.306 s at $8.04 per hour for the Galaxy, 8 cases at once |
+
+A whole process of this batch takes 19 to 20 s with eight sharing the host.

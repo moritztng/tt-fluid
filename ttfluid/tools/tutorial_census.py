@@ -3,7 +3,8 @@
     python -m ttfluid.tools.tutorial_census TUTORIALS [--json out.json] [--solver simpleFoam]
 
 TUTORIALS is a tree of case directories (OpenFOAM's tutorials/, or one case). Every directory with a
-system/controlDict is a case. The cases of the solvers tt-fluid runs are listed one by one (`--solver` for one
+system/controlDict is a case. A tutorial that keeps its variants in `setups.orig` is one case per setup, the files of
+`common` with the setup's own over them as its Allrun assembles them, and never `common` alone. The cases of the solvers tt-fluid runs are listed one by one (`--solver` for one
 solver's only); a single case is listed whatever its solver. Per case the census records what it uses (solver, turbulence model, patch types,
 boundary conditions, fvOptions, schemes, mesh utilities of its Allrun) and a verdict:
 
@@ -18,8 +19,10 @@ A case is only PASS when the solver really loaded it. `unsupported` lists every 
 just the first, so the gaps table can say how many cases one feature alone unblocks.
 """
 import argparse
+import contextlib
 import json
 import re
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -28,13 +31,16 @@ import numpy as np
 from ttfluid.solver import fields, foamio, supported, turbulence
 
 CHECKS = ("solver", "model", "patch", "bc", "fvOption", "scheme")
-SOLVERS = {"simpleFoam", *supported.TRANSIENT}
-PATCHES = {"patch", "wall", "empty", "symmetry", "cyclic"}
+SOLVERS = {"simpleFoam", *supported.TRANSIENT, *supported.COMPRESSIBLE, *supported.VOF}
+PATCHES = {"patch", "wall", "empty", "symmetry", "symmetryPlane", "cyclic"}
 # the schemes and fvOptions are the solver's own lists, so the pattern check cannot drift from what the load accepts
 DIV = {d for rank in supported.DIV.values() for d in rank}
-GRAD = set(supported.GRAD)
-SNGRAD = set(supported.SNGRAD)
-LAPLACIAN = {f"Gauss linear {x}" for x in SNGRAD}
+# `<psi>` and `<k>` in the solver's lists stand for a number
+_pattern = lambda names: re.compile("|".join(re.sub(r"<\w+>", lambda m: r"[-+.\dEe]+", re.escape(n)) for n in names))
+GRAD = _pattern(supported.GRAD)
+SNGRAD = {False: _pattern(supported.SNGRAD), True: _pattern(supported.TRANSIENT_SNGRAD)}
+LAPLACIAN = {t: _pattern(f"Gauss linear {x}" for x in names)
+             for t, names in ((False, supported.SNGRAD), (True, supported.TRANSIENT_SNGRAD))}
 FVOPTIONS = {*supported.FVOPTIONS, "MRF"}
 # fields SimpleFoam reads, by model; a boundary condition on any other file in 0/ is never constructed
 FIELDS = {"laminar": ("U", "p")} | {f"{'LES' if n in turbulence.LES else 'RAS'} {n}": ("U", "p") + m.names()
@@ -167,6 +173,15 @@ def _mesh_tools(case):
     return tools
 
 
+def _vof(case):
+    """What interFoam's own list refuses in a case's schemes, switches and phases, as `key value`."""
+    try:
+        return [f"{k} {v}" for f, k, v, _ in supported.vof_refusals(case)
+                if f in ("system/fvSchemes", "system/fvSolution", "constant/transportProperties")]
+    except Exception as e:  # noqa: BLE001 - a dictionary the reader rejects is a finding too
+        return [f"unreadable: {type(e).__name__}"]
+
+
 def features(case):
     """What a case directory uses, read from its dictionaries only."""
     case = Path(case)
@@ -175,42 +190,95 @@ def features(case):
     files = sorted(f for f in [*zero.iterdir(), *zero.glob("*/*")] if f.is_file()) if zero else []    # 0/<region>/T
     bcs = {str(f.relative_to(zero)): sorted(_bcs(f)) for f in files}
     north = re.search(r"\bnNonOrthogonalCorrectors\s+(\d+)", _text(case / "system/fvSolution"))
-    return {"solver": app.group(1) if app else "none", "model": _model(case), "patches": sorted(_patches(case)),
+    solver = app.group(1) if app else "none"
+    return {"solver": solver, "vof": _vof(case) if solver in supported.VOF else [],
+            "model": _model(case), "patches": sorted(_patches(case)),
             "bcs": bcs, "fvOptions": sorted(_fvoptions(case)), "schemes": _schemes(case),
             "nNonOrthogonalCorrectors": int(north.group(1)) if north else 0, "mesh_tools": _mesh_tools(case)}
+
+
+def _unsupported_vof(f):
+    """`unsupported` for interFoam: laminar, no fvOption, the boundary conditions of U, p_rgh and alpha, and what the
+    solver's own list (supported.vof_refusals) finds in fvSchemes, fvSolution and transportProperties."""
+    out = [("model", f["model"])] if f["model"] != "laminar" else []
+    out += [("patch", p) for p in f["patches"] if p not in PATCHES]
+    known = set(fields.REGISTRY) | {"empty"} | PATCH_WORDS
+    out += [("bc", t) for t in sorted({t for name, ts in f["bcs"].items() for t in ts
+                                       if re.fullmatch(r"U|p_rgh|alpha\.\w+", name) and t not in known})]
+    return out + [("fvOption", o) for o in f["fvOptions"]] + [("scheme", s) for s in f["vof"]]
 
 
 def unsupported(f):
     """[(kind, name)] of every feature in f the reference solver lacks, in the order of CHECKS."""
     out = []
+    if f["solver"] in supported.VOF:
+        return _unsupported_vof(f)
     if f["solver"] not in SOLVERS:
         out.append(("solver", f["solver"]))
-    if f["model"] not in MODELS:
+    compressible = f["solver"] in supported.COMPRESSIBLE
+    model = turbulence.MODELS.get(f["model"].split()[-1])
+    if f["model"] not in MODELS or (compressible and model is not None and not getattr(model, "compressible", False)):
         out.append(("model", f["model"]))
     out += [("patch", p) for p in f["patches"] if p not in PATCHES]
     known = set(fields.REGISTRY) | {"empty"}
     seen = set()
-    for name in FIELDS.get(f["model"], ("U", "p")):
-        ok = known | (set(turbulence.REGISTRY) if name not in ("U", "p") else set())
+    names = FIELDS.get(f["model"], ("U", "p"))
+    if compressible:      # the temperature, and the turbulent thermal diffusivity's wall function with a model
+        names += ("T",) + (("alphat",) if f["model"] != "laminar" else ())
+    for name in names:
+        ok = known | (set(turbulence.REGISTRY) if name not in ("U", "p", "T") else set())
+        ok |= {"compressible::alphatWallFunction"} if name == "alphat" else set()
         seen |= {t for t in f["bcs"].get(name, ()) if t not in ok and t not in PATCH_WORDS}
     out += [("bc", t) for t in sorted(seen)]
-    out += [("fvOption", o) for o in f["fvOptions"] if o not in FVOPTIONS]
+    options = FVOPTIONS | (set(supported.FVOPTIONS_COMPRESSIBLE) if compressible else set())
+    out += [("fvOption", o) for o in f["fvOptions"] if o not in options]
     s = f["schemes"]
     ddt = s["ddt"].get("default", "steadyState")
-    if ddt not in supported.DDT[f["solver"] in supported.TRANSIENT]:
+    transient = f["solver"] in supported.TRANSIENT
+    if ddt not in supported.DDT[transient]:
         out.append(("scheme", "ddt " + ddt))
     div = {_div_name(v) for k, v in s["div"].items() if re.fullmatch(r"div\(phi,(U|k|omega)\)", k) or k == "default"}
     out += [("scheme", "div " + d) for d in sorted(div - DIV - {"none"})]
-    for sec, ok in (("grad", GRAD), ("laplacian", LAPLACIAN), ("snGrad", SNGRAD)):
-        out += [("scheme", f"{sec} {v}") for v in sorted(set(s[sec].values()) - ok - {"none"})]     # default none;
-    if f["nNonOrthogonalCorrectors"]:
+    for sec, ok in (("grad", GRAD), ("laplacian", LAPLACIAN[transient]), ("snGrad", SNGRAD[transient])):
+        out += [("scheme", f"{sec} {v}") for v in sorted(set(s[sec].values()) - {"none"}) if not ok.fullmatch(v)]
+    if f["nNonOrthogonalCorrectors"] and transient:
         out.append(("scheme", "nNonOrthogonalCorrectors"))
     return out
 
 
+_SETUP = {"0.orig": "0.orig", "0": "0.orig", "constant": "constant", "system": "system"}     # built 0/ = restored 0.orig
+
+
+@contextlib.contextmanager
+def _assembled(case):
+    """The directory to read for a case. For `setups.orig/<setup>` that is what the tutorial's Allrun copies together:
+    `common`, then the setup's 0.orig, constant and system files over it (links in a temporary directory)."""
+    common = case.parent / "common"
+    if case.parent.name != "setups.orig" or case.name == "common" or not common.is_dir():
+        yield case
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        for e in common.iterdir():
+            dst = Path(tmp) / e.name
+            if e.name not in _SETUP or not e.is_dir():
+                dst.symlink_to(e.resolve())
+                continue
+            dst.mkdir()
+            over = case / _SETUP[e.name]
+            own_mesh = (case / "system/blockMeshDict").exists()         # then common's built mesh is not this setup's
+            for f in {f.name: f for f in [*e.iterdir(), *(over.iterdir() if over.is_dir() else ())]}.values():
+                if not (own_mesh and f.name == "polyMesh"):
+                    (dst / f.name).symlink_to(f.resolve())
+        yield Path(tmp)
+
+
 def census(case):
     """One case: its features, every unsupported one, and the verdict (see the module docstring)."""
-    case = Path(case)
+    with _assembled(Path(case)) as d:
+        return _census(d)
+
+
+def _census(case):
     f = features(case)
     bad = unsupported(f)
     r = dict(f, unsupported=[f"{k}: {n}" for k, n in bad])
@@ -221,8 +289,8 @@ def census(case):
     else:
         from ttfluid.solver.pimple import open_case
         try:
-            open_case(case, turbulence=f["model"] != "laminar", backend="ell", dtype=np.float32,     # as the device
-                       log=lambda *a, **k: None)
+            kw = {} if f["solver"] in supported.VOF else {"turbulence": f["model"] != "laminar"}
+            open_case(case, backend="ell", dtype=np.float32, log=lambda *a, **k: None, **kw)     # as the device
             r["verdict"] = "PASS"
         except Exception as e:  # noqa: BLE001 - whatever the solver raises is the finding
             lines = str(e).split("\n")      # a refusal lists what it found under a line that names the case
@@ -232,8 +300,14 @@ def census(case):
 
 
 def find_cases(root):
-    root = Path(root)
-    return sorted(p.parent.parent for p in root.rglob("system/controlDict"))
+    """Every case under root. Below a `setups.orig` the cases are the setups beside `common`, whatever they hold."""
+    root, out = Path(root), []
+    for c in sorted(p.parent.parent for p in root.rglob("system/controlDict")):
+        if c.parent.name != "setups.orig" or c == root:
+            out.append(c)
+        elif c.name == "common":
+            out += sorted(s for s in c.parent.iterdir() if s.is_dir() and s != c)
+    return out
 
 
 def run(root):

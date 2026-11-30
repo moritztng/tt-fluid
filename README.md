@@ -5,7 +5,7 @@
 
 **tt-fluid runs OpenFOAM's incompressible solvers entirely on Tenstorrent chips: simpleFoam for steady flow and
 icoFoam, pisoFoam and pimpleFoam for transient flow, laminar or with a turbulence model (k-omega SST, k-epsilon or
-Spalart-Allmaras; LES for the transient solvers).** It
+Spalart-Allmaras; LES for the transient solvers), and interFoam for two phases with a free surface (laminar).** It
 reads an ordinary OpenFOAM case directory and runs every iteration or time step on the device: momentum assembly, the
 turbulence model, all linear solves and the flux correction. The solver is the one `application` names in
 `system/controlDict`. It writes the fields back as OpenFOAM time directories.
@@ -160,29 +160,57 @@ with `ruff` and a full-history `gitleaks` scan.
 
 ## Limitations
 
-- Incompressible flow only. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
+- Compressible flow: rhoSimpleFoam only, for one gas with hePsiThermo, pureMixture, perfectGas, hConst and constant
+  transport, energy in e or h, laminar or k-omega SST, without the `transonic` and `consistent` switches. Graded on
+  the tutorial aerofoilNACA0012 (Mach 0.72), see [docs/accuracy.md](docs/accuracy.md) section 7. In fp32 the pressure
+  residual of that case stays near 1.5e-3, so a device run ends on its iteration count and not on the case's
+  residualControl. Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
+  transfer, radiation. Each is refused by name.
+- Buoyant flow: buoyantSimpleFoam runs in the float64 host solver only (`open_case(case, backend="ell")`), not yet on
+  the device, where it is refused by name. heRhoThermo with the same gas model, gravity through p_rgh with
+  fixedFluxPressure walls, `momentumPredictor no`, no `hRef`. Graded on the tutorial buoyantCavity, see
+  [docs/accuracy.md](docs/accuracy.md) section 8. Give the p_rgh solver a `maxIter` well above the default 1000 when
+  its tolerance is tight: the host solver is a Jacobi-preconditioned PCG.
+- Otherwise incompressible flow. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
 - Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme and a fixed time step, PIMPLE
   with any number of outer correctors and equation relaxation. Graded against OpenFOAM with laminar flow, k-omega SST
   and LES with the Smagorinsky, WALE or kEqn model (delta `cubeRootVol`). Not yet on the device: `adjustTimeStep yes`
   (the CPU solver follows it, the device refuses it), other LES models and deltas. The transient solvers refuse field
   relaxation of p, MRF zones and porous zones. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
+- Free surface: interFoam with two incompressible phases, laminar, on a fixed mesh and with a fixed time step on the
+  device (`MULESCorr yes`, one alpha sub-cycle, the momentum predictor on or off, one outer corrector; alpha by
+  `Gauss vanLeer` with the `Gauss linear` compression flux, momentum by upwind, linear or `linearUpwind grad(U)`,
+  `Gauss linear` gradients, `corrected` laplacians; anything else is refused by name). Graded on the damBreak tutorial against OpenFOAM v2412 ([docs/accuracy.md](docs/accuracy.md) section 6). Not
+  supported: moving or refining meshes (DTCHullMoving), local time stepping (`localEuler`: the DTCHull tutorial, which
+  is also k-omega SST), interIsoFoam (isoAdvector),
+  more than two phases (multiphaseInterFoam), phase change and cavitation (interPhaseChangeFoam), compressible phases,
+  and a turbulence model with interFoam. `adjustTimeStep yes` runs on the CPU solver only.
 - Boundary conditions: fixedValue, uniformFixedValue, surfaceNormalFixedValue, uniformNormalFixedValue (both without a
   ramp), zeroGradient, fixedGradient, totalPressure (incompressible form), inletOutlet, pressureInletOutletVelocity,
   flowRateInletVelocity (constant volumetric rate, uniform profile), freestream, freestreamVelocity,
   freestreamPressure (subsonic form), outletInlet, fixedFluxPressure (not together with MRF),
-  noSlip, slip, symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions.
-  inletOutlet and pressureInletOutletVelocity take flow both ways (no tangentialVelocity entry).
+  noSlip, slip, symmetry, symmetryPlane, empty, calculated, fixedMean (mean 0), turbulentIntensityKineticEnergyInlet
+  and turbulentMixingLengthFrequencyInlet (on an inlet with a fixed velocity), and the kqR, kLowRe, omega (binomial
+  blending, n 2), nutk, nutLowRe and nutUSpalding wall functions. inletOutlet and pressureInletOutletVelocity take
+  flow both ways (no tangentialVelocity entry).
 - Cyclic patches, translational and rotational, with matching faces on the two sides. cyclicAMI and wedge patches are
-  not supported yet. A rotational pair does not fit one chip's memory yet and runs on the CPU solver only.
+  not supported yet. Translational pairs run on the device. A rotational pair has run on the CPU solver only: the
+  small tutorial sector with one does not fit one chip's memory.
 - `constant/MRFProperties` zones (constant omega) and a pressure pinned by `pRefCell`.
 - Porous zones: `explicitPorositySource` in fvOptions with the DarcyForchheimer or fixedCoeff model on a cellZone.
 - `relaxationFactors { fields { p } }` is applied, as are the equation factors.
-- Schemes: `Gauss linear` gradients (`cellLimited Gauss linear 1` on a named field), `upwind`, `linear`,
-  `linearUpwind`, `linearUpwindV` and `limitedLinear` convection, `Gauss linear corrected` laplacians, no non-orthogonal
-  correctors. The fvOptions read are `velocityDampingConstraint` and `explicitPorositySource`. A case that asks for
+- Schemes: `Gauss linear` gradients (`cellLimited Gauss linear <k>` on a named field or as the default), `upwind`, `linear`,
+  `linearUpwind`, `linearUpwindV`, `LUST`, `limitedLinear` and `limitedLinearV` convection, `Gauss linear` laplacians and
+  snGrad with the `corrected`, `uncorrected`, `orthogonal` and `limited corrected <psi>` treatment of
+  non-orthogonality, `nNonOrthogonalCorrectors`, and `ddtSchemes default Euler` in a steady case. Each is checked
+  against OpenFOAM v2412 on the CPU reference solver and, LUST apart, has run on a card. The fvOptions read are
+  `velocityDampingConstraint` and `explicitPorositySource`. A case that asks for
   anything else is refused with the file, the key and the value, so a case that loads solves what its dictionaries
   state.
+- Linear solver tolerances are read from `fvSolution`. A GAMG pressure solve with a fixed iteration count
+  (`minIter` equal to `maxIter`, as the HPC conicalDiffuser case sets) is refused: the count is in OpenFOAM's
+  multigrid cycles, and tt-fluid's preconditioner needs more of its own. Give `p` a `relTol` instead (0.1 for that case).
 - `controlDict` function objects that only write output (sampling, probes, images, `coded` that reads) are skipped
   and named in one line at start. `forces` and `forceCoeffs` are read by `--forces`. Those that change the solution or
   end the run (`runTimeControl`, `abort`, `setTimeStep`, `timeActivatedFileUpdate`, `setFlow`, `limitFields`, `coded`
@@ -192,7 +220,7 @@ with `ruff` and a full-history `gitleaks` scan.
   the order of fp32 sums. Each partition is deterministic.
 - A solver entry that asks for more than fp32 holds (`tolerance 1e-8; relTol 0`, a fixed iteration count) runs as
   shipped: the solve ends at the rounding floor of its system. See
-  [docs/accuracy.md](docs/accuracy.md#6-solver-tolerances-below-single-precision).
+  [docs/accuracy.md](docs/accuracy.md#9-solver-tolerances-below-single-precision).
 - On pitzDaily the first SST iteration agrees with OpenFOAM v2412 to about 1e-2 in k and omega (the next steps,
   started from OpenFOAM's own state, agree to better than 1e-9 and are tested); see [docs/accuracy.md](docs/accuracy.md).
 - Lowering a case of several million cells takes host RAM: about 60 GB for HPC_motorbike Small.
