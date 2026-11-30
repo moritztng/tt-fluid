@@ -207,3 +207,15 @@ def test_a_setup_run_at_several_values_is_opened_at_the_first(tmp_path):
         (tmp_path / "plate/results/kOmegaSST" / v / "system/controlDict").write_text("")
     (tmp_path / "plate/setups.orig/kOmegaSST").mkdir(parents=True)
     assert tutorials.built_dir(tmp_path, "plate/setups.orig/kOmegaSST") == tmp_path / "plate/results/kOmegaSST/0.05"
+
+
+def test_a_field_openfoam_does_not_write_is_named_not_compared(tmp_path):
+    """The energy of a compressible solver is not in OpenFOAM's time directory: it is listed, T and the rest are
+    compared, and a directory with neither U nor p is an error."""
+    t = tutorials
+    for n in ("U", "p", "T.gz"):
+        (tmp_path / n).write_text("")
+    assert t.written(tmp_path, ["U", "p", "e", "T"]) == (["U", "p", "T"], ["e"])
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(FileNotFoundError):
+        t.written(tmp_path / "empty", ["U", "p"])
