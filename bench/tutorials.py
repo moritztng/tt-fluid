@@ -239,6 +239,18 @@ def shipped(src, dst, cap=None):
     _rewrite(dst / "system/controlDict", lambda t: t + "\n" + cap + OUTPUT)
 
 
+def write_end(d):
+    """True when OpenFOAM ran d to its End and wrote no state (pitzDaily_fused writes every 100000 steps of its
+    200): the case then writes its last step and is run again, the steps being the same. Not under adjustTimeStep,
+    where a write time moves them."""
+    c = supported.control(d)
+    if not _why(d).endswith("End") or supported._words(c.get("adjustTimeStep", "no")) in supported._TRUE:
+        return False
+    start, end, dt = _times(d)
+    _rewrite(d / "system/controlDict", lambda t: t + f"writeControl timeStep;\nwriteInterval {round((end - start) / dt)};\n")
+    return True
+
+
 def tighten(src, state, dst, ranks=1):
     """Copy a built case to dst with the time directory `state` as its 0/, every linear solve at TIGHT and STEPS
     steps from there, whatever the residuals."""
@@ -342,6 +354,9 @@ def grade(work, res, timeout=7200, save=lambda res: None):
         if not (work / "shipped" / rel).exists():
             shipped(built_dir(work / "tutorials", rel), work / "shipped" / rel)
     _openfoam(work, [work / "shipped" / rel for rel in todo])
+    silent = [d for d in (work / "shipped" / rel for rel in todo) if last_time(d) is None and write_end(d)]
+    if silent:
+        _openfoam(work, silent)
     tight = {}
     for rel in todo:
         state = last_time(work / "shipped" / rel)
