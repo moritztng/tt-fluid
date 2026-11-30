@@ -107,6 +107,10 @@ class NutUSpaldingWallFunction(FixedValue):
     """nutUSpaldingWallFunction: fixedValue; values computed by KOmegaSST.nutU_spalding() from the previous values."""
 
 
+class NutUBlendedWallFunction(FixedValue):
+    """nutUBlendedWallFunction: fixedValue; values computed by KOmegaSST.nutU_blended() from the previous values."""
+
+
 class NutLowReWallFunction(FixedValue):
     """nutLowReWallFunction: nut is zero on the wall (calcNut)."""
 
@@ -154,7 +158,8 @@ class TurbulentMixingLengthDissipationRateInlet(FixedValue):
 
 REGISTRY = {"omegaWallFunction": OmegaWallFunction, "epsilonWallFunction": EpsilonWallFunction,
             "nutkWallFunction": NutkWallFunction, "nutUWallFunction": NutUWallFunction,
-            "nutUSpaldingWallFunction": NutUSpaldingWallFunction, "nutLowReWallFunction": NutLowReWallFunction,
+            "nutUSpaldingWallFunction": NutUSpaldingWallFunction,
+            "nutUBlendedWallFunction": NutUBlendedWallFunction, "nutLowReWallFunction": NutLowReWallFunction,
             "kLowReWallFunction": KLowReWallFunction,
             "turbulentIntensityKineticEnergyInlet": TurbulentIntensityKineticEnergyInlet,
             "turbulentMixingLengthFrequencyInlet": TurbulentMixingLengthFrequencyInlet,
@@ -810,6 +815,32 @@ class RAS:
             out = np.where(err < tolerance, nutw, out)
         return out
 
+    def nutU_blended(self, name, nutw):
+        """nutUBlendedWallFunction::calcNut: uTau from the current nutw by at most ten averaged steps toward
+        (uTauVis^n + uTauLog^n)^(1/n), a face stopping once its relative step is under 0.001 (a frozen lane)."""
+        n = _entry_scalar(self.nut.bc[name].entry, "n", 4.0)
+        y, nuw = self.wd.near[name], self.nub(name)
+        Uw = self.U.bc[name]
+        g = Uw.snGrad()
+        magGradU = np.sqrt(g[:, 0] ** 2 + g[:, 1] ** 2 + g[:, 2] ** 2)
+        d = self.U.internal[self.mesh.patch[name].faceCells] - Uw.value
+        nf = self.mesh.patch[name].nf
+        d = d - nf * (d[:, 0] * nf[:, 0] + d[:, 1] * nf[:, 1] + d[:, 2] * nf[:, 2])[:, None]
+        magUp = np.sqrt(d[:, 0] ** 2 + d[:, 1] ** 2 + d[:, 2] ** 2)
+        tiny = ROOTVSMALL if magGradU.dtype == np.float64 else 1e-18
+        ut = np.sqrt((nutw + nuw) * magGradU)
+        live = ut > tiny
+        for _ in range(10):
+            u = np.where(live, ut, 1.0)
+            yPlus = y * u / nuw
+            uTauVis = magUp / yPlus
+            uTauLog = self.kappa * magUp / np.log(np.maximum(self.E * yPlus, 1 + 1e-4))
+            new = (uTauVis ** n + uTauLog ** n) ** (1.0 / n)
+            err = np.abs(u - new) / (u + tiny)
+            ut = np.where(live, 0.5 * (u + new), ut)
+            live = live & (err > 0.001)
+        return np.maximum(0.0, ut * ut / (magGradU + tiny) - nuw)
+
     def _spalding_uTau(self, name, nutw, magGradU, magUp, maxIter, tolerance, tiny):
         """calcUTau: (uTau, err of the last step taken; 0 on faces that never started)."""
         y, nuw, kappa, E = self.wd.near[name], self.nu, self.kappa, self.E
@@ -872,6 +903,8 @@ class RAS:
                 b.value = self.nutU_wall(n)
             elif isinstance(b, NutUSpaldingWallFunction):
                 b.value = self.nutU_spalding(n, b.value)
+            elif isinstance(b, NutUBlendedWallFunction):
+                b.value = self.nutU_blended(n, b.value)
             elif isinstance(b, FixedValue):
                 pass  # fixedValue patches ignore assignment
             elif isinstance(b, FixedGradient):

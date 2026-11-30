@@ -172,11 +172,13 @@ class Calculated(BC):
 
 def symmetry_normal(patch):
     """The normal a slip or symmetry condition reflects in: the face normals, and on a symmetryPlane patch the one
-    normal of the plane (symmetryPlanePolyPatch::n, the normalised sum of the face area vectors)."""
+    normal of the plane (symmetryPlanePolyPatch::n, the normalised sum of the face area vectors). A merged run of
+    symmetryPlane patches keeps each member's own plane."""
     if patch.type != "symmetryPlane":
         return patch.nf
-    n = patch.Sf.sum(axis=0)
-    return np.broadcast_to(n / np.linalg.norm(n), patch.nf.shape)
+    parts = patch.parts or [patch]
+    n = [q.Sf.sum(axis=0) for q in parts]
+    return np.concatenate([np.broadcast_to(v / np.linalg.norm(v), (q.size, 3)) for v, q in zip(n, parts)])
 
 
 def symmetry_grad(patch, T):
