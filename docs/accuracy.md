@@ -509,6 +509,17 @@ device program in single precision on the emulator against the double-precision 
 | `constantAlphaContactAngle` walls (45 degrees, `limit gradient`), `MULESCorr no`, 2 sub-cycles | 2.2e-13 | U 7.6e-3 (walls read as `zeroGradient`) | 1.3e-7, 1.5e-6, 3.7e-6 |
 | the same walls, `MULESCorr yes` | 9.7e-11 | U 7.6e-3 | 3.3e-7, 2.4e-6, 3.8e-6 |
 
+On one Blackhole chip (anx-glx chip 29, aiclk 1350, 3 runs of 2 damBreak steps from OpenFOAM's 0.2 s state, fp32, solves 1e-7):
+
+| entries on the chip | chip vs fp32 emulator (bar 1e-5) | chip vs fp64 host (bars 3e-6, 3e-5, 3e-5) | chip vs OpenFOAM v2412 | failing arm | sha |
+|---|---|---|---|---|---|
+| `MULESCorr no`, 3 sub-cycles | 9.5e-7, 2.2e-6, 5.4e-6 | 9.9e-7, 6.9e-7, 5.6e-6 | 9.9e-7, 6.9e-7, 5.6e-6 | graded as the tutorial's entries: alpha 1.2e-2 | 9b35ad9 |
+| the tutorial's entries (`MULESCorr yes`, 1 sub-cycle) | 4.2e-7, 1.7e-6, 5.0e-6 | 6.6e-7, 1.2e-6, 3.0e-6 | | | 9b35ad9 |
+| 45 degree contact-angle walls, `MULESCorr no`, 2 sub-cycles | 4.2e-7, 1.1e-6, 3.3e-6 | 4.2e-7, 7.2e-7, 2.7e-6 | 4.2e-7, 7.1e-7, 2.7e-6 | walls read as `zeroGradient`: alpha 1.8e-3 | 59734d3 |
+
+Columns are alpha, U, p_rgh. Three outer correctors have no chip number: that program's circular buffers are 37 KB over the
+core's L1 region. The other rows of the table above are emulator readings.
+
 The contact-angle wall is also graded on its own tutorial, capillaryRise (20 x 400 cells, 1 mm wide): from rest 7.6e-14 and from a
 developed meniscus 3.6e-14 against OpenFOAM, with the wall read as `zeroGradient` p_rgh off by 5.7. On the emulator that case reads
 alpha 2.0e-7 and U 4.4e-7 against the fp64 solver but p_rgh 3.2e-5, just over the 3e-5 bar: the fp32 solver on the host alone is
