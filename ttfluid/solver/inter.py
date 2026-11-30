@@ -190,6 +190,10 @@ class InterFoam(PimpleFoam):
         for f in (self.U, self.p_rgh, self.alpha):
             f.flux = lambda name: self.ops.patch_flux(self.phi, name)
         self.p_rgh.velocity = self.U
+        # totalPressure: the flux its entry names (rhoPhi stands from one alpha equation to the next; before the first
+        # it is rho_f phi, of phi's sign) and the density's patch value
+        self.p_rgh.named_flux = {"rhoPhi": lambda name: self.ops.patch_flux(getattr(self, "rhoPhi", self.phi), name)}
+        self.p_rgh.density = lambda name: self.rho2 + (self.rho1 - self.rho2) * fvc.boundary_values(self.alpha)[name]
         for name in ("U", "p_rgh", self.alpha.name, "rho"):       # the non-orthogonal correction of each laplacian and snGrad
             ops.lap_limit[name], ops.sn_limit[name] = supported.correction(c.schemes, name)
         a = _lookup(c.solution["solvers"], self.alpha.name)
