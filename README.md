@@ -186,7 +186,7 @@ with `ruff` and a full-history `gitleaks` scan.
 - Porous zones: `explicitPorositySource` in fvOptions with the DarcyForchheimer or fixedCoeff model on a cellZone.
 - `relaxationFactors { fields { p } }` is applied, as are the equation factors.
 - Schemes: `Gauss linear` gradients (`cellLimited Gauss linear 1` on a named field), `upwind`, `linear`,
-  `linearUpwind`, `linearUpwindV` and `limitedLinear` convection, `Gauss linear corrected` laplacians, no non-orthogonal
+  `linearUpwind`, `linearUpwindV`, `LUST` and `limitedLinear` convection, `Gauss linear corrected` laplacians, no non-orthogonal
   correctors. The fvOptions read are `velocityDampingConstraint` and `explicitPorositySource`. A case that asks for
   anything else is refused with the file, the key and the value, so a case that loads solves what its dictionaries
   state.
@@ -199,7 +199,7 @@ with `ruff` and a full-history `gitleaks` scan.
   the order of fp32 sums. Each partition is deterministic.
 - On pitzDaily the first SST iteration agrees with OpenFOAM v2412 to about 1e-2 in k and omega (the next steps,
   started from OpenFOAM's own state, agree to better than 1e-9 and are tested); see [docs/accuracy.md](docs/accuracy.md).
-- Lowering a case of several million cells takes host RAM: about 90 GB for HPC_motorbike Small.
+- Lowering a case of several million cells takes host RAM: about 60 GB for HPC_motorbike Small.
 - Tested with the ttnn 0.68.0 wheel. This release was verified on a Blackhole p300 board; the same device program ran
   on Blackhole p150 cards and a Wormhole Galaxy during development.
 

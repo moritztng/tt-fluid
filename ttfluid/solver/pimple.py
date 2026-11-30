@@ -142,6 +142,7 @@ class PimpleFoam(SimpleFoam):
         pimple = self.algorithm == "PIMPLE"
         for outer in range(self.nOuter):
             final = outer == self.nOuter - 1
+            self.final = final      # the device program reports the solves of the final corrector only
             Uname = "UFinal" if final and pimple else "U"
             self._phase("mom")
             self.before_momentum(rDeltaT)
