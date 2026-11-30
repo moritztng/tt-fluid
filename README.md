@@ -183,7 +183,8 @@ with `ruff` and a full-history `gitleaks` scan.
   blending, n 2), nutk, nutLowRe and nutUSpalding wall functions. inletOutlet and pressureInletOutletVelocity take
   flow both ways (no tangentialVelocity entry).
 - Cyclic patches, translational and rotational, with matching faces on the two sides. cyclicAMI and wedge patches are
-  not supported yet. A rotational pair does not fit one chip's memory yet and runs on the CPU solver only.
+  not supported yet. Translational pairs run on the device. A rotational pair has run on the CPU solver only: the
+  small tutorial sector with one does not fit one chip's memory.
 - `constant/MRFProperties` zones (constant omega) and a pressure pinned by `pRefCell`.
 - Porous zones: `explicitPorositySource` in fvOptions with the DarcyForchheimer or fixedCoeff model on a cellZone.
 - `relaxationFactors { fields { p } }` is applied, as are the equation factors.
