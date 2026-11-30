@@ -174,7 +174,9 @@ with `ruff` and a full-history `gitleaks` scan.
   shipped. In fp32 the solver
   holds the pressure less the case's level, so its digits go to the variation: the aerofoil then meets its
   residualControl on the device (at iteration 2796). rhoPimpleFoam: Euler, energy in h or e, hePsiThermo, no
-  `transonic` or `consistent`, a fixed time step. It is graded in the host solver on the tutorial RAS/cavity, see
+  `transonic` or `consistent`, a fixed time step. The LES model kEqn runs under it too. It is graded in the host solver on the tutorials RAS/cavity and
+  RAS/aerofoilNACA0012 and on LES/pitzDaily with Euler, hConst and a fixed inlet (two time steps from OpenFOAM's
+  own state; the LES tutorial as shipped needs backward, LUST on the energy and eConst, which are refused), see
   [docs/accuracy.md](docs/accuracy.md) section 7; its device program follows the host solver on the emulator and
   is not graded on a chip yet. In fp32 the enthalpy keeps about seven digits of its level, so a temperature field
   that varies by less than 1e-4 K is not resolved. Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
@@ -207,7 +209,7 @@ with `ruff` and a full-history `gitleaks` scan.
   flowRateInletVelocity (constant volumetric rate, uniform profile), turbulentInlet (velocity, with an LES model;
   in double precision the random numbers are OpenFOAM's own on one process, in single precision and on the device
   they come from a small generator that single precision runs exactly, so only the statistics match OpenFOAM), freestream, freestreamVelocity,
-  freestreamPressure (subsonic form), outletInlet, fixedFluxPressure (not together with MRF),
+  freestreamPressure (subsonic form), waveTransmissive (pressure, with rhoPimpleFoam, in the host solver), outletInlet, fixedFluxPressure (not together with MRF),
   noSlip, slip, symmetry, symmetryPlane, empty, calculated, fixedMean (mean 0), turbulentIntensityKineticEnergyInlet
   and turbulentMixingLengthFrequencyInlet (on an inlet with a fixed velocity), and the kqR, kLowRe, omega (binomial
   blending, n 2), nutk, nutLowRe and nutUSpalding wall functions. inletOutlet and pressureInletOutletVelocity take

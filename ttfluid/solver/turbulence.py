@@ -1276,8 +1276,10 @@ class LESEddyViscosity(RAS):
     name = None
     coeffs = {}
 
-    def __init__(self, mesh, U, nu, case_dir, time="0", ops=None, div=None, relax=None):
-        self.mesh, self.U, self.nu = mesh, U, float(nu)
+    def __init__(self, mesh, U, nu, case_dir, time="0", ops=None, div=None, relax=None, fluid=None):
+        self.mesh, self.U, self.nu, self.fluid = mesh, U, None if nu is None else float(nu), fluid
+        if fluid is not None and not self.compressible:
+            raise NotImplementedError(f"{type(self).__name__} with a variable density")
         self.ops = ops or FaceOps(mesh)
         self.div, self.relax = div, relax
         les = _les_dict(case_dir)
@@ -1351,9 +1353,11 @@ class WALE(LESEddyViscosity):
 
 class KEqn(LESEddyViscosity):
     """OpenFOAM's one-equation model: ddt(k) + div(phi, k) - laplacian(nut + nu, k) = G - (2/3) div(U) k
-    - Ce sqrt(k) / delta k with G = nut (grad U && devTwoSymm(grad U)), and nut = Ck delta sqrt(k)."""
+    - Ce sqrt(k) / delta k with G = nut (grad U && devTwoSymm(grad U)), and nut = Ck delta sqrt(k). Under a
+    compressible solver every term carries the density and div(U) is the volumetric flux's."""
 
     name, coeffs = "kEqn", {"Ck": 0.094, "Ce": 1.048}
+    compressible = True
     solves = ("k",)
     kMin = SMALL
 
@@ -1370,15 +1374,15 @@ class KEqn(LESEddyViscosity):
         self.nut.correct_bc()
 
     def correct(self, phi, solver):
-        ops, k, nut = self.ops, self.k, self.nut
-        divU = ops.surface_integrate(phi)
+        ops, k, nut, rhow = self.ops, self.k, self.nut, self.rhow
+        divU = ops.surface_integrate(phi if self.fluid is None else ops.per(phi, ops.interp(self.fluid.rho, self.fluid.rho_b)))
         gU, gUb = ops.grad(self.U)
         Ck, Ce = self.coefficients(gU, gUb)
         G = nut.internal * _gbynu0(gU)
-        eq = self.transport(phi, k, nut.internal + self.nu, {n: b.value + self.nu for n, b in nut.bc.items()})
-        eq.source += ops.V * G
-        eq += ops.SuSp((2.0 / 3.0) * divU, k)
-        eq += ops.Sp(Ce * np.sqrt(k.internal) / self.delta.astype(k.internal.dtype), k)
+        eq = self.transport(phi, k, nut.internal + self.nuc(), {n: b.value + self.nub(n) for n, b in nut.bc.items()})
+        add_source(eq, ops.V * rhow(G))
+        eq += ops.SuSp(rhow((2.0 / 3.0) * divU), k)
+        eq += ops.Sp(rhow(Ce * np.sqrt(k.internal) / self.delta.astype(k.internal.dtype)), k)
         eq.relax(self.relax["k"])
         res = {"k": solver(eq, "k")}
         k.correct_bc()
@@ -1402,6 +1406,8 @@ class DynamicKEqn(KEqn):
     filtered field has its cell's value, and delta is SMALL on every patch, which only Ce's denominator sees (it
     makes Ce vanish in the cells on a patch). The differences S(a b) - S(a) S(b) cancel where the flow is smooth, so
     two fp64 implementations agree to about 1e-6 on k, not to rounding."""
+
+    compressible = False      # graded for constant density only
 
     name, coeffs = "dynamicKEqn", {}
 

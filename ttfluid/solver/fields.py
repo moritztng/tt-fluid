@@ -371,6 +371,44 @@ class FreestreamPressure(InletOutlet):
         return None if U is None else 0.5 + 0.5 * _toward(U.bc[self.patch.name].value, self.patch.nf)
 
 
+class WaveTransmissive(InletOutlet):
+    """waveTransmissive (advectiveFvPatchField with waveTransmissiveFvPatchField's speed), Euler: a mixed condition
+    with refGradient 0 that lets a pressure wave leave. With w = phi / (rho |Sf|) + sqrt(gamma / psi) on the patch,
+    alpha = w deltaT deltaCoeffs and k = w deltaT / lInf: refValue = (old patch value + k fieldInf) / (1 + k) and the
+    fixed share is (1 + k) / (1 + alpha + k); without lInf refValue is the old patch value and the share
+    1 / (1 + alpha). The solver gives the field `wave(name) -> (rho, psi, deltaT)` on the patch and sets `old` at the
+    start of a time step; phi is the field's flux, a mass flux."""
+    ref_key = "value"
+    assignable = False
+
+    def __init__(self, field, patch, entry):
+        for key, default in (("phi", "phi"), ("rho", "rho"), ("psi", "thermo:psi")):
+            if entry.get(key, default) != default:
+                raise NotImplementedError(f"waveTransmissive patch {patch.name} of {field.name}: {key} {entry[key]}")
+        super().__init__(field, patch, entry)
+        self.gamma, self.lInf = float(entry["gamma"]), float(entry.get("lInf", -1.0))
+        self.inf = float(entry["fieldInf"]) if self.lInf > 0 else 0.0
+        self.old = self.value.copy()
+        self.w = np.zeros(patch.size)
+
+    def update_coeffs(self):
+        if self.updated or getattr(self.field, "flux", None) is None:
+            return
+        wave = getattr(self.field, "wave", None)
+        if wave is None:
+            raise NotImplementedError(f"waveTransmissive patch {self.patch.name} of {self.field.name}: this solver "
+                                      "has no time derivative for it")
+        rho, psi, deltaT = wave(self.patch.name)
+        w = self.field.flux(self.patch.name) / (rho * self.patch.magSf) + np.sqrt(self.gamma / psi)
+        alpha = w * deltaT * self._dc()
+        if self.lInf > 0:
+            k = w * deltaT / self.lInf
+            self.ref, self.w = (self.old + k * self.inf) / (1.0 + k), (1.0 + k) / (1.0 + alpha + k)
+        else:
+            self.ref, self.w = self.old.copy(), 1.0 / (1.0 + alpha)
+        self.updated = True
+
+
 class OutletInlet(InletOutlet):
     """outletInlet: fixedValue outletValue where the flux leaves, zeroGradient where it enters. A plain mixed
     condition otherwise: not assignable, and without a value in the file it starts from the cell value."""
@@ -632,6 +670,7 @@ REGISTRY = {
     "freestream": Freestream,
     "freestreamVelocity": FreestreamVelocity,
     "freestreamPressure": FreestreamPressure,
+    "waveTransmissive": WaveTransmissive,
     "pressureInletOutletVelocity": PressureInletOutletVelocity,
     "totalPressure": TotalPressure,
     "flowRateInletVelocity": FlowRateInletVelocity,
