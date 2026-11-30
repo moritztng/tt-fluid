@@ -73,6 +73,17 @@ def test_single_precision_needs_the_gauge_pressure(monkeypatch):
     assert absolute32["U"] > 1, absolute32
 
 
+def test_a_device_state_gets_its_pressure_level_back(monkeypatch):
+    monkeypatch.setattr(rho_simple.BuoyantSimpleFoam, "device", True)
+    host = open_case(CASE, backend="ell", log=lambda *a, **k: None)
+    dev = open_case(CASE, backend="ell", dtype=np.float32, log=lambda *a, **k: None)
+    level = host.state_levels()
+    assert dev.p_offset > 9e4 and dev.state_levels() == {"p_rgh": 0.0, "p": 0.0}
+    for f, g in ((host.p, dev.p), (host.thermo.p, dev.thermo.p)):
+        assert np.abs(g.internal + level[f.name] - f.internal).max() < 0.02      # float32 of a field 1 Pa wide
+        assert np.abs(g.internal - f.internal).max() > 9e4
+
+
 def test_the_device_precision_is_refused_by_name():
     with pytest.raises(NotImplementedError, match="float64 host solver only"):
         open_case(CASE, backend="ell", dtype=np.float32, log=lambda *a, **k: None)

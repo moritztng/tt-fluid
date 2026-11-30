@@ -436,10 +436,11 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
 
 def apply_state(solver, state, iterations):
     """Load a program's state (name -> array) into a host solver, e.g. to write the fields in OpenFOAM format."""
+    level = getattr(solver, "state_levels", lambda: {})()      # a pressure the device holds less its level
     for f in solver.fields():
-        f.internal = np.asarray(state[f.name], np.float64)
+        f.internal = np.asarray(state[f.name], np.float64) + level.get(f.name, 0.0)
         for k, b in f.bc.items():
-            b.value = np.asarray(state[f"{f.name}.{k}"], np.float64)
+            b.value = np.asarray(state[f"{f.name}.{k}"], np.float64) + level.get(f.name, 0.0)
     solver.phi = state["phi"]
     for name, _, put, _ in getattr(solver, "state_holders", lambda: ())():
         put(np.asarray(state[name], np.float64))
