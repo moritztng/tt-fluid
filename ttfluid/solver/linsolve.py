@@ -60,7 +60,7 @@ def floor(d, x, b, nf, eps):
     """The residual below which a solve has nothing left to gain in its precision. Rounding leaves b - A x no smaller
     than about eps (sum|d x| + sum|b|) / normFactor; x still improves for some ten iterations after the recursive
     residual passes that, so the exit sits at 1/256 of it. There x is as close to the float64 solution as its best
-    iterate was (within 1.25x on 36 systems of pitzDaily and bump2D; at 1/64 it is 3.3x). Past it a BiCGStab divides
+    iterate was (within 1.3x on 36 systems of pitzDaily and bump2D; at 1/64 it is 3.3x). Past it a BiCGStab divides
     by r0.v or t.t, which are rounding noise around zero: shipped entries such as `tolerance 1e-8; relTol 0` or a
     fixed iteration count ask for exactly that in single precision."""
     return FLOOR * eps * (np.abs(d * x) + np.abs(b)).sum() / nf

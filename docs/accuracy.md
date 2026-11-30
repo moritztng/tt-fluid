@@ -377,8 +377,8 @@ BiCGStab denominator that is exactly zero. The first factor is about where the t
 because x still improves for some ten iterations after the residual the solver tracks has passed that point.
 
 Measured on 36 systems taken from fp32 runs of pitzDaily and bump2D (U, k and omega at four stages of each run),
-against the float64 solution of the same matrix: x at the exit is within 1.25 times the error of the best iterate the
-solve ever had (3.3 times at 1/64). Of 332 solves started from perturbed fields, 331 reach the exit and one ends on
+against the float64 solution of the same matrix: x at the exit is within 1.3 times the error of the best iterate the
+solve ever had (3.3 times at 1/64). Of 330 solves started from perturbed fields, 329 reach the exit and one ends on
 the zero denominator, at its best iterate. A tolerance the arithmetic can reach is met exactly as before. In fp64 the
 exit sits near 1e-18 and no case reaches it.
 
