@@ -53,3 +53,23 @@ def test_symmetry_plane_has_one_normal(tmp_path):
     n = fields.symmetry_normal(p)
     assert np.ptp(n, axis=0).max() == 0 and abs(np.linalg.norm(n[0]) - 1) < 1e-15
     assert np.allclose(n[0], p.Sf.sum(axis=0) / np.linalg.norm(p.Sf.sum(axis=0)))
+
+
+def bump2d():
+    """bump2D of the v2412 tutorials in its kOmegaSST setup (13,770 cells, two symmetryPlane patches, SIMPLEC, linear
+    solves run out): worst relative max-norm error against OpenFOAM after three iterations from 0/."""
+    s = SimpleFoam(DATA / "bump2D", backend="ell", log=lambda *a, **k: None)
+    for _ in range(3):
+        s.iterate()
+    ref = np.load(DATA / "bump2D_v2412.npz")
+    x = {"U": s.U.internal, "p": s.p.internal, **{n: getattr(s.turb, n).internal for n in s.turb.names()}}
+    return max(np.abs(x[n] - ref[n]).max() / np.abs(ref[n]).max() for n in ref.files)
+
+
+def test_bump2d_tutorial_vs_openfoam():
+    assert bump2d() < 1e-8
+
+
+def test_bump2d_without_the_transform_fails(monkeypatch):
+    monkeypatch.setattr(fields, "symmetry_grad", lambda patch, T: T)
+    assert bump2d() > 1e-7

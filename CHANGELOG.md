@@ -34,7 +34,8 @@ All notable changes to this project are documented here. The format follows
   carries a symmetry patch field, the tensor (T + R T R)/2 with R = I - 2nn, and tt-fluid used the cell's tensor as on
   a plain patch. Velocity was off by 2.4e-3 from the second iteration on a 500-cell sheared channel; it now agrees to
   4e-13. Cases without a symmetry patch are unchanged. `symmetryPlane`, listed as supported, was not readable as a
-  boundary condition and now is, with the one normal of the plane.
+  boundary condition and now is, with the one normal of the plane. The bump2D tutorial (k-omega SST, two
+  symmetryPlane patches) agrees with OpenFOAM v2412 to 1e-9 over three iterations.
 
 ### Added
 - `gradSchemes default cellLimited Gauss linear <k>`: every gradient of the case is limited, the pressure gradient
