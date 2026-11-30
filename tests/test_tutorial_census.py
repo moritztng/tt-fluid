@@ -100,9 +100,31 @@ def test_a_feature_the_census_misses_still_fails_the_load(case, monkeypatch):
     assert tc.census(case)["verdict"].startswith("load: ")
 
 
+CAVITY = PITZ.parent / "cavity"
+
+
+def test_a_transient_case_is_listed_and_loaded_by_its_own_solver(tmp_path, capsys):
+    """The shipped icoFoam case gets a verdict line, and the load is PimpleFoam's: without its PISO block it fails."""
+    case = Path(shutil.copytree(CAVITY, tmp_path / "cavity"))
+    tc.main([str(case)])
+    assert capsys.readouterr().out.startswith("PASS")       # its `Gauss linear orthogonal` laplacian is the solver's
+    _sub(case / "system/fvSchemes", r"Gauss linear orthogonal", "Gauss linear limited corrected 1")
+    assert tc.census(case)["verdict"] == "scheme: laplacian Gauss linear limited corrected 1"
+    _sub(case / "system/fvSchemes", r"Gauss linear limited corrected 1", "Gauss linear orthogonal")
+    _sub(case / "system/fvSolution", r"\bPISO\b", "SIMPLE")
+    assert tc.census(case)["verdict"].startswith("load: ")
+
+
+def test_one_case_is_listed_whatever_its_solver(case, capsys):
+    _sub(case / "system/controlDict", r"application\s+simpleFoam", "application rhoSimpleFoam")
+    tc.main([str(case)])
+    assert capsys.readouterr().out.startswith("solver: rhoSimpleFoam")
+
+
 def test_gaps_counts_what_one_feature_alone_unblocks():
     res = {"a": {"solver": "simpleFoam", "unsupported": ["model: RAS kEpsilon"]},
            "b": {"solver": "simpleFoam", "unsupported": ["model: RAS kEpsilon", "patch: cyclic"]},
            "c": {"solver": "pimpleFoam", "unsupported": ["solver: pimpleFoam"]}}
-    assert tc.gaps(res, "simpleFoam") == [("model: RAS kEpsilon", 1, 2), ("patch: cyclic", 0, 1)]
-    assert tc.plan(res, "simpleFoam") == [("model: RAS kEpsilon", 1, 1), ("patch: cyclic", 1, 2)]
+    res = {k: r for k, r in res.items() if r["solver"] == "simpleFoam"}
+    assert tc.gaps(res) == [("model: RAS kEpsilon", 1, 2), ("patch: cyclic", 0, 1)]
+    assert tc.plan(res) == [("model: RAS kEpsilon", 1, 1), ("patch: cyclic", 1, 2)]
