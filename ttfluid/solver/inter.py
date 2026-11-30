@@ -120,6 +120,11 @@ class InterFoam:
         model = turbulence_model(c.path)
         if model != "laminar":
             raise NotImplementedError(f"{case}: interFoam with turbulence model {model} (implemented: laminar)")
+        ddt = c.schemes.get("ddtSchemes", {}).get("default", ["Euler"])[0]
+        if ddt != "Euler":
+            raise NotImplementedError(f"{case}: interFoam with ddtSchemes {ddt} (implemented: Euler)")
+        if (c.path / "constant" / "dynamicMeshDict").exists():
+            raise NotImplementedError(f"{case}: interFoam on a moving mesh (constant/dynamicMeshDict)")
         self.mesh = m = Mesh(case)
         self.ops = ops = EllOps(m, dtype, ell_order, chunk=chunk) if backend == "ell" else FaceOps(m, dtype)
         self.log = log

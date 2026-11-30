@@ -170,7 +170,8 @@ with `ruff` and a full-history `gitleaks` scan.
 - Free surface: interFoam with two incompressible phases, laminar, on a fixed mesh and with a fixed time step on the
   device (`MULESCorr yes`, one alpha sub-cycle, no momentum predictor, one outer corrector; anything else is refused by
   name). Graded on the damBreak tutorial against OpenFOAM v2412 ([docs/accuracy.md](docs/accuracy.md) section 6). Not
-  supported: moving or refining meshes (interDyMFoam cases, the DTCHull with motion), interIsoFoam (isoAdvector),
+  supported: moving or refining meshes (DTCHullMoving), local time stepping (`localEuler`: the DTCHull tutorial, which
+  is also k-omega SST), interIsoFoam (isoAdvector),
   more than two phases (multiphaseInterFoam), phase change and cavitation (interPhaseChangeFoam), compressible phases,
   and a turbulence model with interFoam. `adjustTimeStep yes` runs on the CPU solver only.
 - Boundary conditions: fixedValue, uniformFixedValue, surfaceNormalFixedValue, uniformNormalFixedValue (both without a
