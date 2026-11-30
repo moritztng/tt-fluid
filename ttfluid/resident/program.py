@@ -460,8 +460,8 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         solver.phase_hook = None
 
     # ---- a stored inflow fraction the step refreshes before anything reads it carries nothing from one iteration to
-    # the next (k's and omega's under SIMPLE: their matrices are built right after the flux changed). It is not state
-    # then: a state register is live through the whole program, one L1 tile a core
+    # the next (U's and omega's under SIMPLE; k's is read by grad(k) before k's matrix is built and stays state). It
+    # is not state then: a state register is live through the whole program, one L1 tile a core
     read = {r for ins in tr.code for r in uses_defs(ins)[0]}
     dead = [i for i, ((name, *_), (_, c)) in enumerate(zip(holders, state))
             if name.endswith(".w") and name in fractions and not read & set(c.ravel())]
