@@ -54,7 +54,7 @@ class Case:
         self.path = Path(case)
         self.solution = _dict(self.path / "system/fvSolution")
         self.schemes = _dict(self.path / "system/fvSchemes")
-        self.control = _dict(self.path / "system/controlDict")
+        self.control = supported.control(self.path)
         self.transport = _dict(self.path / "constant/transportProperties")
 
     def solver_controls(self, name):
@@ -133,6 +133,9 @@ class SimpleFoam:
         model = turbulence_model(self.case.path) if turbulence else "laminar"
         supported.check(self.case.path, transported=("U",) + supported.TRANSPORTED.get(model, ()),
                         turbulence=turbulence, backend=backend)
+        skipped = supported.function_objects(self.case.control)[1]
+        if skipped:      # they only write output; the ones that change the solve were refused above
+            log("system/controlDict function objects not run: " + ", ".join(f"{n} ({t})" for n, t in skipped))
         self.mesh = m = case_mesh(self.case.path, merge_patches)
         for q in m.patches:     # coupled patches whose faces do not match one to one need interpolation weights
             if q.type in ("cyclicAMI", "cyclicACMI", "cyclicSlip", "mixingPlane", "wedge"):
