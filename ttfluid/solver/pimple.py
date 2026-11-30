@@ -211,6 +211,10 @@ class PimpleFoam(SimpleFoam):
         the step (a table of the time has no value at construction)."""
         return {n: 0.0 if final is None else self.case.relax(n + final) for n in names}
 
+    def model_flux(self):
+        """The flux the turbulence model is transported by."""
+        return self.phi
+
     def step(self):
         ops, U, turb = self.ops, self.U, self.turb
         res = {}
@@ -265,7 +269,7 @@ class PimpleFoam(SimpleFoam):
             if turb is not None and (final or self.turb_every_outer):
                 turb.relax = self._turb_relax(turb.solves, "Final" if final and pimple else "")
                 self._phase("turb_asm")
-                res.update(turb.correct(self.phi, self._solve_turb))
+                res.update(turb.correct(self.model_flux(), self._solve_turb))
                 self.after_turbulence()
                 self.hold_grad()
         if self.step_hook is not None:      # sums of the step's final state for the history (forces on a patch)
