@@ -348,12 +348,14 @@ On one Blackhole chip (fp32):
 | icoFoam, HPC lid-driven cavity 3D, 1 M cells | 15 steps | U 9.1e-5, p 7.7e-4 | U 1.2e-3, p 9.1e-3 |
 | pimpleFoam, same case with the backward time scheme | t = 1e-3 s, 100 steps | U 2.3e-5, p 2.0e-5, k 1.3e-4, omega 2.0e-5, nut 2.5e-4 | 5e-4 |
 | pimpleFoam, same case as an LES (Smagorinsky, delta cubeRootVol, nut zeroGradient on the walls) | t = 1e-3 s, 100 steps | U 2.0e-5, p 4.0e-5, nut 1.1e-5 | 5e-4 |
+| pimpleFoam, the k-omega SST case with 3 outer correctors and U relaxed by 0.7 (1 in the final corrector) | t = 1e-3 s, 100 steps | U 9.8e-6, p 2.5e-5, k 1.0e-4, omega 9.0e-6, nut 1.1e-4 | 5e-4 |
 | same as an LES with WALE | t = 1e-3 s, 100 steps | U 2.2e-5, p 3.8e-5, nut 2.0e-5 | 5e-4 |
 | same as an LES with kEqn | t = 1e-3 s, 100 steps | U 1.2e-5, p 2.3e-5, k 1.1e-5, nut 6.2e-6 | 5e-4 |
 | the Smagorinsky case with `fieldAverage` over the 100 steps | t = 1e-3 s | UMean 2.3e-5, pMean 3.9e-6, UPrime2Mean 2.8e-5, pPrime2Mean 2.5e-4 | 5e-4 |
 | control: the device program without the old-time value, cavity / pitzDaily | as above | U 0.41 / U 1.35 | fails, as it must |
 | control: the LES state against the k-omega SST reference | as above | U 0.45, nut 1.0 | fails, as it must |
 | control: the WALE and kEqn states against the Smagorinsky reference | as above | nut 1.0 / nut 0.30 | fails, as it must |
+| control: the 3-corrector state against the one-corrector reference | as above | U 0.040, nut 0.033 | fails, as it must |
 | control: the 100-step means against OpenFOAM's means after 5 steps | as above | UMean 0.70, pMean 0.95 | fails, as it must |
 
 The pitzDaily bar is five times what OpenFOAM itself moves between solver tolerances of 1e-13 and the case's 1e-6 to
