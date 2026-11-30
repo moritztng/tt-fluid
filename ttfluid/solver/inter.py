@@ -341,6 +341,6 @@ class InterFoam:
         self.time += 1
         return res
 
-    def write(self, case, time):
-        for f in (self.U, self.p_rgh, self.alpha):
-            f.write(case, time, f.name)
+    def write(self, case, time=None):
+        for f in self.fields():
+            f.write(case, self.time if time is None else time, f.name)
