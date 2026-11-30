@@ -469,6 +469,85 @@ def test_contact_angle_walls_on_the_emulator(tmp_path, what, arm, monkeypatch):
         assert fp32["alpha.water"] < 3e-6 and fp32["U"] < 3e-5 and fp32["p_rgh"] < 3e-5, fp32
 
 
+# laminar/waves/stokesI on a 100 x 15 mesh, run by OpenFOAM at a fixed step of 0.01 s with every solve at 1e-18 (p_rgh
+# carries the 5880 Pa hydrostatic jump, so at 1e-14 the solver tolerance shows in U): (start state, the next three steps)
+WAVES = {"the inlet ramping": ("0.97", ("0.98", "0.99", "1")), "the wave at the outlet": ("11.97", ("11.98", "11.99", "12"))}
+
+
+def _wave_case(tmp_path, start, name="stokesI"):
+    case = tmp_path / name
+    shutil.copytree(DATA / f"{name}_coarse", case)
+    ctl = case / "system" / "controlDict"
+    text, n = re.subn(r"(?m)^startTime .*$", f"startTime {start};", ctl.read_text())
+    assert n == 1
+    ctl.write_text(text)
+    return case
+
+
+@BACKENDS
+@pytest.mark.parametrize("what", WAVES)
+def test_wave_patches(tmp_path, what, ops):
+    """waveVelocity and waveAlpha with the StokesI model on the inlet (ramp, active absorption, three alpha sub-cycles:
+    the model is recomputed in each) and shallowWaterAbsorption on the outlet, three steps from OpenFOAM's state against
+    OpenFOAM. With the patches frozen at the values of the start state the first step is off by orders more than the
+    bar, and so it is with the outlet alone frozen once the wave has reached it."""
+    start, times = WAVES[what]
+    ref = np.load(DATA / "stokesI_coarse_v2412.npz")
+    case = _wave_case(tmp_path, start)
+    s = InterFoam(case, start=start, log=lambda *a: None, backend=ops)
+    assert s.t == float(start) and (s.MULESCorr, s.nAlphaSubCycles) == (False, 3)
+    for e in _errors(s, ref, times):
+        assert max(e.values()) < BAR, e
+    arms = [("inlet", "outlet")] + ([("outlet",)] if start == "11.97" else [])
+    for frozen in arms:
+        s = InterFoam(case, start=start, log=lambda *a: None, backend=ops)
+        for f in (s.U, s.alpha):
+            for k in frozen:
+                f.bc[k].model = None
+        e = next(_errors(s, ref, times[:1]))
+        assert max(e.values()) > 1e3 * BAR, (frozen, e)
+
+
+@BACKENDS
+def test_wave_second_order(tmp_path, monkeypatch, ops):
+    """laminar/waves/stokesII on a 100 x 11 mesh, the wave at full height: StokesII is StokesI plus a second harmonic in
+    the level and the velocity. Read as StokesI, the first step is off by orders more than the bar."""
+    from ttfluid.solver import waves
+    ref, times = np.load(DATA / "stokesII_coarse_v2412.npz"), ("11.98", "11.99", "12")
+    case = _wave_case(tmp_path, "11.97", "stokesII")
+    s = InterFoam(case, start="11.97", log=lambda *a: None, backend=ops)
+    assert type(s.U.bc["inlet"].model) is waves.StokesII
+    for e in _errors(s, ref, times):
+        assert max(e.values()) < BAR, e
+    monkeypatch.setitem(waves.MODELS, "StokesII", waves.StokesI)
+    e = next(_errors(InterFoam(case, start="11.97", log=lambda *a: None, backend=ops), ref, times[:1]))
+    assert max(e.values()) > 1e3 * BAR, e
+
+
+def test_wave_patches_are_not_traced(tmp_path):
+    """The device program does not carry the wave model's time and water level yet: building one must stop, not
+    freeze the inlet at the values of the traced step."""
+    from ttfluid.resident.program import build
+    s = open_case(_wave_case(tmp_path, "0.97"), start="0.97", log=lambda *a: None, backend="ell", dtype=np.float32)
+    with pytest.raises(NotImplementedError, match="wave patches"):
+        build(s, 1)
+
+
+@BACKENDS
+def test_start_without_a_flux_file(tmp_path, ops, monkeypatch):
+    """interFoam makes the flux it starts from divergence-free before the first step (CorrectPhi, a pcorr solve). From
+    OpenFOAM's state at t = 0.2 s without its phi file the flux is the interpolated velocity's, which is not: two steps
+    against OpenFOAM started the same way, and without the correction the first is off by orders more than the bar."""
+    ref = np.load(DATA / "damBreak_nophi_v2412.npz")
+    case = _case(tmp_path, 0.0005, DATA / "damBreak_t0.2")
+    (case / "0" / "phi").unlink()
+    for e in _errors(InterFoam(case, log=lambda *a: None, backend=ops), ref, ("0.2005", "0.201")):
+        assert max(e.values()) < BAR, e
+    monkeypatch.setattr(InterFoam, "correct_phi", lambda self: None)
+    e = next(_errors(InterFoam(case, log=lambda *a: None, backend=ops), ref, ("0.2005",)))
+    assert max(e.values()) > 1e3 * BAR, e
+
+
 REFUSED = {     # one edit to the shipped case -> the entry InterFoam must refuse it by, and the census verdict
     "alpha scheme": (SCHEMES, r"Gauss vanLeer", "Gauss MUSCL", "divSchemes div(phi,alpha)", "Gauss MUSCL"),
     "compression scheme": (SCHEMES, r"div\(phirb,alpha\) Gauss linear", "div(phirb,alpha) Gauss upwind",

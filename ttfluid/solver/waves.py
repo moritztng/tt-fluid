@@ -81,7 +81,8 @@ class WaveModel:
         U, self.alpha = self.velocity(t, tc, level), self.fill_alpha(level)
         if self.active:
             now = self.water_level()
-            U[:, 0] = np.where(self.zMin < now, U[:, 0] + (level - now) * np.sqrt(self.g / now), 0.0)
+            wet = self.zMin < now        # a dry patch (level 0) has no wet face and no correction
+            U[:, 0] = np.where(wet, U[:, 0] + (level - now) * np.sqrt(self.g / now), 0.0) if wet.any() else 0.0
         self.U = U @ self.R.T
 
     def fill_alpha(self, level):
@@ -115,6 +116,21 @@ class StokesI(WaveModel):
         return np.where((frac > 0)[:, None], frac[:, None] * Uf * tc, 0.0)
 
 
+class StokesII(StokesI):
+    # StokesI plus the second harmonic, in the level and in both velocity components
+    def level(self, t, tc):
+        sg = np.tanh(self.k * self.h)
+        second = self.k * self.H ** 2 / 4 * (3 - sg ** 2) / (4 * sg ** 3) * np.cos(2 * self._phase(t))
+        return super().level(t, tc) + tc * second
+
+    def velocity(self, t, tc, level):
+        frac, z = self.paddle(level)
+        ph, a = self._phase(t), 0.75 * self.H ** 2 / 4 * self.omega * self.k / np.sinh(self.k * self.h) ** 4
+        u, w = a * np.cosh(2 * self.k * z) * np.cos(2 * ph), a * np.sinh(2 * self.k * z) * np.sin(2 * ph)
+        Uf = np.stack([u * np.cos(self.angle), u * np.sin(self.angle), w], axis=1)
+        return super().velocity(t, tc, level) + np.where((frac > 0)[:, None], frac[:, None] * Uf * tc, 0.0)
+
+
 class ShallowWaterAbsorption(WaveModel):
     active = True
 
@@ -130,7 +146,7 @@ class ShallowWaterAbsorption(WaveModel):
         return self.s.alpha.internal[self.patch.faceCells].copy()
 
 
-MODELS = {"StokesI": StokesI, "shallowWaterAbsorption": ShallowWaterAbsorption}
+MODELS = {"StokesI": StokesI, "StokesII": StokesII, "shallowWaterAbsorption": ShallowWaterAbsorption}
 
 
 class WaveVelocity(FixedValue):

@@ -240,6 +240,9 @@ class InterFoam(PimpleFoam):
     def state_holders(self):
         """What a step reads from the last one beside the fields and the flux: a contact-angle wall's gradient, and
         without MULESCorr the interface flux, which the first explicit alpha flux uses before anything rebuilds it."""
+        if any(getattr(b, "model", None) is not None for f in (self.U, self.alpha) for b in f.bc.values()):
+            # a trace would freeze the patch values of the step it was taken at
+            raise NotImplementedError("wave patches: the model's time and water level are not in the device program yet")
         out = [(f"{self.alpha.name}.{k}.gradient", (lambda b=b: b.gradient), (lambda v, b=b: setattr(b, "gradient", v)), k)
                for k, b in self.alpha.bc.items() if isinstance(b, ContactAngle)]
         return out if self.MULESCorr else out + [("nHatf", lambda: self.nHatf, lambda v: setattr(self, "nHatf", v), None)]
