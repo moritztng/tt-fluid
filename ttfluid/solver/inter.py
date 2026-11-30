@@ -333,6 +333,22 @@ class InterFoam(PimpleFoam):
         near = (a >= 0.01) & (a <= 0.99)
         return 0.5 * s.max() * self.deltaT, 0.5 * (near * s).max() * self.deltaT
 
+    damp_w = None
+
+    def state_holders(self):
+        """What the device program carries from step to step beside the fields and phi: under localEuler the mass flux
+        of the last step and its time-scale field (setRDeltaT reads both), with alphaApplyPrevCorr the last step's
+        flux correction. That one is zero before the first step: MULES::correct of a zero correction moves nothing."""
+        out = []
+        if self.lts:
+            out += [("rhoPhi", lambda: self.rhoPhi, lambda v: setattr(self, "rhoPhi", v), None),
+                    ("rDeltaT", lambda: self.rDeltaT, lambda v: setattr(self, "rDeltaT", v), None)]
+        if self.prev_corr:
+            if self.corr0 is None:
+                self.corr0 = 0.0 * self.phi
+            out.append(("alphaPhiCorr0", lambda: self.corr0, lambda v: setattr(self, "corr0", v), None))
+        return out
+
     def time_scale(self):
         """setRDeltaT.H under localEuler: each cell's 1 / deltaT from its own Courant number (maxCo on the mass flux,
         maxAlphaCo on the volume flux where the face average of alpha is between the two spread bounds), smoothed so
@@ -341,15 +357,17 @@ class InterFoam(PimpleFoam):
         if not self.lts:
             return super().time_scale()
         ops, V = self.ops, self.mesh.V
-        r = np.maximum(1.0 / self.maxDeltaT, ops.sum_mag(self.rhoPhi) / ((2.0 * self.maxCo) * V * self.rho.internal))
+        rho = self.alpha.internal * self.rho1 + (1.0 - self.alpha.internal) * self.rho2      # self.rho's, from the state
+        r = np.maximum(1.0 / self.maxDeltaT, ops.sum_mag(self.rhoPhi) / ((2.0 * self.maxCo) * V * rho))
         if self.maxAlphaCo < self.maxCo:
             bar = ops.face_average(ops.interp(self.alpha.internal, self._alpha_b()))
             lo, hi = self.alphaSpread
             r = np.maximum(r, ((bar >= lo) & (bar <= hi)) * ops.sum_mag(self.phi) / ((2.0 * self.maxAlphaCo) * V))
         if self.smoothing and self.smoothing_coeff < 1:
             r, self.smooth_sweeps = smooth(ops, r, self.smoothing_coeff, self.n_smooth)
-        if self.damping_coeff < 1 and self.time > 1:
-            r = np.maximum(r, (1.0 - self.damping_coeff) * self.rDeltaT)
+        if self.damping_coeff < 1:      # damp_w: 0 in a run's first two steps, then 1 (the device program's counter)
+            w = float(self.time > 1) if self.damp_w is None else self.damp_w
+            r = np.maximum(r, (w * (1.0 - self.damping_coeff)) * self.rDeltaT)
         self.rDeltaT = r
         return r
 

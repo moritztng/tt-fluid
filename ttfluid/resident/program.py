@@ -36,7 +36,10 @@ class TracedOps(EllOps):
         # backward's coefficient is a traced scalar (it changes after the first step), and a scalar cannot give a
         # host array its space: the volumes go in as a constant over the cells first
         sp = field.internal.space
-        V = T(self.tr, sp, np.array(self.tr.const(np.asarray(rDeltaT * self.V, self.tr.dtype), sp), object))
+        if isinstance(rDeltaT, T):         # localEuler: 1 / deltaT is a traced cell field itself
+            V = rDeltaT * self.V
+        else:
+            V = T(self.tr, sp, np.array(self.tr.const(np.asarray(rDeltaT * self.V, self.tr.dtype), sp), object))
         M = super().ddt(field, rDeltaT, old, 0.0)
         M.diag = M.diag + c * V
         return M
@@ -351,7 +354,8 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
             for j in range(3):
                 holders.append((f"U.{pname}.rng{j}", (lambda b=b, j=j: b.small[j]),
                                 (lambda v, b=b, j=j: b.small.__setitem__(j, v)), pspace[pname]))
-    counted = bool(getattr(solver, "averages", None)) or getattr(solver, "ddt", None) == "backward"
+    damped = getattr(solver, "lts", False) and solver.damping_coeff < 1
+    counted = bool(getattr(solver, "averages", None)) or getattr(solver, "ddt", None) == "backward" or damped
     if counted:
         # the steps done over all runs: the weight of the means and backward's second-order part hang on it, and a
         # run started from a saved state goes on counting
@@ -397,6 +401,9 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     if getattr(solver, "ddt", None) == "backward":
         # the very first step is Euler: the second-order part is weighted by min(steps done, 1)
         solver.w00 = np.minimum(steps, 1.0)
+    if damped:
+        # setRDeltaT damps from the third step of a run on: the weight is min(max(steps done - 1, 0), 1)
+        solver.damp_w = np.minimum(np.maximum(steps - 1.0, 0.0), 1.0)
     res = solver.iterate()
     if counted:
         solver.steps = steps + 1.0
