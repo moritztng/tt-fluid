@@ -182,7 +182,9 @@ class SimpleFoam:
             pv = {k: e["value"] for k, e in d["boundary"].items() if "value" in e}
             for new, parts in m.merged.items():
                 pv[new] = np.concatenate([np.broadcast_to(np.asarray(pv.pop(n), float), (k,)) for n, k in parts])
-            pv = {k: np.broadcast_to(np.asarray(v, float), (m.patch[k].size,)) for k, v in pv.items() if k in m.patch}
+            # a uniform patch value becomes one per face; a list is kept as read (a cyclic patch's, whose faces the
+            # mesh holds as coupled ones, too)
+            pv = {k: np.full(m.patch[k].size, float(v)) if np.ndim(v) == 0 else v for k, v in pv.items() if k in m.patch}
             self.phi = self.ops.surface(d["internal"], pv)
         else:
             self.phi = self.ops.flux(self.U.internal, fvc.boundary_values(self.U))
