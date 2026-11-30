@@ -25,9 +25,9 @@
 <text class="l" x="200" y="107" text-anchor="end">Blackhole Galaxy (32 chips)</text>
 <path d="M210.0,92.0 H234.0 Q238.0,92.0 238.0,96.0 V110.0 Q238.0,114.0 234.0,114.0 H210.0 Z" fill="var(--c1)"/>
 <text class="v" x="246.0" y="107">$0.047</text>
-<text class="l" x="200" y="163" text-anchor="end">QuietBox 2, v0.1.0 program</text>
-<path d="M210.0,148.0 H275.2 Q279.2,148.0 279.2,152.0 V166.0 Q279.2,170.0 275.2,170.0 H210.0 Z" fill="var(--c2)"/>
-<text class="v" x="287.2" y="163">$0.115  (2.48x the cost)</text>
+<text class="l" x="200" y="163" text-anchor="end">QuietBox 2 (1 of 2 boards used)</text>
+<path d="M210.0,148.0 H241.4 Q245.4,148.0 245.4,152.0 V166.0 Q245.4,170.0 241.4,170.0 H210.0 Z" fill="var(--c1)"/>
+<text class="v" x="253.4" y="163">$0.059  (1.27x the cost)</text>
 <text class="l" x="200" y="219" text-anchor="end">8x H100 SXM, 1 case per GPU</text>
 <path d="M210.0,204.0 H368.2 Q372.2,204.0 372.2,208.0 V222.0 Q372.2,226.0 368.2,226.0 H210.0 Z" fill="var(--c2)"/>
 <text class="v" x="380.2" y="219">$0.270  (5.80x the cost)</text>
