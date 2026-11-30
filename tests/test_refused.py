@@ -126,6 +126,26 @@ def test_what_openfoam_does_not_apply_is_not_refused(tmp_path):
     assert s.case.div_scheme("div(phi,U)") == (True, "linearUpwind")
 
 
+def test_function_objects_that_only_write_are_skipped_by_name(tmp_path):
+    """Sampling, images and profiling do not change the solution: they are named in one line and left out, also
+    when their own includes and variables do not resolve here (windAroundBuildings takes a colour scheme from an
+    OpenFOAM etc file), and so is `coded` that cannot write to the solver's state. A switched-off `abort` is not
+    refused; the same unresolved variable outside `functions` is an error as before."""
+    funcs = ('#includeFunc streamlines\n probes1 { type probes; fields (p); probeLocations ((0 0 0)); }\n'
+             ' img { type runTimePostProcessing; colours { ${../colourScheme/paraview}; } title "v${FOAM_API}"; }\n'
+             ' prof { #includeEtc "caseDicts/profiling/parallel.cfg"\n detail 1; }\n off { type abort; enabled no; }\n'
+             ' clock { type coded; name clock; codeExecute #{ Info<< mesh().time().elapsedClockTime() << endl; #}; }')
+    case, lines = _case(tmp_path, CONTROL, FUNCS, funcs), []
+    s = SimpleFoam(case, backend="ell", log=lines.append)
+    assert lines[0] == ("system/controlDict function objects not run: streamlines (#includeFunc), probes1 (probes), "
+                        "img (runTimePostProcessing), prof ((no type)), clock (coded)")
+    assert s.case.control["endTime"] == ["2000"]
+    f = case / CONTROL
+    f.write_text(f.read_text().replace("endTime         2000;", "endTime $FOAM_API;"))
+    with pytest.raises(KeyError, match="FOAM_API"):
+        SimpleFoam(case, backend="ell", log=lines.append)
+
+
 def _cavity(tmp_path, file, old, new):
     import shutil
     case = tmp_path / "cavity"
@@ -162,6 +182,21 @@ def test_transient_tutorial_and_backward_are_not_refused(tmp_path):
     assert refusals(_cavity(tmp_path, SCHEMES, "Euler;", "backward;")) == []
 
 
+def test_field_average_is_read_in_a_transient_case_and_must_resolve(tmp_path):
+    """fieldAverage is computed by the transient solvers, so its entry has to resolve there; simpleFoam leaves it
+    out by name like any other object that only writes."""
+    from ttfluid.solver import supported
+    fo = "avg { type fieldAverage; fields ( U { mean on; prime2Mean %s; base time; } ); }"
+    case = _cavity(tmp_path, "system/controlDict", "writeCompression", "functions { %s }\nwriteCompression" % (fo % "off"))
+    run, skipped, refused = supported.function_objects(supported.control(case))
+    assert list(run) == ["avg"] and not skipped and not refused
+    f = case / "system/controlDict"
+    f.write_text(f.read_text().replace("prime2Mean off", "prime2Mean $missing"))
+    assert [r[:3] for r in supported.refusals(case)] == [("system/controlDict", "functions avg", "undefined variable $missing")]
+    f.write_text(re.sub(r"application\s+icoFoam", "application simpleFoam", f.read_text()))
+    assert supported.function_objects(supported.control(case)) == ({}, [("avg", "fieldAverage")], [])
+
+
 def test_orthogonal_schemes_drop_the_correction_and_use_the_cell_distance(tmp_path):
     """`orthogonal` is solved as stated: on pitzDaily's non-orthogonal mesh the coefficient is 1 / |d| and the
     correction vectors are zero, where `corrected` has 1 / (n . d) and a correction."""
@@ -173,26 +208,6 @@ def test_orthogonal_schemes_drop_the_correction_and_use_the_cell_distance(tmp_pa
     assert np.array_equal(m.nonOrthDeltaCoeffs, 1.0 / np.linalg.norm(m.delta, axis=1))
     assert not m.nonOrthCorrectionVectors.any() and ref.nonOrthCorrectionVectors.any()
     assert np.abs(ref.nonOrthDeltaCoeffs / m.nonOrthDeltaCoeffs - 1).max() > 1e-3
-
-
-def test_function_objects_that_only_write_are_skipped_by_name(tmp_path):
-    """Sampling, images and profiling do not change the solution: they are named in one line and left out, also
-    when their own includes and variables do not resolve here (windAroundBuildings takes a colour scheme from an
-    OpenFOAM etc file), and so is `coded` that cannot write to the solver's state. A switched-off `abort` is not
-    refused; the same unresolved variable outside `functions` is an error as before."""
-    funcs = ('#includeFunc streamlines\n probes1 { type probes; fields (p); probeLocations ((0 0 0)); }\n'
-             ' img { type runTimePostProcessing; colours { ${../colourScheme/paraview}; } title "v${FOAM_API}"; }\n'
-             ' prof { #includeEtc "caseDicts/profiling/parallel.cfg"\n detail 1; }\n off { type abort; enabled no; }\n'
-             ' clock { type coded; name clock; codeExecute #{ Info<< mesh().time().elapsedClockTime() << endl; #}; }')
-    case, lines = _case(tmp_path, CONTROL, FUNCS, funcs), []
-    s = SimpleFoam(case, backend="ell", log=lines.append)
-    assert lines[0] == ("system/controlDict function objects not run: streamlines (#includeFunc), probes1 (probes), "
-                        "img (runTimePostProcessing), prof ((no type)), clock (coded)")
-    assert s.case.control["endTime"] == ["2000"]
-    f = case / CONTROL
-    f.write_text(f.read_text().replace("endTime         2000;", "endTime $FOAM_API;"))
-    with pytest.raises(KeyError, match="FOAM_API"):
-        SimpleFoam(case, backend="ell", log=lines.append)
 
 
 @pytest.mark.parametrize("model", ["kEpsilon", "realizableKE", "SpalartAllmaras", "laminar"])

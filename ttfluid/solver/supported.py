@@ -35,7 +35,7 @@ FVOPTION_SELECTION = {"velocityDampingConstraint": ("all",), "explicitPorositySo
 FVOPTION_FILES = ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints")
 # controlDict function objects by what they do to a run. The solver computes the first kinds itself; the second kinds
 # change the solution or end the run, so a case with one is refused; any other kind only writes output and is skipped
-FUNCTIONS = ("forces", "forceCoeffs")
+FUNCTIONS = {False: ("forces", "forceCoeffs"), True: ("forces", "forceCoeffs", "fieldAverage")}     # by transient
 FUNCTIONS_REFUSED = ("setTimeStep", "setTimeStepFaRegion", "abort", "timeActivatedFileUpdate",
                      "runTimeControl", "setFlow", "limitFields")
 # `coded` is compiled C++. The registry and the time hand a function object const references, so code can change the
@@ -103,11 +103,12 @@ def _code(d):
                     for v in d.values())
 
 
-def function_objects(control, kinds=FUNCTIONS):
-    """controlDict's enabled function objects as (run, skipped, refused): `run` {name: entry} of the `kinds` the
-    solver computes, `skipped` [(name, type)] it leaves out, `refused` [(key, value, implemented)]: the kinds that
-    change the solve, and a kind in `kinds` with an entry that did not resolve."""
+def function_objects(control):
+    """controlDict's enabled function objects as (run, skipped, refused): `run` {name: entry} of the kinds the solver
+    computes for this application, `skipped` [(name, type)] it leaves out, `refused` [(key, value, implemented)]:
+    the kinds that change the solve, and a kind it computes with an entry that did not resolve."""
     run, skipped, refused = {}, [], []
+    kinds = FUNCTIONS[_words(control.get("application", "simpleFoam")) in TRANSIENT]
     for name, d in (control.get("functions") or {}).items():
         if not isinstance(d, dict) or _words(d.get("enabled", "yes")) in _FALSE:
             continue
