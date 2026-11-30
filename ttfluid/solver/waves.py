@@ -273,6 +273,44 @@ class Grimshaw(Solitary):
         return u, w
 
 
+class McCowan(Solitary):
+    """McCowan's solitary wave. OpenFOAM finds m and the level by Newton iterations it stops at a residual of 1e-5,
+    so the numbers are those of its iteration count, not of the converged roots: the same loops here."""
+
+    def _mn(self):
+        r, x = self.H / self.h, 1.0
+        for _ in range(10000):
+            a, b, c = x + 1 + 2 * r / 3, 0.5 * x * (1 + r), 0.5 * x * (1 + 1 / r)
+            fx = 2 / 3 * np.sin(a) ** 2 - x * r / np.tan(b)
+            if abs(fx) < 1e-5:
+                break
+            x -= fx / (4 / 3 * np.sin(a) * np.cos(a) - 1 / (np.tan(c) * r) - b / np.sin(b) ** 2)
+        return x, 2 / 3 * np.sin(x + 1 + 2 * r / 3) ** 2
+
+    def celerity(self):
+        m, _ = self._mn()
+        return np.sqrt(self.g * self.h / m * np.tan(m))
+
+    def eta(self, t):
+        (m, n), h = self._mn(), self.h
+        out = []
+        for xa in np.atleast_1d(self._xa(t)):
+            x, ch = 0.5 * self.H, np.cosh(m * xa / h)
+            for _ in range(10000):
+                c1, c2 = np.cos(m * (1 + x / h)), np.sin(m * (1 + x / h))
+                fx = x - h * n / m * c2 / (c1 + ch)
+                if abs(fx) < 1e-5:
+                    break
+                x -= fx / (1 - n / (ch + c1) * (c1 - c2 ** 2 / (ch + c1)))
+            out.append(x)
+        return np.asarray(out).reshape(np.shape(self._xa(t)))
+
+    def uw(self, t, z):
+        (m, n), h, C, xa = self._mn(), self.h, self.celerity(), self._xa(t)
+        cz, ch = np.cos(m * z / h), np.cosh(m * xa / h)
+        return C * n * (1 + cz * ch) / (cz + ch) ** 2, C * n * np.sin(m * z / h) * np.sinh(m * xa / h) / (cz + ch) ** 2
+
+
 class ShallowWaterAbsorption(WaveModel):
     active = True
 
@@ -288,7 +326,7 @@ class ShallowWaterAbsorption(WaveModel):
         return self.s.alpha.internal[self.patch.faceCells].copy()
 
 
-MODELS = {"StokesI": StokesI, "StokesII": StokesII, "StokesV": StokesV, "Boussinesq": Boussinesq, "Grimshaw": Grimshaw, "shallowWaterAbsorption": ShallowWaterAbsorption}
+MODELS = {"StokesI": StokesI, "StokesII": StokesII, "StokesV": StokesV, "Boussinesq": Boussinesq, "Grimshaw": Grimshaw, "McCowan": McCowan, "shallowWaterAbsorption": ShallowWaterAbsorption}
 
 
 class WaveVelocity(FixedValue):
