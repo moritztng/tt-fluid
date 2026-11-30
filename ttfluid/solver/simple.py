@@ -330,13 +330,15 @@ class SimpleFoam:
             if isinstance(b, FixedFluxPressure):
                 b.set_flux_gradient(ops.patch_flux(phiHbyA, n), U, rAtU)
         alpha, p0, pb0 = self._before_relax_p()
-        rAtUf, divHbyA = self._rAUf(rAtU), V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
+        rAtUf, divHbyA = self._rAUf(rAtU), None
         # correctNonOrthogonal(): the p equation again with the correction from the p just solved, the flux from the
         # last one (solved with `name`'s controls); the residual reported and controlled on is the first solve's
         for corr in range(self.nNonOrth + 1):
             if corr:
                 self._phase("p_asm")
             pEqn = lap = ops.laplacian(rAtUf, p)
+            if divHbyA is None:   # built after the first laplacian, where it is consumed: no live range over the assembly
+                divHbyA = V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
             if phid is None:
                 add_source(pEqn, divHbyA)
             else:

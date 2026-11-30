@@ -829,7 +829,9 @@ class EllOps:
             f = np.where(sfCorrs > 0, np.where(maxCorrs < 0, 0.0,
                          np.where(sfCorrs > maxCorrs, maxCorrs / (sfCorrs + vsmall), 1.0)), 1.0)
             corr = corr * f[..., None]
-        ff = _b(phi, corr) * corr * (0.25 if scheme == "LUST" else 1.0)
+        ff = _b(phi, corr) * corr
+        if scheme == "LUST":   # a traced multiply: only the scheme that needs it pays for it
+            ff = ff * 0.25
         return np.where(_b(e.internal[r], ff), ff, 0)
 
     def _limited_linear_wown(self, field, phiO, k, v=False):
