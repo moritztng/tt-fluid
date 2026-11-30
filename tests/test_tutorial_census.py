@@ -29,7 +29,7 @@ def test_shipped_case_loads(case):
 
 BREAK = {       # one edit to the passing case -> the verdict it must turn into
     "solver": ("system/controlDict", r"application\s+simpleFoam", "application pimpleFoam", "solver: pimpleFoam"),
-    "model": ("constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", r"RASModel\1kEpsilon", "model: RAS kEpsilon"),
+    "model": ("constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", r"RASModel\1kOmegaSSTLM", "model: RAS kOmegaSSTLM"),
     "patch": ("constant/polyMesh/boundary", r"type(\s+)patch;", r"type\1cyclicAMI;", "patch: cyclicAMI"),
     "bc": ("0/U", r"type(\s+)fixedValue;", r"type\1codedFixedValue;", "bc: codedFixedValue"),
     "scheme": ("system/fvSchemes", r"linearUpwind grad\(U\)", "LUST grad(U)", "scheme: div LUST"),
