@@ -19,8 +19,9 @@ All notable changes to this project are documented here. The format follows
   device program traces it as it is (arithmetic on grad U, no solve). On one Blackhole chip, 100 steps of pitzDaily
   against OpenFOAM: U 2.0e-5, p 4.0e-5, nut 1.1e-5 (bar 5e-4), 21.4 ms per time step. pitzDaily is one cell thick,
   so this grades the model's arithmetic, not a resolved LES. WALE the same way on the host (1e-9 against OpenFOAM)
-  and on the emulator of the device program (nut 1.7e-4 after two steps); no chip run of WALE yet. kEqn, the
-  one-equation model with its transported k, likewise: host 9.2e-11 over five steps, emulator nut 8.5e-5 after two.
+  and on one chip (100 steps: U 2.2e-5, p 3.8e-5, nut 2.0e-5, 20.9 ms per time step). kEqn, the one-equation
+  model with its transported k, likewise: host 9.2e-11 over five steps, one chip U 1.2e-5, p 2.3e-5, k 1.1e-5,
+  nut 6.2e-6 after 100 steps, 21.5 ms per time step.
 - pimpleFoam with `nOuterCorrectors` above 1 and equation relaxation (`U`, `UFinal`): three outer correctors on
   pitzDaily read OpenFOAM v2412 to 1e-9 in fp64, and the device program runs them (emulator, U 1.1e-4 after two
   steps; one outer corrector is 0.10 off and fails). Field relaxation of p and `turbOnFinalIterOnly no` are refused.
@@ -29,8 +30,10 @@ All notable changes to this project are documented here. The format follows
   program refuses it by name: the Courant number is a maximum over the cells and the device reduces by sums.
 - controlDict's `fieldAverage` of U and p (mean and prime2Mean, base time, no window) in the CPU solver's transient
   runs, as `solver.means`: three steps against the UMean, UPrime2Mean, pMean and pPrime2Mean OpenFOAM v2412 writes,
-  1e-9. The device program carries the means as state (emulator, three steps: UMean 2.2e-4, UPrime2Mean 3.3e-4
-  from OpenFOAM's files) and returns them with the fields; they are not written to the time directory yet.
+  1e-9. The device program carries the means as state and returns them with the fields. On one chip, 100 steps of
+  the Smagorinsky case: UMean 2.3e-5, pMean 3.9e-6, UPrime2Mean 2.8e-5, pPrime2Mean 2.5e-4 from OpenFOAM's files
+  (bar 5e-4), and the flow's final state is bit-equal to the run without averaging. The means are not written to
+  the time directory yet.
 - `orthogonal` laplacian and snGrad schemes are solved as stated (1 / |d|, no non-orthogonal correction) when every
   laplacianSchemes and snGradSchemes entry of the case names them; a mix is refused. The refusal list follows the
   application: icoFoam, pisoFoam and pimpleFoam take Euler or backward and refuse steadyState, `adjustTimeStep yes`
