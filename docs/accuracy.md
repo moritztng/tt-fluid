@@ -400,7 +400,7 @@ to the residual OpenFOAM's 67 iterations reach, and is compared with a converged
 bar is how far OpenFOAM's own 67-iteration run is from that converged run. `bench/fieldgrade.py RUN REF --bar U=1.24e-3 --bar p=9.1e-3`
 prints the grade for a device state or an OpenFOAM time directory.
 
-## 6. interFoam against OpenFOAM v2412 (damBreak, laminar)
+## 6. interFoam against OpenFOAM v2412 (damBreak, laminar; DTCHull, k-omega SST)
 
 The case is the damBreak tutorial (`cases/damBreak`, 2,268 cells): a water
 column collapses under gravity, runs along the floor, hits an obstacle and splashes. Every reference is OpenFOAM v2412
@@ -486,7 +486,36 @@ by 0.16 %. A chip in a full box is as fast as a chip alone. All 32 alpha fields 
 One simulated second of this case (50,000 steps) is 0.89 h of the box for 32 cases, 0.224 $ a case at the box's
 8.04 $/h (`bench/per_dollar.py`). There is no GPU number to set against it yet.
 
-Not graded: any other interFoam case, turbulence with interFoam, the adjustable time step on the device.
+### DTCHull: k-omega SST and local time stepping
+
+The case is OpenFOAM's `multiphase/interFoam/RAS/DTCHull` tutorial as shipped: a ship hull (the Duisburg Test Case)
+fixed in a stream of water under air, meshed by the tutorial's own Allrun (blockMesh, refineMesh, snappyHexMesh:
+845,539 cells), k-omega SST on the mixture with rough-wall functions, and `localEuler`, where every cell advances by
+its own time step towards a steady state. The dictionaries are unchanged.
+
+**Single steps.** Each piece was first graded on the damBreak mesh against OpenFOAM v2412 solved tightly, three local
+time steps, bar 1e-9, with a control that fails (`tests/test_interfoam.py`): local time stepping (U 2.9e-11; without
+smoothing of the time-step field it is 99.99 % off), k-omega SST with rough walls (U 2.6e-11, k 1.2e-13, omega
+4.1e-14, nut 6.0e-11; without nut in the momentum equation U is 2.0e-3 off), the hull case's inlet, outlet and
+open-top conditions (U 4.1e-11) and the forces function object (pressure force 7.5e-13, viscous 1.0e-14 from
+OpenFOAM's `force.dat`). On DTCHull itself the first step from the tutorial's start reads OpenFOAM to 5.8e-13 in U,
+7.0e-15 in p_rgh, 2.1e-14 in alpha.water, 3.6e-14 in k, 3.0e-13 in omega, 8.6e-13 in nut and 3.4e-15 in the force on
+the hull, and the second step to 1.1e-12 or better in each (fp64 host solver, OpenFOAM's time-step field given).
+alpha.water leaves [0, 1] by 5.7e-6 after two steps, as OpenFOAM's does to the digits printed.
+
+**The time-step field.** OpenFOAM smooths the local time step with a wave that visits faces in an order that depends
+on the mesh numbering and on the domain decomposition: OpenFOAM on 4 processors differs from OpenFOAM on one by up to
+0.94 % in 405 cells. tt-fluid sweeps all faces at once until no cell changes, which satisfies the same bound between
+neighbours (largest ratio 1.060355, bound 1.0605) and is never below the unsmoothed field. Against serial OpenFOAM the
+swept field is between -0.85 % and +1.36 % in 11,034 cells and equal elsewhere. Without smoothing the largest ratio is
+469.8.
+
+**One difference from the tutorial as shipped.** Its `fvSolution` has `cache { grad(U); }`, with which OpenFOAM's
+momentum matrix reuses the velocity gradient the turbulence model computed a step earlier. The host solver follows
+that (the numbers above). The device program computes the gradient where it is used. OpenFOAM with and without the
+entry differ by 2.5e-6 in U after one step.
+
+Not graded: any other interFoam case, any turbulence model but k-omega SST with interFoam, the adjustable time step on the device.
 
 ## 7. Compressible flow against OpenFOAM v2412 (rhoSimpleFoam, aerofoilNACA0012)
 
