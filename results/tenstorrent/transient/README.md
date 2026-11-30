@@ -13,6 +13,7 @@ AICLK 1350 MHz sampled during each run (recorded in each row), three runs per ro
 | `WALE100.jsonl` | pimpleFoam, same mesh, LES WALE (sha 5fa8c9c, chip 9, AICLK 1350, 3 runs) | 100 | 20.9 ms |
 | `KEQN100.jsonl` | pimpleFoam, same mesh, LES kEqn (sha 94b12ef, chip 9, AICLK 1350, 3 runs) | 100 | 21.5 ms |
 | `AVG100.jsonl` | the Smagorinsky case with `fieldAverage` of U and p (sha 8ba63f6, chip 9, AICLK 1350, 3 runs) | 100 | 21.4 ms |
+| `OUT3.jsonl` | pimpleFoam, pitzDaily with k-omega SST, 3 outer correctors, U relaxed by 0.7 (sha 1dda4f7, chip 9, AICLK 1350, 3 runs) | 100 | 67.3 ms |
 | `H1M.jsonl` | icoFoam, HPC lid-driven cavity 3D, 1 M cells | 15 | 58.7 ms |
 | `CAVBAD.jsonl`, `PIMBAD.jsonl` | controls: `--broken-arm ddt-old` drops the old-time value | | fail their accuracy gate, as they must |
 
