@@ -32,6 +32,10 @@ def _lookup(d, name):
 def _scalar(v, default=None):
     if v is None:
         return default
+    if isinstance(v, list) and v[0] == "(":     # a coupled solve's value per component: (1e-05 1e-05 1e-05)
+        if len(set(map(float, v[1:-1]))) != 1:
+            raise NotImplementedError(f"a different value per component: {' '.join(v)}")
+        return float(v[1])
     return float(v[0] if isinstance(v, list) else v)
 
 

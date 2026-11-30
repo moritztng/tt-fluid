@@ -78,6 +78,15 @@ def test_icofoam_cavity_end_time(dtype, bar):
     assert maxrel(np.asarray(s.p.internal, float), ref["p"]) < bar
 
 
+def test_run_steps_to_the_end_time_of_the_case(cavity):
+    """endTime is a time, not a count: 0.015 at deltaT 0.005 is three steps, and max_iter still caps them."""
+    _edit(cavity, "system/controlDict", "endTime         0.5;", "endTime         0.015;")
+    s = PimpleFoam(cavity, backend="ell", **QUIET)
+    history, _ = s.run(write=False)
+    assert len(history) == 3 and abs(s.t - 0.015) < 1e-12
+    assert len(PimpleFoam(cavity, backend="ell", **QUIET).run(max_iter=2, write=False)[0]) == 2
+
+
 @pytest.mark.parametrize("drop", ["ddt", "ddt_corr"])
 def test_a_dropped_old_time_term_fails(cavity_t01, ref, drop):
     """The gate can fail: without the old-time velocity in the momentum equation, or without the old-time flux in
