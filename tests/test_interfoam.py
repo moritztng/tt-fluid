@@ -287,15 +287,18 @@ def test_non_orthogonal_entries_on_the_emulator(tmp_path, what, arm):
     assert ok != arm, err
 
 
-def test_adjustable_run_to_openfoam_state(tmp_path):
+@pytest.mark.parametrize("control", ["adjustable", "adjustableRunTime"])
+def test_adjustable_run_to_openfoam_state(tmp_path, control):
     """The tutorial's own time stepping (maxCo 1, maxAlphaCo 1, steps fitted to the write time) from rest to
-    t = 0.2 s lands on OpenFOAM's state: the front has reached the obstacle."""
+    t = 0.2 s lands on OpenFOAM's state: the front has reached the obstacle. OpenFOAM reads both spellings of the
+    write control as the same."""
     from ttfluid.solver.foamio import read_field
     case = tmp_path / "damBreak"
     shutil.copytree(ROOT / "cases" / "damBreak", case)
     shutil.copy(DATA / "fvSolution.damBreak.tight", case / "system" / "fvSolution")
     ctl = case / "system" / "controlDict"
-    ctl.write_text(re.sub(r"writeInterval\s+\S+;", "writeInterval 0.2;", ctl.read_text()))
+    text = re.sub(r"writeInterval\s+\S+;", "writeInterval 0.2;", ctl.read_text())
+    ctl.write_text(re.sub(r"writeControl\s+\S+;", f"writeControl {control};", text))
     s = InterFoam(case, log=lambda *a: None)
     s.run(end=0.2)
     assert s.time == 78 and abs(s.t - 0.2) < 1e-12
@@ -1034,3 +1037,26 @@ def test_k_epsilon_with_variable_density(tmp_path, ops, arm):
         s.step()
         worst = max(worst, *(maxrel(f.internal, ref[f"{t}/{f.name}"]) for f in s.fields()))
     assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
+
+
+@pytest.mark.parametrize("arm", [False, True])
+def test_k_epsilon_device_program_on_the_emulator(tmp_path, arm):
+    """RAS damBreak (k-epsilon, `density variable`) in the traced program, fp32 on the emulator, two steps from
+    OpenFOAM's 0.2 s state against the fp64 solver at the same 1e-7 solves. k, epsilon and nut are held to U's bar.
+    Built with the density read as uniform it must fail."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+    case = _ras_case(tmp_path)
+    f = case / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    s = open_case(case, log=lambda *a: None, backend="ell", dtype=np.float32)
+    if arm:
+        s.rho_turb, s.turb.fluid = False, None
+    me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    st, d = me.state(), InterFoam(case, log=lambda *a: None, backend="ell")
+    d.step(), d.step()
+    bars = {"alpha.water": 3e-6, "U": 3e-5, "p_rgh": 3e-5, "k": 3e-5, "epsilon": 3e-5, "nut": 3e-5}
+    err = {x.name: maxrel(np.asarray(st[x.name], float).reshape(x.internal.shape), x.internal) for x in d.fields()}
+    assert all(err[k] < b for k, b in bars.items()) != arm, err
