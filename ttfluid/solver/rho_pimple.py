@@ -174,11 +174,11 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
                 if hasattr(b, "old"):
                     b.old00 = b.old
                     b.old, b.backward = b.value.copy(), self.ddt == "backward"
+            self._walls = True
             if self.simple_rho:
                 return
             # rhoEqn.H: fvm::ddt(rho) + fvc::div(phi) = 0
             self.rho = (c0 * self.rho - c00 * self._rho00 - self.deltaT * self.ops.surface_integrate(self.phi)) / c
-            self._walls = True
 
     def alphat(self):
         """alphat is the field correctNut stored when the turbulence model was last corrected, with the density of
