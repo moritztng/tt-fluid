@@ -35,9 +35,10 @@ class ContactAngle(FixedGradient):
 
     def __init__(self, field, patch, entry):
         self.theta, self.limit = np.deg2rad(_scalar(entry["theta0"])), str(entry["limit"])
-        self.clip = False                       # the file's gradient gives the first value as it stands
+        self.clip = False                       # the file's gradient gives the first value as it stands,
         super().__init__(field, patch, entry)
-        self.clip = True
+        self.clip = True                        # then OpenFOAM's constructor evaluates the patch, limited
+        self.evaluate()
 
     def evaluate(self):
         unit, dc = (lambda x: np.minimum(np.maximum(x, 0.0), 1.0)), self._dc()
@@ -292,6 +293,7 @@ class InterFoam(PimpleFoam):
                     aphi = aphi + 0.5 * dphi
             else:       # the upwind flux of the current alpha is the bounded one; the rest is limited. Patches: all of it
                 aphi = un
+                a.correct_bc()      # MULES::explicitSolve opens with it: a contact-angle wall is limited once more
                 if self.limit:
                     dphi = ops.interior(un - ops.scheme_flux(phi, a, None))
                     bounded = un - dphi
