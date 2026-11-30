@@ -83,7 +83,7 @@ By default `run` uses cards `0..chips-1`. Set `TT_VISIBLE_DEVICES` to choose oth
 
 ## Your own case
 
-Any simpleFoam, icoFoam, pisoFoam or pimpleFoam case with a supported turbulence model and supported boundary
+A case of any solver the README lists, with a supported turbulence model and supported boundary
 conditions (see the README's limitations) should run as it is: `constant/polyMesh` from blockMesh or snappyHexMesh,
 `0/` with U, p and the model's fields (k, omega and nut for k-omega SST), and the usual `system/` dictionaries. The
 solver is the one `application` names in `system/controlDict`. The schemes and solver tolerances come from `fvSchemes`
@@ -99,7 +99,7 @@ python -m ttfluid.tools.tutorial_census path/to/case
 
 It prints `PASS` when the solver loads the case, or the first thing the case uses that tt-fluid does not have yet
 (for example `model: RAS LRR` or `patch: cyclicAMI`). Pointed at a directory of cases, such as OpenFOAM's
-`tutorials/`, it lists every case of the four solvers and counts which missing features block the most of them. A
+`tutorials/`, it lists every case of the solvers tt-fluid runs and counts which missing features block the most of them. A
 tutorial with a `setups.orig` directory counts once per setup.
 
 The defaults keep every vector in the cores' SRAM. pitzDaily needs 664 KB of each Blackhole core's 1.5 MB at 112 cells
