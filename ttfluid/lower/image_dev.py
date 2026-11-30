@@ -32,16 +32,18 @@ def set_outer(c, n_old, n_new):
     `jumpif IT < max_outer`, encoded as C_FILL slot <- max_outer, C_SUB d <- IT - slot, C_UN ltz d: the cap is that
     fill's immediate and nothing else reads it, so images lowered at one n run any other n in one launch (the same
     passes as a chain of launches: IT is not state, every launch counts from 0). Lowering at another n is not an
-    option for this: it renumbers registers."""
+    option for this: it renumbers registers. A linear solver's maxIter is encoded the same way, so an image lowered at
+    n = maxIter (1000 is OpenFOAM's default) has several sites: the outer test is the program's last instruction
+    before END and the stream is emitted in program order, so the cap is the last site."""
     from ttfluid.resident.encode import C_FILL, C_BIN, C_UN
     c = np.array(c, np.uint32)
     imm = np.float32(n_old).view(np.uint32)
     hit = [i for i in np.nonzero(c[1:-2] == imm)[0] + 1
            if c[i - 1] & 0xFF == C_FILL and c[i + 1] & 0xFF == C_BIN["sub"] and c[i + 2] & 0xFF == C_UN["ltz"]
            and (c[i + 1] >> 16) & 0xF == (c[i - 1] >> 8) & 0xF and (c[i + 2] >> 8) & 0xF == (c[i + 1] >> 8) & 0xF]
-    assert len(hit) == 1, ("outer-iteration cap %d: %d sites in the compute stream" % (n_old, len(hit)), hit)
-    c[hit[0]] = np.float32(n_new).view(np.uint32)
-    print("outer-iteration cap %d -> %d (compute word %d)" % (n_old, n_new, hit[0]), flush=True)
+    assert hit, "outer-iteration cap %d: no site in the compute stream" % n_old
+    c[hit[-1]] = np.float32(n_new).view(np.uint32)
+    print("outer-iteration cap %d -> %d (compute word %d of sites %s)" % (n_old, n_new, hit[-1], hit), flush=True)
     return c
 
 
