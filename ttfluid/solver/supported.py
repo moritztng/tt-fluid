@@ -268,6 +268,9 @@ def _number(s):
         return False
 
 
+WAVE_MODELS = ("StokesI", "shallowWaterAbsorption")       # ttfluid/solver/waves.py MODELS
+
+
 def vof_refusals(case):
     """`refusals` for interFoam: a laminar case of two Newtonian phases on a fixed mesh, with the schemes of VOF_*."""
     case, out = Path(case), []
@@ -303,6 +306,11 @@ def vof_refusals(case):
         ("constant/dynamicMeshDict", "a moving mesh"), ("constant/MRFProperties", "a rotating zone"),
         ("constant/porosityProperties", "a porous zone")) if (case / f).exists()]
     out += [(f, f"{name} type", typ, "no fvOption with interFoam") for f, name, typ, _ in fv_options(case)]
+    if (case / "constant/waveProperties").exists():       # read only by waveVelocity / waveAlpha patches, one model per patch
+        for name, d in read_dict(case / "constant/waveProperties").items():
+            if isinstance(d, dict) and "waveModel" in d:
+                out += [("constant/waveProperties", f"{name} {k}", _words(d.get(k, "(no entry)")), " | ".join(ok))
+                        for k, ok in (("waveModel", WAVE_MODELS), ("nPaddle", ("1",))) if _words(d.get(k, "")) not in ok]
     return out + [("system/controlDict", *r) for r in function_objects(control(case))[2]]
 
 

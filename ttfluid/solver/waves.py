@@ -51,7 +51,8 @@ class WaveModel:
 
     def water_level(self):
         a, magSf = self.s.alpha.internal[self.patch.faceCells], self.patch.magSf
-        return self.initialDepth + (magSf * a).sum() * self.zSpan / (magSf.sum() + 1e-300)
+        # summed face by face as OpenFOAM does: a level that sits on a face edge decides by the last bit which faces are wet
+        return self.initialDepth + np.cumsum(magSf * a)[-1] * self.zSpan / (np.cumsum(magSf)[-1] + 1e-300)
 
     def fill(self, level):
         """setAlpha: 1 below the level, 0 above it, the wetted fraction of the face that holds it."""
@@ -159,8 +160,6 @@ def attach(solver, start):
     wp = read_dict(Path(solver.case.path) / "constant" / "waveProperties")
     for k in names:
         kind = _word(wp[k]["waveModel"])
-        if kind not in MODELS:
-            raise ValueError(f"constant/waveProperties {k}: waveModel {kind} is not implemented")
         model = MODELS[kind](solver, solver.mesh.patch[k], wp[k], start)
         for f in (solver.U, solver.alpha):
             if isinstance(f.bc[k], (WaveVelocity, WaveAlpha)):
