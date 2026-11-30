@@ -509,17 +509,19 @@ def test_wave_patches(tmp_path, what, ops):
 
 
 @BACKENDS
-def test_wave_second_order(tmp_path, monkeypatch, ops):
-    """laminar/waves/stokesII on a 100 x 11 mesh, the wave at full height: StokesII is StokesI plus a second harmonic in
-    the level and the velocity. Read as StokesI, the first step is off by orders more than the bar."""
+@pytest.mark.parametrize("name, model, lower", [("stokesII", "StokesII", "StokesI"), ("stokesV", "StokesV", "StokesII")])
+def test_wave_higher_orders(tmp_path, monkeypatch, name, model, lower, ops):
+    """laminar/waves/stokesII (100 x 11 cells) and stokesV (150 x 14), the wave at full height: StokesII is StokesI plus
+    a second harmonic in the level and the velocity, StokesV five harmonics with the fifth-order coefficients. Read as
+    the next lower model, the first step is off by orders more than the bar."""
     from ttfluid.solver import waves
-    ref, times = np.load(DATA / "stokesII_coarse_v2412.npz"), ("11.98", "11.99", "12")
-    case = _wave_case(tmp_path, "11.97", "stokesII")
+    ref, times = np.load(DATA / f"{name}_coarse_v2412.npz"), ("11.98", "11.99", "12")
+    case = _wave_case(tmp_path, "11.97", name)
     s = InterFoam(case, start="11.97", log=lambda *a: None, backend=ops)
-    assert type(s.U.bc["inlet"].model) is waves.StokesII
+    assert type(s.U.bc["inlet"].model) is getattr(waves, model)
     for e in _errors(s, ref, times):
         assert max(e.values()) < BAR, e
-    monkeypatch.setitem(waves.MODELS, "StokesII", waves.StokesI)
+    monkeypatch.setitem(waves.MODELS, model, getattr(waves, lower))
     e = next(_errors(InterFoam(case, start="11.97", log=lambda *a: None, backend=ops), ref, times[:1]))
     assert max(e.values()) > 1e3 * BAR, e
 
