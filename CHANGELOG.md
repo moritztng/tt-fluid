@@ -20,6 +20,10 @@ All notable changes to this project are documented here. The format follows
 - `--cores N --pack J` (after `--` in `ttfluid run`): J copies of a small case at once on one chip, each on its own
   block of N cores with its own state, result row and written case. Twenty copies of k-epsilon pitzDaily on 6 cores
   each run on one Galaxy Blackhole chip in the 7.2 s one copy takes alone and end in the same state. See the tutorial.
+- Cost of a small case: `bench/per_dollar.py` prints a second table, the k-epsilon pitzDaily tutorial on a filled
+  Galaxy (640 cases at once, three batches) against a 32-core EPYC server running OpenFOAM v2412. The CPU server is
+  three times cheaper per case (Galaxy 0.32x per dollar); `docs/performance.md` says where the time goes. Raw data in
+  `results/tenstorrent/galaxy-pitzdaily/` and `results/openfoam/pitzdaily-cpu/`.
 - A gzip-compressed mesh (`constant/polyMesh/points.gz` and the rest, as `writeCompression on` writes them and as
   the airFoil2D tutorial ships) is read directly. It had to be unpacked by hand before.
 - LES Smagorinsky (delta `cubeRootVol`) in the host reference solver for pisoFoam and pimpleFoam: two steps on

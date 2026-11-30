@@ -100,6 +100,45 @@ and is not priced. Two things the packed number does not show: a packed batch re
 (2,122 s for eight cases against 681 s for one case alone on that GPU), and each packed case holds one host core, 64
 for the server.
 
+## A small case: the pitzDaily tutorial
+
+HPC_motorbike Small is a size people rent GPUs for. Most OpenFOAM runs are far smaller, and the usual machine for
+them is a CPU server. So the second table prices OpenFOAM's own `simpleFoam/pitzDaily` tutorial (k-epsilon, 12,225
+cells, unmodified) on a Galaxy against a CPU server, with the same formula. Each side runs the case to the tutorial's
+own residualControl stop: OpenFOAM v2412 in 281 iterations, the device program in 273.
+
+| | 1x EPYC server (32 cores) | Blackhole Galaxy |
+|---|---|---|
+| capex | $10,020 | $160,000 |
+| price source | HPE ProLiant DL325 Gen11 with one EPYC 9355P and 64 GB at CDW ($9,684) plus a 1 TB NVMe, 2026-11-30 | as above |
+| wall kW | 0.35 (half the SPECpower full-load reading of a two-socket EPYC 9354 server, 687 W) | 10.00 |
+| $/h | 0.450 | 8.038 |
+| cases in the batch | 64, one serial case per pinned hardware thread | 640, twenty per chip on 6 cores each (`--cores 6 --pack 20`) |
+| batch wall | 11.49 s (fastest of five) | 19.88 s (first launch to last exit, mean of three batches: 22.88, 18.31, 18.47 s) |
+| $/case | **0.0000224** | 0.0000694 |
+| Galaxy per $ | | **0.32x** |
+
+The CPU server is three times cheaper per case here. A Galaxy costs 17.9 times as much per hour and finished 5.8 times
+as many cases per second. Of the 18 to 23 s a batch takes, the chips compute for 7.19 s; the rest is each process
+starting Python, opening its chip, building the kernels and writing twenty cases. Counting device time alone the
+Galaxy would be at 0.89x, so a case this small does not pay for a Galaxy even with no host overhead: one group of six
+Tensix cores runs the case in 7.2 s and one busy EPYC thread in 8.9 s, and the server has 64 threads for a sixteenth
+of the price.
+
+The CPU number was measured on an EPYC 9354P (anx host of the Galaxy, OpenFOAM v2412 fp64 in the opencfd container,
+function objects off and one write at the end, which is what the device run writes). The host was not idle: its load
+average read 43 to 56 during the 64-case batches (`results/openfoam/pitzdaily-cpu/cpu_quiet.out` has every batch
+with its load), so a quiet server would be somewhat faster and the Galaxy's ratio lower still. With 32 cases at once
+the same host took 9.24 s (0.289 s per case), with the tutorial's own function objects and write interval 12.17 s
+for 64. The server is priced as the cheapest complete 32-core EPYC system we found; the measured 9354P itself in a
+256 GB HPE DL345 Gen11 is $25,947, which would put the Galaxy at 0.76x.
+
+All 1,920 device cases of the three batches end in one state. Against OpenFOAM run to convergence (2,000 iterations)
+its pressure drop is 0.66 % low and its reattachment length 1.03 % short; OpenFOAM's own state at its stop is 0.76 %
+and 1.27 % away, and that 1.27 % is the bar. A run with the model constant C2 at 1.90 instead of 1.92 fails it
+(reattachment +2.46 %). AICLK read 1350 MHz on all 32 chips while the cases ran. Raw data:
+`results/tenstorrent/galaxy-pitzdaily/` and `results/openfoam/pitzdaily-cpu/`.
+
 ## A fair baseline
 
 The GPU side is [SPUMA](https://arxiv.org/abs/2512.22215), the CUDA port of OpenFOAM v2412, the strongest public GPU

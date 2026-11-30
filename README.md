@@ -56,6 +56,10 @@ number in this README is printed by a script in this repository from raw data in
 Reproduce the table: `python3 bench/per_dollar.py`. The two ratio columns are a system's cost per case over the
 Galaxy's and over the QuietBox 2's: above 1.00x the Tenstorrent system is the cheaper one, below it the other.
 
+That table is for a large case. A tutorial-sized case is cheaper on a CPU: OpenFOAM's k-epsilon pitzDaily (12,225
+cells) costs three times less per case on a 32-core EPYC server than on a Galaxy running 640 copies at once (Galaxy
+0.32x per dollar, second table of `bench/per_dollar.py`, [details](docs/performance.md#a-small-case-the-pitzdaily-tutorial)).
+
 The Galaxy row is the mean of three batches. In each, 16 cases started together, one on each pair of chips, and the
 box is charged from the first launch to the last exit (333.3, 333.6 and 334.8 s). It runs the multigrid line of the
 [tutorial](docs/tutorial.md#part-2-hpc_motorbike-small-on-a-quietbox-2) with `--usolve jacobi3 --tsolve jacobi`
