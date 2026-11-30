@@ -400,7 +400,7 @@ to the residual OpenFOAM's 67 iterations reach, and is compared with a converged
 bar is how far OpenFOAM's own 67-iteration run is from that converged run. `bench/fieldgrade.py RUN REF --bar U=1.24e-3 --bar p=9.1e-3`
 prints the grade for a device state or an OpenFOAM time directory.
 
-## 6. interFoam against OpenFOAM v2412 (damBreak, laminar; DTCHull, k-omega SST)
+## 6. interFoam against OpenFOAM v2412 (damBreak, laminar and k-epsilon; DTCHull, k-omega SST)
 
 The case is the damBreak tutorial (`cases/damBreak`, 2,268 cells): a water
 column collapses under gravity, runs along the floor, hits an obstacle and splashes. Every reference is OpenFOAM v2412
@@ -631,7 +631,16 @@ momentum matrix reuses the velocity gradient the turbulence model computed a ste
 that (the numbers above). The device program computes the gradient where it is used. OpenFOAM with and without the
 entry differ by 2.5e-6 in U after one step.
 
-Not graded: any turbulence model but k-omega SST with interFoam (the RAS damBreak tutorials use k-epsilon), the adjustable time step on the device.
+### RAS damBreak: k-epsilon with variable density
+
+The tutorial `multiphase/interFoam/RAS/damBreak` sets `density variable` in turbulenceProperties. OpenFOAM then runs
+k-epsilon with the mixture's density in every term, transported by the mass flux, and starts from nut as written.
+Three steps from the tutorial's own state at 0.2 s (OpenFOAM v2412, every solve at 1e-14), relative to each field's
+largest value: U 1.4e-10, p_rgh 6.1e-12, alpha.water 1.9e-12, k 1.5e-10, epsilon 9.4e-11, nut 4.0e-11, on both
+forms (bar 1e-9). Read as `density uniform`, k is 2.7e-2 off after one step. k-epsilon with `density uniform` and
+k-omega SST with `density variable` are refused until graded.
+
+Not graded: other turbulence models with interFoam, the adjustable time step on the device, k-epsilon interFoam on a chip.
 
 ## 7. Compressible flow against OpenFOAM v2412 (rhoSimpleFoam, aerofoilNACA0012)
 
