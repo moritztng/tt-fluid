@@ -113,3 +113,23 @@ def test_refuses_other_turbulence_models(tmp_path):
     tp.write_text(tp.read_text().replace("kOmegaSST", "LRR"))
     with pytest.raises(ValueError, match="LRR"):
         SimpleFoam(case)
+
+
+def test_scoped_parent_variable_and_bare_merge(tmp_path):
+    """simpleCar's ${../forceCoeffs1/CofR} and windAroundBuildings' ${_plane} without a semicolon, with a stray ';'
+    after a closing brace: values as `foamDictionary -expand` of OpenFOAM v2412 prints them."""
+    f = tmp_path / "controlDict"
+    f.write_text("""_plane { type plane; normal (1 0 0); }
+a
+{
+    first { CofR (3.5 0 0); }
+    second { CofR ${../first/CofR}; lRef 2; }
+    p1 { ${_plane} point (1 2 3); }
+    p2 { $_plane; point (4 5 6); };
+}
+#remove _plane
+""")
+    a = foamio.read_dict(f)["a"]
+    assert a["second"]["CofR"] == ["(", "3.5", "0", "0", ")"] and a["second"]["lRef"] == ["2"]
+    for name, point in (("p1", ["(", "1", "2", "3", ")"]), ("p2", ["(", "4", "5", "6", ")"])):
+        assert dict(a[name]) == {"type": ["plane"], "normal": ["(", "1", "0", "0", ")"], "point": point}

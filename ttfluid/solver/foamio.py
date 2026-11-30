@@ -180,7 +180,7 @@ class FoamDict(dict):
         for p in parts:
             if not isinstance(v, FoamDict):
                 return None
-            v = v.find(p)
+            v = v.parent if p == ".." else v if p == "." else v.find(p)
         return v
 
     def set_entry(self, key, val, pattern=False):
@@ -304,6 +304,9 @@ def _parse_dict(tokens, i, scope=None, ctx=None):
             continue
         if t == "}":
             return out, i
+        if t == ";":                        # entry::getKeyword skips statement ends before a keyword
+            i += 1
+            continue
         if t in _INCLUDES:
             arg = tokens[i + 1]
             i += 2
@@ -311,6 +314,8 @@ def _parse_dict(tokens, i, scope=None, ctx=None):
                 continue
             name = _expand_string(arg.strip('"'), out, ctx)
             if t == "#includeEtc":
+                if name.startswith("caseDicts/postProcessing/"):    # function-object defaults: not part of the solve
+                    continue
                 p = _etc_file(name)
             else:   # includeEntry::resolveFile: relative to the including file's directory
                 cur = ctx["files"][-1] if ctx["files"] else None
@@ -338,10 +343,7 @@ def _parse_dict(tokens, i, scope=None, ctx=None):
                     raise ValueError(f"{t}; does not name a dictionary")
                 for k, e in v.items():
                     out.set_entry(k, _copy(e), k in v.patterns)
-                while tokens[i] != ";":
-                    i += 1
-                i += 1
-                continue
+                continue                    # nothing more is read; a ';' after it is skipped as any stray one
         if tokens[i] == "{":
             sub, i = _parse_dict(tokens, i + 1, out, ctx)
             out.set_entry(key, sub, quoted)
