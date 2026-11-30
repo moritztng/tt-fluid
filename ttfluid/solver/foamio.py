@@ -86,6 +86,12 @@ def raw_bytes(path):
     return gzip.decompress(gz.read_bytes()) if gz.exists() and not path.exists() else path.read_bytes()
 
 
+def exists(path):
+    """True when a case file is there, plain or as <name>.gz."""
+    path = Path(path)
+    return path.exists() or path.with_name(path.name + ".gz").exists()
+
+
 def read_points(path):
     raw = raw_bytes(path)
     head, body = _split_header(raw)
@@ -221,6 +227,10 @@ def _etc_file(name):
     raise FileNotFoundError(f"#includeEtc {name}: not under $WM_PROJECT_DIR/etc or {_ETC_BUNDLED}")
 
 
+class Undefined(KeyError):
+    """A variable that no dictionary in scope and no environment variable defines."""
+
+
 def _lookup_tokens(scope, var, ctx):
     if var.startswith("{"):
         var = var[1:-1]
@@ -230,7 +240,7 @@ def _lookup_tokens(scope, var, ctx):
     if v is None:
         if var in os.environ:
             return [os.environ[var]]
-        raise KeyError(f"undefined variable ${var}")
+        raise Undefined(f"undefined variable ${var}")
     return v
 
 
@@ -255,11 +265,14 @@ def _expand_string(s, scope, ctx):
 
 _EVAL_NS = {"sqr": lambda x: x * x, "magSqr": lambda x: x * x, "sqrt": math.sqrt, "pow": pow, "mag": abs,
             "exp": math.exp, "log": math.log, "sin": math.sin, "cos": math.cos, "tan": math.tan,
-            "max": max, "min": min, "pi": lambda: math.pi}
+            "max": max, "min": min, "pi": lambda: math.pi, "degToRad": math.radians, "radToDeg": math.degrees}
 
 
 def _eval(expr):
     """#eval of a scalar expression (functionEntries/evalEntry): the arithmetic the cases use."""
+    expr = expr.strip()
+    if expr.startswith("#{") and expr.endswith("#}"):      # #eval "#{ .. #}" and #eval #{ .. #} are the same entry
+        expr = expr[2:-2]
     if not re.fullmatch(r"[\w\s.+\-*/(),]*", expr):
         raise NotImplementedError(f"#eval {expr!r}")
     return repr(float(eval(expr, {"__builtins__": {}}, _EVAL_NS)))   # noqa: S307 - charset-checked arithmetic
@@ -293,12 +306,24 @@ def _expand_value(tokens, scope, ctx):
         m = _VAR.fullmatch(t) if t.startswith("$") else None
         if m:
             v = _lookup_tokens(scope, m.group(1), ctx)
-            if isinstance(v, FoamDict):
-                raise ValueError(f"{t}: a dictionary used as a value")
-            out.extend(v)
+            if isinstance(v, FoamDict):      # `U { $meanOnly; }` in a list: the dictionary's entries are merged in
+                if tokens[i + 1:i + 2] != [";"]:
+                    raise ValueError(f"{t}: a dictionary used as a value")
+                out.extend(_dict_tokens(v))
+                i += 1
+            else:
+                out.extend(v)
         else:
             out.append(_expand_string(t, scope, ctx) if "$" in t else t)
         i += 1
+    return out
+
+
+def _dict_tokens(d):
+    """A dictionary back as the tokens of its entries."""
+    out = []
+    for k, e in d.items():
+        out += [k, "{", *_dict_tokens(e), "}"] if isinstance(e, FoamDict) else [k, *e, ";"]
     return out
 
 
@@ -448,8 +473,13 @@ def _case_of(path):
 
 def read_dict(path, case=None, tolerant=()):
     """Read an OpenFOAM dictionary file (FoamFile header dropped), expanding includes and macros."""
-    d = parse_dict_text(Path(path).read_text(errors="replace"), path=path, case=case or _case_of(path),
-                        tolerant=tolerant)
+    case = case or _case_of(path)
+    try:
+        d = parse_dict_text(Path(path).read_text(errors="replace"), path=path, case=case, tolerant=tolerant)
+    except Undefined as e:      # the dictionary cannot be read as OpenFOAM reads it: refused by file and variable
+        from .supported import Refused
+        raise Refused(case, [(os.path.relpath(path, case), "variable", e.args[0][len("undefined variable "):],
+                              "a variable the dictionaries or the environment define")]) from e
     d.pop("FoamFile", None)
     return d
 
@@ -513,20 +543,42 @@ def _cut_binary_lists(body):
     return b"".join(out), blobs
 
 
+_UNITS = ("kg", "m", "s", "K", "mol", "A", "cd")
+
+
+def _dimensions(tokens):
+    """The seven exponents of `[0 2 -2 0 0 0 0]`, or of the form by unit name (`[m^2/s^2]`, `[m s^-1]`), where a
+    `/` divides by the one unit after it."""
+    text = " ".join(str(t) for t in tokens).strip("[] ")
+    try:
+        return [float(t) for t in text.split()]
+    except ValueError:
+        dims = [0.0] * len(_UNITS)
+        terms = re.findall(r"(/?)\s*([A-Za-z]+)(?:\^([-+]?[\d.]+))?", text)
+        if re.sub(r"(/?)\s*([A-Za-z]+)(?:\^([-+]?[\d.]+))?", "", text).strip() or {u for _, u, _ in terms} - set(_UNITS):
+            raise ValueError(f"dimensions [{text}]") from None
+        for slash, unit, power in terms:
+            dims[_UNITS.index(unit)] += (-1.0 if slash else 1.0) * float(power or 1)
+        return dims
+
+
 def read_field(path):
-    """Read an ASCII or binary vol*Field. Returns dict(cls, dimensions, internal (array or scalar), boundary {patch: dict})."""
-    raw = Path(path).read_bytes()
+    """Read an ASCII or binary vol*Field, plain or <name>.gz. Returns dict(cls, dimensions, internal (array or scalar),
+    boundary {patch: dict})."""
+    raw = raw_bytes(path)
     head, body = _split_header(raw)
     blobs = None
     if head.get("format") == "binary":
         body, blobs = _cut_binary_lists(body)
     width = _FIELD_WIDTH[head["class"]]
     d = parse_dict_text(body.decode(errors="replace"), path=path, case=_case_of(path))
-    dims = [float(t) for t in d["dimensions"] if t not in "[]"]
+    dims = _dimensions(d["dimensions"])
     kind, internal = _value(d["internalField"], width, blobs)
     boundary = FoamDict()
     boundary.patterns = list(d["boundaryField"].patterns)
     for name, pd in d["boundaryField"].items():
+        if not isinstance(pd, dict):      # a variable the patches refer to ($kappa), no patch
+            continue
         e = {}
         for k, v in pd.items():
             if isinstance(v, dict):

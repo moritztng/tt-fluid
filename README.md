@@ -168,25 +168,51 @@ The tests compare the solver against stored OpenFOAM v2412 results on pitzDaily 
 SIMPLE to 1e-9, wall distance to 1e-5, k-omega SST from OpenFOAM's own first-iteration state to 1e-8) and run the emulator on one and two chips. CI runs them on Python 3.10 and 3.12
 with `ruff` and a full-history `gitleaks` scan.
 
+## OpenFOAM tutorials
+
+Every OpenFOAM v2412 tutorial of the solvers below, from its unmodified directory with the tutorial's own mesh step.
+A tutorial that does not load is refused with the file, key and value it asks for. `agree with OpenFOAM` is the
+float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same ten steps on a Blackhole chip
+([how they are compared](docs/accuracy.md#10-the-openfoam-tutorials-one-procedure-for-all)).
+
+<!-- tutorials: written by bench/tutorials.py readme -->
+<!-- tutorials end -->
+
 ## Limitations
 
-- Compressible flow: rhoSimpleFoam only, for one gas with hePsiThermo or heRhoThermo, pureMixture, perfectGas, hConst
+- Compressible flow: rhoSimpleFoam, for one gas with hePsiThermo or heRhoThermo, pureMixture, perfectGas, hConst
   and constant or Sutherland transport, energy in e or h, laminar, k-omega SST or k-epsilon, with or without the
   `transonic` and `consistent` switches. Graded on the tutorials aerofoilNACA0012 (Mach 0.72) and squareBend, see
   [docs/accuracy.md](docs/accuracy.md) section 7. squareBend's pieces (the transonic pressure equation, SIMPLEC, a
-  mass-flow inlet, k-epsilon with a variable density, heRhoThermo, Sutherland) run in the host solver and not yet
-  on the device. squareBend as shipped (`relTol 0.1`) diverges on the host: give k and epsilon their own
+  mass-flow inlet, k-epsilon with a variable density, heRhoThermo, Sutherland) run in the host solver and on the
+  device: one chip takes its 112,000 cells through the tutorial's 156 iterations in 7.6 s, 0.04 % to 0.22 % rms
+  from OpenFOAM's fields (pressure drop +0.43 %). squareBend as shipped (`relTol 0.1`) diverges with Krylov
+  transport solves: on the device pass `--tsolve jacobi`, on the host give k and epsilon their own
   entry with `relTol 1e-6`, `tolerance 1e-12` and `maxIter 20000` in its `system/fvSolution`; U, e and p can stay as
   shipped. In fp32 the solver
   holds the pressure less the case's level, so its digits go to the variation: the aerofoil then meets its
-  residualControl on the device (at iteration 2796). Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
+  residualControl on the device (at iteration 2796). rhoPimpleFoam: Euler or backward, energy in h or e, hConst or
+  eConst, hePsiThermo, with or without `consistent`, no `transonic`, a fixed time step. The LES model kEqn runs under it too. It
+  is graded in the host solver on the tutorials RAS/cavity, RAS/aerofoilNACA0012 and LES/pitzDaily, each with its
+  own dictionaries (two or three time steps from OpenFOAM's own state, 3e-11 or better), and on RAS/angledDuct from
+  its start (`SIMPLErho`, a porous zone, `turbOnFinalIterOnly no`, p relaxed by a table of the time and the outer
+  correctors' residualControl, all in the host solver only: 1.8e-10 or better after two steps of 50 correctors
+  with every linear solve at 1e-14; with its own `relTol 0.1` smoothSolver entries the first step blows up, see the section), see
+  [docs/accuracy.md](docs/accuracy.md) section 7. Its device program follows the host solver on the emulator,
+  Euler and backward; on one chip RAS/cavity and RAS/aerofoilNACA0012 (Euler) stay within 4.5e-4 rms of the
+  fp64 host solver over 100 and 500 steps (backward has not run on a chip); a backward run can be continued from a
+  state that carries its old-time files (`U_0`, `rho_0`, ...) in the host solver, not yet on the device. In fp32 the enthalpy keeps about seven digits of its level, so a temperature field
+  that varies by less than 1e-4 K is not resolved. Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
   transfer, radiation. Each is refused by name.
 - Buoyant flow: buoyantSimpleFoam, on the device and in the host solver. heRhoThermo with the same gas model,
   gravity through p_rgh with fixedFluxPressure walls, `momentumPredictor no`, no `hRef`. Graded on the tutorial
   buoyantCavity, see [docs/accuracy.md](docs/accuracy.md) section 8: the heat through its walls is within 0.07 % of
   OpenFOAM's on one chip. That tutorial is not steady at its `endTime` of 1000, run it to 10000. Give the p_rgh
   entry a `maxIter` well above the default 1000 when its tolerance is tight (the graded run used 5000): the host
-  solver's is a Jacobi-preconditioned PCG.
+  solver's is a Jacobi-preconditioned PCG. buoyantPimpleFoam, the transient solver, runs on the device and in the host
+  solver: Euler, energy in h, a fixed time step, `momentumPredictor` yes or no, and the wall condition
+  lumpedMassWallTemperature. On the tutorial hotRoom one chip reads OpenFOAM's heat through floor and ceiling at 2000 s
+  to 0.23 %, see [docs/accuracy.md](docs/accuracy.md) section 8.
 - Otherwise incompressible flow. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
 - Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme, PIMPLE with any number of
@@ -194,26 +220,33 @@ with `ruff` and a full-history `gitleaks` scan.
   and LES with the Smagorinsky, WALE, kEqn or dynamicKEqn (filter `simple`) model (delta `cubeRootVol`). Not yet on the device: other LES models and deltas,
   and starting an adjustable-step run from a saved state. The transient solvers refuse field
   relaxation of p, MRF zones and porous zones. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
-- Free surface: interFoam with two incompressible phases on a fixed mesh, laminar or with k-omega SST on the mixture,
-  with a fixed time step (`Euler`) or local time stepping to a steady state (`localEuler` with `maxCo`, `maxAlphaCo`,
-  `rDeltaTSmoothingCoeff` and `rDeltaTDampingCoeff`). `MULESCorr yes`, one alpha sub-cycle, `alphaApplyPrevCorr`, the
-  momentum predictor on or off, one outer corrector; alpha by `Gauss vanLeer` with the `Gauss linear` compression flux,
-  momentum by upwind, linear or `linearUpwind grad(U)`, `Gauss linear` gradients, `corrected` laplacians; anything
-  else is refused by name. Graded against OpenFOAM v2412 on the damBreak tutorial and on the DTCHull tutorial as
-  shipped (a ship hull in a stream, 845,539 cells, k-omega SST, `localEuler`;
-  [docs/accuracy.md](docs/accuracy.md) section 6). Not supported: moving or refining meshes (DTCHullMoving), waves
-  (DTCHullWave), interIsoFoam (isoAdvector), more than two phases (multiphaseInterFoam), phase change and cavitation
-  (interPhaseChangeFoam), compressible phases, turbulence models other than k-omega SST with interFoam, and
-  `nAlphaSpreadIter` or `nAlphaSweepIter` above 0 under `localEuler`. `adjustTimeStep yes` runs on the CPU solver only.
+- Free surface: interFoam with two incompressible phases on a fixed mesh, laminar, with k-omega SST on the mixture
+  (`density uniform`, the default) or with k-epsilon carrying the mixture's density (`density variable`).
+  Time stepping: a fixed step (`Euler`; `adjustTimeStep yes` runs on the CPU solver only) or local time stepping to a
+  steady state (`localEuler` with `maxCo`, `maxAlphaCo`, `rDeltaTSmoothingCoeff` and `rDeltaTDampingCoeff`; there
+  `MULESCorr yes`, one alpha sub-cycle and one outer corrector). With `Euler`: `MULESCorr yes` or `no`, any
+  `nAlphaSubCycles`, any number of outer correctors. Always: `alphaApplyPrevCorr`, the momentum predictor on or off;
+  alpha by `Gauss vanLeer` with the compression flux by `Gauss linear`, `vanLeer` or `interfaceCompression`, momentum
+  by upwind, linear, `linearUpwind grad(U)`, `vanLeerV` or `limitedLinear`; `Gauss linear` gradients, laplacians and
+  surface-normal gradients `corrected`, `uncorrected`, `orthogonal` or `limited`, any `nNonOrthogonalCorrectors`;
+  `constantAlphaContactAngle` walls. Anything else is refused by name. Graded against OpenFOAM v2412 on the damBreak
+  tutorial and on the DTCHull tutorial as shipped (a ship hull in a stream, 845,539 cells, k-omega SST, `localEuler`;
+  [docs/accuracy.md](docs/accuracy.md) section 6). The wave patches of the nine laminar/waves tutorials are read
+  (`waveVelocity`, `waveAlpha` for StokesI, StokesII, StokesV, Boussinesq, Grimshaw, McCowan, cnoidal, streamFunction
+  and irregularMultiDirectional, with `shallowWaterAbsorption`); in single precision a deep column of still water
+  needs `--h-ref auto` (OpenFOAM's hRef). Not supported: moving or refining meshes (DTCHullMoving), interIsoFoam
+  (isoAdvector), more than two phases (multiphaseInterFoam), phase change and cavitation (interPhaseChangeFoam),
+  compressible phases, other turbulence models or `density` settings with interFoam, and `nAlphaSpreadIter` or
+  `nAlphaSweepIter` above 0 under `localEuler`.
 - Boundary conditions: fixedValue, uniformFixedValue, surfaceNormalFixedValue, uniformNormalFixedValue (both without a
   ramp), zeroGradient, fixedGradient, totalPressure (incompressible form), inletOutlet, pressureInletOutletVelocity,
   flowRateInletVelocity (constant volumetric rate, uniform profile), turbulentInlet (velocity, with an LES model;
   in double precision the random numbers are OpenFOAM's own on one process, in single precision and on the device
   they come from a small generator that single precision runs exactly, so only the statistics match OpenFOAM), freestream, freestreamVelocity,
-  freestreamPressure (subsonic form), outletInlet, fixedFluxPressure (not together with MRF),
+  freestreamPressure (subsonic form), waveTransmissive (pressure, with rhoPimpleFoam, in the host solver), outletInlet, fixedFluxPressure (not together with MRF),
   noSlip, slip, symmetry, symmetryPlane, empty, calculated, fixedMean (mean 0), turbulentIntensityKineticEnergyInlet
   and turbulentMixingLengthFrequencyInlet (on an inlet with a fixed velocity), and the kqR, kLowRe, omega (binomial
-  blending, n 2), nutk, nutLowRe and nutUSpalding wall functions. inletOutlet and pressureInletOutletVelocity take
+  blending, n 2), nutk, nutLowRe, nutUSpalding and nutUBlended wall functions. inletOutlet and pressureInletOutletVelocity take
   flow both ways (no tangentialVelocity entry). With interFoam also outletPhaseMeanVelocity, variableHeightFlowRate,
   movingWallVelocity on a fixed mesh, totalPressure with the mixture's density and the nutkRough wall function.
 - Cyclic patches, translational and rotational, with matching faces on the two sides. cyclicAMI and wedge patches are
@@ -227,9 +260,16 @@ with `ruff` and a full-history `gitleaks` scan.
 - Schemes: `Gauss linear` gradients (`cellLimited Gauss linear <k>` on a named field or as the default), `upwind`, `linear`,
   `linearUpwind`, `linearUpwindV`, `LUST`, `limitedLinear` and `limitedLinearV` convection, `Gauss linear` laplacians and
   snGrad with the `corrected`, `uncorrected`, `orthogonal` and `limited corrected <psi>` treatment of
-  non-orthogonality, `nNonOrthogonalCorrectors`, and `ddtSchemes default Euler` in a steady case. Each is checked
+  non-orthogonality, `nNonOrthogonalCorrectors`, and `ddtSchemes default Euler` in a steady case. `fusedGauss` is read
+  as `Gauss`. Each is checked
   against OpenFOAM v2412 on the CPU reference solver and, LUST apart, has run on a card. The fvOptions read are
-  `velocityDampingConstraint` and `explicitPorositySource`. A case that asks for
+  `velocityDampingConstraint`, `meanVelocityForce` (simpleFoam, pisoFoam and pimpleFoam; checked against OpenFOAM on
+  the CPU reference solver, not yet run on a card) and, in the steady solvers, `explicitPorositySource`. icoFoam reads
+  no fvOptions, as in OpenFOAM, so an icoFoam case with one is refused. No solver moves or refines its mesh: a
+  `constant/dynamicMeshDict` other than `staticFvMesh` is refused. A case starts from its `0/` directory: a
+  `startTime` other than 0, or `startFrom latestTime` with a later time directory in the case, is refused. So is
+  a `0/` that carries `uniform/time` from an earlier run under `ddtSchemes backward`: OpenFOAM continues such a run
+  with a second-order first step, tt-fluid starts every run with a first-order one. A case that asks for
   anything else is refused with the file, the key and the value, so a case that loads solves what its dictionaries
   state.
 - Linear solver tolerances are read from `fvSolution`. A GAMG pressure solve with a fixed iteration count
@@ -237,8 +277,9 @@ with `ruff` and a full-history `gitleaks` scan.
   multigrid cycles, and tt-fluid's preconditioner needs more of its own. Give `p` a `relTol` instead (0.1 for that case).
 - `controlDict` function objects that only write output (sampling, probes, images, `coded` that reads) are skipped
   and named in one line at start. `forces` and `forceCoeffs` are read by `--forces`. Those that change the solution or
-  end the run (`runTimeControl`, `abort`, `setTimeStep`, `timeActivatedFileUpdate`, `setFlow`, `limitFields`, `coded`
-  that writes to the solver's fields or time) are refused.
+  end the run (`runTimeControl`, `setTimeStep`, `timeActivatedFileUpdate`, `setFlow`, `limitFields`, `coded`
+  that writes to the solver's fields or time) are refused. `abort` is skipped too: tt-fluid does not watch its file
+  during a run, and refuses the case only if the file is already there.
 - The device works in fp32. Results differ from OpenFOAM's fp64 at the level shown in the accuracy table, and a
   one-chip run differs from a two-chip run by about 1 % in residuals after 3 iterations because the partition changes
   the order of fp32 sums. Each partition is deterministic.

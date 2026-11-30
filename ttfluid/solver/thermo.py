@@ -32,9 +32,15 @@ class Thermo:
         mix = d["mixture"]
         self.R = RR / _num(mix["specie"], "molWeight")
         td, tr = mix["thermodynamics"], mix["transport"]
-        self.Cp = _num(td, "Cp")
-        self.Tref, self.Hsref = _num(td, "Tref", TSTD), _num(td, "Href", 0.0)
-        self.Cv = self.Cp - self.R
+        self.Tref = _num(td, "Tref", TSTD)
+        if d["thermoType"]["thermo"][0] == "eConst":      # Es = Cv (T - Tref) + Eref, Hs = Es + R T
+            self.Cv = _num(td, "Cv")
+            self.Cp = self.Cv + self.R
+            self._he0 = _num(td, "Eref", 0.0) - self.Cv * self.Tref
+        else:                                              # hConst: Hs = Cp (T - Tref) + Href, Es = Hs - R T
+            self.Cp = _num(td, "Cp")
+            self.Cv = self.Cp - self.R
+            self._he0 = _num(td, "Href", 0.0) - self.Cp * self.Tref
         self.gamma = self.Cp / (self.Cp - self.R)
         self.sutherland = d["thermoType"]["transport"][0] == "sutherland"
         if self.sutherland:      # mu = As sqrt(T) / (1 + Ts / T), kappa by the modified Eucken relation
@@ -76,13 +82,13 @@ class Thermo:
         self.correct(update_T=False)
 
     def he_of(self, T):
-        """Hs = Cp (T - Tref) + Hsref; Es = Hs - p / rho = Hs - R T for a perfect gas."""
-        hs = self.Cp * (T - self.Tref) + self.Hsref
-        return hs - self.R * T if self.energy == "e" else hs
+        """The sensible energy at T. Both hConst and eConst are Cpv T + a constant in either energy variable,
+        since Hs - Es = p / rho = R T for a perfect gas."""
+        return self.Cpv * T + self._he0
 
     def T_of(self, he):
         """The inverse of he_of (OpenFOAM's Newton iteration, which a linear he ends in one step)."""
-        return (he - (self.Hsref - self.Cp * self.Tref)) / self.Cpv
+        return (he - self._he0) / self.Cpv
 
     def correct(self, update_T=True):
         """hePsiThermo::calculate. In the cells T follows he. A patch where T fixes its value sets he from T as the

@@ -132,23 +132,26 @@ def forces(mesh, p, U, nut_b, nu, patches, CofR, rhoInf=1.0, pRef=0.0, grad_limi
     return dict(Fp=Fp, Fv=Fv, Mp=Mp, Mv=Mv)
 
 
-def solver_coeffs(solver, patches, CofR, magUInf, lRef, Aref, rhoInf, dragDir=(1, 0, 0), liftDir=(0, 0, 1), pRef=0.0):
-    """forceCoeffs of a host solver's current state. A compressible solver (RhoSimpleFoam: p in Pa, `rho_b`, `mu_b`)
-    gives fP = Sf (p_b - pRef) and fV = Sf & (-rho_b (nut_b + mu_b / rho_b) devTwoSymm(gradU_b)), as forces.C does
-    with `rho rho`; rhoInf then only scales the coefficients."""
+def solver_forces(solver, patches, CofR, rhoInf=1.0, pRef=0.0):
+    """Force and moment sums (`forces`) of a host solver's current state. A compressible solver (RhoSimpleFoam: p in
+    Pa, `rho_b`, `mu_b`) gives fP = Sf (p_b - pRef) and fV = Sf & (-rho_b (nut_b + mu_b / rho_b) devTwoSymm(gradU_b)),
+    as forces.C does with `rho rho`."""
     g = solver.case.schemes.get("gradSchemes", {}).get("grad(U)")
     limit = float(g[-1]) if g and g[0] == "cellLimited" else None
     nut = solver.turb.nut.bc if solver.turb is not None else None
     if hasattr(solver, "rho_b"):
         nut_b = {w: (solver.rho_b[w] * nut[w].value if nut else 0.0 * solver.mu_b[w]) for w in patches}
-        F = forces(solver.mesh, solver.p, solver.U, nut_b, {w: solver.mu_b[w] for w in patches}, patches, CofR,
-                   pRef=pRef - solver.p_offset, grad_limit=limit)      # p is held less p_offset
-    else:
-        nut_b = {w: (nut[w].value if nut else np.zeros(solver.mesh.patch[w].size)) for w in patches}
-        F = forces(solver.mesh, solver.p, solver.U, nut_b, solver.nu, patches, CofR, rhoInf=rhoInf, pRef=pRef,
-                   grad_limit=limit)
-        return force_coeffs(F, magUInf, lRef, Aref, dragDir, liftDir, rhoInf=rhoInf)
-    return force_coeffs(F, magUInf, lRef, Aref, dragDir, liftDir, rhoInf=rhoInf)
+        return forces(solver.mesh, solver.p, solver.U, nut_b, {w: solver.mu_b[w] for w in patches}, patches, CofR,
+                      pRef=pRef - solver.p_offset, grad_limit=limit)      # p is held less p_offset
+    nut_b = {w: (nut[w].value if nut else np.zeros(solver.mesh.patch[w].size)) for w in patches}
+    return forces(solver.mesh, solver.p, solver.U, nut_b, solver.nu, patches, CofR, rhoInf=rhoInf, pRef=pRef,
+                  grad_limit=limit)
+
+
+def solver_coeffs(solver, patches, CofR, magUInf, lRef, Aref, rhoInf, dragDir=(1, 0, 0), liftDir=(0, 0, 1), pRef=0.0):
+    """forceCoeffs of a host solver's current state; for a compressible solver rhoInf only scales the coefficients."""
+    return force_coeffs(solver_forces(solver, patches, CofR, rhoInf, pRef), magUInf, lRef, Aref, dragDir, liftDir,
+                        rhoInf=rhoInf)
 
 
 COEFF_ORDER = ["Cd", "Cd(f)", "Cd(r)", "Cl", "Cl(f)", "Cl(r)", "CmPitch", "CmRoll", "CmYaw", "Cs", "Cs(f)", "Cs(r)"]

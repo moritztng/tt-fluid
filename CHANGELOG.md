@@ -6,6 +6,40 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- buoyantPimpleFoam, the transient buoyant solver, in the float64 host solver and on one chip: rhoPimpleFoam's
+  time step with buoyantSimpleFoam's p_rgh corrector, `momentumPredictor` yes or no, and the wall condition
+  lumpedMassWallTemperature. Two time steps of the tutorial hotRoom from OpenFOAM v2412's own state at 200 s read
+  OpenFOAM to 2.8e-7 in U and 4.2e-9 in h, where OpenFOAM with another pressure preconditioner differs from itself by
+  2.9e-7 and 3.5e-9. Run to 2000 s with every solve at 1e-10 it gives OpenFOAM's heat through floor and ceiling
+  (26.420 W, -26.363 W) to 1e-5 %. Without dpdt in the energy equation the floor reads 9.7 % high.
+  One Blackhole chip, single precision, reads them to -0.17 % and -0.23 % (three runs, one state). The device
+  program carries p_rgh's wall gradient and the ceiling's temperature rise from step to step.
+- rhoPimpleFoam takes the tutorial RAS/angledDuct in the host solver: `SIMPLErho yes`, `turbOnFinalIterOnly no`,
+  field relaxation of p and pFinal (also as a table of the time), a DarcyForchheimer zone under a compressible
+  solver, and PIMPLE's residualControl of the outer correctors. Against OpenFOAM v2412 at 1e-14 linear tolerances:
+  1.8e-10 or better after two steps of the tutorial's 50 correctors, and the same corrector counts where the
+  criteria are met (12 + 2 by tolerance, 7 + 12 by relTol). The device program refuses these five.
+- rhoPimpleFoam with PIMPLE `consistent yes` (2.5e-11 against OpenFOAM v2412 over three steps of LES/pitzDaily's
+  state; the corrector without it is 1.2e-5 off), host solver and device program.
+- rhoPimpleFoam with `ddtSchemes backward`, thermo `eConst` and `Gauss LUST` on the energy (host solver): the
+  tutorial LES/pitzDaily runs with its own dictionaries and reads 2.6e-11 against OpenFOAM v2412 over three steps
+  (bar 1e-10). Its device program holds the levels before the old ones and follows the host on the emulator
+  (fields to 4.2e-5 of their range over three steps).
+- rhoPimpleFoam continues a backward run from a state with old-time files (`U_0`, `rho_0`, `p_0`, `k_0`, `phi_0`
+  and `uniform/time`) as OpenFOAM does, backward from the first step: LES/pitzDaily restarted at 0.002 s reads
+  1.5e-11 over two steps. Host solver; the device program refuses such a start.
+- The LES model kEqn under the compressible solvers (density in every term), graded with rhoPimpleFoam on
+  LES/pitzDaily's mesh over two steps of three outer correctors (2e-12 against OpenFOAM v2412, bar 1e-10).
+  A zeroGradient patch of alphat is read as one (it was taken for a wall function).
+- waveTransmissive on the pressure of rhoPimpleFoam (host solver), and the tutorial RAS/aerofoilNACA0012 of
+  rhoPimpleFoam as a graded case: two time steps read OpenFOAM v2412 to 6e-12, bar 1e-10.
+- rhoPimpleFoam, the transient compressible solver, in the host solver, on the emulator and on one chip (RAS/cavity 100 steps, RAS/aerofoilNACA0012 500
+  steps, within 4.5e-4 rms of the fp64 host solver): Euler in time,
+  energy in h (with dpdt) or in e (with the pressure work `div(phiv,p)`) and the time derivative of the kinetic
+  energy, hePsiThermo, PISO correctors with psi ddt(p) in the pressure equation. Two time steps of the tutorial RAS/cavity from OpenFOAM v2412's own state
+  read OpenFOAM to 1.4e-9 in U and 1.1e-9 in k, where OpenFOAM with another pressure preconditioner differs from
+  itself by 9.4e-10 and 2.0e-9. An enthalpy equation without dpdt, a pressure equation without psi ddt(p) and a
+  wrong old kinetic energy each fail the bar.
 - interFoam with k-omega SST on the mixture and with local time stepping (`localEuler`: `maxCo`, `maxAlphaCo`,
   `rDeltaTSmoothingCoeff`, `rDeltaTDampingCoeff`), `alphaApplyPrevCorr`, `hRef`, the flux correction before the first
   step, and the boundary conditions of a hull in a stream (`outletPhaseMeanVelocity`, `variableHeightFlowRate`,
@@ -32,7 +66,9 @@ All notable changes to this project are documented here. The format follows
   for SIMPLEC, a pressure equation without the convection of p, a per-face inlet velocity or a wrong Sutherland
   temperature each fail it (`tests/test_square_bend.py`). On the tutorial's 112,000-cell mesh the first 12 iterations
   agree to 1.6e-9. As shipped (`relTol 0.1`) the host run diverges; it needs `relTol 1e-6` (docs/accuracy.md
-  section 7). Not on the device yet.
+  section 7). On one chip the 112,000 cells run the tutorial's 156 iterations in fp32, 0.009 % to 0.04 % rms
+  from OpenFOAM's fields with that edit (14.2 s) and 0.04 % to 0.22 % with the case untouched and `--tsolve jacobi`
+  (7.6 s).
 
 ### Changed
 - A linear solve asked for more than single precision holds ends at the rounding floor of its system instead of
@@ -58,6 +94,25 @@ All notable changes to this project are documented here. The format follows
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Fixed
+- k-epsilon and realizable k-epsilon in single precision floored k and epsilon at 1e-6. The epsilon of a slow
+  buoyant flow lies below that (hotRoom: 5e-9), so its turbulence died: at 2000 s the heat through hotRoom's ceiling
+  read 65 % under OpenFOAM's. Both floors are now 1e-15 in either precision, as in OpenFOAM's double-precision build,
+  and the same run reads the ceiling to -0.23 % and the floor to -0.17 %. `kMin` and `epsilonMin` in the RAS
+  dictionary still override them. pitzDaily with k-epsilon and squareBend give the same bytes as before.
+- turbulentIntensityKineticEnergyInlet and turbulentMixingLengthDissipationRateInlet beside a mass flow rate
+  inlet moved their stored patch value when the matrix was built; OpenFOAM moves it at the evaluation after the
+  solve, and the laplacian's non-orthogonal correction reads the stored one. On angledDuct's sheared inlet cells k
+  was 7.1e-5 off after one corrector (now 4.3e-10).
+- rhoPimpleFoam drew turbulentInlet's noise once before the first step, as pimpleFoam does; OpenFOAM's
+  rhoPimpleFoam draws first in the first step (inlet values 0.16 m/s off on LES/pitzDaily).
+- HPC_motorbike Small on one chip pair with the default stack (`--pseg 4 --l1 3 --lsplit 1 --span-homes 1
+  --tabdense 530`) refused to lower, about 1.8 kB a core over its L1 budget, since inletOutlet stores its inflow
+  fraction between iterations. A step's outputs (a solve's iteration count and residual) are now written where their
+  values are final instead of at the end of the step, so the three U solves' counts no longer hold one-tile registers
+  through the pressure solve's multigrid setup. The stack lowers again with its flags unchanged (250 tiles, 133 of
+  them one-tile, from 253 and 136); `tests/test_stack_census.py` fails when that count grows.
+- `run_mesh --state-in` crashed with `KeyError: 'k.outlet.w'` on a state saved before inletOutlet stored its inflow
+  fraction. A fraction the file lacks now starts at zero, as OpenFOAM's inletOutlet starts it on a restart.
 - `ttfluid.tools.tutorial_census` counted a tutorial with a `setups.orig` directory (bump2D, turbulentFlatPlate) as
   one case read from `common` alone, which has no turbulence model. It now counts one case per setup, each read as
   the tutorial's Allrun assembles it.

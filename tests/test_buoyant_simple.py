@@ -27,7 +27,7 @@ def _step(arm=None):
         parts = s.mesh.merged[name] if name in s.mesh.merged else [(name, bc.value.size)]
         bc.value = np.concatenate([np.broadcast_to(np.asarray(d["boundary"][q]["value"], float), (n,)) for q, n in parts])
     if arm == "work":         # the energy equation without the work of gravity, rho (U . g)
-        s._energy_source = lambda: 0.0
+        s._energy_source = lambda K: 0.0
     if arm == "buoyancy":     # the pressure equation without the buoyancy flux
         s.ghf = 0 * s.ghf
     s.iterate()

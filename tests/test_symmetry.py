@@ -73,3 +73,14 @@ def test_bump2d_tutorial_vs_openfoam():
 def test_bump2d_without_the_transform_fails(monkeypatch):
     monkeypatch.setattr(fields, "symmetry_grad", lambda patch, T: T)
     assert bump2d() > 1e-7
+
+
+def test_merged_symmetry_planes_keep_their_own_normals():
+    """Mesh.merge_patches joins consecutive symmetryPlane patches with equal conditions (backwardFacingStep2D: two
+    planes with opposite normals). Each member keeps its own plane; one normal for the run was 0/0 there."""
+    from ttfluid.solver.mesh import Patch
+    a = Patch("lower", "symmetryPlane", 0, 2, Sf=np.array([[0.0, -1.0, 0.0], [0.0, -2.0, 0.0]]))
+    b = Patch("side", "symmetryPlane", 2, 1, Sf=np.array([[3.0, 0.0, 0.0]]))
+    run = Patch("lower+1", "symmetryPlane", 0, 3, Sf=np.concatenate([a.Sf, b.Sf]), parts=[a, b])
+    run.nf = run.Sf / np.linalg.norm(run.Sf, axis=1)[:, None]
+    assert np.array_equal(fields.symmetry_normal(run), [[0, -1, 0], [0, -1, 0], [1, 0, 0]])

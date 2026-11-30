@@ -5,7 +5,7 @@ run restarted from fields (its own last state, or OpenFOAM's at iteration N) wit
 
 The solver is built exactly as the lowering builds it (SimpleFoam, ell, fp32), with every boundary entry from CASE/0 and
 only the values from TIMEDIR (internalField and each patch's value; phi from TIMEDIR/phi when it is there, as
-createPhi), so the patch merging and the BC types are the lowering's. The state is what program.build wraps: every
+createPhi; a field TIMEDIR lacks, as after potentialFoam, keeps CASE/0's values), so the patch merging and the BC types are the lowering's. The state is what program.build wraps: every
 field's cells and patch values, and phi.
 
 --subs: the case's prep.py sub-cases (a 65M case does not fit one SimpleFoam): one sub-solver per chip on its sub-mesh,
@@ -35,8 +35,9 @@ def merged_fields(case, tdir):
     out = {}
     for f in simple.case_fields(case) + ("phi",):
         c, t = case / "0" / f, tdir / f
-        if not t.exists():
-            assert f == "phi" or not c.exists(), (f, "missing in", tdir)
+        if not t.exists():   # potentialFoam writes U, p and phi only: k, omega, nut start from 0/ as in OpenFOAM
+            if c.exists():
+                out[f] = foamio.read_field(c)
             continue
         dt = foamio.read_field(t)
         if not c.exists():

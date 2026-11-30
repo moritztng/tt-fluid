@@ -65,6 +65,42 @@ def test_icofoam_backward(cavity, backend):
     assert max(_steps(s, ref, ("0.005", "0.01", "0.015", "0.02", "0.025"))) < 1e-9
 
 
+def _under(ref, prefix):
+    return {k[len(prefix):]: v for k, v in ref.items() if k.startswith(prefix)}
+
+
+@pytest.fixture
+def cavity_saved(cavity):
+    """The cavity under backward with OpenFOAM's time directory 0.1 as its 0/: U, p, phi, the old-time files U_0 and
+    phi_0, and uniform/time (index 20). cavity_saved_v2412.npz: OpenFOAM's next two steps from that 0/ (`saved`) and
+    from the same 0/ without uniform/ (`plain`)."""
+    f = cavity / "system" / "fvSchemes"
+    f.write_text(f.read_text().replace("Euler", "backward"))
+    shutil.copytree(DATA / "cavity_saved", cavity / "0", dirs_exist_ok=True)
+    return cavity
+
+
+def test_backward_from_a_saved_state_is_refused(cavity_saved, monkeypatch):
+    """With uniform/time OpenFOAM's first step is a backward one and ours an Euler one: refused by file and key.
+    The arm, the refusal taken out, is 1e-4 from OpenFOAM."""
+    from ttfluid.solver import supported
+    ref = np.load(DATA / "cavity_saved_v2412.npz")
+    with pytest.raises(supported.Refused) as e:
+        PimpleFoam(cavity_saved, backend="ell", **QUIET)
+    assert [x[:3] for x in e.value.entries] == [("0/uniform/time", "index", "20")]
+    monkeypatch.setattr(supported, "saved_state", lambda case: [])
+    s = PimpleFoam(cavity_saved, backend="ell", **QUIET)
+    assert max(_steps(s, _under(ref, "saved/"), ("0.005", "0.01"))) > 5e-5
+
+
+def test_old_time_files_alone_do_not_change_the_start(cavity_saved):
+    """Without uniform/time OpenFOAM is at time index 0, ignores U_0 and phi_0 and starts backward with an Euler step."""
+    shutil.rmtree(cavity_saved / "0" / "uniform")
+    ref = np.load(DATA / "cavity_saved_v2412.npz")
+    s = PimpleFoam(cavity_saved, backend="ell", **QUIET)
+    assert max(_steps(s, _under(ref, "plain/"), ("0.005", "0.01"))) < 1e-9
+
+
 @pytest.mark.parametrize("dtype,bar", [(np.float64, 2e-6), (np.float32, 5e-6)])
 def test_icofoam_cavity_end_time(dtype, bar):
     """The stock tutorial (PCG and smoothSolver tolerances as shipped) at t = 0.5 against OpenFOAM's own stock run.
@@ -76,6 +112,15 @@ def test_icofoam_cavity_end_time(dtype, bar):
     assert abs(s.t - 0.5) < 1e-12
     assert maxrel(np.asarray(s.U.internal, float), ref["U"]) < bar
     assert maxrel(np.asarray(s.p.internal, float), ref["p"]) < bar
+
+
+def test_run_steps_to_the_end_time_of_the_case(cavity):
+    """endTime is a time, not a count: 0.015 at deltaT 0.005 is three steps, and max_iter still caps them."""
+    _edit(cavity, "system/controlDict", "endTime         0.5;", "endTime         0.015;")
+    s = PimpleFoam(cavity, backend="ell", **QUIET)
+    history, _ = s.run(write=False)
+    assert len(history) == 3 and abs(s.t - 0.015) < 1e-12
+    assert len(PimpleFoam(cavity, backend="ell", **QUIET).run(max_iter=2, write=False)[0]) == 2
 
 
 @pytest.mark.parametrize("drop", ["ddt", "ddt_corr"])
@@ -279,7 +324,7 @@ def test_les_with_another_model_coefficient_fails(pitz_les):
 
 
 @pytest.mark.parametrize("old,new,error,says", [
-    ("LESModel        Smagorinsky;", "LESModel dynamicLagrangian;", ValueError, "dynamicLagrangian"),
+    ("LESModel        Smagorinsky;", "LESModel dynamicLagrangian;", NotImplementedError, "dynamicLagrangian"),
     ("delta           cubeRootVol;", "delta vanDriest;", NotImplementedError, "vanDriest")])
 def test_les_model_or_delta_not_implemented_is_refused(pitz_les, old, new, error, says):
     f = pitz_les / "constant" / "turbulenceProperties"
@@ -525,7 +570,7 @@ def test_a_run_from_a_saved_state_goes_on_averaging(pitz_les):
 def test_field_average_with_a_window_is_refused(pitz_les):
     f = pitz_les / "system" / "controlDict"
     f.write_text(f.read_text() + AVERAGE % "window 1e-5;")
-    with pytest.raises(NotImplementedError, match="fieldAverage of U"):
+    with pytest.raises(NotImplementedError, match="fields U"):
         PimpleFoam(pitz_les, backend="ell", **QUIET)
 
 
