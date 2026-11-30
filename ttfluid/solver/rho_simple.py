@@ -253,11 +253,8 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
     from the mass the domain started with."""
     pressure = "p_rgh"
     restart_rho = False      # its createFields.H never reads 0/rho
-    device = False           # the device program of this solver is not graded: float32 is refused until it is
 
     def __init__(self, case, **kw):
-        if not self.device and np.dtype(kw.get("dtype", np.float64)) != np.float64:
-            raise NotImplementedError("buoyantSimpleFoam: the float64 host solver only, the device program is not built")
         super().__init__(case, **kw)
         m, ops, th = self.mesh, self.ops, self.thermo
         g = np.asarray([float(t) for t in read_dict(self.case.path / "constant/g")["value"] if t not in "()"])
