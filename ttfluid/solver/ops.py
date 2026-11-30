@@ -40,6 +40,8 @@ class Surf:
     def __rmul__(self, o): return self._op(o, lambda a, b: b * a)
     def __radd__(self, o): return self._op(o, lambda a, b: b + a)
     def __neg__(self): return Surf(-self.i, {k: -v for k, v in self.b.items()})
+    def __truediv__(self, o): return self._op(o, lambda a, b: a / b)
+    def __abs__(self): return Surf(np.abs(self.i), {k: np.abs(v) for k, v in self.b.items()})
 
 
 class FaceOps:
@@ -69,6 +71,23 @@ class FaceOps:
 
     def flux(self, v, vb):
         return Surf(*fvc.flux(v, vb, self.mesh))
+
+    def interior(self, s):
+        """s on the internal faces, zero on the patches."""
+        return Surf(s.i, {k: 0.0 * v for k, v in s.b.items()})
+
+    def unit_flux(self, v, vb, eps):
+        """Sf . (v_f / (|v_f| + eps)), v_f the cell vectors v interpolated to the faces (interFoam's nHatf)."""
+        f = self.interp(v, vb)
+        u = lambda a, Sf: fvm._dot(a / (np.sqrt(fvm._dot(a, a)) + eps)[:, None], Sf)
+        return Surf(u(f.i, self.mesh.Sf), {k: u(x, self.mesh.patch[k].Sf) for k, x in f.b.items()})
+
+    def scheme_flux(self, phi, field, limiter):
+        """phi times the field on the faces by a limited scheme (fvc::flux(phi, field, scheme)); patch value on patches.
+        limiter None: upwind."""
+        w = fvm.upwind_weights(phi.i) if limiter is None else fvm.limited_weights(field, phi.i, limiter)
+        return Surf(phi.i * fvc.interpolate(self.mesh, field.internal, w),
+                    {k: v * field.bc[k].value for k, v in phi.b.items()})
 
     def surface(self, i, b):
         """A face field read from disk (internal faces in face order, {patch: values})."""
@@ -325,6 +344,21 @@ class EllOps:
 
     def flux(self, v, vb):
         return _dot(self.e.Sf, self.interp(v, vb))
+
+    def interior(self, s):
+        return np.where(self.e.internal, s, 0)
+
+    def unit_flux(self, v, vb, eps):
+        f = self.interp(v, vb)
+        return _dot(f / (np.sqrt(_dot(f, f)) + eps)[..., None], self.e.Sf)
+
+    def scheme_flux(self, phi, field, limiter):
+        e, x = self.e, field.internal
+        w = (e.side * phi >= 0) if limiter is None else self._limited_wown(field, e.side * phi, limiter)
+        xo, own = self.nb(x), e.side > 0
+        xP, xN = np.where(own, x[:, None], xo), np.where(own, xo, x[:, None])
+        bv = self.bslots({k: b.value for k, b in field.bc.items()}, x)
+        return np.where(e.internal, phi * (w * (xP - xN) + xN), np.where(e.boundary, phi * bv, 0))
 
     def surface(self, i, b):
         """A face field read from disk as per-slot values, signed outward from each row cell."""
@@ -652,7 +686,12 @@ class EllOps:
         return np.where(_b(e.internal[r], ff), ff, 0)
 
     def _limited_linear_wown(self, field, phiO, k):
-        """limitedLinear(k) owner weight per slot (NVDTVD r; OpenFOAM's sign(0) = +1)."""
+        """limitedLinear(k) owner weight per slot."""
+        return self._limited_wown(field, phiO, lambda r: np.maximum(np.minimum((2.0 / max(k, 1e-15)) * r, 1.0), 0.0))
+
+    def _limited_wown(self, field, phiO, limiter):
+        """Owner weight per slot of a limited scheme: limiter(r) of the way from upwind to linear (NVDTVD r;
+        OpenFOAM's sign(0) = +1)."""
         e = self.e
         x = field.internal
         g, _ = self.grad(field)
@@ -668,7 +707,7 @@ class EllOps:
         big = np.abs(gradcf) >= 1000 * np.abs(gradf)
         with np.errstate(divide="ignore", invalid="ignore"):
             r = np.where(big, 2 * 1000 * sgn(gradcf) * sgn(gradf) - 1, 2 * (gradcf / gradf) - 1)
-        lim = np.maximum(np.minimum((2.0 / max(k, 1e-15)) * r, 1.0), 0.0)
+        lim = limiter(r)
         return (lim * e.wown + (1 - lim) * (phiO >= 0)).astype(self.dtype)
 
     def ddt(self, field, rDeltaT, old, c=1.0):
