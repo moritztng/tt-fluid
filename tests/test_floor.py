@@ -36,13 +36,24 @@ def _emulated(case, n=2):
     return Emulator(build(s, n)).run()
 
 
-def test_bicgstab_past_the_floor_stays_finite_on_the_device_program(pitz):
+VARIANTS = [("USOLVE", "bicgstab"), ("USOLVE", "bicgstab3"), ("BJOINT", True)]   # pbicgstab, _multi, _joint
+
+
+@pytest.mark.parametrize("flag,value", VARIANTS)
+def test_bicgstab_past_the_floor_stays_finite_on_the_device_program(pitz, monkeypatch, flag, value):
+    from ttfluid.resident import krylov
+
+    monkeypatch.setattr(krylov, flag, value)
     h = _emulated(pitz)
     assert len(h) == 2 and all(np.isfinite(v) for row in h for v in row.values()), h
     assert all(row[k] < 100 for row in h for k in ("its0", "its1", "its3", "its4")), h   # U, k, omega: not the 1000 cap
 
 
-def test_bicgstab_past_the_floor_without_the_exit_fails(pitz, monkeypatch):
+@pytest.mark.parametrize("flag,value", VARIANTS)
+def test_bicgstab_past_the_floor_without_the_exit_fails(pitz, monkeypatch, flag, value):
+    from ttfluid.resident import krylov
+
+    monkeypatch.setattr(krylov, flag, value)
     monkeypatch.setattr(linsolve, "FLOOR", 0.0)
     h = _emulated(pitz)
     assert not all(np.isfinite(v) for row in h for v in row.values())
