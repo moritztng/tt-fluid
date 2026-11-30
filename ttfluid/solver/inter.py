@@ -75,32 +75,35 @@ def mules_limit(mesh, rDeltaT, psi, phi_b, corr, n_iter, psi_max=1.0, psi_min=0.
     return Surf(lam, lam_b)
 
 
-def mules_limit_ell(e, rDeltaT, x, xg, fixes, phi_s, corr, n_iter, V, psi_max=1.0, psi_min=0.0):
-    """mules_limit on the cell-centric layout (ell.Ell): the form the device runs. Every per-slot array is (nCells, S)
-    and outward positive from the row's cell. x: cell values, xg: the ghost (patch face) values, fixes: per ghost,
-    whether its patch fixes the value, phi_s: the full flux (read on patch slots only), corr: the flux correction.
-    One gather of psi, then two gathers per limiter iteration (the other cell's lambda+ and lambda-); the rest is
-    per-slot arithmetic and row sums. Both sides of a face take the same minimum, so lambda is one value per face."""
-    nC = len(x)
-    ext = lambda a, g: np.concatenate([a, g])[e.nbr]
-    xo = ext(x, xg)
-    seen = e.internal | (e.boundary & ext(np.zeros(nC, bool), fixes))
-    mx = np.minimum(np.where(seen, xo, psi_min).max(1), psi_max)
-    mn = np.maximum(np.where(seen, xo, psi_max).min(1), psi_min)
+def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0, psi_min=0.0):
+    """mules_limit on the cell-centric backend: the form the device runs. Every per-slot array is (nCells, S) and
+    outward positive from the row's cell. x: cell values, xb: {patch: values}, fixes: {patch: whether it fixes the
+    value}, phi_s: the full flux (read on patch slots only), corr: the flux correction. One gather of psi, then two
+    gathers per limiter iteration (the other cell's lambda+ and lambda-); the rest is per-slot arithmetic and row
+    folds. Both sides of a face take the same minimum, so lambda is one value per face."""
+    e = ops.e
+    tiny = ROOTVSMALL if ops.dtype == np.float64 else 1e-18       # OpenFOAM's ROOTVSMALL at each precision
+    fixed = e.boundary & (ops.bslots({k: np.full(e.ghost[k].stop - e.ghost[k].start, float(v)) for k, v in fixes.items()},
+                                     ops.V) > 0)
+    xo = np.where(e.internal, ops.nb(x), ops.bslots(xb, x))
+    seen = e.internal | fixed
+    mx = np.minimum(ops.rowmax(np.where(seen, xo, psi_min), x * 0 + psi_min), psi_max)
+    mn = np.maximum(ops.rowmin(np.where(seen, xo, psi_max), x * 0 + psi_max), psi_min)
     c = np.where(e.mask, corr, 0.0)
     pos = np.where(e.side > 0, c > 0, c >= 0)     # a zero correction counts as the owner's inflow, from both sides
-    sum_p, msum_m = np.where(pos, c, 0.0).sum(1), np.where(pos, 0.0, -c).sum(1)
-    room_up = V * (rDeltaT * mx - x * rDeltaT)
-    room_down = V * (x * rDeltaT - rDeltaT * mn)
+    sum_p, msum_m = ops.rowsum(np.where(pos, c, 0.0)), ops.rowsum(np.where(pos, 0.0, -c))
+    room_up = ops.V * (rDeltaT * mx - x * rDeltaT)        # what a cell may still gain, and lose
+    room_down = ops.V * (x * rDeltaT - rDeltaT * mn)
     out = e.internal | (e.boundary & ((phi_s + c) > SMALL * SMALL))     # a patch face is limited only where the flux leaves
-    lam, zg = np.ones(c.shape), np.zeros(len(xg))
+    unit = lambda v: np.minimum(np.maximum(v, 0.0), 1.0)
+    lam = c * 0 + 1.0
     for _ in range(n_iter):
         lc = lam * c
-        slp, mslm = np.where(lc > 0, lc, 0.0).sum(1), np.where(lc > 0, 0.0, -lc).sum(1)
-        lam_m = np.clip((slp + room_up) / (msum_m + ROOTVSMALL), 0.0, 1.0)
-        lam_p = np.clip((mslm + room_down) / (sum_p + ROOTVSMALL), 0.0, 1.0)
+        slp, mslm = ops.rowsum(np.where(lc > 0, lc, 0.0)), ops.rowsum(np.where(lc > 0, 0.0, -lc))
+        lam_m = unit((slp + room_up) / (msum_m + tiny))          # limits a cell's inflows
+        lam_p = unit((mslm + room_down) / (sum_p + tiny))        # limits a cell's outflows
         mine = np.where(pos, lam_p[:, None], lam_m[:, None])                      # my outflow, or my inflow
-        theirs = np.where(pos, ext(lam_m, zg), ext(lam_p, zg))                    # is the other cell's inflow, outflow
+        theirs = np.where(pos, ops.nb(lam_m), ops.nb(lam_p))                      # is the other cell's inflow, outflow
         lam = np.where(out, np.minimum(lam, np.where(e.internal, np.minimum(mine, theirs), mine)), lam)
     return lam
 
@@ -189,9 +192,8 @@ class InterFoam:
         ops, a = self.ops, self.alpha
         if ops.name == "face":
             return mules_limit(self.mesh, rDeltaT, a, un.b, corr, self.nLimiterIter)
-        xg = ops.ghosts({k: b.value for k, b in a.bc.items()}, a.internal)
-        fixes = ops.ghosts({k: np.full(b.patch.size, float(b.fixes_value)) for k, b in a.bc.items()}, a.internal) > 0
-        return mules_limit_ell(ops.e, rDeltaT, a.internal, xg, fixes, un, corr, self.nLimiterIter, self.mesh.V)
+        return mules_limit_ell(ops, rDeltaT, a.internal, {k: b.value for k, b in a.bc.items()},
+                               {k: b.fixes_value for k, b in a.bc.items()}, un, corr, self.nLimiterIter)
 
     def alpha_step(self, rDeltaT):
         """alphaEqn.H with MULESCorr: returns the alpha flux of the step. Runs on either backend."""
