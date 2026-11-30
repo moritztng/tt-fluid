@@ -360,3 +360,55 @@ residual falls from 0.20 to 0.029), so its fields depend on the preconditioner. 
 to the residual OpenFOAM's 67 iterations reach, and is compared with a converged OpenFOAM run of the same case. The
 bar is how far OpenFOAM's own 67-iteration run is from that converged run. `bench/fieldgrade.py RUN REF --bar U=1.24e-3 --bar p=9.1e-3`
 prints the grade for a device state or an OpenFOAM time directory.
+
+## 6. interFoam against OpenFOAM v2412 (damBreak, laminar)
+
+The case is the damBreak tutorial (`cases/damBreak`, 2,268 cells): a water
+column collapses under gravity, runs along the floor, hits an obstacle and splashes. Every reference is OpenFOAM v2412
+in double precision. Error is the largest difference over the internal field divided by the largest reference value.
+
+**Single steps.** The numpy solver in fp64, started from OpenFOAM's state at rest and at t = 0.2 s and solved tightly,
+reproduces OpenFOAM's time steps to below 1e-9 in alpha.water, U and p_rgh, with face loops and with the cell-centric
+operators the device program is traced from (`tests/test_interfoam.py`). The controls fail the same test: without
+interface compression alpha is 3.4e-2 off, without the MULES limiter 4.1e-2, with sigma = 0 the velocity 2.4e-3.
+
+**The device program.** Two steps from OpenFOAM's t = 0.2 s state (dt 0.0005 s, solves to 1e-7), one Blackhole chip
+of a Galaxy, fp32:
+
+| | alpha.water | U | p_rgh | alpha bounds |
+|---|---|---|---|---|
+| chip against OpenFOAM | 6.2e-6 | 3.2e-4 | 1.0e-4 | -5.1e-8, 1 + 2.4e-7 |
+| chip against the fp32 emulator | 1.1e-6 (worst field) | | | iteration counts equal |
+| fp32 emulator against the fp64 numpy solver, same solve tolerance | 3.3e-7 | 3.3e-6 | 3.4e-6 | |
+| chip, interface compression off | 6.0e-2 | 1.9e-1 | 4.0e-2 | fails |
+| chip, MULES limiter skipped | 8.4e-2 | 6.8e-1 | 6.6e-2 | -0.037, 1.020: unbounded, fails |
+
+The 1e-4 in U and p_rgh against OpenFOAM is the 1e-7 solve tolerance of both runs, not precision: against the fp64
+solver at the same tolerance the fp32 program is 3e-6. Bars in the test: alpha 3e-6, U and p_rgh 3e-5 against the fp64
+solver. The two failing arms are `--broken-arm no-compression` and `--broken-arm no-limiter` of `ttfluid.device.run_mesh`.
+
+**The water front.** From rest with a fixed step of 0.0005 s, the chip against OpenFOAM run with the same fixed step
+(the tutorial's adjustable step is a CPU-solver feature; OpenFOAM's own fixed-step and adjustable runs differ after
+the splash). Front: the last alpha = 0.5 crossing along the floor, in % of the tank length L = 0.584 m. Depth: the
+integral of alpha up the left wall, in % of the initial column height 0.292 m. Volume: the integral of alpha.
+
+| t [s] | steps | front chip [m] | front OpenFOAM [m] | front error [% of L] | depth error [% of H] | volume / initial | volume error vs OpenFOAM [%] | mean abs alpha error | alpha min, max - 1 |
+|---|---|---|---|---|---|---|---|---|---|
+| 0.1 | 200 | 0.25525 | 0.25525 | +0.000 | +0.000 | 1.0000049 | +0.00049 | 1.19e-06 | -4.3e-10, 3.8e-06 |
+| 0.2 | 400 | 0.30206 | 0.30206 | +0.001 | +0.001 | 1.0000108 | +0.00108 | 3.55e-06 | -6.4e-08, 6.8e-06 |
+| 0.3 | 600 | 0.30268 | 0.30268 | +0.001 | +0.001 | 1.0000126 | +0.00182 | 2.22e-05 | -4.3e-09, 9.9e-06 |
+| 0.4 | 800 | 0.30426 | 0.30426 | +0.000 | +0.001 | 0.9912124 | -0.00318 | 5.75e-04 | -2.1e-11, 1.2e-05 |
+| 0.45 | 900 | 0.30434 | 0.30434 | +0.000 | +0.000 | 0.9882510 | +0.04557 | 8.45e-04 | -5.5e-09, 1.2e-05 |
+| 1 | 2000 | (no floor crossing) | (none) | | +7.225 | 0.9857184 | +0.00529 | 2.51e-02 | -2.5e-09, 3.8e-06 |
+
+The bar is 0.5 % of L for the front and 0.1 % for the retained volume up to 0.45 s; the chip is at 0.001 % and
+0.046 %. The front reaches the obstacle (x = 0.292 m) at 0.2 s, so after that the floor front only tests the water
+held against it; the depth and the volume carry the comparison from there. The volume falls below 1 after 0.3 s
+because water leaves through the open top, in OpenFOAM too. After the splash (about 0.5 s) the flow is chaotic and
+fp32 and fp64 runs separate cell by cell: at 1 s the mean alpha difference is 2.5e-2 and the wall depth 7 % off, while
+the retained volume still agrees to 0.005 %. The fp64 numpy solver with the same fixed step stays on OpenFOAM to 3.3e-8
+in mean alpha at 1 s, so that separation is precision in a chaotic flow, not the algorithm. alpha stays within 1.2e-5
+of [0, 1] over all 2,000 steps.
+
+Not graded: any other interFoam case, turbulence with interFoam, the adjustable time step on the device.
+

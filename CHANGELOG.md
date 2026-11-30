@@ -27,7 +27,9 @@ All notable changes to this project are documented here. The format follows
   tutorial (`cases/damBreak`) single time steps read OpenFOAM v2412 to 1e-9 in fp64 on both backends, and the
   tutorial's own 494 steps to 1 s follow OpenFOAM step for step with converged solves. The fp32 device program on the
   emulator sits 3.3e-6 from the fp64 solver after two steps; without the compression flux or the limiter it fails.
-  No chip run yet. The device program takes a fixed time step. Refused: `nAlphaSubCycles` above 1, `MULESCorr no`,
+  On one Blackhole chip two steps from OpenFOAM's t = 0.2 s state are 6.2e-6 (alpha), 3.2e-4 (U) and 1.0e-4 (p_rgh)
+  from OpenFOAM and 1.1e-6 from the emulator; the water front over 0.1 to 0.45 s (fixed step) is within 0.001 % of the
+  tank length of OpenFOAM's (docs/accuracy.md section 6). The device program takes a fixed time step. Refused: `nAlphaSubCycles` above 1, `MULESCorr no`,
   `momentumPredictor yes`, more than one outer corrector, a turbulence model. Not implemented: moving meshes,
   interIsoFoam, more than two phases, phase change.
 - LES Smagorinsky (delta `cubeRootVol`) in the host reference solver for pisoFoam and pimpleFoam: two steps on
