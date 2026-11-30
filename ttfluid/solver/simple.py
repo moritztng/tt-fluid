@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from . import fvc, linsolve, supported
-from .fields import PressureInletOutletVelocity, VolField
+from .fields import FixedFluxPressure, PressureInletOutletVelocity, VolField
 from .foamio import read_dict
 from .mesh import Mesh
 from .ops import EllOps, FaceOps, add_source
@@ -54,7 +54,7 @@ class Case:
         self.path = Path(case)
         self.solution = _dict(self.path / "system/fvSolution")
         self.schemes = _dict(self.path / "system/fvSchemes")
-        self.control = _dict(self.path / "system/controlDict")
+        self.control = supported.control(self.path)
         self.transport = _dict(self.path / "constant/transportProperties")
 
     def solver_controls(self, name):
@@ -138,6 +138,9 @@ class SimpleFoam:
         model = turbulence_model(self.case.path) if turbulence else "laminar"
         supported.check(self.case.path, transported=("U",) + supported.TRANSPORTED.get(model, ()),
                         turbulence=turbulence, backend=backend)
+        skipped = supported.function_objects(self.case.control)[1]
+        if skipped:      # they only write output; the ones that change the solve were refused above
+            log("system/controlDict function objects not run: " + ", ".join(f"{n} ({t})" for n, t in skipped))
         self.mesh = m = case_mesh(self.case.path, merge_patches)
         for q in m.patches:     # coupled patches whose faces do not match one to one need interpolation weights
             if q.type in ("cyclicAMI", "cyclicACMI", "cyclicSlip", "mixingPlane", "wedge"):
@@ -209,6 +212,8 @@ class SimpleFoam:
             r = MRF(self.case.path, m)
             if r.active:
                 self.mrf = r
+                if any(isinstance(b, FixedFluxPressure) for b in self.p.bc.values()):
+                    raise NotImplementedError("fixedFluxPressure with MRFProperties (the relative patch flux)")
                 r.correct_boundary_velocity(self.U)
                 k, self.mrf_flux = self.ops.surface(r.keep_i, r.keep_b), self.ops.surface(r.flux_i, r.flux_b)
                 self.mrf_keep = k * k        # surface() signs a face value by side; a mask has none
@@ -312,6 +317,9 @@ class SimpleFoam:
             gp, _ = ops.grad(p)
             phiHbyA = phiHbyA + ops.interp(rAtU - rAU) * ops.snGrad(p, gp) * ops.magSf
             HbyA = HbyA - (rAU - rAtU)[:, None] * gp
+        for n, b in p.bc.items():                                          # constrainPressure
+            if isinstance(b, FixedFluxPressure):
+                b.set_flux_gradient(ops.patch_flux(phiHbyA, n), U, rAtU)
         alpha = self.case.relax("p", "fields")
         p0 = p.internal.copy() if 0 < alpha < 1 else None
         # the patches whose value moves with the solution (totalPressure, fixedMean): p.relax() relaxes them too

@@ -168,9 +168,9 @@ def coeff_hook(solver, func="forceCoeffsAll"):
     constant M = Sf e^T + e Sf^T - 2/3 (Sf.e) I (Sf & devTwoSymm(G) & e = M:G), so a traced run (resident program)
     carries it as a few multiply-adds per car face and one sum per patch and coefficient."""
     if ":" in func:   # "CONTROLDICT:FUNC": the function from another controlDict (a device case copy without functions)
-        from .simple import _dict
+        from .foamio import read_dict
         path, func = func.rsplit(":", 1)
-        fd = _dict(path)["functions"][func]
+        fd = read_dict(path, tolerant=("functions",))["functions"][func]
     else:
         fd = solver.case.control["functions"][func]
     f1 = lambda k, d: _num(fd.get(k, d))[-1]
