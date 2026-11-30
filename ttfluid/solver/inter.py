@@ -291,6 +291,8 @@ class InterFoam(PimpleFoam):
         # implicit upwind predictor: ddt(alpha) + div(phi, alpha) = 0
         M = ops.ddt(a, rDeltaT, a.internal.copy())
         M += ops.div(phi, a, "upwind", bounded=False)
+        if self.divU:      # alphaSuSp.H: fvm::Sp(divU, alpha), divU = div(phi). It is what keeps the predictor bounded
+            M += ops.Sp(-1.0 * ops.surface_integrate(phi), a)               # on a flux that is not yet solenoidal
         M.solve(self.case.solver_controls(a.name))
         aphi = upwind = ops.scheme_flux(phi, a, None)       # the matrix's flux: phi times the upwind value of the new alpha
 
@@ -336,6 +338,7 @@ class InterFoam(PimpleFoam):
         return 0.5 * s.max() * self.deltaT, 0.5 * (near * s).max() * self.deltaT
 
     damp_w = None
+    divU = True
 
     def state_holders(self):
         """What the device program carries from step to step beside the fields and phi: under localEuler the mass flux
