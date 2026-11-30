@@ -14,11 +14,12 @@ All notable changes to this project are documented here. The format follows
   scheme is found through `divSchemes default` as in OpenFOAM.
 
 ### Fixed
-- k-omega SST beside a `slip`, `symmetry` or `zeroGradient` patch of `nut`: the patch value of nut is the cell's
-  value, as OpenFOAM's `correctBoundaryConditions` leaves it. tt-fluid computed it from the SST formula with the
-  patch's own strain rate, as on a calculated patch. On pitzDaily with its upper wall turned into a slip patch the
-  third iteration was off by 8e-2 in velocity and now agrees with OpenFOAM v2412 to 5e-11. This changes every SST case
-  with such a patch, HPC_motorbike's slip sides included; its published numbers have not been rerun with it.
+- Turbulent viscosity on a patch where `nut` itself is `slip`, `symmetry` or `zeroGradient`: the patch value is the
+  cell's value, as OpenFOAM's `correctBoundaryConditions` leaves it. tt-fluid computed it from the model's formula
+  with the patch's own strain rate, as on a calculated patch. This holds for every RAS model. On pitzDaily with its
+  upper wall turned into a slip patch the third k-omega SST iteration was off by 8e-2 in velocity and now agrees with
+  OpenFOAM v2412 to 4e-11. HPC_motorbike is not affected: its velocity slips on the sides and the roof, but its `nut`
+  there is `calculated`, and the lowered Small image is byte-identical with and without the change.
 
 ### Added
 - Turbulence models beside k-omega SST: k-epsilon, realizable k-epsilon, Spalart-Allmaras and laminar flow, in the
