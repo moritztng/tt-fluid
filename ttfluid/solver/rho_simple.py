@@ -273,16 +273,30 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         if self.pref is not None:      # setReference to the value p_rgh has in pRefCell
             hot[int(np.argmax(self.pref[0]))] = 1.0
         self._hot = hot
+        # A closed volume's pressure climbs with its temperature (more than 1000 Pa in buoyantCavity) while p_rgh
+        # spans about 1 Pa and only its gradient acts. Single precision keeps that span: p_rgh is held less its
+        # reference-cell value and never receives the climb, which p alone carries.
+        self.level = self.p_offset != 0 and self.pref is not None
+        if self.level:
+            p = self.p
+            a = float(np.sum(hot * p.internal))
+            p.internal = p.internal - a
+            for b in p.bc.values():
+                b.value = b.value - a
 
     @staticmethod
     def device_level(case):
         """The pressure level a float32 solver of this case holds p and p_rgh less: the mean of 0/p."""
         return float(np.mean(np.asarray(read_field(Path(case) / "0/p")["internal"], np.float64)))
 
-    def state_levels(self):
-        """What a device state's pressures lack against this solver's (resident.program.apply_state)."""
+    def state_levels(self, state):
+        """What a device state's pressures lack against this solver's (resident.program.apply_state). In a closed
+        volume the state's p_rgh also lacks the climb its p carries: p - rho gh - p_rgh in the reference cell."""
         d = self.device_level(self.case.path) - self.p_offset
-        return {"p_rgh": d, "p": d}
+        c = int(np.argmax(self._hot))
+        climb = 0.0 if self.level or self.pref is None else float(
+            np.float64(state["p"][c]) - np.float64(state["rho"][c]) * np.float64(self.gh[c]) - np.float64(state["p_rgh"][c]))
+        return {"p_rgh": d + climb, "p": d}
 
     def _thermo_p(self):
         p = VolField.read(self.mesh, self.case.path / "0/p")
@@ -356,8 +370,9 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         U.internal[:, ~m.solutionD] = 0.0
         U.correct_bc()
         self._set_p()
-        if self.pref is not None:      # closed volume: the level that holds the initial mass, then p_rgh follows
+        if self.pref is not None:      # closed volume: the level that holds the initial mass
             V, pt = m.V, th.p
             shift = (self.initialMass - np.sum(th.psi * (pt.internal + self.p_offset) * V)) / np.sum(th.psi * V)
             self._set_p(shift)
-            self._set_p_rgh()
+            if not self.level:         # p_rgh follows, as in OpenFOAM
+                self._set_p_rgh()

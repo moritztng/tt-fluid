@@ -56,8 +56,14 @@ def _three(monkeypatch, **kw):
     s = open_case(CASE, backend="ell", log=lambda *a, **k: None, **kw)
     for _ in range(3):
         s.iterate()
-    return {"U": np.asarray(s.U.internal, float), "T": np.asarray(s.thermo.T.internal, float),
-            "p_rgh": np.asarray(s.p.internal, float) + s.p_offset}
+    return {"U": np.asarray(s.U.internal, float), "T": np.asarray(s.thermo.T.internal, float), "p_rgh": _p_rgh(s)}
+
+
+def _p_rgh(s):
+    """The absolute p_rgh of a solver that may hold it less a level and less the closed volume's climb."""
+    f = lambda v: np.asarray(v, np.float64)
+    held, c = f(s.p.internal), int(np.argmax(s._hot))
+    return held + s.p_offset + (f(s.thermo.p.internal) - f(s.rho) * f(s.gh) - held)[c]
 
 
 def test_single_precision_needs_the_gauge_pressure(monkeypatch):
@@ -77,11 +83,32 @@ def test_a_device_state_gets_its_pressure_level_back(monkeypatch):
     monkeypatch.setattr(rho_simple.BuoyantSimpleFoam, "device", True)
     host = open_case(CASE, backend="ell", log=lambda *a, **k: None)
     dev = open_case(CASE, backend="ell", dtype=np.float32, log=lambda *a, **k: None)
-    level = host.state_levels()
-    assert dev.p_offset > 9e4 and dev.state_levels() == {"p_rgh": 0.0, "p": 0.0}
+    state = {"p": dev.thermo.p.internal, "rho": dev.rho, "p_rgh": dev.p.internal}
+    level = host.state_levels(state)
+    assert dev.p_offset > 9e4 and dev.state_levels(state) == {"p_rgh": 0.0, "p": 0.0}
     for f, g in ((host.p, dev.p), (host.thermo.p, dev.thermo.p)):
         assert np.abs(g.internal + level[f.name] - f.internal).max() < 0.02      # float32 of a field 1 Pa wide
         assert np.abs(g.internal - f.internal).max() > 9e4
+
+
+def test_single_precision_keeps_the_climb_of_a_closed_volume_out_of_p_rgh(monkeypatch):
+    """The cavity is closed, so its pressure climbs as it warms (40 Pa in ten iterations here, more than 1000 Pa in
+    the tutorial) while p_rgh spans 1 Pa. The float32 solver gives the climb to p alone and holds p_rgh within that
+    span; handed the climb as OpenFOAM hands it, the field loses the digits its gradient needs."""
+    monkeypatch.setattr(rho_simple.BuoyantSimpleFoam, "device", True)
+
+    def run(n=10, level=None, **kw):
+        s = open_case(CASE, backend="ell", log=lambda *a, **k: None, **kw)
+        if level is not None:
+            s.level = level
+        for _ in range(n):
+            s.iterate()
+        return s
+
+    host, dev, fed = run(), run(dtype=np.float32), run(dtype=np.float32, level=False)
+    assert np.abs(dev.p.internal).max() < 2 and np.mean(dev.thermo.p.internal) > 20
+    assert abs(np.mean(_p_rgh(dev) - host.p.internal)) < 0.05
+    assert np.abs(fed.p.internal).max() > 20      # the arm that feeds the climb back into p_rgh
 
 
 def test_the_device_precision_is_refused_by_name():
