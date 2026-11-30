@@ -19,6 +19,7 @@ Each case is opened in its own process, so one that runs out of memory or time i
     python3 bench/tutorials.py chip WORK --json OUT.json --tutorial T [--chips K]   # needs Tenstorrent chips
     python3 bench/tutorials.py arm WORK --tutorial T --edit FILE OLD NEW
     python3 bench/tutorials.py readme README.md --json OUT.json
+    python3 bench/tutorials.py refusals|shares|table . --json OUT.json      # markdown to stdout
 
 `grade` takes the tutorials that load. OpenFOAM first runs each as shipped (WORK/shipped; to endTime, or CAP
 iterations or time steps if that is longer) and its end state becomes the 0/ of a second copy (WORK/tight) in which
@@ -30,7 +31,8 @@ max |ours - OpenFOAM| / max |OpenFOAM| over the cells (a vector by its magnitude
 from a uniform initial field OpenFOAM does not reproduce itself (docs/accuracy.md). `chip` runs one tutorial as shipped for STEPS steps on the device and compares it
 with the float64 solver's STEPS steps of the same case: every field inside BAR_CHIP. `arm` repeats one tutorial with one
 text of one dictionary changed on the solver's side only, to show the check fails on a wrong entry. `readme` writes
-the counts per solver between the two marker lines of a document.
+the counts per solver between the two marker lines of a document; `refusals` ranks the refused entries by the
+tutorials each stops and `shares` counts per solver class.
 """
 import argparse
 import functools
@@ -162,7 +164,8 @@ def one(case):
                  "detail": " | ".join(map(str, e.entries[0][:3]))}
         except Exception as e:  # noqa: BLE001 - whatever the solver raises is the finding
             r = {"status": "CRASHES", "detail": f"{type(e).__name__}: {' '.join(str(e).split())[:160]}"}
-    print(json.dumps(dict(r, solver=app)))
+        f = tutorial_census.features(d)
+    print(json.dumps(dict(r, solver=app, model=f["model"], patches=f["patches"], fvOptions=f["fvOptions"])))
 
 
 def load(work, timeout=1800):
@@ -389,6 +392,50 @@ def table(res):
     return "\n".join(lines) + "\n"
 
 
+def refusals(res):
+    """Markdown: every refused entry by how many tutorials it stops, and how many of those it stops alone. An entry
+    is its file's kind and its value (a patch name or a field name is not part of it)."""
+    def kind(f):
+        f = f.split("/")
+        return f[0] + "/" + (f[-1] if f[0] != "0" else "<field>")
+    hit, alone = {}, {}
+    for rel, r in res.items():
+        mine = {(kind(e[0]), e[1] if e[0].startswith("system/") else "", e[2]) for e in r.get("entries", ())}
+        for e in mine:
+            hit.setdefault(e, []).append(rel)
+            alone[e] = alone.get(e, 0) + (len(mine) == 1)
+    lines = ["| tutorials stopped | alone | file | key | value | first tutorial |", "|---|---|---|---|---|---|"]
+    for e, rels in sorted(hit.items(), key=lambda x: (-len(x[1]), -alone[x[0]], x[0])):
+        lines.append(f"| {len(rels)} | {alone[e]} | {e[0]} | {e[1]} | {e[2]} | {sorted(rels)[0]} |")
+    return "\n".join(lines) + "\n"
+
+
+def _rotating(r):
+    return "MRF" in r.get("fvOptions", ()) or any(p.startswith("cyclic") for p in r.get("patches", ()))
+
+
+# the solver class of each cell of the coverage board; a tutorial can be in more than one
+CELLS = (("transient incompressible, laminar", lambda r: r["solver"] in ("icoFoam", "pisoFoam", "pimpleFoam") and r.get("model") == "laminar"),
+         ("steady k-epsilon and laminar", lambda r: r["solver"] == "simpleFoam" and (r.get("model") == "laminar" or "psilon" in r.get("model", "") or "KE" in r.get("model", ""))),
+         ("steady, every simpleFoam tutorial", lambda r: r["solver"] == "simpleFoam"),
+         ("transient turbulent", lambda r: r["solver"] in ("pisoFoam", "pimpleFoam") and r.get("model") != "laminar"),
+         ("rotating and periodic (MRF, cyclic)", lambda r: r["solver"] in ("simpleFoam", "pisoFoam", "pimpleFoam") and _rotating(r)),
+         ("free surface", lambda r: r["solver"] == "interFoam"),
+         ("compressible", lambda r: r["solver"] in ("rhoSimpleFoam", "rhoPimpleFoam")),
+         ("heat", lambda r: r["solver"] in ("buoyantSimpleFoam", "buoyantPimpleFoam")),
+         ("Spalart-Allmaras", lambda r: "SpalartAllmaras" in r.get("model", "")))
+
+
+def shares(res):
+    """Markdown: per cell of the coverage board (3 to 11), the tutorials of its solver class that pass on a chip."""
+    lines = ["| cell | class | pass on a chip | agree with OpenFOAM | load | tutorials |", "|---|---|---|---|---|---|"]
+    for n, (name, test) in enumerate(CELLS, 3):
+        mine = [r for r in res.values() if test(r)]
+        count = [sum(map(c, mine)) for c in (COLUMNS[3][1], COLUMNS[2][1], COLUMNS[1][1])]
+        lines.append(f"| {n} | {name} | {count[0]} of {len(mine)} | {count[1]} | {count[2]} | {len(mine)} |")
+    return "\n".join(lines) + "\n"
+
+
 MARKS = ("<!-- tutorials: written by bench/tutorials.py readme -->\n", "<!-- tutorials end -->\n")
 
 
@@ -401,7 +448,7 @@ def readme(res, path):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("command", choices=("build", "load", "grade", "chip", "arm", "readme", "one", "solve"))
+    ap.add_argument("command", choices=("build", "load", "grade", "chip", "arm", "readme", "refusals", "shares", "table", "one", "solve"))
     ap.add_argument("work", help="working directory (build, load) or a case (one)")
     ap.add_argument("--json", help="write every tutorial's record here")
     ap.add_argument("--md", help="write the table here")
@@ -419,6 +466,8 @@ def main(argv=None):
         return solve(a.work, a.npz)
     if a.command == "readme":
         return readme(json.loads(Path(a.json).read_text()), a.work)
+    if a.command in ("refusals", "shares", "table"):
+        return print({"refusals": refusals, "shares": shares, "table": table}[a.command](json.loads(Path(a.json).read_text())), end="")
     if a.command == "chip":
         res = json.loads(Path(a.json).read_text())
         r = chip(a.work, a.tutorial, res[a.tutorial], a.chips, nodes=a.sysfs_nodes)
