@@ -17,6 +17,8 @@ All notable changes to this project are documented here. The format follows
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Added
+- A gzip-compressed mesh (`constant/polyMesh/points.gz` and the rest, as `writeCompression on` writes them and as
+  the airFoil2D tutorial ships) is read directly. It had to be unpacked by hand before.
 - LES Smagorinsky (delta `cubeRootVol`) in the host reference solver for pisoFoam and pimpleFoam: two steps on
   pitzDaily read OpenFOAM v2412 to 1e-9 in fp64 (five steps to 5.8e-11), with controls that fail. The
   device program traces it as it is (arithmetic on grad U, no solve). On one Blackhole chip, 100 steps of pitzDaily
