@@ -1,5 +1,6 @@
-"""interFoam against OpenFOAM v2412 on the damBreak tutorial, every linear solve to 1e-14: single time steps from
-rest and from OpenFOAM's own state at t = 0.2 s, and the arms that must fail."""
+"""interFoam against OpenFOAM v2412 on the damBreak tutorial, every linear solve to 1e-14, on the face backend and on
+the cell-centric one (fp64): single time steps from rest and from OpenFOAM's own state at t = 0.2 s, and the arms that
+must fail."""
 import re
 import shutil
 from pathlib import Path
@@ -9,6 +10,7 @@ import pytest
 
 from ttfluid.solver import inter
 from ttfluid.solver.inter import InterFoam
+from ttfluid.solver.ops import EllOps, FaceOps
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(__file__).parent / "data"
@@ -36,36 +38,53 @@ def _case(tmp_path, deltaT, state=None):
     return case
 
 
+def _phi(s):
+    """The flux on the internal faces in face order, whichever backend holds it."""
+    if s.ops.name == "face":
+        return s.phi.i
+    e = s.ops.e
+    own = e.internal & (e.side > 0)
+    out = np.empty(s.mesh.nInternalFaces)
+    out[e.face[own]] = s.phi[own]
+    return out
+
+
 def _errors(s, ref, times):
     for t in times:
         s.step()
         yield {"alpha": maxrel(s.alpha.internal, ref[f"{t}/alpha.water"]), "U": maxrel(s.U.internal, ref[f"{t}/U"]),
-               "p_rgh": maxrel(s.p_rgh.internal, ref[f"{t}/p_rgh"]), "phi": maxrel(s.phi.i, ref[f"{t}/phi"])}
+               "p_rgh": maxrel(s.p_rgh.internal, ref[f"{t}/p_rgh"]), "phi": maxrel(_phi(s), ref[f"{t}/phi"])}
 
 
-def test_steps_from_rest(tmp_path, ref):
-    s = InterFoam(_case(tmp_path, 0.001), log=lambda *a: None)
+BACKENDS = pytest.mark.parametrize("ops", [FaceOps, EllOps], ids=["face", "ell"])
+
+
+@BACKENDS
+def test_steps_from_rest(tmp_path, ref, ops):
+    s = InterFoam(_case(tmp_path, 0.001), log=lambda *a: None, ops=ops)
     for e in _errors(s, ref, ("0.001", "0.002", "0.003")):
         assert max(e.values()) < BAR, e
 
 
-def test_steps_from_openfoam_state(tmp_path, ref):
+@BACKENDS
+def test_steps_from_openfoam_state(tmp_path, ref, ops):
     """From t = 0.2 s the front is moving along the floor: the limiter, the compression flux, surface tension and the
     open top are all active."""
-    s = InterFoam(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), log=lambda *a: None)
+    s = InterFoam(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), log=lambda *a: None, ops=ops)
     for e in _errors(s, ref, ("0.2005", "0.201", "0.2015")):
         assert max(e.values()) < BAR, e
         assert -1e-6 <= s.alpha.internal.min() and s.alpha.internal.max() <= 1 + 1e-6
 
 
+@BACKENDS
 @pytest.mark.parametrize("arm", ["compress", "limit", "sigma", "top"])
-def test_arms_fail(tmp_path, ref, arm, monkeypatch):
+def test_arms_fail(tmp_path, ref, arm, monkeypatch, ops):
     """Without the compression flux, without the limiter, without surface tension, and with the open top's velocity
     condition not counted as value-fixing, the same step is off by orders more than the bar."""
     if arm == "top":
         from ttfluid.solver.fields import PressureInletOutletVelocity
         monkeypatch.setattr(PressureInletOutletVelocity, "fixes_value", False)
-    s = InterFoam(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), log=lambda *a: None)
+    s = InterFoam(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), log=lambda *a: None, ops=ops)
     if arm == "sigma":
         s.sigma = 0.0
     elif arm != "top":
@@ -129,9 +148,8 @@ def test_cell_centric_limiter_is_the_face_limiter(tmp_path, monkeypatch):
 def test_alpha_equation_on_the_cell_centric_backend(tmp_path):
     """One alpha equation (predictor, two MULES correctors, curvature) on the ell backend against the face backend,
     from OpenFOAM's state at t = 0.2 s; with the compression flux off on one side the two must part."""
-    from ttfluid.solver.ops import EllOps
     case = _case(tmp_path, 0.0005, DATA / "damBreak_t0.2")
-    f, e, broken = (InterFoam(case, log=lambda *a: None, ops=o) for o in (inter.FaceOps, EllOps, EllOps))
+    f, e, broken = (InterFoam(case, log=lambda *a: None, ops=o) for o in (FaceOps, EllOps, EllOps))
     broken.compress = False
     fa, ea, _ = (s.alpha_step(1.0 / s.deltaT) for s in (f, e, broken))
     assert maxrel(e.alpha.internal, f.alpha.internal) < 1e-12 and maxrel(e.K, f.K) < 1e-6

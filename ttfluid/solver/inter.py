@@ -5,8 +5,9 @@ interface-compression flux added under the MULES limiter, which keeps alpha betw
 density and viscosity from it, and runs PISO on p_rgh = p - rho g.h with the buoyancy and surface-tension fluxes on
 the faces.
 
-WORK IN PROGRESS: the fp64 face-loop transcription, checked against OpenFOAM v2412 one piece at a time. It still
-carries its own step(); the momentum assembly is SimpleFoam's and the loop moves onto PimpleFoam's next.
+WORK IN PROGRESS: written on the ops interface and checked against OpenFOAM v2412 on the face backend and on the
+cell-centric backend in fp64. Not yet traced for the device. It still carries its own step(); the loop moves onto
+PimpleFoam's next.
 """
 
 import numpy as np
@@ -105,7 +106,7 @@ def mules_limit_ell(e, rDeltaT, x, xg, fixes, phi_s, corr, n_iter, V, psi_max=1.
 
 
 class InterFoam:
-    """interFoam on the face backend (fp64), fixed time step, laminar, static mesh."""
+    """interFoam, laminar, static mesh, on the face backend or the cell-centric one (ops=EllOps), both fp64 so far."""
 
     def __init__(self, case, start="0", log=print, ops=FaceOps):
         self.case = c = Case(case)
@@ -124,8 +125,9 @@ class InterFoam:
         from .foamio import read_dict, read_field
         g = read_dict(c.path / "constant/g")["value"]
         self.g = np.array([float(x) for x in g if x not in ("(", ")")])
-        self.gh, self.ghf = m.C @ self.g, Surf(m.Cf @ self.g, {p.name: p.Cf @ self.g for p in m.patches
-                                                             if p.type not in NO_BC})
+        self.gh = m.C @ self.g
+        self.ghf = ops.face_scalar((m.Cf @ self.g)[:m.nInternalFaces], {p.name: p.Cf @ self.g for p in m.patches
+                                                                         if p.type not in NO_BC})
         if (t0 / "phi").exists():
             d = read_field(t0 / "phi")
             pv = {k: np.broadcast_to(np.asarray(e["value"], float), (m.patch[k].size,)).copy()
@@ -194,7 +196,8 @@ class InterFoam:
     def alpha_step(self, rDeltaT):
         """alphaEqn.H with MULESCorr: returns the alpha flux of the step. Runs on either backend."""
         ops, a, phi = self.ops, self.alpha, self.phi
-        phic = ops.interior(self.cAlpha * abs(phi / ops.magSf))
+        with np.errstate(invalid="ignore", divide="ignore"):      # the padding slots of a row have no area
+            phic = ops.interior(self.cAlpha * abs(phi / ops.magSf))
         # implicit upwind predictor: ddt(alpha) + div(phi, alpha) = 0
         M = ops.ddt(a, rDeltaT, a.internal.copy())
         M += ops.div(phi, a, "upwind", bounded=False)
@@ -224,14 +227,10 @@ class InterFoam:
     def courant(self):
         """(Co, interface Co) of the current flux: 0.5 max(sum over a cell's faces of |phi| / V) deltaT, the second
         over the cells with 0.01 <= alpha <= 0.99 (CourantNo.H, alphaCourantNo.H)."""
-        m, phi = self.mesh, self.phi
-        s = np.zeros(m.nCells)
-        np.add.at(s, m.owner[:m.nInternalFaces], np.abs(phi.i)); np.add.at(s, m.neighbour, np.abs(phi.i))
-        for k, v in phi.b.items():
-            np.add.at(s, m.patch[k].faceCells, np.abs(v))
+        s = self.ops.sum_mag(self.phi) / self.mesh.V
         a = self.alpha.internal
         near = (a >= 0.01) & (a <= 0.99)
-        return 0.5 * (s / m.V).max() * self.deltaT, 0.5 * (near * s / m.V).max() * self.deltaT
+        return 0.5 * s.max() * self.deltaT, 0.5 * (near * s).max() * self.deltaT
 
     def _fit_write(self):
         """Time::adjustDeltaT: a whole number of steps to the next write time, the step at most doubled or cut to a fifth."""
@@ -269,8 +268,6 @@ class InterFoam:
     # ---- the step ---------------------------------------------------------------------------------------------
     def step(self):
         ops, m, U, p = self.ops, self.mesh, self.U, self.p_rgh
-        if ops.name != "face":
-            raise NotImplementedError("the momentum and pressure half of interFoam on the cell-centric backend")
         if self.adjust:
             self.set_deltaT()
         rDeltaT = 1.0 / self.deltaT
@@ -310,7 +307,8 @@ class InterFoam:
             for k, b in p.bc.items():        # constrainPressure: fixedFluxPressure takes the gradient that closes the flux
                 if isinstance(b, FixedGradient):
                     q = m.patch[k]
-                    b.gradient = (phiHbyA.b[k] - fvm._dot(q.Sf, U.bc[k].value)) / (q.magSf * rAUf.b[k])
+                    b.gradient = ((ops.patch_flux(phiHbyA, k) - fvm._dot(q.Sf, U.bc[k].value))
+                                  / (q.magSf * ops.patch_flux(rAUf, k)))
             pEqn = ops.laplacian(rAUf, p)
             pEqn.source += m.V * ops.surface_integrate(phiHbyA)
             last = corr == self.nCorr - 1
@@ -318,29 +316,12 @@ class InterFoam:
                                               symmetric=True))
             flux = pEqn.flux()
             self.phi = phiHbyA - flux
-            U.internal[:] = HbyA + rAU[:, None] * self.reconstruct(Surf((phig - flux).i / rAUf.i,
-                                                                      {k: (phig - flux).b[k] / v for k, v in rAUf.b.items()}))
+            U.internal[:] = HbyA + rAU[:, None] * ops.reconstruct(phig - flux, rAUf)
             U.internal[:, ~m.solutionD] = 0.0
             U.correct_bc()
         self.t += self.deltaT
         self.time += 1
         return res
-
-    def reconstruct(self, s):
-        """fvc::reconstruct: inv(sum over a cell's faces of Sf Sf / |Sf|) . sum of (Sf / |Sf|) s, both sums taking
-        every face of the cell with the same sign. An empty direction is left out, as OpenFOAM's inv does."""
-        m = self.mesh
-        o, n = m.owner[:m.nInternalFaces], m.neighbour
-        A, b = np.zeros((m.nCells, 3, 3)), np.zeros((m.nCells, 3))
-        def add(cells, Sf, mag, v):
-            np.add.at(A, cells, Sf[:, :, None] * Sf[:, None, :] / mag[:, None, None])
-            np.add.at(b, cells, Sf / mag[:, None] * v[:, None])
-        add(o, m.Sf, m.magSf, s.i); add(n, m.Sf, m.magSf, s.i)
-        for k, v in s.b.items():
-            q = m.patch[k]
-            add(q.faceCells, q.Sf, q.magSf, v)
-        off = np.diag((~m.solutionD).astype(float))
-        return np.einsum("nij,nj->ni", np.linalg.inv(A + off) - off, b)
 
     def write(self, case, time):
         for f in (self.U, self.p_rgh, self.alpha):

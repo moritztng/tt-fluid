@@ -72,6 +72,37 @@ class FaceOps:
     def flux(self, v, vb):
         return Surf(*fvc.flux(v, vb, self.mesh))
 
+    def face_scalar(self, i, b):
+        """A face field that has no direction (ghf): the same value from both sides of a face."""
+        return Surf(np.asarray(i, float), {k: np.asarray(v, float) for k, v in b.items()})
+
+    def sum_mag(self, s):
+        """Per cell, the sum over its faces of |s| (the Courant number's sum of |phi|)."""
+        m = self.mesh
+        out = np.zeros(m.nCells)
+        np.add.at(out, m.owner[:m.nInternalFaces], np.abs(s.i)); np.add.at(out, m.neighbour, np.abs(s.i))
+        for k, v in s.b.items():
+            np.add.at(out, m.patch[k].faceCells, np.abs(v))
+        return out
+
+    def reconstruct(self, s, per=None):
+        """fvc::reconstruct of the face flux s (divided by the face field `per` first): inv(sum over a cell's faces of
+        Sf Sf / |Sf|) . sum of (Sf / |Sf|) s, both sums taking every face of the cell with the same sign. An empty
+        direction is left out, as OpenFOAM's inv does."""
+        m = self.mesh
+        if per is not None:
+            s = s / per
+        A, b = np.zeros((m.nCells, 3, 3)), np.zeros((m.nCells, 3))
+
+        def add(cells, Sf, mag, v):
+            np.add.at(A, cells, Sf[:, :, None] * Sf[:, None, :] / mag[:, None, None])
+            np.add.at(b, cells, Sf / mag[:, None] * v[:, None])
+        add(m.owner[:m.nInternalFaces], m.Sf, m.magSf, s.i); add(m.neighbour, m.Sf, m.magSf, s.i)
+        for k, v in s.b.items():
+            add(m.patch[k].faceCells, m.patch[k].Sf, m.patch[k].magSf, v)
+        off = np.diag((~m.solutionD).astype(float))
+        return np.einsum("nij,nj->ni", np.linalg.inv(A + off) - off, b)
+
     def interior(self, s):
         """s on the internal faces, zero on the patches."""
         return Surf(s.i, {k: 0.0 * v for k, v in s.b.items()})
@@ -344,6 +375,27 @@ class EllOps:
 
     def flux(self, v, vb):
         return _dot(self.e.Sf, self.interp(v, vb))
+
+    def face_scalar(self, i, b):
+        return np.where(self.e.internal, self.e.side, 1) * self.surface(i, b)
+
+    def sum_mag(self, s):
+        return self.rowsum(np.where(self.e.mask, np.abs(s), 0))
+
+    def reconstruct(self, s, per=None):
+        """Per cell: a constant 3x3 inverse (geometry only) times the row sum of (Sf / |Sf|) s. Outward Sf times the
+        outward flux has the face's own sign from both sides."""
+        e = self.e
+        if self._rec is None:
+            n = np.where(e.mask[..., None], e.Sf / np.where(e.mask, e.magSf, 1)[..., None], 0)
+            off = np.diag((~self.mesh.solutionD).astype(float))
+            self._rec = (n, np.linalg.inv((n[..., :, None] * e.Sf[..., None, :]).sum(1) + off) - off)
+        n, inv = self._rec
+        if per is not None:
+            s = s / np.where(e.mask, per, 1)
+        return np.einsum("nij,nj->ni", inv, self.rowsum(n * np.where(e.mask, s, 0)[..., None]))
+
+    _rec = None
 
     def interior(self, s):
         return np.where(self.e.internal, s, 0)
