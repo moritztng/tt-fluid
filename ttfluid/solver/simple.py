@@ -133,6 +133,7 @@ class SimpleFoam:
 
     pressure = "p"            # the field the pressure equation solves
     algorithm = "SIMPLE"      # the fvSolution dictionary of the pressure-velocity coupling
+    needs_reference = True    # a pressure no patch fixes is pinned in a cell; psi ddt(p) needs none
 
     def __init__(self, case, turbulence=True, backend="face", dtype=np.float64, log=print, ell_order="face",
                  merge_patches=True, chunk=1 << 16, host_solver=None):
@@ -236,7 +237,7 @@ class SimpleFoam:
                            (r.diag1.astype(dtype), cols(r.off1)) if r.diag1.any() else None)
         # a pressure without a fixed value anywhere is pinned in pRefCell (fvMatrix::setReference)
         self.pref = None
-        if not any(b.fixes_value for b in self.p.bc.values()):
+        if self.needs_reference and not any(b.fixes_value for b in self.p.bc.values()):
             if "pRefCell" not in alg:
                 raise NotImplementedError(f"pressure reference: {self.algorithm} needs pRefCell (pRefPoint is not read)")
             cell, value = int(_scalar(alg["pRefCell"])), _scalar(alg.get("pRefValue"), 0.0)
@@ -313,7 +314,7 @@ class SimpleFoam:
         HbyAb = {k: HbyA[b.patch.faceCells] if b.assignable else b.value.copy() for k, b in U.bc.items()}
         phiHbyA = self._flux(HbyA, HbyAb)
         if ddt_corr is not None:
-            phiHbyA = phiHbyA + ops.interp(rAU) * ddt_corr
+            phiHbyA = phiHbyA + self._rAUf(rAU) * ddt_corr
         if self.mrf is not None:                                           # MRF.makeRelative(phiHbyA)
             phiHbyA = phiHbyA * self.mrf_keep - self.mrf_flux
         phid = self._phid(phiHbyA)          # transonic: (the flux of p's convection, what phiHbyA gives up to it)
@@ -341,6 +342,7 @@ class SimpleFoam:
                 add_source(pEqn, divHbyA)
             else:
                 pEqn = self._transonic_p(phid, lap, divHbyA)
+            self._p_ddt(pEqn)
             if self.pref is not None:             # setReference: source += diag * value, diag += diag in the cell
                 M = getattr(pEqn, "M", pEqn)
                 add_source(pEqn, M.diag * self.pref[1])
@@ -359,6 +361,9 @@ class SimpleFoam:
         U.internal[:] = HbyA - rAtU[:, None] * gp
         U.internal[:, ~m.solutionD] = 0.0
         U.correct_bc()
+
+    def _p_ddt(self, pEqn):
+        """The pressure equation's time derivative: none here, the compressible transient solver's psi ddt(p)."""
 
     def _before_relax_p(self):
         """(factor, cell values, patch values) of the solved pressure before its equation, for p.relax()."""

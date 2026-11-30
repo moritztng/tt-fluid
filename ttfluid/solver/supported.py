@@ -21,8 +21,8 @@ LAPLACIAN = tuple(f"Gauss linear {s}" for s in SNGRAD)
 TRANSIENT_SNGRAD = ("corrected", "orthogonal")
 # time schemes by application; the transient ones run a fixed time step and one outer corrector. A steady case may
 # name Euler as the default (the turbulence equations then carry 1 / deltaT)
-TRANSIENT = ("icoFoam", "pisoFoam", "pimpleFoam")
-COMPRESSIBLE = ("rhoSimpleFoam", "buoyantSimpleFoam")
+TRANSIENT = ("icoFoam", "pisoFoam", "pimpleFoam", "rhoPimpleFoam")
+COMPRESSIBLE = ("rhoSimpleFoam", "buoyantSimpleFoam", "rhoPimpleFoam")
 BUOYANT = ("buoyantSimpleFoam",)      # these build U from the pressure equation only: momentumPredictor no
 # constant/thermophysicalProperties thermoType, the values implemented per entry
 THERMO = {"type": ("hePsiThermo", "heRhoThermo"), "mixture": ("pureMixture",), "transport": ("const", "sutherland"), "thermo": ("hConst",),
@@ -312,8 +312,9 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     for key, v in S.get("ddtSchemes", {}).items():
         if _words(v) not in (DDT[transient] if transient or key == "default" else DDT[False][:1]):
             bad(f"ddtSchemes {key}", v, " | ".join(DDT[transient]) + f" for {app}" if transient else "steadyState | Euler as default")
-    if app in COMPRESSIBLE and _words(S.get("ddtSchemes", {}).get("default", "steadyState")) != "steadyState":
-        bad("ddtSchemes default", S["ddtSchemes"]["default"], f"steadyState for {app}")      # no rho / deltaT term written
+    ddt = "Euler" if transient else "steadyState"      # the compressible solvers write no other rho / deltaT term
+    if app in COMPRESSIBLE and _words(S.get("ddtSchemes", {}).get("default", "steadyState")) != ddt:
+        bad("ddtSchemes default", S["ddtSchemes"]["default"], f"{ddt} for {app}")
     for key, v in S.get("gradSchemes", {}).items():
         w, limited = _words(v), _cell_limited(_words(v))    # under any key: one that is no field's is only a name
         if w != GRAD[0] and not limited:
@@ -366,9 +367,10 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
 
     sol = read_dict(case / "system/fvSolution")
     if transient:
-        alg = sol.get("PIMPLE" if app == "pimpleFoam" else "PISO", {})
+        section = "PISO" if app in ("icoFoam", "pisoFoam") else "PIMPLE"
+        alg = sol.get(section, {})
         if _words(alg.get("turbOnFinalIterOnly", "true")) not in _TRUE:
-            out.append(("system/fvSolution", f"{'PIMPLE' if app == 'pimpleFoam' else 'PISO'} turbOnFinalIterOnly",
+            out.append(("system/fvSolution", f"{section} turbOnFinalIterOnly",
                         _words(alg["turbOnFinalIterOnly"]), "true"))
     # relaxationFactors: the equation factors are applied, and in simpleFoam the field factor of p (it relaxes no
     # other field). Any other field factor is not what the solver would do with it, so it is refused.

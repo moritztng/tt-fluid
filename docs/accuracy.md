@@ -562,6 +562,29 @@ k 4.6e-3). At iteration 156, where OpenFOAM meets the case's residualControl, th
 host's residuals (U 6.8e-5, e 2.7e-4, p 4.5e-5) are at OpenFOAM's (Uz 9.8e-5, e 3.3e-4, p 4.6e-5). The case does not
 run on the device yet.
 
+### rhoPimpleFoam (host solver)
+
+The transient solver is graded in the host solver on the tutorial `compressible/rhoPimpleFoam/RAS/cavity` (400 cells,
+k-omega SST, energy in h, Euler, two PISO correctors). Both sides start from OpenFOAM's state at 0.5 s and solve every
+linear system to 1e-14. The pressure sits at 1e5 Pa and varies by 0.06 Pa over the cavity, so OpenFOAM's own steps
+move when only the preconditioner of its pressure solve changes (DIC to diagonal). That movement is the floor, and the
+bar is five to ten times it.
+
+| after two steps | host against OpenFOAM | OpenFOAM against itself | bar |
+|---|---|---|---|
+| U | 1.4e-9 | 9.4e-10 | 1e-8 |
+| h | 1.8e-10 | 6.2e-10 | 1e-8 |
+| rho | 6.2e-12 | 1.5e-11 | 1e-10 |
+| k | 1.1e-9 | 2.0e-9 | 1e-8 |
+| omega | 1.1e-9 | 8.1e-10 | 1e-8 |
+| p, over its range | 1.3e-5 | 3.3e-5 | 2.5e-4 |
+
+Arms that fail the bar: the enthalpy equation without dpdt (h 3.0e-7), the kinetic energy's time derivative against
+a wrong old level (h 4.9e-7), and the pressure equation without psi ddt(p) (p off by more than its range). The
+tutorial as shipped (`relTol 0.1` smoothers) is not graded yet: after 100 steps the host's U differs from OpenFOAM's
+by 0.25 % rms, which is two different linear solvers at loose tolerances in a start-up transient. The test is
+`tests/test_rho_pimple.py`.
+
 ## 8. Buoyant flow against OpenFOAM v2412 (buoyantSimpleFoam, buoyantCavity)
 
 **One iteration, host solver in float64.** One iteration of the tutorial buoyantCavity (closed cavity, hot and cold wall, k-omega SST, energy in h), started
