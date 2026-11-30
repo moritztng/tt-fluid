@@ -1,0 +1,1542 @@
+/*---------------------------------------------------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+Build  : _45e7c4a0-20241224 OPENFOAM=2412 version=2412
+Arch   : "LSB;label=32;scalar=64"
+Exec   : rhoSimpleFoam -parallel
+Date   : Nov 30 2026
+Time   : 10:41:13
+Host   : 39c1d5181647
+PID    : 241
+I/O    : uncollated
+Case   : /r/c0
+nProcs : 32
+Hosts  :
+(
+    (39c1d5181647 32)
+)
+Pstream initialized with:
+    floatTransfer      : false
+    maxCommsSize       : 0
+    nProcsSimpleSum    : 0
+    nonBlockingExchange: 0 (tuning: 0)
+    exchange algorithm : 0
+    commsType          : nonBlocking
+    polling iterations : 0
+trapFpe: Floating point exception trapping enabled (FOAM_SIGFPE).
+fileModificationChecking : Monitoring run-time modified files using timeStampMaster (fileModificationSkew 5, maxFileModificationPolls 20)
+allowSystemOperations : Allowing user-supplied system call operations
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+Create time
+
+Create mesh for time = 0
+
+
+SIMPLE: convergence criteria
+    field p	 tolerance 0.0001
+    field U	 tolerance 0.0001
+    field "(k|omega|e)"	 tolerance 0.0001
+
+Reading thermophysical properties
+
+Selecting thermodynamics package 
+{
+    type            hePsiThermo;
+    mixture         pureMixture;
+    transport       const;
+    thermo          hConst;
+    equationOfState perfectGas;
+    specie          specie;
+    energy          sensibleInternalEnergy;
+}
+
+Reading field U
+
+Reading/calculating face flux field phi
+
+pressureControl
+    pMax 200000
+    pMin 10000
+
+Creating turbulence model
+
+Selecting turbulence model type RAS
+Selecting RAS turbulence model kOmegaSST
+Selecting patchDistMethod meshWave
+RAS
+{
+    RASModel        kOmegaSST;
+    turbulence      on;
+    printCoeffs     on;
+    alphaK1         0.85;
+    alphaK2         1;
+    alphaOmega1     0.5;
+    alphaOmega2     0.856;
+    gamma1          0.55555556;
+    gamma2          0.44;
+    beta1           0.075;
+    beta2           0.0828;
+    betaStar        0.09;
+    a1              0.31;
+    b1              1;
+    c1              10;
+    F3              false;
+    decayControl    false;
+    kInf            0;
+    omegaInf        0;
+}
+
+No MRF models present
+
+Creating finite volume options from "system/fvOptions"
+
+Selecting finite volume options type limitTemperature
+    Source: limitT
+    - selecting all cells
+    - selected 1024000 cell(s) with volume 2.1001404
+
+Starting time loop
+
+Time = 1
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 1, Final residual = 0.071767424, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 1, Final residual = 0.062500884, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.99999813, Final residual = 0.062528535, No Iterations 2
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=298
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=298
+GAMG:  Solving for p, Initial residual = 1, Final residual = 0.0098339503, No Iterations 395
+time step continuity errors : sum local = 0.032774196, global = -0.0036292234, cumulative = -0.0036292234
+pressureControl: p max 18792448
+pressureControl: p min -2777204
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0039270511, Final residual = 4.1675749e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 1, Final residual = 0.08212592, No Iterations 1
+ExecutionTime = 1.32 s  ClockTime = 2 s
+
+Time = 2
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.091123641, Final residual = 0.00034809144, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.068540712, Final residual = 0.00021382076, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.99979726, Final residual = 0.033133432, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=297.72734
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=298.02669
+GAMG:  Solving for p, Initial residual = 0.17382083, Final residual = 0.001711426, No Iterations 255
+time step continuity errors : sum local = 0.080490818, global = 0.010067988, cumulative = 0.0064387645
+pressureControl: p max 2217018.7
+pressureControl: p min -267075.7
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00088249304, Final residual = 2.0556415e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.16848848, Final residual = 0.0075192002, No Iterations 1
+ExecutionTime = 2.09 s  ClockTime = 2 s
+
+Time = 3
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.055245542, Final residual = 0.00029377293, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.056818222, Final residual = 0.00033508762, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.30304089, Final residual = 0.013239378, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=291.7443
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=365.25918
+GAMG:  Solving for p, Initial residual = 0.087114339, Final residual = 0.00086640978, No Iterations 309
+time step continuity errors : sum local = 0.064571687, global = 0.0073928332, cumulative = 0.013831598
+pressureControl: p max 779417.75
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00088535018, Final residual = 8.5598849e-06, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.089042763, Final residual = 0.0041307778, No Iterations 1
+ExecutionTime = 2.99 s  ClockTime = 3 s
+
+Time = 4
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.051054154, Final residual = 0.00015811224, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.042900051, Final residual = 0.00015173871, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.23431206, Final residual = 0.006596526, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=288.4666
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=358.242
+GAMG:  Solving for p, Initial residual = 0.033675054, Final residual = 0.000333378, No Iterations 251
+time step continuity errors : sum local = 0.053396371, global = -0.0055396791, cumulative = 0.0082919186
+pressureControl: p min -48886.337
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0010772486, Final residual = 5.3813474e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.061197894, Final residual = 0.0029879837, No Iterations 1
+ExecutionTime = 3.73 s  ClockTime = 4 s
+
+Time = 5
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.078173736, Final residual = 0.00033518552, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.059765437, Final residual = 0.0002344795, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.31631984, Final residual = 0.010975822, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=285.28576
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=351.049
+GAMG:  Solving for p, Initial residual = 0.10259468, Final residual = 0.00101272, No Iterations 367
+time step continuity errors : sum local = 0.043745844, global = -0.0050068144, cumulative = 0.0032851042
+pressureControl: p min -350361.08
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00070849374, Final residual = 7.475473e-06, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.049436, Final residual = 0.0025563741, No Iterations 1
+ExecutionTime = 4.76 s  ClockTime = 5 s
+
+Time = 6
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.059541659, Final residual = 0.00017531165, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.040699133, Final residual = 0.00018744553, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.28101887, Final residual = 0.0077925747, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=276.12001
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=344.64227
+GAMG:  Solving for p, Initial residual = 0.032848583, Final residual = 0.00032552153, No Iterations 326
+time step continuity errors : sum local = 0.045241791, global = 0.0050389164, cumulative = 0.0083240206
+pressureControl: p max 228139.98
+pressureControl: p min -46551.64
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00061349644, Final residual = 2.7126015e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.044884533, Final residual = 0.0023007097, No Iterations 1
+ExecutionTime = 5.67 s  ClockTime = 6 s
+
+Time = 7
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.076876404, Final residual = 0.00027818317, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.055066353, Final residual = 0.0001683899, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.37476164, Final residual = 0.010507629, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=272.57619
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=339.49967
+GAMG:  Solving for p, Initial residual = 0.045000681, Final residual = 0.00044525942, No Iterations 319
+time step continuity errors : sum local = 0.047521757, global = 0.005327926, cumulative = 0.013651947
+pressureControl: p max 606204.01
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00057046798, Final residual = 1.4420259e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.045151915, Final residual = 0.0023562446, No Iterations 1
+ExecutionTime = 6.58 s  ClockTime = 7 s
+
+Time = 8
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.054367266, Final residual = 0.00021125921, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0391627, Final residual = 0.00016884594, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.26725623, Final residual = 0.0089009706, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=272.47776
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=335.90221
+GAMG:  Solving for p, Initial residual = 0.036399253, Final residual = 0.00035863081, No Iterations 377
+time step continuity errors : sum local = 0.045741392, global = 0.005153256, cumulative = 0.018805203
+pressureControl: p max 342959.75
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00053008514, Final residual = 2.8655247e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.048890176, Final residual = 0.0026296117, No Iterations 1
+ExecutionTime = 7.63 s  ClockTime = 8 s
+
+Time = 9
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.049990844, Final residual = 0.00014342877, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.041958187, Final residual = 0.00013856654, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.22848583, Final residual = 0.0059058392, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=269.46576
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=333.38311
+GAMG:  Solving for p, Initial residual = 0.029132764, Final residual = 0.00028755827, No Iterations 299
+time step continuity errors : sum local = 0.046428462, global = -0.0048501435, cumulative = 0.013955059
+pressureControl: p min -50834.352
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00053875085, Final residual = 4.0746641e-06, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.056339716, Final residual = 0.0026937293, No Iterations 1
+ExecutionTime = 8.49 s  ClockTime = 9 s
+
+Time = 10
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.073581957, Final residual = 0.00032479651, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.044765964, Final residual = 0.00013551644, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.29111826, Final residual = 0.010444041, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=266.64703
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=331.51755
+GAMG:  Solving for p, Initial residual = 0.12412379, Final residual = 0.0012296165, No Iterations 397
+time step continuity errors : sum local = 0.042162957, global = -0.0047513899, cumulative = 0.0092036692
+pressureControl: p min -269225.13
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00058422835, Final residual = 8.4514584e-06, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.067489957, Final residual = 0.0023433626, No Iterations 1
+ExecutionTime = 9.62 s  ClockTime = 10 s
+
+Time = 11
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.055646259, Final residual = 0.00015427211, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.038602548, Final residual = 0.00016552346, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.25107351, Final residual = 0.0065146071, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=267.31872
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=329.92936
+GAMG:  Solving for p, Initial residual = 0.030550239, Final residual = 0.00030243054, No Iterations 320
+time step continuity errors : sum local = 0.043435938, global = 0.0046110182, cumulative = 0.013814687
+pressureControl: p max 265011.49
+pressureControl: p min -29022.528
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00069945521, Final residual = 6.2677824e-06, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.067994451, Final residual = 0.0020944868, No Iterations 1
+ExecutionTime = 10.57 s  ClockTime = 11 s
+
+Time = 12
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.066870132, Final residual = 0.00027334971, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.048295114, Final residual = 0.00014911877, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.31265594, Final residual = 0.010277621, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=265.07953
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=328.52236
+GAMG:  Solving for p, Initial residual = 0.075157306, Final residual = 0.00074439151, No Iterations 351
+time step continuity errors : sum local = 0.046121919, global = 0.0051936922, cumulative = 0.01900838
+pressureControl: p max 621525.97
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0011221352, Final residual = 8.0142895e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.059052773, Final residual = 0.0020629134, No Iterations 1
+ExecutionTime = 11.58 s  ClockTime = 12 s
+
+Time = 13
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.046413581, Final residual = 0.00017893711, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.036734352, Final residual = 0.0001694293, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.21867382, Final residual = 0.0069832046, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=265.76634
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=328.56854
+GAMG:  Solving for p, Initial residual = 0.031352462, Final residual = 0.00031309574, No Iterations 368
+time step continuity errors : sum local = 0.044511803, global = -0.005123628, cumulative = 0.013884752
+pressureControl: p max 306894.52
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.001930557, Final residual = 0.00012834376, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.048341826, Final residual = 0.0019062697, No Iterations 1
+ExecutionTime = 12.62 s  ClockTime = 13 s
+
+Time = 14
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.048421643, Final residual = 0.00015187446, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.040474774, Final residual = 0.00012041925, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.21375403, Final residual = 0.0056860756, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=263.83001
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=327.80929
+GAMG:  Solving for p, Initial residual = 0.028475537, Final residual = 0.00028332878, No Iterations 319
+time step continuity errors : sum local = 0.044706236, global = -0.0047803267, cumulative = 0.0091044249
+pressureControl: p min -102279.69
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0027386239, Final residual = 0.00017043613, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.03783919, Final residual = 0.001583198, No Iterations 1
+ExecutionTime = 13.52 s  ClockTime = 14 s
+
+Time = 15
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.065257732, Final residual = 0.00030265544, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.038145153, Final residual = 0.00012611437, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.25517738, Final residual = 0.0094718824, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=262.08241
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=327.16944
+GAMG:  Solving for p, Initial residual = 0.06423578, Final residual = 0.00063298758, No Iterations 397
+time step continuity errors : sum local = 0.042020089, global = -0.0046977237, cumulative = 0.0044067011
+pressureControl: p min -224691.82
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00314536, Final residual = 0.00020460251, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.029318133, Final residual = 0.0012479469, No Iterations 1
+ExecutionTime = 14.62 s  ClockTime = 15 s
+
+Time = 16
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.051924297, Final residual = 0.00015245373, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.036576757, Final residual = 0.0001429578, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.22209168, Final residual = 0.0057098191, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=260.57934
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=326.52519
+GAMG:  Solving for p, Initial residual = 0.029910663, Final residual = 0.00029698224, No Iterations 313
+time step continuity errors : sum local = 0.043034683, global = 0.0044525203, cumulative = 0.0088592215
+pressureControl: p max 315350.76
+pressureControl: p min -10428.699
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0030640475, Final residual = 0.00019935099, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.022714693, Final residual = 0.00096537664, No Iterations 1
+ExecutionTime = 15.52 s  ClockTime = 16 s
+
+Time = 17
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.059943426, Final residual = 0.00026958061, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.043070679, Final residual = 0.00013864279, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.26790491, Final residual = 0.010070776, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=259.18351
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=325.96658
+GAMG:  Solving for p, Initial residual = 0.25285154, Final residual = 0.0025157988, No Iterations 373
+time step continuity errors : sum local = 0.04514611, global = 0.0050759954, cumulative = 0.013935217
+pressureControl: p max 562101.2
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0026886658, Final residual = 0.00017717519, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.017539608, Final residual = 0.00074185026, No Iterations 1
+ExecutionTime = 16.57 s  ClockTime = 17 s
+
+Time = 18
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.040162687, Final residual = 0.00011908304, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.034638617, Final residual = 0.00015585447, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.18491805, Final residual = 0.0053992583, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=257.69965
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=326.67067
+GAMG:  Solving for p, Initial residual = 0.028309573, Final residual = 0.00028198509, No Iterations 352
+time step continuity errors : sum local = 0.042857161, global = -0.0048084492, cumulative = 0.0091267677
+pressureControl: p max 288626.24
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.002188233, Final residual = 0.00015247005, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.013280774, Final residual = 0.00056235923, No Iterations 1
+ExecutionTime = 17.56 s  ClockTime = 18 s
+
+Time = 19
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.048122372, Final residual = 0.0001521696, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.038878131, Final residual = 0.00010868781, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.19643266, Final residual = 0.0054939604, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=256.34168
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=326.31012
+GAMG:  Solving for p, Initial residual = 0.028527016, Final residual = 0.00028200646, No Iterations 343
+time step continuity errors : sum local = 0.041324206, global = -0.0045272097, cumulative = 0.004599558
+pressureControl: p min -147996.46
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0017779624, Final residual = 0.00012521219, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0099731073, Final residual = 0.0004237882, No Iterations 1
+ExecutionTime = 18.54 s  ClockTime = 19 s
+
+Time = 20
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.060903054, Final residual = 0.00027191589, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.03300007, Final residual = 0.00012362988, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.22110528, Final residual = 0.0080371363, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=256.07658
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=326.01643
+GAMG:  Solving for p, Initial residual = 0.045198396, Final residual = 0.00044802986, No Iterations 395
+time step continuity errors : sum local = 0.040995697, global = -0.0045546924, cumulative = 4.486553e-05
+pressureControl: p min -173831.33
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00147071, Final residual = 9.3141404e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0077199457, Final residual = 0.00032351116, No Iterations 1
+ExecutionTime = 19.65 s  ClockTime = 20 s
+
+Time = 21
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.053125485, Final residual = 0.00016953703, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.035268249, Final residual = 0.00012306879, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.20314128, Final residual = 0.0053311575, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=255.26903
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=325.67126
+GAMG:  Solving for p, Initial residual = 0.030483591, Final residual = 0.0003025067, No Iterations 313
+time step continuity errors : sum local = 0.043039433, global = 0.0044423971, cumulative = 0.0044872627
+pressureControl: p max 392077.68
+pressureControl: p min 5439.9669
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0012621315, Final residual = 7.4902464e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0060648165, Final residual = 0.00024699787, No Iterations 1
+ExecutionTime = 20.55 s  ClockTime = 21 s
+
+Time = 22
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.056161222, Final residual = 0.00027533766, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.037090076, Final residual = 0.00012009706, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.23109577, Final residual = 0.0094099221, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=254.5122
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=325.35944
+GAMG:  Solving for p, Initial residual = 0.10529469, Final residual = 0.0010458109, No Iterations 391
+time step continuity errors : sum local = 0.04471132, global = 0.0050328657, cumulative = 0.0095201284
+pressureControl: p max 510282.63
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0011015933, Final residual = 6.4749484e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0046522421, Final residual = 0.00018352633, No Iterations 1
+ExecutionTime = 21.64 s  ClockTime = 22 s
+
+Time = 23
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.036717669, Final residual = 9.870222e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.032571144, Final residual = 0.00014193636, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.15911046, Final residual = 0.0044711845, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=253.57916
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=326.3748
+GAMG:  Solving for p, Initial residual = 0.026880526, Final residual = 0.00026479222, No Iterations 336
+time step continuity errors : sum local = 0.042012059, global = -0.0045227929, cumulative = 0.0049973355
+pressureControl: p max 263512.27
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00095921683, Final residual = 5.3756918e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0035081117, Final residual = 0.00013706798, No Iterations 1
+ExecutionTime = 22.63 s  ClockTime = 23 s
+
+Time = 24
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.051025908, Final residual = 0.00018468397, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.035950785, Final residual = 0.00010418197, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.18353681, Final residual = 0.0055861268, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=252.73579
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=326.18095
+GAMG:  Solving for p, Initial residual = 0.033067415, Final residual = 0.00032655033, No Iterations 365
+time step continuity errors : sum local = 0.038871615, global = -0.0043367624, cumulative = 0.00066057312
+pressureControl: p min -191460.48
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00083725078, Final residual = 4.3182913e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0030858189, Final residual = 0.00011902006, No Iterations 1
+ExecutionTime = 23.69 s  ClockTime = 24 s
+
+Time = 25
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.058581381, Final residual = 0.00021595857, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.029055488, Final residual = 0.00012728653, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.19838756, Final residual = 0.0062676545, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=252.60269
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=325.38815
+GAMG:  Solving for p, Initial residual = 0.034886436, Final residual = 0.00034464219, No Iterations 391
+time step continuity errors : sum local = 0.039353371, global = -0.0043505765, cumulative = -0.0036900034
+pressureControl: p min -119865.25
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00075432078, Final residual = 3.4123348e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0028171774, Final residual = 0.00010483478, No Iterations 1
+ExecutionTime = 24.81 s  ClockTime = 25 s
+
+Time = 26
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.058437296, Final residual = 0.0001998867, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.035347263, Final residual = 0.00011193491, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.20068396, Final residual = 0.0054108131, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=252.12342
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=325.14413
+GAMG:  Solving for p, Initial residual = 0.034799932, Final residual = 0.00034259434, No Iterations 321
+time step continuity errors : sum local = 0.043721743, global = 0.0045919931, cumulative = 0.00090198973
+pressureControl: p max 544701.19
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00071021045, Final residual = 2.872364e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0026008194, Final residual = 9.4034143e-05, No Iterations 1
+ExecutionTime = 25.72 s  ClockTime = 26 s
+
+Time = 27
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.050409772, Final residual = 0.00025341765, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.031665321, Final residual = 0.00011472659, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.20270215, Final residual = 0.0081867488, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=252.93669
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.92282
+GAMG:  Solving for p, Initial residual = 0.049566944, Final residual = 0.00048778746, No Iterations 395
+time step continuity errors : sum local = 0.044351783, global = 0.0049754131, cumulative = 0.0058774028
+pressureControl: p max 455434.89
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0006745243, Final residual = 2.6700796e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0024706324, Final residual = 8.8221083e-05, No Iterations 1
+ExecutionTime = 26.86 s  ClockTime = 27 s
+
+Time = 28
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.035121122, Final residual = 9.360068e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.030045374, Final residual = 0.00012169356, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.15319957, Final residual = 0.0040839801, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=252.21384
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.82898
+GAMG:  Solving for p, Initial residual = 0.026302727, Final residual = 0.00026162652, No Iterations 316
+time step continuity errors : sum local = 0.042515354, global = -0.0044167471, cumulative = 0.0014606558
+pressureControl: p max 225844.01
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00062509743, Final residual = 2.4297641e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0023196529, Final residual = 8.153799e-05, No Iterations 1
+ExecutionTime = 27.77 s  ClockTime = 28 s
+
+Time = 29
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.056742094, Final residual = 0.00023808407, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.032129337, Final residual = 9.2007114e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.19819154, Final residual = 0.0068774358, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=251.59106
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.74691
+GAMG:  Solving for p, Initial residual = 0.052125009, Final residual = 0.00051420807, No Iterations 389
+time step continuity errors : sum local = 0.037899396, global = -0.0042365984, cumulative = -0.0027759427
+pressureControl: p min -219253.39
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00058287057, Final residual = 2.2400032e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0021506442, Final residual = 7.5649363e-05, No Iterations 1
+ExecutionTime = 28.9 s  ClockTime = 29 s
+
+Time = 30
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.053851179, Final residual = 0.00018138199, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.025760169, Final residual = 0.00012349256, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.18776274, Final residual = 0.0055975477, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=251.39004
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.38084
+GAMG:  Solving for p, Initial residual = 0.029478996, Final residual = 0.00029291985, No Iterations 374
+time step continuity errors : sum local = 0.038637875, global = 0.0043722291, cumulative = 0.0015962865
+pressureControl: p max 261779.54
+pressureControl: p min -69852.704
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00055501796, Final residual = 2.0851015e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0019142563, Final residual = 6.8239675e-05, No Iterations 1
+ExecutionTime = 29.94 s  ClockTime = 30 s
+
+Time = 31
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.056907077, Final residual = 0.00022734523, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.034259281, Final residual = 0.00010447724, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.20024232, Final residual = 0.0062285677, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=251.24156
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.20641
+GAMG:  Solving for p, Initial residual = 0.050077047, Final residual = 0.00049721192, No Iterations 335
+time step continuity errors : sum local = 0.046129766, global = 0.0050028422, cumulative = 0.0065991287
+pressureControl: p max 645402.24
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00053964519, Final residual = 1.9837265e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0017143569, Final residual = 6.1505255e-05, No Iterations 1
+ExecutionTime = 30.91 s  ClockTime = 31 s
+
+Time = 32
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.042178109, Final residual = 0.00018425444, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.02778651, Final residual = 0.00012442638, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.1804366, Final residual = 0.0062010907, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=252.12842
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.04767
+GAMG:  Solving for p, Initial residual = 0.035626375, Final residual = 0.00035270252, No Iterations 389
+time step continuity errors : sum local = 0.044120928, global = 0.0049237958, cumulative = 0.011522924
+pressureControl: p max 355296.39
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0005160579, Final residual = 1.9004623e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0016808306, Final residual = 5.9191672e-05, No Iterations 1
+ExecutionTime = 32.03 s  ClockTime = 32 s
+
+Time = 33
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.033843674, Final residual = 9.2599052e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.02795499, Final residual = 9.8818646e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.1581929, Final residual = 0.0041757828, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=251.63668
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.02673
+GAMG:  Solving for p, Initial residual = 0.026087169, Final residual = 0.00026015348, No Iterations 313
+time step continuity errors : sum local = 0.042456162, global = -0.0043849486, cumulative = 0.0071379758
+pressureControl: p max 202555.19
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00047852004, Final residual = 1.7840966e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0016032216, Final residual = 5.5986271e-05, No Iterations 1
+ExecutionTime = 32.97 s  ClockTime = 33 s
+
+Time = 34
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.060157109, Final residual = 0.00025182274, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.028187244, Final residual = 8.0988198e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.21600816, Final residual = 0.0072233895, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=251.19441
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.01656
+GAMG:  Solving for p, Initial residual = 0.18871823, Final residual = 0.001879477, No Iterations 407
+time step continuity errors : sum local = 0.037886746, global = -0.0042252488, cumulative = 0.002912727
+pressureControl: p min -213632.65
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00044527906, Final residual = 1.7368718e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0014988031, Final residual = 5.370075e-05, No Iterations 1
+ExecutionTime = 34.12 s  ClockTime = 34 s
+
+Time = 35
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.048979513, Final residual = 0.00014741099, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.022600198, Final residual = 0.00010308899, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.17172896, Final residual = 0.0047528214, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=250.89327
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=323.85603
+GAMG:  Solving for p, Initial residual = 0.028533935, Final residual = 0.00028253752, No Iterations 344
+time step continuity errors : sum local = 0.039358644, global = 0.0042483543, cumulative = 0.0071610813
+pressureControl: p max 383817.84
+pressureControl: p min -33509.479
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00042339584, Final residual = 1.6952752e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0013672426, Final residual = 5.0186474e-05, No Iterations 1
+ExecutionTime = 35.09 s  ClockTime = 35 s
+
+Time = 36
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.050712882, Final residual = 0.00023307983, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.02956302, Final residual = 9.9985286e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.18356935, Final residual = 0.0072032032, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=250.89724
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=323.76554
+GAMG:  Solving for p, Initial residual = 0.15409923, Final residual = 0.001523859, No Iterations 361
+time step continuity errors : sum local = 0.046549637, global = 0.0051699042, cumulative = 0.012330986
+pressureControl: p max 593493.46
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00040005536, Final residual = 1.6484423e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.001298043, Final residual = 4.8955299e-05, No Iterations 1
+ExecutionTime = 36.1 s  ClockTime = 36 s
+
+Time = 37
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.033671867, Final residual = 0.00011191744, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.024581875, Final residual = 0.00011725394, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.1453507, Final residual = 0.0045867647, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=250.51522
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.63464
+GAMG:  Solving for p, Initial residual = 0.029302431, Final residual = 0.00029119309, No Iterations 372
+time step continuity errors : sum local = 0.042614046, global = -0.0048846218, cumulative = 0.0074463637
+pressureControl: p max 310944.49
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00032431703, Final residual = 1.4633449e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0013673087, Final residual = 5.0680439e-05, No Iterations 1
+ExecutionTime = 37.16 s  ClockTime = 37 s
+
+Time = 38
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.034062259, Final residual = 0.00010260615, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.026098487, Final residual = 7.697517e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.13903071, Final residual = 0.0041460158, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=250.17796
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.42476
+GAMG:  Solving for p, Initial residual = 0.025663487, Final residual = 0.00025454375, No Iterations 335
+time step continuity errors : sum local = 0.040095728, global = -0.004266823, cumulative = 0.0031795407
+pressureControl: p min -51790.782
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00030861856, Final residual = 1.3952466e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0013706284, Final residual = 5.1701563e-05, No Iterations 1
+ExecutionTime = 38.1 s  ClockTime = 38 s
+
+Time = 39
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.057809947, Final residual = 0.00025553466, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.021569304, Final residual = 7.4180041e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.18251993, Final residual = 0.0065371593, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=249.34106
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.26448
+GAMG:  Solving for p, Initial residual = 0.064487246, Final residual = 0.00063952342, No Iterations 403
+time step continuity errors : sum local = 0.039466806, global = -0.0043733125, cumulative = -0.0011937718
+pressureControl: p max 216804.94
+pressureControl: p min -189229.43
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0003124254, Final residual = 1.4212873e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.001312868, Final residual = 5.2868024e-05, No Iterations 1
+ExecutionTime = 39.22 s  ClockTime = 40 s
+
+Time = 40
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.049761457, Final residual = 0.00019117051, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.023356557, Final residual = 8.5268212e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.16318639, Final residual = 0.0051731153, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=249.45427
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=323.81648
+GAMG:  Solving for p, Initial residual = 0.033520334, Final residual = 0.00033517839, No Iterations 323
+time step continuity errors : sum local = 0.043580019, global = 0.0044844805, cumulative = 0.0032907087
+pressureControl: p max 578102.25
+pressureControl: p min 1036.4113
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00032351695, Final residual = 1.3628181e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0012858624, Final residual = 5.3835655e-05, No Iterations 1
+ExecutionTime = 40.12 s  ClockTime = 40 s
+
+Time = 41
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.044947508, Final residual = 0.00024433146, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.023920675, Final residual = 8.3047008e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.16206384, Final residual = 0.0072669777, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=249.52507
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=323.66779
+GAMG:  Solving for p, Initial residual = 0.078811886, Final residual = 0.0007765783, No Iterations 393
+time step continuity errors : sum local = 0.04621246, global = 0.0051690188, cumulative = 0.0084597275
+pressureControl: p max 510203.29
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00031681817, Final residual = 1.2334723e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0014510364, Final residual = 5.9358602e-05, No Iterations 1
+ExecutionTime = 41.23 s  ClockTime = 42 s
+
+Time = 42
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.027400563, Final residual = 6.9429559e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.021793163, Final residual = 9.8308144e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.11469217, Final residual = 0.0034125977, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=249.16609
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.5298
+GAMG:  Solving for p, Initial residual = 0.02693652, Final residual = 0.00026915688, No Iterations 340
+time step continuity errors : sum local = 0.042658746, global = -0.004607399, cumulative = 0.0038523285
+pressureControl: p max 268192.72
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00032842456, Final residual = 1.2436743e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0015871357, Final residual = 6.5228911e-05, No Iterations 1
+ExecutionTime = 42.2 s  ClockTime = 43 s
+
+Time = 43
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.038644998, Final residual = 0.00014123641, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.022973716, Final residual = 6.7211788e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.12625188, Final residual = 0.004334992, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=248.85725
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.21662
+GAMG:  Solving for p, Initial residual = 0.030398935, Final residual = 0.00030214803, No Iterations 365
+time step continuity errors : sum local = 0.037755261, global = -0.0041683488, cumulative = -0.00031602033
+pressureControl: p min -130520.99
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0003304838, Final residual = 1.2924897e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0016340369, Final residual = 7.0840166e-05, No Iterations 1
+ExecutionTime = 43.23 s  ClockTime = 44 s
+
+Time = 44
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.052210579, Final residual = 0.00020347709, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.016516042, Final residual = 7.3187324e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.14911128, Final residual = 0.0047469634, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=248.51682
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=323.95906
+GAMG:  Solving for p, Initial residual = 0.03538992, Final residual = 0.00034904046, No Iterations 397
+time step continuity errors : sum local = 0.038089018, global = -0.0041821105, cumulative = -0.0044981308
+pressureControl: p max 295882.26
+pressureControl: p min -113910.42
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0003370069, Final residual = 1.3458236e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0015328553, Final residual = 7.3424215e-05, No Iterations 1
+ExecutionTime = 44.46 s  ClockTime = 45 s
+
+Time = 45
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.044777946, Final residual = 0.00018616603, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.021902771, Final residual = 7.081844e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.14237371, Final residual = 0.0050395594, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=248.61611
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=323.59741
+GAMG:  Solving for p, Initial residual = 0.052283697, Final residual = 0.00051461557, No Iterations 331
+time step continuity errors : sum local = 0.045840952, global = 0.0048175178, cumulative = 0.000319387
+pressureControl: p max 681531.85
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00033253727, Final residual = 1.3924868e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0014305493, Final residual = 7.2965574e-05, No Iterations 1
+ExecutionTime = 45.46 s  ClockTime = 46 s
+
+Time = 46
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.035778667, Final residual = 0.00016294602, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.019571885, Final residual = 8.4970911e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.13467692, Final residual = 0.0049971622, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=249.76032
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=323.33971
+GAMG:  Solving for p, Initial residual = 0.04119465, Final residual = 0.00040679455, No Iterations 393
+time step continuity errors : sum local = 0.046013569, global = 0.0051392625, cumulative = 0.0054586495
+pressureControl: p max 399751.16
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00030484683, Final residual = 1.2417736e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0015494037, Final residual = 7.9896489e-05, No Iterations 1
+ExecutionTime = 46.56 s  ClockTime = 47 s
+
+Time = 47
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.024834654, Final residual = 6.6362055e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.020047221, Final residual = 7.8395537e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.10926622, Final residual = 0.003276992, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=249.50327
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=323.01375
+GAMG:  Solving for p, Initial residual = 0.025947723, Final residual = 0.00025631792, No Iterations 316
+time step continuity errors : sum local = 0.041866278, global = -0.0043164966, cumulative = 0.0011421529
+pressureControl: p max 217563.43
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00030766119, Final residual = 1.2459679e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0015354206, Final residual = 8.0888322e-05, No Iterations 1
+ExecutionTime = 47.46 s  ClockTime = 48 s
+
+Time = 48
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.044231808, Final residual = 0.00017534943, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.019024845, Final residual = 5.3996456e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.13484893, Final residual = 0.004602344, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=249.27231
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=322.75429
+GAMG:  Solving for p, Initial residual = 0.052309132, Final residual = 0.00051637533, No Iterations 399
+time step continuity errors : sum local = 0.035769527, global = -0.0039599007, cumulative = -0.0028177478
+pressureControl: p min -149145.09
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00030469436, Final residual = 1.3076716e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0014259149, Final residual = 7.7701884e-05, No Iterations 1
+ExecutionTime = 48.56 s  ClockTime = 49 s
+
+Time = 49
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.044718823, Final residual = 0.00017423717, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.015282439, Final residual = 7.3153224e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.13459438, Final residual = 0.004254918, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=248.81625
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=322.57062
+GAMG:  Solving for p, Initial residual = 0.02972042, Final residual = 0.00029543168, No Iterations 368
+time step continuity errors : sum local = 0.038297009, global = 0.0042682216, cumulative = 0.0014504738
+pressureControl: p max 445383.15
+pressureControl: p min -46603.349
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00028284283, Final residual = 1.2963867e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0012764685, Final residual = 6.9286371e-05, No Iterations 1
+ExecutionTime = 49.61 s  ClockTime = 50 s
+
+Time = 50
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.040825003, Final residual = 0.00020294305, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.018986818, Final residual = 6.5742394e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.13299003, Final residual = 0.0055255417, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=248.97847
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=322.53475
+GAMG:  Solving for p, Initial residual = 0.24703636, Final residual = 0.0024374658, No Iterations 361
+time step continuity errors : sum local = 0.047430602, global = 0.0051685787, cumulative = 0.0066190525
+pressureControl: p max 603459.81
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0002718475, Final residual = 1.3598238e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0012668938, Final residual = 6.8250476e-05, No Iterations 1
+ExecutionTime = 50.62 s  ClockTime = 51 s
+
+Time = 51
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.027249935, Final residual = 9.3378798e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.016871545, Final residual = 8.3326659e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.10564865, Final residual = 0.0034622469, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=248.76188
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.26894
+GAMG:  Solving for p, Initial residual = 0.031254555, Final residual = 0.00031180807, No Iterations 374
+time step continuity errors : sum local = 0.045048512, global = -0.0052042664, cumulative = 0.0014147861
+pressureControl: p max 327074.99
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00026512382, Final residual = 1.2777618e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0013294938, Final residual = 7.2485344e-05, No Iterations 1
+ExecutionTime = 51.67 s  ClockTime = 52 s
+
+Time = 52
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.027821456, Final residual = 7.9237931e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.018110046, Final residual = 5.5327989e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.099921434, Final residual = 0.003243615, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=248.54585
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.25383
+GAMG:  Solving for p, Initial residual = 0.026254453, Final residual = 0.00026141276, No Iterations 331
+time step continuity errors : sum local = 0.040735895, global = -0.004274916, cumulative = -0.00286013
+pressureControl: p min -37148.757
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0002543124, Final residual = 1.2659704e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.001275995, Final residual = 6.9840237e-05, No Iterations 1
+ExecutionTime = 52.63 s  ClockTime = 53 s
+
+Time = 53
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.052469714, Final residual = 0.00024100735, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.014703191, Final residual = 4.9164777e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.1407176, Final residual = 0.0054128076, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=247.54257
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.25152
+GAMG:  Solving for p, Initial residual = 0.074141087, Final residual = 0.00073381226, No Iterations 405
+time step continuity errors : sum local = 0.03940798, global = -0.0043466721, cumulative = -0.0072068021
+pressureControl: p max 287996.22
+pressureControl: p min -164437.04
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0002388831, Final residual = 1.2690005e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.001118226, Final residual = 6.2021589e-05, No Iterations 1
+ExecutionTime = 53.8 s  ClockTime = 54 s
+
+Time = 54
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.040146824, Final residual = 0.00018303442, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.015912313, Final residual = 5.5918824e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.12448143, Final residual = 0.004786812, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=247.70139
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=323.69517
+GAMG:  Solving for p, Initial residual = 0.042405047, Final residual = 0.00042091645, No Iterations 327
+time step continuity errors : sum local = 0.045511216, global = 0.0046716458, cumulative = -0.0025351563
+pressureControl: p max 715654.25
+pressureControl: p min 3737.1613
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00024142088, Final residual = 1.3149817e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00096318628, Final residual = 5.5825739e-05, No Iterations 1
+ExecutionTime = 54.75 s  ClockTime = 55 s
+
+Time = 55
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.035461906, Final residual = 0.00019965323, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.016430718, Final residual = 6.140393e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.1216727, Final residual = 0.0055299349, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=249.81677
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=323.67246
+GAMG:  Solving for p, Initial residual = 0.058424087, Final residual = 0.00058122927, No Iterations 395
+time step continuity errors : sum local = 0.048321254, global = 0.0053837702, cumulative = 0.0028486139
+pressureControl: p max 491684.32
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00023378294, Final residual = 1.3619183e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0010955479, Final residual = 6.0791418e-05, No Iterations 1
+ExecutionTime = 55.86 s  ClockTime = 56 s
+
+Time = 56
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.02106605, Final residual = 5.399719e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.01530255, Final residual = 6.9688684e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.085976287, Final residual = 0.0028067338, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=249.5322
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=323.70737
+GAMG:  Solving for p, Initial residual = 0.028315404, Final residual = 0.00028217868, No Iterations 332
+time step continuity errors : sum local = 0.045153544, global = -0.0048280773, cumulative = -0.0019794634
+pressureControl: p max 250362.56
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00022684622, Final residual = 1.3442031e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0011261921, Final residual = 6.2421293e-05, No Iterations 1
+ExecutionTime = 56.8 s  ClockTime = 57 s
+
+Time = 57
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.034173188, Final residual = 0.00012756108, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.015779632, Final residual = 4.6520166e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.098436434, Final residual = 0.0036101702, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=249.26524
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=323.74559
+GAMG:  Solving for p, Initial residual = 0.033157847, Final residual = 0.00032814186, No Iterations 371
+time step continuity errors : sum local = 0.037922391, global = -0.0041717819, cumulative = -0.0061512453
+pressureControl: p min -120227.71
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00022108775, Final residual = 1.2882858e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0010748621, Final residual = 6.0726368e-05, No Iterations 1
+ExecutionTime = 57.86 s  ClockTime = 58 s
+
+Time = 58
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.045126291, Final residual = 0.00018836355, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.011691841, Final residual = 5.3832094e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.11774458, Final residual = 0.0039902395, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=248.74953
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=323.27633
+GAMG:  Solving for p, Initial residual = 0.034227083, Final residual = 0.00034147591, No Iterations 393
+time step continuity errors : sum local = 0.039020619, global = -0.0042554421, cumulative = -0.010406687
+pressureControl: p max 428148.43
+pressureControl: p min -85015.163
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00022676196, Final residual = 1.2114809e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00092429858, Final residual = 5.4161434e-05, No Iterations 1
+ExecutionTime = 58.95 s  ClockTime = 59 s
+
+Time = 59
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.035834893, Final residual = 0.00015477472, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.014749076, Final residual = 5.3605552e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.10720197, Final residual = 0.0041488514, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=248.91995
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=324.40445
+GAMG:  Solving for p, Initial residual = 0.10530755, Final residual = 0.0010426089, No Iterations 341
+time step continuity errors : sum local = 0.049720246, global = 0.0052638609, cumulative = -0.0051428266
+pressureControl: p max 643382.49
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00025008619, Final residual = 1.3264031e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00093835349, Final residual = 5.3929061e-05, No Iterations 1
+ExecutionTime = 59.91 s  ClockTime = 60 s
+
+Time = 60
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.026555091, Final residual = 0.00014496572, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.013613236, Final residual = 6.8423193e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.099548796, Final residual = 0.003967064, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=248.65193
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=325.45063
+GAMG:  Solving for p, Initial residual = 0.036306467, Final residual = 0.00035955421, No Iterations 385
+time step continuity errors : sum local = 0.047575318, global = 0.0052799806, cumulative = 0.00013715401
+pressureControl: p max 356352.93
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00023524548, Final residual = 1.2767329e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0010390634, Final residual = 5.850879e-05, No Iterations 1
+ExecutionTime = 60.99 s  ClockTime = 61 s
+
+Time = 61
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.022182238, Final residual = 6.154064e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.014492588, Final residual = 5.0571242e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.084158408, Final residual = 0.0027978879, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=248.40291
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=326.80282
+GAMG:  Solving for p, Initial residual = 0.027083142, Final residual = 0.00026992403, No Iterations 314
+time step continuity errors : sum local = 0.043983886, global = -0.0045050521, cumulative = -0.0043678981
+pressureControl: p max 206081.33
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00022198011, Final residual = 1.2614034e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0010429386, Final residual = 5.9967582e-05, No Iterations 1
+ExecutionTime = 61.89 s  ClockTime = 62 s
+
+Time = 62
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.044665935, Final residual = 0.00020285961, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.012650612, Final residual = 3.6296603e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.11968349, Final residual = 0.0045943536, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=247.57545
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=327.93106
+GAMG:  Solving for p, Initial residual = 0.11086773, Final residual = 0.0010919233, No Iterations 411
+time step continuity errors : sum local = 0.037425923, global = -0.0041119503, cumulative = -0.0084798484
+pressureControl: p max 261991.46
+pressureControl: p min -146677.21
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00021319574, Final residual = 1.2487971e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00095350495, Final residual = 5.6513567e-05, No Iterations 1
+ExecutionTime = 63.05 s  ClockTime = 63 s
+
+Time = 63
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.03698491, Final residual = 0.00016740185, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.012304157, Final residual = 4.5735395e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.11339062, Final residual = 0.0042788043, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=247.2743
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=327.40533
+GAMG:  Solving for p, Initial residual = 0.038768858, Final residual = 0.00038609275, No Iterations 331
+time step continuity errors : sum local = 0.044427287, global = 0.0047004797, cumulative = -0.0037793687
+pressureControl: p max 684595.85
+pressureControl: p min -18159.332
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00023069196, Final residual = 1.3111072e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0008354184, Final residual = 4.9363049e-05, No Iterations 1
+ExecutionTime = 63.98 s  ClockTime = 64 s
+
+Time = 64
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.032601889, Final residual = 0.00018383737, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.013576153, Final residual = 5.048087e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.10546998, Final residual = 0.0047805768, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=247.47121
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=327.06132
+GAMG:  Solving for p, Initial residual = 0.07555804, Final residual = 0.00074653172, No Iterations 383
+time step continuity errors : sum local = 0.050258333, global = 0.0055072607, cumulative = 0.001727892
+pressureControl: p max 528974.8
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00021956328, Final residual = 1.2905775e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00097234709, Final residual = 5.6625369e-05, No Iterations 1
+ExecutionTime = 65.06 s  ClockTime = 65 s
+
+Time = 65
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.019493107, Final residual = 4.9351268e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.012219533, Final residual = 5.9419106e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.075358184, Final residual = 0.0024497883, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=247.21546
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=328.13861
+GAMG:  Solving for p, Initial residual = 0.030039511, Final residual = 0.0002996594, No Iterations 346
+time step continuity errors : sum local = 0.046940221, global = -0.0051766016, cumulative = -0.0034487096
+pressureControl: p max 284827.19
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00020782374, Final residual = 1.2520585e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0010289123, Final residual = 6.0840379e-05, No Iterations 1
+ExecutionTime = 66.04 s  ClockTime = 66 s
+
+Time = 66
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.029134599, Final residual = 0.00010734779, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.012874692, Final residual = 3.9220751e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.083742805, Final residual = 0.0031440181, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=246.94008
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=327.54994
+GAMG:  Solving for p, Initial residual = 0.03282318, Final residual = 0.00032815972, No Iterations 351
+time step continuity errors : sum local = 0.042421574, global = -0.0045725647, cumulative = -0.0080212743
+pressureControl: p max 208236.68
+pressureControl: p min -111800.56
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0001996033, Final residual = 1.2162004e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0009985536, Final residual = 5.9599918e-05, No Iterations 1
+ExecutionTime = 67.06 s  ClockTime = 67 s
+
+Time = 67
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.042985426, Final residual = 0.00020477335, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0097941303, Final residual = 4.0331499e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.10396487, Final residual = 0.0040084329, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=246.39247
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=328.31814
+GAMG:  Solving for p, Initial residual = 0.040743577, Final residual = 0.00040542506, No Iterations 395
+time step continuity errors : sum local = 0.042190499, global = -0.0045879655, cumulative = -0.01260924
+pressureControl: p max 429803.57
+pressureControl: p min -105430.96
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00021008742, Final residual = 1.2137228e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00083049039, Final residual = 4.9150482e-05, No Iterations 1
+ExecutionTime = 68.19 s  ClockTime = 69 s
+
+Time = 68
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.032007841, Final residual = 0.00014607534, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.012007215, Final residual = 4.6646384e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.10207444, Final residual = 0.0042619691, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=246.57997
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=327.37786
+GAMG:  Solving for p, Initial residual = 0.086872901, Final residual = 0.00085505302, No Iterations 331
+time step continuity errors : sum local = 0.052044355, global = 0.0054100044, cumulative = -0.0071992354
+pressureControl: p max 656197.25
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00023352608, Final residual = 1.3773596e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0008734877, Final residual = 5.3126868e-05, No Iterations 1
+ExecutionTime = 69.12 s  ClockTime = 69 s
+
+Time = 69
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.025225266, Final residual = 0.00012770212, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.011451265, Final residual = 5.7144654e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.092035878, Final residual = 0.0034591704, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=246.34273
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=327.38524
+GAMG:  Solving for p, Initial residual = 0.040266362, Final residual = 0.00039980483, No Iterations 387
+time step continuity errors : sum local = 0.050349661, global = 0.005567731, cumulative = -0.0016315044
+pressureControl: p max 373938.69
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0002053953, Final residual = 1.1896839e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00092358259, Final residual = 5.2640006e-05, No Iterations 1
+ExecutionTime = 70.2 s  ClockTime = 71 s
+
+Time = 70
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.019145404, Final residual = 5.254848e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.01200042, Final residual = 4.5507308e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.07287902, Final residual = 0.0025629586, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=246.14825
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=327.5074
+GAMG:  Solving for p, Initial residual = 0.028309533, Final residual = 0.00027924616, No Iterations 314
+time step continuity errors : sum local = 0.045936761, global = -0.0046860149, cumulative = -0.0063175194
+pressureControl: p max 215528.71
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00019094377, Final residual = 1.1036321e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00092568882, Final residual = 5.3616816e-05, No Iterations 1
+ExecutionTime = 71.1 s  ClockTime = 71 s
+
+Time = 71
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.038934976, Final residual = 0.00017140352, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.010585089, Final residual = 3.0060787e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.097065666, Final residual = 0.0036990336, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=245.89529
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=327.63836
+GAMG:  Solving for p, Initial residual = 0.07763855, Final residual = 0.00077568806, No Iterations 397
+time step continuity errors : sum local = 0.040917139, global = -0.0044632268, cumulative = -0.010780746
+pressureControl: p max 250605.97
+pressureControl: p min -151214.52
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00018753696, Final residual = 1.1294908e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0008398011, Final residual = 4.7244676e-05, No Iterations 1
+ExecutionTime = 72.21 s  ClockTime = 73 s
+
+Time = 72
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.034084003, Final residual = 0.00015604584, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.010140218, Final residual = 3.9279151e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.099576021, Final residual = 0.0038454273, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=244.90783
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=327.45559
+GAMG:  Solving for p, Initial residual = 0.03893432, Final residual = 0.00038538979, No Iterations 344
+time step continuity errors : sum local = 0.045718546, global = 0.0049178476, cumulative = -0.0058628985
+pressureControl: p max 670187.63
+pressureControl: p min -28294.106
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00020758837, Final residual = 1.2552149e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00073892724, Final residual = 4.1163477e-05, No Iterations 1
+ExecutionTime = 73.2 s  ClockTime = 74 s
+
+Time = 73
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.029500267, Final residual = 0.00016717528, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.011446805, Final residual = 4.5363919e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.093456992, Final residual = 0.0042431702, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=245.19369
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=327.62047
+GAMG:  Solving for p, Initial residual = 0.088119807, Final residual = 0.00087402562, No Iterations 371
+time step continuity errors : sum local = 0.053817017, global = 0.0058254506, cumulative = -3.7447926e-05
+pressureControl: p max 554379.74
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00018846395, Final residual = 1.2322867e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00083992896, Final residual = 4.6754128e-05, No Iterations 1
+ExecutionTime = 74.24 s  ClockTime = 75 s
+
+Time = 74
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.018175693, Final residual = 4.7034388e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.010305551, Final residual = 5.2838925e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.072011145, Final residual = 0.0024269843, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=245.01774
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=329.78519
+GAMG:  Solving for p, Initial residual = 0.03211205, Final residual = 0.00031705261, No Iterations 350
+time step continuity errors : sum local = 0.049339178, global = -0.0054883159, cumulative = -0.0055257638
+pressureControl: p max 299635.17
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00017537971, Final residual = 1.1906757e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00087947477, Final residual = 4.9753495e-05, No Iterations 1
+ExecutionTime = 75.25 s  ClockTime = 76 s
+
+Time = 75
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.026009624, Final residual = 9.9391806e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.010758907, Final residual = 3.3982433e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.073540381, Final residual = 0.0030374565, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=244.82764
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=329.91629
+GAMG:  Solving for p, Initial residual = 0.034435187, Final residual = 0.00034213287, No Iterations 343
+time step continuity errors : sum local = 0.045273406, global = -0.0048101081, cumulative = -0.010335872
+pressureControl: p max 211299.54
+pressureControl: p min -119795.7
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00017187222, Final residual = 1.1668207e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00084928824, Final residual = 4.8036182e-05, No Iterations 1
+ExecutionTime = 76.24 s  ClockTime = 77 s
+
+Time = 76
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.039496824, Final residual = 0.00019384982, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0084258921, Final residual = 3.4233587e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.094116965, Final residual = 0.0037587011, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=244.16286
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=330.05565
+GAMG:  Solving for p, Initial residual = 0.043399343, Final residual = 0.00043341718, No Iterations 393
+time step continuity errors : sum local = 0.045047692, global = -0.0048724467, cumulative = -0.015208319
+pressureControl: p max 437295.81
+pressureControl: p min -112897.48
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00018342283, Final residual = 1.2076052e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00068045239, Final residual = 3.8783987e-05, No Iterations 1
+ExecutionTime = 77.34 s  ClockTime = 78 s
+
+Time = 77
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.02891142, Final residual = 0.00013383041, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.010238644, Final residual = 4.216923e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.094631953, Final residual = 0.0041422294, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=244.35509
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=330.0869
+GAMG:  Solving for p, Initial residual = 0.08298415, Final residual = 0.00081902113, No Iterations 325
+time step continuity errors : sum local = 0.054514431, global = 0.0055993835, cumulative = -0.0096089351
+pressureControl: p max 656894.03
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00020872649, Final residual = 1.3410391e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00076825214, Final residual = 4.9264633e-05, No Iterations 1
+ExecutionTime = 78.26 s  ClockTime = 79 s
+
+Time = 78
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.023417024, Final residual = 0.0001161172, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0099423654, Final residual = 5.2006384e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.085502593, Final residual = 0.0033888588, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=245.72031
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=330.11709
+GAMG:  Solving for p, Initial residual = 0.042364166, Final residual = 0.0004189446, No Iterations 387
+time step continuity errors : sum local = 0.052377845, global = 0.0057521495, cumulative = -0.0038567856
+pressureControl: p max 381474.38
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00017721125, Final residual = 1.1683339e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00076151842, Final residual = 4.3189324e-05, No Iterations 1
+ExecutionTime = 79.32 s  ClockTime = 80 s
+
+Time = 79
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.017673894, Final residual = 4.9528915e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.010253856, Final residual = 4.038938e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.065670768, Final residual = 0.0025003237, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=246.03966
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=330.18038
+GAMG:  Solving for p, Initial residual = 0.029223293, Final residual = 0.00029003296, No Iterations 314
+time step continuity errors : sum local = 0.048006345, global = -0.0048736901, cumulative = -0.0087304758
+pressureControl: p max 218251.89
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00016703929, Final residual = 1.1164818e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0007621805, Final residual = 4.3870893e-05, No Iterations 1
+ExecutionTime = 80.22 s  ClockTime = 81 s
+
+Time = 80
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.036306709, Final residual = 0.00016300692, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0091344361, Final residual = 2.7202634e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.085652482, Final residual = 0.0034675769, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=245.94111
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=330.25737
+GAMG:  Solving for p, Initial residual = 0.082474979, Final residual = 0.00082347559, No Iterations 393
+time step continuity errors : sum local = 0.043562327, global = -0.0047175794, cumulative = -0.013448055
+pressureControl: p max 258082.78
+pressureControl: p min -169446.39
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00016797119, Final residual = 1.1552521e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00068149315, Final residual = 3.8572788e-05, No Iterations 1
+ExecutionTime = 81.31 s  ClockTime = 82 s
+
+Time = 81
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.03096517, Final residual = 0.00014624996, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0088118373, Final residual = 3.5674183e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.089917085, Final residual = 0.0036494786, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=245.255
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=329.93884
+GAMG:  Solving for p, Initial residual = 0.040219129, Final residual = 0.00040165615, No Iterations 340
+time step continuity errors : sum local = 0.048591858, global = 0.0051841565, cumulative = -0.0082638986
+pressureControl: p max 683497.12
+pressureControl: p min -30439.627
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00018951679, Final residual = 1.218867e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00063180114, Final residual = 3.7757759e-05, No Iterations 1
+ExecutionTime = 82.29 s  ClockTime = 83 s
+
+Time = 82
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.02675098, Final residual = 0.00015135727, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0099979449, Final residual = 4.2572578e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.086225761, Final residual = 0.0039597174, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=245.57737
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=331.37342
+GAMG:  Solving for p, Initial residual = 0.089368483, Final residual = 0.00088447411, No Iterations 367
+time step continuity errors : sum local = 0.056197978, global = 0.0060409629, cumulative = -0.0022229357
+pressureControl: p max 558879.79
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0001691043, Final residual = 1.1405138e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00070246187, Final residual = 3.9786012e-05, No Iterations 1
+ExecutionTime = 83.34 s  ClockTime = 84 s
+
+Time = 83
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.016748138, Final residual = 4.4532041e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0090306414, Final residual = 4.8708823e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.067290519, Final residual = 0.0023734487, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=245.37539
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=332.14425
+GAMG:  Solving for p, Initial residual = 0.033123748, Final residual = 0.00032784363, No Iterations 348
+time step continuity errors : sum local = 0.051451981, global = -0.0056793072, cumulative = -0.0079022428
+pressureControl: p max 298453.75
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00016050682, Final residual = 1.0903948e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00074283344, Final residual = 4.2075857e-05, No Iterations 1
+ExecutionTime = 84.31 s  ClockTime = 85 s
+
+Time = 84
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.02437352, Final residual = 9.796319e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0092503389, Final residual = 3.0182677e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.066653962, Final residual = 0.0029594756, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=245.21426
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=332.23071
+GAMG:  Solving for p, Initial residual = 0.036648279, Final residual = 0.00036513444, No Iterations 343
+time step continuity errors : sum local = 0.047253637, global = -0.0049895985, cumulative = -0.012891841
+pressureControl: p max 213906.23
+pressureControl: p min -142695.51
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00015803298, Final residual = 1.0739785e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00072666277, Final residual = 4.1276898e-05, No Iterations 1
+ExecutionTime = 85.27 s  ClockTime = 86 s
+
+Time = 85
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.035748771, Final residual = 0.00016457525, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0074557286, Final residual = 3.2011445e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.085716354, Final residual = 0.0033180356, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=244.286
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=332.33022
+GAMG:  Solving for p, Initial residual = 0.042783647, Final residual = 0.00042149831, No Iterations 391
+time step continuity errors : sum local = 0.04694424, global = -0.0050434021, cumulative = -0.017935243
+pressureControl: p max 456171.07
+pressureControl: p min -110429.8
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00016573965, Final residual = 1.0852268e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00058956396, Final residual = 3.283831e-05, No Iterations 1
+ExecutionTime = 86.35 s  ClockTime = 87 s
+
+Time = 86
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.026213604, Final residual = 0.00012440069, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0090531694, Final residual = 3.8987178e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.087669468, Final residual = 0.0040189829, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=244.47527
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=332.69697
+GAMG:  Solving for p, Initial residual = 0.086403461, Final residual = 0.00086161029, No Iterations 321
+time step continuity errors : sum local = 0.0573139, global = 0.0058485394, cumulative = -0.012086704
+pressureControl: p max 653395.49
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0001881366, Final residual = 1.2688852e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00069006943, Final residual = 4.6125139e-05, No Iterations 1
+ExecutionTime = 87.26 s  ClockTime = 88 s
+
+Time = 87
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.021307681, Final residual = 0.00010962018, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0088110092, Final residual = 4.9979178e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.078514738, Final residual = 0.0032004824, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=247.09619
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=332.53847
+GAMG:  Solving for p, Initial residual = 0.042623087, Final residual = 0.00042566151, No Iterations 383
+time step continuity errors : sum local = 0.054809995, global = 0.0059748612, cumulative = -0.0061118428
+pressureControl: p max 375771.59
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00015353446, Final residual = 1.0221135e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00066173633, Final residual = 3.7022645e-05, No Iterations 1
+ExecutionTime = 88.36 s  ClockTime = 89 s
+
+Time = 88
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.017058724, Final residual = 4.9767273e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0090109794, Final residual = 3.593599e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.058891103, Final residual = 0.002358179, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=246.81025
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=332.68794
+GAMG:  Solving for p, Initial residual = 0.030150681, Final residual = 0.00029974204, No Iterations 314
+time step continuity errors : sum local = 0.049668431, global = -0.0050004043, cumulative = -0.011112247
+pressureControl: p max 215291.98
+pressureControl: p min -12611.787
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00014481052, Final residual = 1.0132337e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00066335241, Final residual = 3.7442845e-05, No Iterations 1
+ExecutionTime = 89.3 s  ClockTime = 90 s
+
+Time = 89
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.035819605, Final residual = 0.00017068745, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0081322836, Final residual = 2.6030613e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.079663663, Final residual = 0.0033796302, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=246.52528
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=332.88754
+GAMG:  Solving for p, Initial residual = 0.11276117, Final residual = 0.0011109072, No Iterations 395
+time step continuity errors : sum local = 0.046256317, global = -0.0049713677, cumulative = -0.016083615
+pressureControl: p max 283816.18
+pressureControl: p min -193745.53
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00014969635, Final residual = 1.0715108e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00057806793, Final residual = 3.1119117e-05, No Iterations 1
+ExecutionTime = 90.42 s  ClockTime = 91 s
+
+Time = 90
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.027765159, Final residual = 0.00013717425, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0079342292, Final residual = 3.2808721e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.083414616, Final residual = 0.0035922727, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=245.91299
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=332.35093
+GAMG:  Solving for p, Initial residual = 0.043536661, Final residual = 0.00042921986, No Iterations 325
+time step continuity errors : sum local = 0.051863446, global = 0.0053964831, cumulative = -0.010687132
+pressureControl: p max 716405.29
+pressureControl: p min -26299.613
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00017290771, Final residual = 1.1741221e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00059384977, Final residual = 3.737378e-05, No Iterations 1
+ExecutionTime = 91.38 s  ClockTime = 92 s
+
+Time = 91
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.024301915, Final residual = 0.00013954506, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0089851906, Final residual = 4.1820103e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.079009579, Final residual = 0.0036261003, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=246.13455
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=335.82678
+GAMG:  Solving for p, Initial residual = 0.082902558, Final residual = 0.00082311006, No Iterations 367
+time step continuity errors : sum local = 0.058950911, global = 0.0063042341, cumulative = -0.0043828977
+pressureControl: p max 546464.46
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00014613742, Final residual = 1.0311024e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00060346129, Final residual = 3.297692e-05, No Iterations 1
+ExecutionTime = 92.42 s  ClockTime = 93 s
+
+Time = 92
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.015289116, Final residual = 4.1577504e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0081332627, Final residual = 4.5069813e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.061707177, Final residual = 0.0022072849, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=245.87395
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=335.53871
+GAMG:  Solving for p, Initial residual = 0.03342394, Final residual = 0.00033248857, No Iterations 342
+time step continuity errors : sum local = 0.053259432, global = -0.0057639675, cumulative = -0.010146865
+pressureControl: p max 284786.71
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00014074421, Final residual = 1.0263716e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00064300951, Final residual = 3.6209562e-05, No Iterations 1
+ExecutionTime = 93.41 s  ClockTime = 94 s
+
+Time = 93
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.023802481, Final residual = 0.00010024023, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0081150404, Final residual = 2.7081299e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.061538267, Final residual = 0.002855469, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=245.62821
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=335.25099
+GAMG:  Solving for p, Initial residual = 0.040506989, Final residual = 0.00040133319, No Iterations 349
+time step continuity errors : sum local = 0.048728907, global = -0.0051325131, cumulative = -0.015279378
+pressureControl: p max 218169.72
+pressureControl: p min -172749.79
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00014304223, Final residual = 1.0417302e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00063552763, Final residual = 3.7040333e-05, No Iterations 1
+ExecutionTime = 94.41 s  ClockTime = 95 s
+
+Time = 94
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.032040046, Final residual = 0.00014307655, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0068174568, Final residual = 3.2914613e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.077129343, Final residual = 0.0030672818, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=244.3326
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=335.69789
+GAMG:  Solving for p, Initial residual = 0.040747411, Final residual = 0.00040259768, No Iterations 385
+time step continuity errors : sum local = 0.049342201, global = -0.0052606351, cumulative = -0.020540013
+pressureControl: p max 486485.11
+pressureControl: p min -101144.62
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00014918461, Final residual = 1.0508284e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00053925018, Final residual = 3.0722357e-05, No Iterations 1
+ExecutionTime = 95.49 s  ClockTime = 96 s
+
+Time = 95
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.023959242, Final residual = 0.00011703148, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0082388203, Final residual = 3.7518669e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.081392637, Final residual = 0.0038997854, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=244.582
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=336.93385
+GAMG:  Solving for p, Initial residual = 0.096996197, Final residual = 0.0009606342, No Iterations 323
+time step continuity errors : sum local = 0.059142434, global = 0.0060025592, cumulative = -0.014537454
+pressureControl: p max 644907.8
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0001647346, Final residual = 1.1596289e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00060840371, Final residual = 4.077411e-05, No Iterations 1
+ExecutionTime = 96.42 s  ClockTime = 97 s
+
+Time = 96
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.019085274, Final residual = 0.00010470568, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0079297221, Final residual = 4.9849024e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.071122954, Final residual = 0.0029601699, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=246.49449
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=336.89689
+GAMG:  Solving for p, Initial residual = 0.041488872, Final residual = 0.00041458766, No Iterations 379
+time step continuity errors : sum local = 0.05622678, global = 0.006068698, cumulative = -0.0084687562
+pressureControl: p max 363042.81
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00013448542, Final residual = 9.8761499e-06, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00058451455, Final residual = 3.2821864e-05, No Iterations 1
+ExecutionTime = 97.52 s  ClockTime = 98 s
+
+Time = 97
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.016972677, Final residual = 5.2337066e-05, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0080338625, Final residual = 3.1400931e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.053623274, Final residual = 0.0023471498, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=246.51683
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=338.13335
+GAMG:  Solving for p, Initial residual = 0.03163233, Final residual = 0.000313833, No Iterations 316
+time step continuity errors : sum local = 0.050789718, global = -0.0050679315, cumulative = -0.013536688
+pressureControl: p max 212196.11
+pressureControl: p min -59356.52
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.0001286062, Final residual = 9.7504109e-06, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00058934961, Final residual = 3.3095183e-05, No Iterations 1
+ExecutionTime = 98.44 s  ClockTime = 99 s
+
+Time = 98
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.034793779, Final residual = 0.00017592716, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.00721682, Final residual = 2.5340456e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.074979357, Final residual = 0.0034866647, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=244.57116
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=339.68603
+GAMG:  Solving for p, Initial residual = 0.092002973, Final residual = 0.00090811278, No Iterations 399
+time step continuity errors : sum local = 0.049870136, global = -0.0053198066, cumulative = -0.018856494
+pressureControl: p max 324666.71
+pressureControl: p min -203945.48
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00013606123, Final residual = 1.0069578e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00051091162, Final residual = 2.8720467e-05, No Iterations 1
+ExecutionTime = 99.56 s  ClockTime = 100 s
+
+Time = 99
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.024673318, Final residual = 0.00012943906, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0073159494, Final residual = 3.1742839e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.077677988, Final residual = 0.0034773909, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=244.86687
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=339.19977
+GAMG:  Solving for p, Initial residual = 0.048772336, Final residual = 0.00048013613, No Iterations 323
+time step continuity errors : sum local = 0.055569092, global = 0.0056179385, cumulative = -0.013238556
+pressureControl: p max 720914.89
+pressureControl: p min -17714.02
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00016039057, Final residual = 1.1410369e-05, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.0005542375, Final residual = 3.8423167e-05, No Iterations 1
+ExecutionTime = 100.49 s  ClockTime = 101 s
+
+Time = 100
+
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.022138542, Final residual = 0.00013306047, No Iterations 1
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0082096549, Final residual = 4.3082968e-05, No Iterations 1
+DILUPBiCGStab:  Solving for e, Initial residual = 0.072125961, Final residual = 0.003164723, No Iterations 1
+limitTemperature=limitT, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=101, UnlimitedTmin=245.17581
+limitTemperature=limitT, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=1000, UnlimitedTmax=340.57123
+GAMG:  Solving for p, Initial residual = 0.071579507, Final residual = 0.00070638438, No Iterations 375
+time step continuity errors : sum local = 0.059984387, global = 0.0063922616, cumulative = -0.0068462942
+pressureControl: p max 528201.6
+DILUPBiCGStab:  Solving for omega, Initial residual = 0.00012873512, Final residual = 9.5396473e-06, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00051781985, Final residual = 2.8512281e-05, No Iterations 1
+ExecutionTime = 101.54 s  ClockTime = 102 s
+
+End
+
+Finalising parallel run

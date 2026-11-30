@@ -180,23 +180,39 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
 
 ## Limitations
 
-- Compressible flow: rhoSimpleFoam only, for one gas with hePsiThermo or heRhoThermo, pureMixture, perfectGas, hConst
+- Compressible flow: rhoSimpleFoam, for one gas with hePsiThermo or heRhoThermo, pureMixture, perfectGas, hConst
   and constant or Sutherland transport, energy in e or h, laminar, k-omega SST or k-epsilon, with or without the
   `transonic` and `consistent` switches. Graded on the tutorials aerofoilNACA0012 (Mach 0.72) and squareBend, see
   [docs/accuracy.md](docs/accuracy.md) section 7. squareBend's pieces (the transonic pressure equation, SIMPLEC, a
-  mass-flow inlet, k-epsilon with a variable density, heRhoThermo, Sutherland) run in the host solver and not yet
-  on the device. squareBend as shipped (`relTol 0.1`) diverges on the host: give k and epsilon their own
+  mass-flow inlet, k-epsilon with a variable density, heRhoThermo, Sutherland) run in the host solver and on the
+  device: one chip takes its 112,000 cells through the tutorial's 156 iterations in 7.6 s, 0.04 % to 0.22 % rms
+  from OpenFOAM's fields (pressure drop +0.43 %). squareBend as shipped (`relTol 0.1`) diverges with Krylov
+  transport solves: on the device pass `--tsolve jacobi`, on the host give k and epsilon their own
   entry with `relTol 1e-6`, `tolerance 1e-12` and `maxIter 20000` in its `system/fvSolution`; U, e and p can stay as
   shipped. In fp32 the solver
   holds the pressure less the case's level, so its digits go to the variation: the aerofoil then meets its
-  residualControl on the device (at iteration 2796). Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
+  residualControl on the device (at iteration 2796). rhoPimpleFoam: Euler or backward, energy in h or e, hConst or
+  eConst, hePsiThermo, with or without `consistent`, no `transonic`, a fixed time step. The LES model kEqn runs under it too. It
+  is graded in the host solver on the tutorials RAS/cavity, RAS/aerofoilNACA0012 and LES/pitzDaily, each with its
+  own dictionaries (two or three time steps from OpenFOAM's own state, 3e-11 or better), and on RAS/angledDuct from
+  its start (`SIMPLErho`, a porous zone, `turbOnFinalIterOnly no`, p relaxed by a table of the time and the outer
+  correctors' residualControl, all in the host solver only: 1.8e-10 or better after two steps of 50 correctors
+  with every linear solve at 1e-14; with its own `relTol 0.1` smoothSolver entries the first step blows up, see the section), see
+  [docs/accuracy.md](docs/accuracy.md) section 7. Its device program follows the host solver on the emulator,
+  Euler and backward; on one chip RAS/cavity and RAS/aerofoilNACA0012 (Euler) stay within 4.5e-4 rms of the
+  fp64 host solver over 100 and 500 steps (backward has not run on a chip); a backward run can be continued from a
+  state that carries its old-time files (`U_0`, `rho_0`, ...) in the host solver, not yet on the device. In fp32 the enthalpy keeps about seven digits of its level, so a temperature field
+  that varies by less than 1e-4 K is not resolved. Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
   transfer, radiation. Each is refused by name.
 - Buoyant flow: buoyantSimpleFoam, on the device and in the host solver. heRhoThermo with the same gas model,
   gravity through p_rgh with fixedFluxPressure walls, `momentumPredictor no`, no `hRef`. Graded on the tutorial
   buoyantCavity, see [docs/accuracy.md](docs/accuracy.md) section 8: the heat through its walls is within 0.07 % of
   OpenFOAM's on one chip. That tutorial is not steady at its `endTime` of 1000, run it to 10000. Give the p_rgh
   entry a `maxIter` well above the default 1000 when its tolerance is tight (the graded run used 5000): the host
-  solver's is a Jacobi-preconditioned PCG.
+  solver's is a Jacobi-preconditioned PCG. buoyantPimpleFoam, the transient solver, runs on the device and in the host
+  solver: Euler, energy in h, a fixed time step, `momentumPredictor` yes or no, and the wall condition
+  lumpedMassWallTemperature. On the tutorial hotRoom one chip reads OpenFOAM's heat through floor and ceiling at 2000 s
+  to 0.23 %, see [docs/accuracy.md](docs/accuracy.md) section 8.
 - Otherwise incompressible flow. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
 - Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme, PIMPLE with any number of
@@ -227,7 +243,7 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
   flowRateInletVelocity (constant volumetric rate, uniform profile), turbulentInlet (velocity, with an LES model;
   in double precision the random numbers are OpenFOAM's own on one process, in single precision and on the device
   they come from a small generator that single precision runs exactly, so only the statistics match OpenFOAM), freestream, freestreamVelocity,
-  freestreamPressure (subsonic form), outletInlet, fixedFluxPressure (not together with MRF),
+  freestreamPressure (subsonic form), waveTransmissive (pressure, with rhoPimpleFoam, in the host solver), outletInlet, fixedFluxPressure (not together with MRF),
   noSlip, slip, symmetry, symmetryPlane, empty, calculated, fixedMean (mean 0), turbulentIntensityKineticEnergyInlet
   and turbulentMixingLengthFrequencyInlet (on an inlet with a fixed velocity), and the kqR, kLowRe, omega (binomial
   blending, n 2), nutk, nutLowRe, nutUSpalding and nutUBlended wall functions. inletOutlet and pressureInletOutletVelocity take

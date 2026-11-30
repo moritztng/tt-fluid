@@ -73,7 +73,15 @@ class Case:
         dictionary without the two sub-dictionaries is the old flat form, read for both."""
         rf = self.solution.get("relaxationFactors", {})
         d = rf.get(kind, {}) if "fields" in rf or "equations" in rf else rf
-        return _scalar(_lookup(d, name), 0.0)
+        v = _lookup(d, name)
+        if isinstance(v, list) and v[0] == "table":      # a Function1 of the time: linear between its points, held outside
+            if self.now is None:
+                raise NotImplementedError(f"relaxationFactors {name}: a table of the time in a steady solver")
+            xy = np.array([float(x) for x in v[1:] if x not in "()"]).reshape(-1, 2)
+            return float(np.interp(self.now, xy[:, 0], xy[:, 1]))
+        return _scalar(v, 0.0)
+
+    now = None      # the time a transient solver's step ends at (a table of relaxation factors reads it)
 
     def div_scheme(self, key):
         divs = self.schemes["divSchemes"]
@@ -159,6 +167,7 @@ class SimpleFoam:
 
     pressure = "p"            # the field the pressure equation solves
     algorithm = "SIMPLE"      # the fvSolution dictionary of the pressure-velocity coupling
+    needs_reference = True    # a pressure no patch fixes is pinned in a cell; psi ddt(p) needs none
 
     def __init__(self, case, turbulence=True, backend="face", dtype=np.float64, log=print, ell_order="face",
                  merge_patches=True, chunk=1 << 16, host_solver=None):
@@ -202,7 +211,7 @@ class SimpleFoam:
         if turbulence and model != "laminar":
             M = MODELS[model]
             self.turb = M(m, self.U, self.nu, self.case.path, ops=self.ops,
-                          relax={n: self.case.relax(n) for n in M.solves},
+                          relax=self._turb_relax(M.solves),
                           div={n: self.case.div_scheme(f"div(phi,{n})") for n in M.solves}, **self._turb_kw())
         # Euler in a steady case; the transient solvers set the models' own ddt hook
         if (self.turb is not None and self.algorithm == "SIMPLE"
@@ -263,7 +272,7 @@ class SimpleFoam:
                            (r.diag1.astype(dtype), cols(r.off1)) if r.diag1.any() else None)
         # a pressure without a fixed value anywhere is pinned in pRefCell (fvMatrix::setReference)
         self.pref = None
-        if not any(b.fixes_value for b in self.p.bc.values()):
+        if self.needs_reference and not any(b.fixes_value for b in self.p.bc.values()):
             if "pRefCell" not in alg:
                 raise NotImplementedError(f"pressure reference: {self.algorithm} needs pRefCell (pRefPoint is not read)")
             cell, value = int(_scalar(alg["pRefCell"])), _scalar(alg.get("pRefValue"), 0.0)
@@ -318,6 +327,10 @@ class SimpleFoam:
         if self.porous is not None:                                        # == fvOptions(U): Cd . U in the zones
             diag, off, speed = self.porous
             Ui = U.internal
+            if self.nu is None:      # DarcyForchheimer in a compressible solver: Cd = mu D + rho |U| F
+                mu, rho = self.thermo.mu, self.rho
+                diag, off = diag * mu, [a * mu[:, None] for a in off]
+                speed = speed and (speed[0] * rho, [b * rho[:, None] for b in speed[1]])
             if speed is not None:
                 magU = np.sqrt(Ui[:, 0] ** 2 + Ui[:, 1] ** 2 + Ui[:, 2] ** 2)
                 diag = diag + speed[0] * magU
@@ -386,7 +399,7 @@ class SimpleFoam:
         HbyAb = {k: HbyA[b.patch.faceCells] if b.assignable else b.value.copy() for k, b in U.bc.items()}
         phiHbyA = self._flux(HbyA, HbyAb)
         if ddt_corr is not None:
-            phiHbyA = phiHbyA + ops.interp(rAU) * ddt_corr
+            phiHbyA = phiHbyA + self._rAUf(rAU) * ddt_corr
         if self.mrf is not None:                                           # MRF.makeRelative(phiHbyA)
             phiHbyA = phiHbyA * self.mrf_keep - self.mrf_flux
         phid = self._phid(phiHbyA)          # transonic: (the flux of p's convection, what phiHbyA gives up to it)
@@ -414,6 +427,7 @@ class SimpleFoam:
                 add_source(pEqn, divHbyA)
             else:
                 pEqn = self._transonic_p(phid, lap, divHbyA)
+            self._p_ddt(pEqn)
             if self.pref is not None:             # setReference: source += diag * value, diag += diag in the cell
                 M = getattr(pEqn, "M", pEqn)
                 add_source(pEqn, M.diag * self.pref[1])
@@ -433,10 +447,20 @@ class SimpleFoam:
         U.internal[:, ~m.solutionD] = 0.0
         U.correct_bc()
 
+    def _p_ddt(self, pEqn):
+        """The pressure equation's time derivative: none here, the compressible transient solver's psi ddt(p)."""
+
+    def _turb_relax(self, names):
+        return {n: self.case.relax(n) for n in names}
+
+    def _relaxed_p(self):
+        """The name p.relax() looks its factor up by."""
+        return self.pressure
+
     def _before_relax_p(self):
         """(factor, cell values, patch values) of the solved pressure before its equation, for p.relax()."""
         p = self.p
-        alpha = self.case.relax(self.pressure, "fields")
+        alpha = self.case.relax(self._relaxed_p(), "fields")
         p0 = p.internal.copy() if 0 < alpha < 1 else None
         return alpha, p0, {n: b.value.copy() for n, b in p.bc.items() if hasattr(b, "relax")} if p0 is not None else {}
 
