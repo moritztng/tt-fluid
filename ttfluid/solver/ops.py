@@ -498,7 +498,7 @@ class EllOps:
         limited: the k of cellLimited, 0 for none; by default as gradSchemes says for the field."""
         e = self.e
         x = field.internal
-        if limited is None and getattr(field, "grad_held", None) is not None and not hasattr(x, "space"):
+        if limited is None and getattr(field, "grad_held", None) is not None:
             return field.grad_held
         xb = {k: b.value for k, b in field.bc.items()}
         if hasattr(x, "space"):
