@@ -459,7 +459,9 @@ else:
                                ell_order=ELL_ORDER)
             if a.layout == "rcb" and K > 1:
                 placed(s.mesh)   # before the trace: an unplaceable partition used to surface at plan(), an hour in
-            if a.forces:
+            if a.forces and hasattr(s, "alpha"):   # interFoam: the forces function's own sums after each step (Fpx .. Fvz)
+                s.step_hook = s.force_hook(a.forces)
+            elif a.forces:
                 from ttfluid.solver.forces import coeff_hook
                 s.force_hook = coeff_hook(s, a.forces)
             with ST("trace"):

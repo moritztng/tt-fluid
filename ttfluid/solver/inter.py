@@ -112,10 +112,25 @@ def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0
 def smooth(ops, r, coeff, sweeps=None, tol=0.01):
     """fvc::smooth: r raised until no cell is below a neighbour's value / (1 + coeff), as OpenFOAM's wave does it: a
     cell takes its largest neighbour / (1 + coeff) only when that is more than `tol` above its own value
-    (FaceCellWave's propagation tolerance, 1 %). One sweep is a gather, a divide, a row maximum and a select; sweeps
-    past the last change do nothing, so a fixed count (the device's) only has to be large enough. Returns (field,
-    sweeps that changed a cell). tol = 0 is the fixed point itself, up to a few percent above OpenFOAM's field."""
+    (FaceCellWave's propagation tolerance, 1 %). One sweep is a gather, a divide, a row maximum and a select, and
+    the sweeps stop when one raises no cell (in the device program a loop with that exit). Returns (field, sweeps
+    that changed a cell). tol = 0 is the fixed point itself, up to a few percent above OpenFOAM's field."""
     ratio, n = 1.0 + coeff, 0
+    if sweeps is None and hasattr(r, "tr"):      # traced (device program): a loop that ends when no cell is raised
+        from ttfluid.resident.krylov import Var
+        tr = r.tr
+        END, LOOP = tr.new_label(), tr.new_label()
+        R = Var(r)
+        tr.trips[LOOP] = 150
+        tr.label(LOOP)
+        r = R.t
+        cand = ops.rowmax(np.where(ops.e.internal, ops.nb(r) / ratio, 0.0), 0.0 * r)
+        up = cand > (1.0 + tol) * r
+        R.set(np.where(up, cand, r))
+        tr.jumpif(((up * 1.0).sum() < 0.5).c[()], END)
+        tr.jump(LOOP)
+        tr.label(END)
+        return R.t, None
     while sweeps is None or n < sweeps:
         if ops.name == "face":
             m = ops.mesh
@@ -174,7 +189,7 @@ class InterFoam(PimpleFoam):
 
     application, algorithm, ddt, nOuter, turb = "interFoam", "PIMPLE", "Euler", 1, None
     limit, compress, smoothing = True, True, True          # the failing arms switch these off
-    n_smooth = None                       # sweeps of the rDeltaT smoothing; None runs to the fixed point (host)
+    n_smooth = None                       # a fixed number of smoothing sweeps (a control); None: until nothing changes
 
     def __init__(self, case, start="0", log=print, backend="face", dtype=np.float64, ell_order="face", chunk=1 << 16,
                  merge_patches=True, host_solver=None):
@@ -304,6 +319,44 @@ class InterFoam(PimpleFoam):
         nut = {k: self.turb.nut.bc[k].value if self.turb is not None else np.zeros(m.patch[k].size) for k in patches}
         return forces(m, p, self.U, nut, {k: self._nu(k) for k in patches}, patches, CofR, rho=rho)
 
+    def force_hook(self, func="forces"):
+        """`step_hook` for the controlDict's forces function `func`: the x, y, z pressure and viscous force on its
+        patches after each step (history keys Fpx .. Fvz), OpenFOAM's force.dat row of that step. Per face they are
+        linear in the patch values of p_rgh, rho and grad(U): Sf_e (p_rgh + rho gh) and -rho nuEff M_e : grad U with
+        the constant M_e = Sf e^T + e Sf^T - 2/3 Sf_e I, so the device program carries them as sums over a patch."""
+        m, dt = self.mesh, self.ops.dtype
+        fd = self.case.control["functions"][func]
+        names = [n for n in fd["patches"] if n not in ("(", ")")]
+        w = {}
+        for n in names:
+            q = m.patch[n]
+            gh = (q.Cf @ self.g - self.ghRef).astype(dt)
+            for i, e in enumerate(np.eye(3)):
+                a = q.Sf @ e
+                M = q.Sf[:, :, None] * e[None, None, :]
+                M = M + np.swapaxes(M, 1, 2) - (2.0 / 3.0) * a[:, None, None] * np.eye(3)
+                w[n, i] = (a.astype(dt), (a * gh).astype(dt), M.astype(dt))
+
+        def hook():
+            _, gUb = self.ops.grad(self.U)
+            out = {}
+            for i, c in enumerate("xyz"):
+                fp = fv = None
+                for n in names:
+                    a, agh, M = w[n, i]
+                    rho, g = self.rho.bc[n].value, gUb[n]
+                    nuEff = self._nu(n) + (self.turb.nut.bc[n].value if self.turb is not None else 0.0)
+                    v = None
+                    for r in range(3):
+                        for s in range(3):
+                            t = M[:, r, s] * g[:, r, s]
+                            v = t if v is None else v + t
+                    p, s = (self.p_rgh.bc[n].value * a + rho * agh).sum(), (-(rho * nuEff) * v).sum()
+                    fp, fv = (p, s) if fp is None else (fp + p, fv + s)
+                out["Fp" + c], out["Fv" + c] = fp, fv
+            return out
+        return hook
+
     # ---- the mixture -----------------------------------------------------------------------------------------
     def _alpha_b(self):
         return {k: b.value for k, b in self.alpha.bc.items()}
@@ -423,7 +476,6 @@ class InterFoam(PimpleFoam):
             bar = ops.face_average(ops.interp(self.alpha.internal, self._alpha_b()))
             lo, hi = self.alphaSpread
             r = np.maximum(r, ((bar >= lo) & (bar <= hi)) * ops.sum_mag(self.phi) / ((2.0 * self.maxAlphaCo) * V))
-        self.raw_range = None if self.damp_w is not None else (float(r.min()), float(r.max()))   # untraced only
         if self.smoothing and self.smoothing_coeff < 1:
             r, self.smooth_sweeps = smooth(ops, r, self.smoothing_coeff, self.n_smooth)
         if self.damping_coeff < 1:      # damp_w: 0 in a run's first two steps, then 1 (the device program's counter)
@@ -431,20 +483,6 @@ class InterFoam(PimpleFoam):
             r = np.maximum(r, (w * (1.0 - self.damping_coeff)) * self.rDeltaT)
         self.rDeltaT = r
         return r
-
-    def smooth_bound(self, growth=4.0):
-        """Sweeps that take the rDeltaT smoothing to its end from any field whose largest value is at most `growth`
-        times this state's: a raised cell is its source's value / (1 + coeff) ** hops, and no cell is below
-        1 / maxDeltaT, so the wave dies after log(max / min) / log(1 + coeff) hops. The device program runs a fixed
-        count (a sweep past the end changes nothing); a run whose local Courant number grows past the allowance has
-        to be traced again from its later state."""
-        state, n = self.rDeltaT, self.n_smooth
-        self.n_smooth = 0
-        try:
-            InterFoam.time_scale(self)
-        finally:
-            self.rDeltaT, self.n_smooth = state, n
-        return int(np.ceil(np.log(growth * self.raw_range[1] * self.maxDeltaT) / np.log(1.0 + self.smoothing_coeff))) + 1
 
     def _fit_write(self):
         """Time::adjustDeltaT: a whole number of steps to the next write time, the step at most doubled or cut to a fifth."""

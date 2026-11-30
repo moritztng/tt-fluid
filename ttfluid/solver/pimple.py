@@ -180,6 +180,8 @@ class PimpleFoam(SimpleFoam):
             if turb is not None and final:
                 self._phase("turb_asm")
                 res.update(turb.correct(self.phi, self._solve_turb))
+        if self.step_hook is not None:      # sums of the step's final state for the history (forces on a patch)
+            res.update(self.step_hook())
         self.old, self.w00 = [x0, U0b, phi0], 1.0
         self.deltaT0 = self.deltaT
         self.t += self.deltaT
@@ -189,6 +191,7 @@ class PimpleFoam(SimpleFoam):
         return res
 
     average_weight = None
+    step_hook = None
 
     def average(self):
         """fieldAverage after a step: mean = a mean + b x with b = deltaT / (time averaged so far), a = 1 - b, and
