@@ -8,7 +8,9 @@ OpenCFD Ltd; this project is not affiliated with or endorsed by OpenCFD.
 
 **Which solvers and models are supported?**
 Steady incompressible SIMPLE/SIMPLEC (simpleFoam) on the device, with k-omega SST, k-epsilon, realizable k-epsilon,
-Spalart-Allmaras or laminar flow. See the README's limitations for boundary conditions.
+Spalart-Allmaras or laminar flow; the transient solvers icoFoam, pisoFoam and pimpleFoam; and steady compressible
+rhoSimpleFoam for a perfect gas with k-omega SST, k-epsilon or laminar flow. buoyantSimpleFoam runs in the float64 host solver only. See the README's limitations for the details and
+for boundary conditions.
 
 **Do I need a Tenstorrent card to try it?**
 No. `pip install -e .` and `ttfluid check` run the device program on a CPU emulator. It is slow (about a second
