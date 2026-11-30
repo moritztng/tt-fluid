@@ -1239,16 +1239,19 @@ class DynamicKEqn(KEqn):
         sqr = lambda v: v[..., :, None] * v[..., None, :]
         mag2 = lambda t: (t * t).sum(axis=tuple(range(1, t.ndim)))
         symm = lambda g: 0.5 * (g + np.swapaxes(g, -1, -2))
-        u, ub = self.U.internal, {k: b.value for k, b in self.U.bc.items()}
         D, Db = both((lambda g: _dev(symm(g))) if dev else symm, gU, gUb)
-        FU, FD = S(u, ub), S(D, Db)
-        KK = np.maximum(0.5 * (S(*both(mag2, u, ub)) - mag2(FU)), SMALL)
+        au, du = ops.face_delta(self.U.internal, {k: b.value for k, b in self.U.bc.items()})
+        aD, dD = ops.face_delta(D, Db)
+        mu, mD = ops.rowsum(au * du), ops.rowsum(aD * dD)
+        uu = ops.rowsum(au[..., None] * sqr(du)) - sqr(mu)       # S(U U) - S(U) S(U)
+        FD = D + mD
+        KK = np.maximum(0.5 * (uu[..., 0, 0] + uu[..., 1, 1] + uu[..., 2, 2]), SMALL)
         rk, delta = np.sqrt(KK), self.delta.astype(KK.dtype)
-        LL = S(_dev(S(*both(sqr, u, ub)) - sqr(FU)))
+        LL = S(_dev(uu))
         MM = S(-2.0 * (delta * rk)[:, None, None] * FD)
         vsmall = 1e-300 if KK.dtype == np.float64 else 1e-37
         Ck = S(0.5 * (LL * MM).sum(axis=(-1, -2))) / (S(mag2(MM)) + vsmall)
-        e = S(*both(mag2, D, Db)) - mag2(FD)
+        e = ops.rowsum(aD[..., 0, 0] * (dD * dD).sum(axis=(-1, -2))) - mag2(mD)       # S(|D|^2) - |S(D)|^2
         eb, k15b = ops.cells_on(e), ops.cells_on(KK * rk)
         Ce = (S((self.nut.internal + self.nu) * e, {k: (b.value + self.nu) * eb[k] for k, b in self.nut.bc.items()})
               / S(KK * rk / (2.0 * delta), {k: v / (2.0 * SMALL) for k, v in k15b.items()}))

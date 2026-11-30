@@ -295,6 +295,22 @@ class EllOps:
         f = np.where(_b(e.boundary, f), bv, f)
         return np.where(_b(e.mask, f), f, 0)
 
+    def face_delta(self, x, xb=None):
+        """(a, d) per slot for the moments of the area-weighted face filter S about the cell's own value c:
+        d is the value across the face minus c (patch value minus c on a boundary slot) and a the face's share of the
+        cell's face area times the other cell's linear weight (1 on a boundary). Then S(x) - c = m = rowsum(a d) and
+        S(x y) - S(x) S(y) = rowsum(a dx dy) - mx my exactly, without the cancellation of the products of whole
+        values, which costs fp32 every digit where the field is smooth."""
+        e = self.e
+        if not hasattr(self, "_fdw"):
+            w = np.where(e.boundary, 1.0, np.where(e.side > 0, 1.0 - e.wown, e.wown)) * np.where(e.mask, e.magSf, 0)
+            self._fdw = (w / self.rowsum(np.where(e.mask, e.magSf, 0))[:, None]).astype(self.dtype)
+        xo = self.nb(x)
+        xs = np.broadcast_to(x[:, None], xo.shape) if not hasattr(x, "space") else x[:, None]
+        bv = self.bslots(self.cells_on(x) if xb is None else xb, x)
+        d = np.where(_b(e.boundary, xo), bv, xo) - xs
+        return _b(self._fdw, d), np.where(_b(e.mask, d), d, 0)
+
     def _rows(self):
         n, c = self.e.nCells, max(int(self.chunk), 1)
         return [slice(a, min(a + c, n)) for a in range(0, n, c)]
