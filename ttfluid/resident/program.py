@@ -244,7 +244,8 @@ class SALevels(list):
 
 
 def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoothed=99, amg_stack=False, amg_lag=1, amg_lag_warm=0,
-          amg_chip_cores=None, amg_depth=None, amg_min_core=0, phase=False, amg_vshape=None):
+          amg_chip_cores=None, amg_depth=None, amg_min_core=0, phase=False, amg_vshape=None, start=None):
+    """start: a saved state (name -> array, as a run leaves it) to start from in place of the solver's own."""
     tr = Tracer(solver.ops.dtype)
     if phase:   # a label (a block boundary every pass keeps) opens each phase; the encoder puts a marker on it
         tr.phase_at = {}
@@ -342,6 +343,16 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
             for j in range(3):
                 holders.append((f"U.{pname}.rng{j}", (lambda b=b, j=j: b.small[j]),
                                 (lambda v, b=b, j=j: b.small.__setitem__(j, v)), pspace[pname]))
+    counted = bool(getattr(solver, "averages", None)) or getattr(solver, "ddt", None) == "backward"
+    if counted:
+        # the steps done over all runs: the weight of the means and backward's second-order part hang on it, and a
+        # run started from a saved state goes on counting
+        solver.steps = np.full(len(solver.p.internal), float(getattr(solver, "time", 0)))
+        holders.append(("steps", (lambda: solver.steps), (lambda v: setattr(solver, "steps", v)), cells))
+    for name, get, put, sp in holders if start is not None else ():
+        if name in start:
+            now = np.asarray(get())
+            put(np.asarray(start[name], now.dtype).reshape(now.shape))
     for name, get, put, sp in holders:
         put(wrap(name, get(), sp))
 
@@ -372,13 +383,15 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         # the counter starts at -warm: the first warm + 1 solves all recompute (the transient), then one in amg_lag
         tops.amg_levels.lag = (amg_lag, krylov.Var(one * float(-amg_lag_warm)), store)
     tr.label(OUTER)
+    steps = solver.steps if counted else None
     if getattr(solver, "averages", None):
-        solver.average_weight = 1.0 / (IT.t + 1.0)
+        solver.average_weight = 1.0 / (steps + 1.0)
     if getattr(solver, "ddt", None) == "backward":
-        # the first step of a run is Euler: the second-order part is weighted by min(steps done, 1). A run started
-        # from a saved state takes one Euler step too.
-        solver.w00 = np.minimum(IT.t, 1.0)
+        # the very first step is Euler: the second-order part is weighted by min(steps done, 1)
+        solver.w00 = np.minimum(steps, 1.0)
     res = solver.iterate()
+    if counted:
+        solver.steps = steps + 1.0
     if phase:
         solver.phase_hook("tail")
         solver.phase_hook = None

@@ -20,6 +20,9 @@ All notable changes to this project are documented here. The format follows
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Added
+- The device program counts the time steps done as part of its state (`steps`), so a run started from a saved
+  state goes on with its running means and with second-order `backward` in place of starting both again.
+  `program.build(..., start=state)` starts the traced program from such a state.
 - LES model dynamicKEqn (filter `simple`), the model of OpenFOAM's pisoFoam/LES/pitzDaily tutorial, in the host
   reference solver and the traced device program. Its coefficients are differences of filtered products that cancel
   where the flow is smooth, so they are computed as moments about the cell value: two steps read OpenFOAM v2412 to

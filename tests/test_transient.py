@@ -471,6 +471,37 @@ def test_field_average_on_the_device_program(pitz_les):
     assert err["UMean"] < 5e-4 and maxrel(np.asarray(st["U"], float).reshape(ref["UMean"].shape), ref["UMean"]) > 1e-2
 
 
+def test_a_run_from_a_saved_state_goes_on_averaging(pitz_les):
+    """Two steps in one run against one step, its state saved, and one more from that state (fp32, emulator): the
+    means agree, because the count of steps done is part of the state. Without the count the second run starts its
+    mean again, and that is the control."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+
+    f = pitz_les / "system" / "controlDict"
+    f.write_text(f.read_text() + AVERAGE % "")
+    f = pitz_les / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+
+    def run(n, state=None):
+        s = PimpleFoam(str(pitz_les), backend="ell", dtype=np.float32, **QUIET)
+        me = MachineEmu(Machine(build(s, n, start=state), s.mesh, 16, log=lambda *a: None))
+        me.run()
+        return me.state()
+
+    whole, half = run(2), run(1)
+    assert float(np.max(half["steps"])) == 1.0 and float(np.max(whole["steps"])) == 2.0
+    again = run(1, half)
+    err = {n: maxrel(np.asarray(again[n], float), np.asarray(whole[n], float)) for n in ("U", "p", "UMean", "UPrime2Mean", "steps")}
+    print(err)
+    assert max(err.values()) < 1e-4
+    lost = run(1, {n: v for n, v in half.items() if n != "steps"})
+    bad = maxrel(np.asarray(lost["UMean"], float), np.asarray(whole["UMean"], float))
+    print(bad)
+    assert bad > 1e-3
+
+
 def test_field_average_with_a_window_is_refused(pitz_les):
     f = pitz_les / "system" / "controlDict"
     f.write_text(f.read_text() + AVERAGE % "window 1e-5;")
