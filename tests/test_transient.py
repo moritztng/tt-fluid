@@ -288,7 +288,7 @@ def test_les_with_another_model_coefficient_fails(pitz_les):
 
 
 @pytest.mark.parametrize("old,new,error,says", [
-    ("LESModel        Smagorinsky;", "LESModel dynamicLagrangian;", ValueError, "dynamicLagrangian"),
+    ("LESModel        Smagorinsky;", "LESModel dynamicLagrangian;", NotImplementedError, "dynamicLagrangian"),
     ("delta           cubeRootVol;", "delta vanDriest;", NotImplementedError, "vanDriest")])
 def test_les_model_or_delta_not_implemented_is_refused(pitz_les, old, new, error, says):
     f = pitz_les / "constant" / "turbulenceProperties"
@@ -534,7 +534,7 @@ def test_a_run_from_a_saved_state_goes_on_averaging(pitz_les):
 def test_field_average_with_a_window_is_refused(pitz_les):
     f = pitz_les / "system" / "controlDict"
     f.write_text(f.read_text() + AVERAGE % "window 1e-5;")
-    with pytest.raises(NotImplementedError, match="fieldAverage of U"):
+    with pytest.raises(NotImplementedError, match="fields U"):
         PimpleFoam(pitz_les, backend="ell", **QUIET)
 
 

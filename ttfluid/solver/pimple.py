@@ -25,9 +25,9 @@ def field_averages(control, known=("U", "p")):
             e = dict(zip(*[iter(t for t in tok[i + 2:j] if t != ";")] * 2))
             on = lambda k: e.get(k, "off") in ("on", "yes", "true")
             if name not in known or e.get("base", "time") != "time" or "window" in e:
-                raise NotImplementedError(f"system/controlDict functions {fo}: fieldAverage of {name} with "
-                                          f"{' '.join(tok[i + 2:j])} (implemented: {' and '.join(known)}, base time, "
-                                          "no window)")
+                from .supported import Refused
+                raise Refused("the case", [("system/controlDict", f"functions {fo} fields {name}", " ".join(tok[i + 2:j]),
+                                            f"{' and '.join(known)}, base time, no window")])
             out[name] = (on("mean"), on("prime2Mean"))
             i = j + 1
     return out

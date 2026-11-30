@@ -259,11 +259,14 @@ def _expand_string(s, scope, ctx):
 
 _EVAL_NS = {"sqr": lambda x: x * x, "magSqr": lambda x: x * x, "sqrt": math.sqrt, "pow": pow, "mag": abs,
             "exp": math.exp, "log": math.log, "sin": math.sin, "cos": math.cos, "tan": math.tan,
-            "max": max, "min": min, "pi": lambda: math.pi}
+            "max": max, "min": min, "pi": lambda: math.pi, "degToRad": math.radians, "radToDeg": math.degrees}
 
 
 def _eval(expr):
     """#eval of a scalar expression (functionEntries/evalEntry): the arithmetic the cases use."""
+    expr = expr.strip()
+    if expr.startswith("#{") and expr.endswith("#}"):      # #eval "#{ .. #}" and #eval #{ .. #} are the same entry
+        expr = expr[2:-2]
     if not re.fullmatch(r"[\w\s.+\-*/(),]*", expr):
         raise NotImplementedError(f"#eval {expr!r}")
     return repr(float(eval(expr, {"__builtins__": {}}, _EVAL_NS)))   # noqa: S307 - charset-checked arithmetic

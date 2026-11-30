@@ -162,6 +162,16 @@ The tests compare the solver against stored OpenFOAM v2412 results on pitzDaily 
 SIMPLE to 1e-9, wall distance to 1e-5, k-omega SST from OpenFOAM's own first-iteration state to 1e-8) and run the emulator on one and two chips. CI runs them on Python 3.10 and 3.12
 with `ruff` and a full-history `gitleaks` scan.
 
+## OpenFOAM tutorials
+
+Every OpenFOAM v2412 tutorial of the solvers below, from its unmodified directory with the tutorial's own mesh step.
+A tutorial that does not load is refused with the file, key and value it asks for. `agree with OpenFOAM` is the
+float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same ten steps on a Blackhole chip
+([how they are compared](docs/accuracy.md#10-the-openfoam-tutorials-one-procedure-for-all)).
+
+<!-- tutorials: written by bench/tutorials.py readme -->
+<!-- tutorials end -->
+
 ## Limitations
 
 - Compressible flow: rhoSimpleFoam only, for one gas with hePsiThermo or heRhoThermo, pureMixture, perfectGas, hConst

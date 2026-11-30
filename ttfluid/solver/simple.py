@@ -171,8 +171,8 @@ class SimpleFoam:
         if turbulence:
             from .turbulence import MODELS
             if model not in MODELS and model != "laminar":
-                raise ValueError(f"{self.case.path}: constant/turbulenceProperties asks for {model}; tt-fluid implements "
-                                 f"laminar and the models {', '.join(MODELS)}")
+                raise supported.Refused(self.case.path, [("constant/turbulenceProperties", "model", model,
+                                                          "laminar, " + ", ".join(MODELS))])
         if turbulence and model != "laminar":
             M = MODELS[model]
             self.turb = M(m, self.U, self.nu, self.case.path, ops=self.ops,

@@ -718,6 +718,9 @@ class VolField:
             if p.type in NO_BC:
                 continue
             e = _entry(entries, p, self.width)
+            if e["type"] not in reg:
+                from .supported import Refused
+                raise Refused(name, [(f"0/{name}", f"{p.name} type", e["type"], "the patch field types of fields.REGISTRY")])
             self.bc[p.name] = reg[e["type"]](self, p, e)
         self.entries = entries
 
