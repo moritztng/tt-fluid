@@ -178,8 +178,8 @@ with `ruff` and a full-history `gitleaks` scan.
   is graded in the host solver on the tutorials RAS/cavity, RAS/aerofoilNACA0012 and LES/pitzDaily, each with its
   own dictionaries (two or three time steps from OpenFOAM's own state, 3e-11 or better), see
   [docs/accuracy.md](docs/accuracy.md) section 7. Its device program follows the host solver on the emulator,
-  Euler and backward, and is not graded on a chip yet; a start from a state that carries old-time files (`U_0`,
-  ...) is refused. In fp32 the enthalpy keeps about seven digits of its level, so a temperature field
+  Euler and backward, and is not graded on a chip yet; a backward run can be continued from a
+  state that carries its old-time files (`U_0`, `rho_0`, ...) in the host solver, not yet on the device. In fp32 the enthalpy keeps about seven digits of its level, so a temperature field
   that varies by less than 1e-4 K is not resolved. Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
   transfer, radiation. Each is refused by name.
 - Buoyant flow: buoyantSimpleFoam, on the device and in the host solver. heRhoThermo with the same gas model,

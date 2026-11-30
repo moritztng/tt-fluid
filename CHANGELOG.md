@@ -9,7 +9,10 @@ All notable changes to this project are documented here. The format follows
 - rhoPimpleFoam with `ddtSchemes backward`, thermo `eConst` and `Gauss LUST` on the energy (host solver): the
   tutorial LES/pitzDaily runs with its own dictionaries and reads 2.6e-11 against OpenFOAM v2412 over three steps
   (bar 1e-10). Its device program holds the levels before the old ones and follows the host on the emulator
-  (p and k residuals to 2e-4 over three steps); a start from old-time files (`U_0`, ...) is refused.
+  (fields to 4.2e-5 of their range over three steps).
+- rhoPimpleFoam continues a backward run from a state with old-time files (`U_0`, `rho_0`, `p_0`, `k_0`, `phi_0`
+  and `uniform/time`) as OpenFOAM does, backward from the first step: LES/pitzDaily restarted at 0.002 s reads
+  1.5e-11 over two steps. Host solver; the device program refuses such a start.
 - The LES model kEqn under the compressible solvers (density in every term), graded with rhoPimpleFoam on
   LES/pitzDaily's mesh over two steps of three outer correctors (2e-12 against OpenFOAM v2412, bar 1e-10).
   A zeroGradient patch of alphat is read as one (it was taken for a wall function).
