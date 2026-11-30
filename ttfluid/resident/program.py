@@ -11,6 +11,7 @@ from ttfluid.solver.mesh import NO_BC
 from ttfluid.solver.ops import EllOps
 
 from . import krylov
+from .analysis import uses_defs
 from .trace import SCALAR, Space, T, Tracer, _obj
 
 
@@ -274,6 +275,26 @@ class SALevels(list):
     vshape = None
 
 
+def _outs_when_final(code):
+    """Move each output of the step up to where its value is final: behind its last definition and behind every loop
+    or branch that spans that point. A solve's iteration count is final when its loop ends, and written at the end of
+    the step it held one L1 tile on every core through everything after it (the U solves' counts through the whole
+    pressure solve). The row is the same: the encoder lays it out in the order of Program.outs."""
+    for name in [ins[1] for ins in code if ins[0] == "out" and ins[1] != "outer"]:
+        j = next(i for i, ins in enumerate(code) if ins[0] == "out" and ins[1] == name)
+        r = code[j][2]
+        pos = 1 + max((i for i in range(j) if r in uses_defs(code[i])[1]), default=j)
+        labels = {ins[1]: i for i, ins in enumerate(code) if ins[0] == "label"}
+        spans = [sorted((i, labels[ins[-1]])) for i, ins in enumerate(code) if ins[0] in ("jump", "jumpif")]
+        while True:
+            end = max((hi + 1 for lo, hi in spans if lo < pos <= hi), default=pos)
+            if end == pos:
+                break
+            pos = end
+        if pos < j:
+            code.insert(pos, code.pop(j))
+
+
 def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoothed=99, amg_stack=False, amg_lag=1, amg_lag_warm=0,
           amg_chip_cores=None, amg_depth=None, amg_min_core=0, phase=False, amg_vshape=None, start=None):
     """start: a saved state (name -> array, as a run leaves it) to start from in place of the solver's own."""
@@ -346,10 +367,12 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         for k, b in f.bc.items():
             holders.append((f"{f.name}.{k}", (lambda b=b: b.value), (lambda v, b=b: setattr(b, "value", v)),
                             pspace[k]))
+    fractions = set()
     for f in solver.fields():     # stored inflow fractions (fields.InletOutlet.w) are carried from iteration to iteration
         for k, b in f.bc.items():
             if hasattr(b, "w"):
                 holders.append((f"{f.name}.{k}.w", (lambda b=b: b.w), (lambda v, b=b: setattr(b, "w", v)), pspace[k]))
+                fractions.add(f"{f.name}.{k}.w")
     holders.append(("phi", lambda: solver.phi, lambda v: setattr(solver, "phi", v), cells))
     for name, get, put, patch in getattr(solver, "state_holders", lambda: ())():
         # state a solver carries beside its fields (a compressible solver's density): cells, or a patch's faces
@@ -452,6 +475,17 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         solver.phase_hook("tail")
         solver.phase_hook = None
 
+    # ---- a stored inflow fraction the step refreshes before anything reads it carries nothing from one iteration to
+    # the next (U's and omega's under SIMPLE; k's is read by grad(k) before k's matrix is built and stays state). It
+    # is not state then: a state register is live through the whole program, one L1 tile a core
+    read = {r for ins in tr.code for r in uses_defs(ins)[0]}
+    dead = [i for i, ((name, *_), (_, c)) in enumerate(zip(holders, state))
+            if name.endswith(".w") and name in fractions and not read & set(c.ravel())]
+    gone = {r for i in dead for r in state[i][1].ravel()}
+    tr.code[:] = [ins for ins in tr.code if not (ins[0] == "state" and ins[1] in gone)]
+    for i in reversed(dead):
+        del holders[i], state[i]
+
     # ---- write the new state back into the state registers (through temporaries where a new value is itself a
     # state register about to be overwritten)
     state_regs = {r for _, c in state for r in c.ravel()}
@@ -493,6 +527,7 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     IT.set(it)
     tr.out("outer", IT.c[()])
     outs.append("outer")
+    _outs_when_final(tr.code)
     # A diverged run ends here, at the first outer iteration with a residual that is not finite, and its history row
     # says which (run_mesh prints DIVERGED and exits 4). Without this exit no test of any loop is ever true again (a
     # comparison with NaN is false), so every solve of every later iteration runs to its maxIter: a run that looks

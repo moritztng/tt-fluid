@@ -105,6 +105,14 @@ All notable changes to this project are documented here. The format follows
   was 7.1e-5 off after one corrector (now 4.3e-10).
 - rhoPimpleFoam drew turbulentInlet's noise once before the first step, as pimpleFoam does; OpenFOAM's
   rhoPimpleFoam draws first in the first step (inlet values 0.16 m/s off on LES/pitzDaily).
+- HPC_motorbike Small on one chip pair with the default stack (`--pseg 4 --l1 3 --lsplit 1 --span-homes 1
+  --tabdense 530`) refused to lower, about 1.8 kB a core over its L1 budget, since inletOutlet stores its inflow
+  fraction between iterations. A step's outputs (a solve's iteration count and residual) are now written where their
+  values are final instead of at the end of the step, so the three U solves' counts no longer hold one-tile registers
+  through the pressure solve's multigrid setup. The stack lowers again with its flags unchanged (250 tiles, 133 of
+  them one-tile, from 253 and 136); `tests/test_stack_census.py` fails when that count grows.
+- `run_mesh --state-in` crashed with `KeyError: 'k.outlet.w'` on a state saved before inletOutlet stored its inflow
+  fraction. A fraction the file lacks now starts at zero, as OpenFOAM's inletOutlet starts it on a restart.
 - `ttfluid.tools.tutorial_census` counted a tutorial with a `setups.orig` directory (bump2D, turbulentFlatPlate) as
   one case read from `common` alone, which has no turbulence model. It now counts one case per setup, each read as
   the tutorial's Allrun assembles it.

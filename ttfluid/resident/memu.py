@@ -355,6 +355,7 @@ class MachineEmu:
                 elif op == "out":
                     row[ins[1]] = float(A[phys[ins[2]]][0, 0])
                     if ins[1] == "outer":
+                        row = {k: row[k] for k in self.m.prog.outs if k in row}   # the declared order, wherever the outs sit
                         self.history.append(row)
                         if log:
                             log(row)
