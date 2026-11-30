@@ -27,6 +27,13 @@ All notable changes to this project are documented here. The format follows
   boundary condition and now is, with the one normal of the plane.
 
 ### Added
+- The limited and uncorrected laplacians, the symmetry patch, `ddtSchemes default Euler`, `kLowReWallFunction` and
+  the two turbulence inlets now sit in what the RAS models share, so k-epsilon, realizable k-epsilon and
+  Spalart-Allmaras take them as k-omega SST does. k-epsilon beside a symmetry patch with `limited corrected 0.33`
+  agrees with OpenFOAM v2412 to 6e-12 over two iterations; solved as plain `corrected` it is off by 7e-3.
+  `epsilonWallFunction` with a blending other than `stepwise`, or with `lowReCorrection`, is refused by name.
+- The conicalDiffuser dictionaries are read as written: a `$name` merge without a semicolon, stray semicolons, and
+  `laplacianSchemes default none` with one entry per field (a field with no entry is refused by name).
 - The boundary conditions of the HPC conicalDiffuser case: `fixedMean` for pressure (mean 0),
   `turbulentIntensityKineticEnergyInlet`, `turbulentMixingLengthFrequencyInlet`, `kLowReWallFunction`,
   `nutLowReWallFunction`, and `omegaWallFunction` read with `blending binomial2` or `binomial` with `n 2` (any other
