@@ -119,6 +119,15 @@ class FaceOps:
         update_coeffs(field)
         return FaceMatrix(fvm.laplacian(gamma.i, gamma.b, field, limit=self.lap_limit.get(getattr(field, "name", None))))
 
+    def ddt(self, field, rDeltaT, old, c=1.0):
+        return FaceMatrix(fvm.ddt(field, rDeltaT, old, c))
+
+    def ddt_coupling(self, phiCorr, phi, U):
+        """ddtScheme::fvcDdtPhiCoeff: 1 - min(|phiCorr| / (|phi| + SMALL), 1), 0 on the patches where U fixes its value."""
+        c = lambda a, b: 1.0 - np.minimum(np.abs(a) / (np.abs(b) + fvm.SMALL), 1.0)
+        return Surf(c(phiCorr.i, phi.i), {k: 0.0 * v if U.bc[k].fixes_value else c(v, phi.b[k])
+                                          for k, v in phiCorr.b.items()})
+
     def Sp(self, coeff, field):
         return FaceMatrix(fvm.Sp(coeff, field))
 
@@ -730,6 +739,22 @@ class EllOps:
             r = np.where(big, 2 * 1000 * sgn(gradcf) * sgn(gradf) - 1, 2 * (gradcf / gradf) - 1)
         lim = np.maximum(np.minimum((2.0 / max(k, 1e-15)) * r, 1.0), 0.0)
         return (lim * e.wown + (1 - lim) * (phiO >= 0)).astype(self.dtype)
+
+    def ddt(self, field, rDeltaT, old, c=1.0):
+        M = EllMatrix(self, field)
+        M.diag = M.diag + (c * rDeltaT) * self.V
+        M.source = M.source + _b(self.V, old) * (rDeltaT * old)
+        return M
+
+    def ddt_coupling(self, phiCorr, phi, U):
+        """ddtScheme::fvcDdtPhiCoeff per slot: 1 - min(|phiCorr| / (|phi| + SMALL), 1), 0 on the patches where U
+        fixes its value. |.| is the same from both sides of a face, so both copies of a face agree."""
+        if self._ddt_free is None:
+            free = {k: np.full(b.patch.size, 0.0 if b.fixes_value else 1.0) for k, b in U.bc.items()}
+            self._ddt_free = np.where(self.e.boundary, EllOps.bslots(self, free, self.V), 1).astype(self.dtype)
+        return (1.0 - np.minimum(np.abs(phiCorr) / (np.abs(phi) + fvm.SMALL), 1.0)) * self._ddt_free
+
+    _ddt_free = None
 
     def Sp(self, coeff, field):
         M = EllMatrix(self, field)

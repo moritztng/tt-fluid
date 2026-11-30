@@ -13,13 +13,19 @@ from .foamio import read_dict
 DIV = {"vector": ("upwind", "linear", "linearUpwind", "linearUpwindV", "limitedLinearV"),
        "scalar": ("upwind", "linear", "linearUpwind", "limitedLinear")}
 GRAD = ("Gauss linear", "cellLimited Gauss linear <k>")    # the limited one (0 < k <= 1) on a named field only
-# the non-orthogonal correction of a laplacian (after `Gauss linear`) and of an snGrad; <psi> in [0, 1]
+# the non-orthogonal correction of a laplacian (after `Gauss linear`) and of an snGrad; <psi> in [0, 1]. simpleFoam
+# takes each per field; a transient case names one of TRANSIENT_SNGRAD in every entry
 SNGRAD = ("corrected", "uncorrected", "orthogonal", "limited corrected <psi>", "limited <psi>")
 LAPLACIAN = tuple(f"Gauss linear {s}" for s in SNGRAD)
+TRANSIENT_SNGRAD = ("corrected", "orthogonal")
+# time schemes by application; the transient ones run a fixed time step and one outer corrector. A steady case may
+# name Euler as the default (the turbulence equations then carry 1 / deltaT)
+TRANSIENT = ("icoFoam", "pisoFoam", "pimpleFoam")
+DDT = {False: ("steadyState", "Euler"), True: ("Euler", "backward")}
 INTERPOLATION = ("linear",)
 # the fields each turbulence model convects, beside U (laminar: none)
 TRANSPORTED = {"kOmegaSST": ("k", "omega"), "kEpsilon": ("k", "epsilon"), "realizableKE": ("k", "epsilon"),
-               "SpalartAllmaras": ("nuTilda",)}
+               "SpalartAllmaras": ("nuTilda",), "Smagorinsky": (), "WALE": (), "kEqn": ("k",)}
 FVOPTIONS = ("velocityDampingConstraint", "explicitPorositySource")
 FVOPTION_SELECTION = {"velocityDampingConstraint": ("all",), "explicitPorositySource": ("cellZone",)}
 FVOPTION_FILES = ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints")
@@ -134,15 +140,37 @@ def _div(tokens, field, rank, grads):
     return None
 
 
+def application(case):
+    """controlDict's application; simpleFoam when the case names none."""
+    f = Path(case) / "system/controlDict"
+    return _words(read_dict(f).get("application", "simpleFoam")) if f.exists() else "simpleFoam"
+
+
+def sn_grad(case):
+    """The surface-normal gradient scheme of a case, one of TRANSIENT_SNGRAD, or None when its laplacianSchemes and
+    snGradSchemes entries do not all name the same implemented one."""
+    S = read_dict(Path(case) / "system/fvSchemes")
+    names = {_words(v) for v in S.get("snGradSchemes", {}).values()}
+    for v in S.get("laplacianSchemes", {}).values():
+        w = _words(v)
+        names.add(w[len("Gauss linear "):] if w.startswith("Gauss linear ") else w)
+    names = names or {"corrected"}
+    return names.pop() if len(names) == 1 and names <= set(TRANSIENT_SNGRAD) else None
+
+
 def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="ell"):
     """[(file, key, value, implemented)] of every dictionary entry of `case` the solver does not implement.
     `transported`: the fields with a convection term (U first); `backend`: cellLimited gradients need 'ell'."""
     case, out = Path(case), []
     S = read_dict(case / "system/fvSchemes")
     bad = lambda key, value, ok: out.append(("system/fvSchemes", key, _words(value), ok))
+    app = application(case)
+    transient = app in TRANSIENT
+    if app == "icoFoam":      # laminar by definition: U is the only transported field
+        transported, turbulence = tuple(transported)[:1], False
     for key, v in S.get("ddtSchemes", {}).items():
-        if _words(v) not in (("steadyState", "Euler") if key == "default" else ("steadyState",)):
-            bad(f"ddtSchemes {key}", v, "steadyState | Euler as default")
+        if _words(v) not in (DDT[transient] if transient or key == "default" else DDT[False][:1]):
+            bad(f"ddtSchemes {key}", v, " | ".join(DDT[transient]) + f" for {app}" if transient else "steadyState | Euler as default")
     for key, v in S.get("gradSchemes", {}).items():
         w, named = _words(v), re.fullmatch(r"grad\(\w+\)", key)
         limited = named and _cell_limited(w)
@@ -159,22 +187,32 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
         elif "limitedLinearV" in lookup(divs, key) and backend != "ell":
             bad(f"divSchemes {key}", lookup(divs, key), "another scheme on the face backend")
     key = "div((nuEff*dev2(T(grad(U)))))"
-    if _words(lookup(divs, key) or "") != "Gauss linear":
+    if app != "icoFoam" and _words(lookup(divs, key) or "") != "Gauss linear":    # icoFoam has no stress term
         bad(f"divSchemes {key}", lookup(divs, key) or "(no entry)", "Gauss linear")
-    for sec, ok in (("laplacianSchemes", LAPLACIAN), ("snGradSchemes", SNGRAD), ("interpolationSchemes", INTERPOLATION)):
-        for key, v in S.get(sec, {}).items():
-            if key == "default" and _words(v) == "none" and sec != "interpolationSchemes":
-                continue        # every term then needs its own entry: checked per field below
-            if not (_words(v) in ok if sec == "interpolationSchemes" else _corrected(_words(v), sec == "laplacianSchemes")):
-                bad(f"{sec} {key}", v, " | ".join(ok))
-    for name in transported + ("p",):
-        try:
-            correction(S, name)
-        except ValueError as e:
-            if str(e).startswith("laplacianSchemes:"):
-                bad(f"laplacianSchemes laplacian(*,{name})", str(e).split(": ", 1)[1], "one scheme per field")
-            elif str(e) == "none":      # `default none` and no entry for this field's laplacian or snGrad
-                bad(f"laplacianSchemes / snGradSchemes for {name}", "none", "an entry for the field")
+    if transient:
+        sn = sn_grad(case)
+        lap = [f"Gauss linear {x}" for x in TRANSIENT_SNGRAD]
+        for sec, ok in (("laplacianSchemes", lap if sn is None else [f"Gauss linear {sn}"]),
+                        ("snGradSchemes", TRANSIENT_SNGRAD if sn is None else [sn]), ("interpolationSchemes", INTERPOLATION)):
+            for key, v in S.get(sec, {}).items():
+                if _words(v) not in ok or (sn is None and sec != "interpolationSchemes"):
+                    bad(f"{sec} {key}", v, " | ".join(ok) + ("" if sn or sec == "interpolationSchemes" else
+                                                              ", the same one in laplacianSchemes and snGradSchemes"))
+    else:
+        for sec, ok in (("laplacianSchemes", LAPLACIAN), ("snGradSchemes", SNGRAD), ("interpolationSchemes", INTERPOLATION)):
+            for key, v in S.get(sec, {}).items():
+                if key == "default" and _words(v) == "none" and sec != "interpolationSchemes":
+                    continue        # every term then needs its own entry: checked per field below
+                if not (_words(v) in ok if sec == "interpolationSchemes" else _corrected(_words(v), sec == "laplacianSchemes")):
+                    bad(f"{sec} {key}", v, " | ".join(ok))
+        for name in transported + ("p",):
+            try:
+                correction(S, name)
+            except ValueError as e:
+                if str(e).startswith("laplacianSchemes:"):
+                    bad(f"laplacianSchemes laplacian(*,{name})", str(e).split(": ", 1)[1], "one scheme per field")
+                elif str(e) == "none":      # `default none` and no entry for this field's laplacian or snGrad
+                    bad(f"laplacianSchemes / snGradSchemes for {name}", "none", "an entry for the field")
     if turbulence:
         wd = S.get("wallDist", {})
         if _words(wd.get("method", "meshWave")) != "meshWave":
@@ -182,12 +220,19 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
         if _words(wd.get("correctWalls", "true")) not in _TRUE:
             bad("wallDist correctWalls", wd["correctWalls"], "true")
 
-    # relaxationFactors: the equation factors and the field factor of p are applied (simpleFoam relaxes no other
-    # field). A field factor on another name is not what the solver would do with it, so it is refused.
-    for name, f in read_dict(case / "system/fvSolution").get("relaxationFactors", {}).get("fields", {}).items():
-        if name != "p" and _words(f) not in ("1", "1.0"):
-            out.append(("system/fvSolution", f"relaxationFactors fields {name}", _words(f), "fields { p ... } only"))
-    simple = read_dict(case / "system/fvSolution").get("SIMPLE", {})
+    sol = read_dict(case / "system/fvSolution")
+    if transient:
+        alg = sol.get("PIMPLE" if app == "pimpleFoam" else "PISO", {})
+        if _words(alg.get("turbOnFinalIterOnly", "true")) not in _TRUE:
+            out.append(("system/fvSolution", f"{'PIMPLE' if app == 'pimpleFoam' else 'PISO'} turbOnFinalIterOnly",
+                        _words(alg["turbOnFinalIterOnly"]), "true"))
+    # relaxationFactors: the equation factors are applied, and in simpleFoam the field factor of p (it relaxes no
+    # other field). Any other field factor is not what the solver would do with it, so it is refused.
+    for name, f in sol.get("relaxationFactors", {}).get("fields", {}).items():
+        if (transient or name != "p") and float(_words(f)) != 1:
+            out.append(("system/fvSolution", f"relaxationFactors fields {name}", _words(f),
+                        1 if transient else "fields { p ... } only"))
+    simple = {} if transient else sol.get("SIMPLE", {})
     for key, want in SIMPLE.items():
         if key in simple and _words(simple[key]) not in (_TRUE if want else _FALSE):
             out.append(("system/fvSolution", f"SIMPLE {key}", _words(simple[key]), "yes" if want else "no"))
