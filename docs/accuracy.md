@@ -572,12 +572,12 @@ bar is five to ten times it.
 
 | after two steps | host against OpenFOAM | OpenFOAM against itself | bar |
 |---|---|---|---|
-| U | 1.4e-9 | 9.4e-10 | 1e-8 |
+| U | 1.0e-9 | 9.4e-10 | 1e-8 |
 | h | 1.8e-10 | 6.2e-10 | 1e-8 |
-| rho | 6.2e-12 | 1.5e-11 | 1e-10 |
-| k | 1.1e-9 | 2.0e-9 | 1e-8 |
-| omega | 1.1e-9 | 8.1e-10 | 1e-8 |
-| p, over its range | 1.3e-5 | 3.3e-5 | 2.5e-4 |
+| rho | 6.0e-12 | 1.5e-11 | 1e-10 |
+| k | 1.6e-9 | 2.0e-9 | 1e-8 |
+| omega | 9.4e-10 | 8.1e-10 | 1e-8 |
+| p, over its range | 8.6e-6 | 3.3e-5 | 2.5e-4 |
 
 Arms that fail the bar: the enthalpy equation without dpdt (h 3.0e-7), the kinetic energy's time derivative against
 a wrong old level (h 4.9e-7), and the pressure equation without psi ddt(p) (p off by more than its range). The
@@ -588,6 +588,27 @@ by 0.25 % rms, which is two different linear solvers at loose tolerances in a st
 With the energy in e (the same case with `sensibleInternalEnergy`, `div(phi,e)` and `div(phiv,p) Gauss linear`) e
 after one step reads OpenFOAM to 1e-15, and 2e-8 without the pressure work. After two steps it is 2.1e-9 off, with
 OpenFOAM 1.5e-9 from itself: the work term multiplies a divergence good to 1e-9 by 1e5 Pa.
+
+The tutorial `compressible/rhoPimpleFoam/RAS/aerofoilNACA0012` (16,000 cells, Mach 0.58, k-omega SST, energy in e,
+one non-orthogonal corrector, freestream patches and a waveTransmissive outlet) is the second case. Both sides start
+from OpenFOAM's state at 0.01 s (500 steps of the tutorial as shipped) and solve every linear system to 1e-14. Here
+the pressure varies by 3.7e4 Pa, so OpenFOAM's own floor is low: with other linear solvers its fields move by at
+most 1.2e-11 over three steps.
+
+| after two steps | host against OpenFOAM | bar |
+|---|---|---|
+| U | 3.2e-13 | 1e-10 |
+| p, over its range | 1.4e-12 | 1e-10 |
+| e | 2.0e-12 | 1e-10 |
+| rho | 7.9e-13 | 1e-10 |
+| k | 9.3e-13 | 1e-10 |
+| omega | 4.1e-12 | 1e-10 |
+| nut | 5.8e-12 | 1e-10 |
+
+Arms that fail the bar after one step: the flux correction of the time derivative kept on the freestream patches
+(p 2.6e-4), alphat with the density of the new step instead of the one it was stored with (e 2.3e-8), and the outlet
+as a freestreamPressure patch instead of waveTransmissive (p 1.8e-4). This case is graded in the host solver only;
+its device program has not been run.
 
 The device program in single precision follows the host solver on the emulator: over three steps of the same case the
 initial residuals of U, p, k and omega agree to 1e-3, and a program with ddt(U) in place of ddt(rho, U) does not

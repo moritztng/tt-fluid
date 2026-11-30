@@ -6,7 +6,6 @@ PISO correctors whose pressure equation carries psi ddt(p).
 """
 import numpy as np
 
-from .fvm import SMALL
 from .fields import VolField
 from .ops import add_source
 from .pimple import PimpleFoam
@@ -33,6 +32,7 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         self.dpdt = np.zeros(self.mesh.nCells, self.ops.dtype)      # fvc::ddt(p) of the last pressure corrector
         self._K = 0.5 * _sqr(self.U.internal)      # the kinetic energy it left: the next step's old level
         self._began = None
+        self.p.wave = lambda name: (self.rho_b[name], th.psi_b[name], self.deltaT)      # waveTransmissive's patch state
         # EEqn.H in e: the pressure work is fvc::div(phi / interpolate(rho), p) beside div(phi, K), not div(phi, K + p / rho)
         self._work, th.work = th.work, False
         self._Kf.name = "K"
@@ -51,10 +51,6 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
     def _old_flux(self, U0, U0b):      # ddtCorr(rho, U, phi): of interpolate(rho0 U0)
         return self.ops.flux(self.rho[:, None] * U0, {k: self.rho_b[k][:, None] * v for k, v in U0b.items()})
 
-    def _ddt_coupling(self, phiCorr0, phi0):
-        # rho0 U0 is a product, whose patches fix no value: fvcDdtPhiCoeff zeroes none of them
-        return 1.0 - np.minimum(np.abs(phiCorr0) / (np.abs(phi0) + SMALL), 1.0)
-
     def _ddt(self, f, rDeltaT, old, c):
         """fvm::ddt(rho, f)."""
         M = self.ops.Sp(rDeltaT * self.rho, f)
@@ -66,7 +62,20 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         if self._began != self.time:      # the first outer corrector: the old levels, then rhoEqn.H
             self._began, self._rD = self.time, rDeltaT
             self._rho0, self._p0, self._K0 = self.rho, self.p.internal.copy(), self._K
+            self._rho0_b = self.rho_b
+            for b in self.p.bc.values():      # waveTransmissive reads p.oldTime() on its patch
+                if hasattr(b, "old"):
+                    b.old = b.value.copy()
             self.rho = self.rho - self.deltaT * self.ops.surface_integrate(self.phi)
+
+    def alphat(self):
+        """alphat is the field correctNut stored at the end of the last step, with that step's density: rhoEqn.H has
+        moved rho since."""
+        if self.turb is None or self._began is None:
+            return super().alphat()
+        nut = self.turb.nut
+        return (self._rho0 * nut.internal / self.Prt,
+                {k: self._rho0_b[k] * b.value / self.Prt_b[k] for k, b in nut.bc.items()})
 
     def after_momentum(self, res):
         self.energy(res)

@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- waveTransmissive on the pressure of rhoPimpleFoam (host solver), and the tutorial RAS/aerofoilNACA0012 of
+  rhoPimpleFoam as a graded case: two time steps read OpenFOAM v2412 to 6e-12, bar 1e-10.
 - rhoPimpleFoam, the transient compressible solver, in the host solver and on the emulator (no chip grade yet): Euler in time,
   energy in h (with dpdt) or in e (with the pressure work `div(phiv,p)`) and the time derivative of the kinetic
   energy, hePsiThermo, PISO correctors with psi ddt(p) in the pressure equation. Two time steps of the tutorial RAS/cavity from OpenFOAM v2412's own state
