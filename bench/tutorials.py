@@ -277,11 +277,12 @@ def _why(d):
     return " ".join((d / "log.openfoam").read_text(errors="replace").split())[-160:] if (d / "log.openfoam").exists() else "no log"
 
 
-def grade(work, res, timeout=7200):
-    """Bar a' for every tutorial of res that loads: adds `vs_openfoam` and `self` {field: distance} and `grade`."""
+def grade(work, res, timeout=7200, save=lambda res: None):
+    """Bar a' for every tutorial of res that loads: adds `vs_openfoam` and `self` {field: distance} and `grade`.
+    save(res) is called after each tutorial, so a long run that dies keeps what it had."""
     import numpy as np
     work = Path(work).resolve()
-    todo = sorted(rel for rel, r in res.items() if r["status"] == "LOADS")
+    todo = sorted((rel for rel, r in res.items() if r["status"] == "LOADS"), key=lambda rel: (res[rel].get("cells", 0), rel))
     for rel in todo:
         if not (work / "shipped" / rel).exists():
             shipped(built_dir(work / "tutorials", rel), work / "shipped" / rel)
@@ -299,8 +300,11 @@ def grade(work, res, timeout=7200):
     _openfoam(work, [d for pair in tight.values() for d in pair])
     for rel, (d, d2) in tight.items():
         r, ref, ref2 = res[rel], last_time(d), last_time(d2)
-        p = ref and subprocess.run([sys.executable, __file__, "solve", str(d), "--npz", str(d / "ours.npz")],
-                                   capture_output=True, text=True, timeout=timeout)
+        try:
+            p = ref and subprocess.run([sys.executable, __file__, "solve", str(d), "--npz", str(d / "ours.npz")],
+                                       capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            p = subprocess.CompletedProcess([], 1, "", f"no end in {timeout} s")
         if ref is None:
             r["grade"] = "OPENFOAM-FAILS from its end state: " + _why(d)
         elif p.returncode:
@@ -315,6 +319,7 @@ def grade(work, res, timeout=7200):
                 r["grade"] = "PASS" if all(v <= BAR for v in e.values()) else "FAIL"      # a NaN fails
         print(f"{r['grade'][:50]:<50} {rel}  " + " ".join(f"{k} {v:.1e} ({r['self'].get(k, float('nan')):.0e})"
                                                           for k, v in r.get("vs_openfoam", {}).items()), flush=True)
+        save(res)
     return res
 
 
@@ -424,9 +429,11 @@ def main(argv=None):
         e = arm(a.work, a.tutorial, a.edit)
         print(" ".join(f"{k} {v:.1e}" for k, v in e.items()), "PASS" if all(v <= BAR for v in e.values()) else "FAIL")
         return
-    res = load(a.work) if a.command == "load" else grade(a.work, json.loads(Path(a.json).read_text()))
-    if a.json:
-        Path(a.json).write_text(json.dumps(res, indent=1, sort_keys=True))
+    def save(res):
+        if a.json:
+            Path(a.json).write_text(json.dumps(res, indent=1, sort_keys=True))
+    res = load(a.work) if a.command == "load" else grade(a.work, json.loads(Path(a.json).read_text()), save=save)
+    save(res)
     if a.md:
         Path(a.md).write_text(table(res))
     n = sum(r["status"] == "LOADS" for r in res.values())
