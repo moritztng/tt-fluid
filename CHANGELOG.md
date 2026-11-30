@@ -32,8 +32,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 - `gradSchemes default cellLimited Gauss linear <k>`: every gradient of the case is limited, the pressure gradient
-  included. Three iterations on the sheared channel agree with OpenFOAM v2412 to 4e-13; limiting the velocity gradient
-  alone fails against the same run. CPU reference solver only so far, laminar check only.
+  included. Three laminar iterations on the sheared channel agree with OpenFOAM v2412 to 4e-13, and two k-omega SST
+  iterations on pitzDaily with a symmetry patch to 1e-10 (the gradients of p, k and omega limited too); limiting the
+  velocity gradient alone fails against both runs. CPU reference solver; not yet run on a device.
 - `fixedMean` under `relaxationFactors { fields { p } }`: the patch value is relaxed with the cells, as OpenFOAM's
   `p.relax()` does. With p relaxed at 0.3 two iterations agree with OpenFOAM v2412 to 2e-10; with the patch left out
   of the relaxation the run is off by 7e-3. A field factor on any name but p is refused by name.

@@ -72,6 +72,17 @@ def test_one_missing_feature_is_named(case, kind):
     assert r["verdict"] == verdict and r["unsupported"] == [verdict]
 
 
+def test_a_scheme_with_a_number_is_not_named_missing(case):
+    """`limited corrected 0.33` and `cellLimited Gauss linear 1` are the solver's; the same words around a
+    coefficient that is no number, or cellMDLimited, are named."""
+    _sub(case / "system/fvSchemes", r"Gauss linear corrected", "Gauss linear limited corrected 0.33")
+    _sub(case / "system/fvSchemes", r"default(\s+)corrected;", r"default\1limited corrected 0.33;")
+    _sub(case / "system/fvSchemes", r"default(\s+)Gauss linear;", r"default\1cellLimited Gauss linear 1;")
+    assert tc.census(case)["verdict"] == "PASS"
+    _sub(case / "system/fvSchemes", r"cellLimited Gauss linear 1;", "cellMDLimited Gauss linear 1;")
+    assert tc.census(case)["verdict"] == "scheme: grad cellMDLimited Gauss linear 1"
+
+
 def test_an_fvoption_is_named_and_mrf_and_porosity_are_not(case):
     (case / "system/fvOptions").write_text("porous\n{\n    type explicitPorositySource;\n    active yes;\n}\n"
                                            "disk\n{\n    type actuationDiskSource;\n    active yes;\n}\n")
