@@ -400,7 +400,7 @@ to the residual OpenFOAM's 67 iterations reach, and is compared with a converged
 bar is how far OpenFOAM's own 67-iteration run is from that converged run. `bench/fieldgrade.py RUN REF --bar U=1.24e-3 --bar p=9.1e-3`
 prints the grade for a device state or an OpenFOAM time directory.
 
-## 6. interFoam against OpenFOAM v2412 (damBreak, laminar)
+## 6. interFoam against OpenFOAM v2412 (damBreak, laminar; DTCHull, k-omega SST)
 
 The case is the damBreak tutorial (`cases/damBreak`, 2,268 cells): a water
 column collapses under gravity, runs along the floor, hits an obstacle and splashes. Every reference is OpenFOAM v2412
@@ -486,7 +486,38 @@ by 0.16 %. A chip in a full box is as fast as a chip alone. All 32 alpha fields 
 One simulated second of this case (50,000 steps) is 0.89 h of the box for 32 cases, 0.224 $ a case at the box's
 8.04 $/h (`bench/per_dollar.py`). There is no GPU number to set against it yet.
 
-Not graded: any other interFoam case, turbulence with interFoam, the adjustable time step on the device.
+### DTCHull: k-omega SST and local time stepping
+
+The case is OpenFOAM's `multiphase/interFoam/RAS/DTCHull` tutorial as shipped: a ship hull (the Duisburg Test Case)
+fixed in a stream of water under air, meshed by the tutorial's own Allrun (blockMesh, refineMesh, snappyHexMesh:
+845,539 cells), k-omega SST on the mixture with rough-wall functions, and `localEuler`, where every cell advances by
+its own time step towards a steady state. The dictionaries are unchanged.
+
+**Single steps.** Each piece was first graded on the damBreak mesh against OpenFOAM v2412 solved tightly, three local
+time steps, bar 1e-9, with a control that fails (`tests/test_interfoam.py`): local time stepping (U 2.9e-11; without
+smoothing of the time-step field it is 99.99 % off), k-omega SST with rough walls (U 2.6e-11, k 1.2e-13, omega
+4.1e-14, nut 6.0e-11; without nut in the momentum equation U is 2.0e-3 off), the hull case's inlet, outlet and
+open-top conditions (U 4.1e-11) and the forces function object (pressure force 7.5e-13, viscous 1.0e-14 from
+OpenFOAM's `force.dat`). On DTCHull itself the first step from the tutorial's start reads OpenFOAM to 5.8e-13 in U,
+7.0e-15 in p_rgh, 2.1e-14 in alpha.water, 3.6e-14 in k, 3.0e-13 in omega, 8.6e-13 in nut and 3.4e-15 in the force on
+the hull, and the second step to 1.1e-12 or better in each (fp64 host solver, OpenFOAM's time-step field given).
+alpha.water leaves [0, 1] by 5.7e-6 after two steps, as OpenFOAM's does to the digits printed.
+Two steps from OpenFOAM's state after 3,900 of its 4,000 iterations, near the steady state, read OpenFOAM to 1.2e-12
+or better in every field.
+
+**The time-step field.** OpenFOAM smooths the local time step with a wave that visits faces in an order that depends
+on the mesh numbering and on the domain decomposition: OpenFOAM on 4 processors differs from OpenFOAM on one by up to
+0.94 % in 405 cells. tt-fluid sweeps all faces at once until no cell changes, which satisfies the same bound between
+neighbours (largest ratio 1.060355, bound 1.0605) and is never below the unsmoothed field. Against serial OpenFOAM the
+swept field is between -0.85 % and +1.36 % in 11,034 cells and equal elsewhere. Without smoothing the largest ratio is
+469.8.
+
+**One difference from the tutorial as shipped.** Its `fvSolution` has `cache { grad(U); }`, with which OpenFOAM's
+momentum matrix reuses the velocity gradient the turbulence model computed a step earlier. The host solver follows
+that (the numbers above). The device program computes the gradient where it is used. OpenFOAM with and without the
+entry differ by 2.5e-6 in U after one step.
+
+Not graded: any other interFoam case, any turbulence model but k-omega SST with interFoam, the adjustable time step on the device.
 
 ## 7. Compressible flow against OpenFOAM v2412 (rhoSimpleFoam, aerofoilNACA0012)
 
@@ -668,6 +699,34 @@ the device this start is refused too.
 With PIMPLE `consistent yes` added to those dictionaries (and a fixed inlet), three steps: U 8.1e-13, p 1.1e-12,
 e 2.5e-11; the pressure corrector without SIMPLEC's rAtU is 1.2e-5 off in e, which fails. The emulator check
 below passes with it at the same bars.
+
+The fourth case is the tutorial `compressible/rhoPimpleFoam/RAS/angledDuct` (28,000 cells, k-epsilon, a
+DarcyForchheimer zone, a mass flow rate inlet with turbulentIntensityKineticEnergyInlet and
+turbulentMixingLengthDissipationRateInlet, `SIMPLErho yes`, `turbOnFinalIterOnly no`, p and pFinal relaxed by a
+table of the time, 50 outer correctors under a residualControl), from its start, linear solves at 1e-14 on both
+sides. With the tutorial's own PIMPLE dictionary (the criteria are never met in two steps, so both codes run 50
+outer correctors a step) the state after the second step reads U 1.6e-10, p 5.0e-11, T 1.3e-12, rho 1.4e-12,
+k 1.8e-10, epsilon 8.1e-11, nut 1.2e-10. With three outer correctors and no residualControl, two steps: 4.9e-10 or
+better in every field. The outer residualControl is read on two variants with 12 outer correctors whose criteria
+are met: by `tolerance 0.2` alone OpenFOAM runs 12 correctors in the first step and 2 in the second, by
+`relTol 0.3` alone 7 and 12; the host solver runs the same counts and reads 4.8e-9 and 6.0e-8 at worst after the
+second step. Ignoring the residualControl there runs 24 correctors and is off by 0.6 in U. The repository's test
+is the same case with the duct shortened to 4,400 cells, eight outer correctors and a residualControl met in the
+first step after five: 1.5e-10 or better over two steps, bar 1e-8, corrector counts equal. Arms that fail it: the
+residualControl ignored (U 0.71), SIMPLErho read as no (rho 0.41), p relaxed with the factor of time zero
+(p 0.64), no porous zone (U 0.43), and the two inlets' stored patch value moved when the matrix is built rather
+than after the solve (k 1.8e-4). The last one is what OpenFOAM does with every inletOutlet-like condition:
+updateCoeffs moves the value the matrix takes, and the stored patch value, which the gradient of the laplacian's
+non-orthogonal correction reads, follows at the evaluation after the solve. The device program refuses SIMPLErho,
+`turbOnFinalIterOnly no`, a porosity model, field relaxation of p and a residualControl of the outer correctors
+(its corrector count would depend on the state); these run in the host solver only.
+
+With the tutorial's own linear solver settings (smoothSolver with `relTol 0.1`, which is one or two symGaussSeidel
+sweeps a solve in OpenFOAM) the host solver does not get through the first time step: it solves those entries by
+PBiCGStab to the same relTol, which is not a smoother: after the 24th outer corrector the epsilon it returns is
+negative in places (-417), the eddy viscosity bounded from it is huge, and the next corrector's U and e blow up. With
+U, e, k and epsilon solved to 1e-12 and p as shipped the step completes. So the case is read at tight linear
+tolerances only, and a run with the dictionaries as shipped needs those four entries tightened.
 
 As a device program in single precision on the emulator (the same state with backward, eConst and LUST, a fixed
 inlet since turbulentInlet draws other numbers on a device), three steps against the float64 host solver: U 1.4e-6

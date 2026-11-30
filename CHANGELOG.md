@@ -12,6 +12,11 @@ All notable changes to this project are documented here. The format follows
   OpenFOAM to 2.8e-7 in U and 4.2e-9 in h, where OpenFOAM with another pressure preconditioner differs from itself by
   2.9e-7 and 3.5e-9. Run to 2000 s with every solve at 1e-10 it gives OpenFOAM's heat through floor and ceiling
   (26.420 W, -26.363 W) to 1e-5 %. Without dpdt in the energy equation the floor reads 9.7 % high.
+- rhoPimpleFoam takes the tutorial RAS/angledDuct in the host solver: `SIMPLErho yes`, `turbOnFinalIterOnly no`,
+  field relaxation of p and pFinal (also as a table of the time), a DarcyForchheimer zone under a compressible
+  solver, and PIMPLE's residualControl of the outer correctors. Against OpenFOAM v2412 at 1e-14 linear tolerances:
+  1.8e-10 or better after two steps of the tutorial's 50 correctors, and the same corrector counts where the
+  criteria are met (12 + 2 by tolerance, 7 + 12 by relTol). The device program refuses these five.
 - rhoPimpleFoam with PIMPLE `consistent yes` (2.5e-11 against OpenFOAM v2412 over three steps of LES/pitzDaily's
   state; the corrector without it is 1.2e-5 off), host solver and device program.
 - rhoPimpleFoam with `ddtSchemes backward`, thermo `eConst` and `Gauss LUST` on the energy (host solver): the
@@ -33,6 +38,13 @@ All notable changes to this project are documented here. The format follows
   read OpenFOAM to 1.4e-9 in U and 1.1e-9 in k, where OpenFOAM with another pressure preconditioner differs from
   itself by 9.4e-10 and 2.0e-9. An enthalpy equation without dpdt, a pressure equation without psi ddt(p) and a
   wrong old kinetic energy each fail the bar.
+- interFoam with k-omega SST on the mixture and with local time stepping (`localEuler`: `maxCo`, `maxAlphaCo`,
+  `rDeltaTSmoothingCoeff`, `rDeltaTDampingCoeff`), `alphaApplyPrevCorr`, `hRef`, the flux correction before the first
+  step, and the boundary conditions of a hull in a stream (`outletPhaseMeanVelocity`, `variableHeightFlowRate`,
+  `totalPressure` with the mixture's density, rough-wall functions). The `forces` function object reads the two-phase
+  pressure and stress. OpenFOAM's DTCHull tutorial opens as shipped (845,539 cells); its first time step reads
+  OpenFOAM v2412 to 1e-12 in every field in fp64 (docs/accuracy.md section 6). Still refused with interFoam: other
+  turbulence models, `nAlphaSpreadIter` and `nAlphaSweepIter` above 0, moving meshes.
 - HPC_motorbike Small measured on a QuietBox 2 with the current program: one case on one board in 334.9 s (mean of
   two runs, AICLK 1343 MHz or more), $0.0590 per case with the whole box charged, 1.58x cheaper than the packed
   H100 server. Both drag histories are byte-equal to the Galaxy's from the same starts. The second board was idle
@@ -85,6 +97,10 @@ All notable changes to this project are documented here. The format follows
   read 65 % under OpenFOAM's. Both floors are now 1e-15 in either precision, as in OpenFOAM's double-precision build,
   and the same run reads the ceiling to -0.23 % and the floor to -0.17 %. `kMin` and `epsilonMin` in the RAS
   dictionary still override them. pitzDaily with k-epsilon and squareBend give the same bytes as before.
+- turbulentIntensityKineticEnergyInlet and turbulentMixingLengthDissipationRateInlet beside a mass flow rate
+  inlet moved their stored patch value when the matrix was built; OpenFOAM moves it at the evaluation after the
+  solve, and the laplacian's non-orthogonal correction reads the stored one. On angledDuct's sheared inlet cells k
+  was 7.1e-5 off after one corrector (now 4.3e-10).
 - rhoPimpleFoam drew turbulentInlet's noise once before the first step, as pimpleFoam does; OpenFOAM's
   rhoPimpleFoam draws first in the first step (inlet values 0.16 m/s off on LES/pitzDaily).
 - `ttfluid.tools.tutorial_census` counted a tutorial with a `setups.orig` directory (bump2D, turbulentFlatPlate) as
