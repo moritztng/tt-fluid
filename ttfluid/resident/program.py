@@ -292,6 +292,10 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         for k, b in f.bc.items():
             holders.append((f"{f.name}.{k}", (lambda b=b: b.value), (lambda v, b=b: setattr(b, "value", v)),
                             pspace[k]))
+    for f in solver.fields():     # stored inflow fractions (fields.InletOutlet.w) are carried from iteration to iteration
+        for k, b in f.bc.items():
+            if hasattr(b, "w"):
+                holders.append((f"{f.name}.{k}.w", (lambda b=b: b.w), (lambda v, b=b: setattr(b, "w", v)), pspace[k]))
     holders.append(("phi", lambda: solver.phi, lambda v: setattr(solver, "phi", v), cells))
     for name, get, put, sp in holders:
         put(wrap(name, get(), sp))

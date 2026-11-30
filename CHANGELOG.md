@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows
 - `constant/MRFProperties` zones with a constant omega, and a pressure pinned by `pRefCell` / `pRefValue`.
 - Porous zones: fvOptions `explicitPorositySource` with the DarcyForchheimer or fixedCoeff model on a cellZone.
 - Boundary conditions surfaceNormalFixedValue and uniformNormalFixedValue (constant value, no ramp), and
-  pressureInletOutletVelocity with flow entering and leaving through the patch.
+  inletOutlet and pressureInletOutletVelocity with flow entering and leaving through the patch.
 - `relaxationFactors { fields { p } }` is applied. It was ignored before, so a SIMPLE case without `consistent yes`
   ran with unrelaxed pressure.
 - A case with a cyclicAMI, cyclicACMI, cyclicSlip, mixingPlane or wedge patch, or with an fvOption the solver does not
