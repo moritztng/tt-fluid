@@ -27,17 +27,28 @@ chips (16 cases) on a Blackhole Galaxy; on an 8-GPU server
 one case per GPU or, packed under NVIDIA MPS, up to eight per GPU ("Packed GPUs" below). The batch wall time is that of the slowest member, so the box is charged for every second any part of
 it is busy.
 
-| | QuietBox 2 | 8x H100 SXM | 8x B200 |
-|---|---|---|---|
-| capex | $9,999 | $249,200 | $384,228 |
-| price source | Tenstorrent store, host included, 2026-10-16 | ASUS ESC N8-E11 (HGX H100) at SHI, 2026-10-15 (MSRP $257,651) | Supermicro SYS-A22GA-NBRT-G1 (HGX B200) at Newegg, last listed price, 2026-09-21 |
-| wall kW | 1.30 (system rating, not measured) | 3.13 | 3.68 |
-| how kW is derived | full rating charged | measured busy board power 226.8 W per GPU / 0.94 PSU + 0.15 kW host per GPU | measured busy board power 291.9 W / 0.94 + 0.15 kW host |
-| $/h | 0.634 | 10.093 | 15.339 |
-| cases in the batch | 2 | 8 | 8 |
-| batch wall | 1310.3 s (slower board, process wall) | 771.5 s (makespan of 8 concurrent runs) | 690.5 s (one GPU; 8x assumed) |
-| $/case | **0.1154** | 0.2704 | 0.3678 |
-| QuietBox 2 advantage per $ | | **2.34x** | **3.19x** |
+| | QuietBox 2 | QuietBox 2, v0.1.0 program | 8x H100 SXM | 8x B200 |
+|---|---|---|---|---|
+| capex | $9,999 | $9,999 | $249,200 | $384,228 |
+| price source | Tenstorrent store, host included, 2026-10-16 | same | ASUS ESC N8-E11 (HGX H100) at SHI, 2026-10-15 (MSRP $257,651) | Supermicro SYS-A22GA-NBRT-G1 (HGX B200) at Newegg, last listed price, 2026-09-21 |
+| wall kW | 1.30 (system rating, not measured) | 1.30 | 3.13 | 3.68 |
+| how kW is derived | full rating charged | full rating charged | measured busy board power 226.8 W per GPU / 0.94 PSU + 0.15 kW host per GPU | measured busy board power 291.9 W / 0.94 + 0.15 kW host |
+| $/h | 0.634 | 0.634 | 10.093 | 15.339 |
+| cases in the batch | 1 (one board, the other idle) | 2 | 8 | 8 |
+| batch wall | 334.9 s (process wall, mean of two runs) | 1310.3 s (slower board, process wall) | 771.5 s (makespan of 8 concurrent runs) | 690.5 s (one GPU; 8x assumed) |
+| $/case | **0.0590** | 0.1154 | 0.2704 | 0.3678 |
+| QuietBox 2 advantage per $ | | 1.96x | **4.58x** | **6.24x** |
+
+The QuietBox 2 column is one case on board A (chips 0 and 1), run twice (`qb2a_H1_A`, `qb2a_H2_A` in
+`results/tenstorrent/quietbox2-p300x4/`, one record per run in `qb2a_runs.jsonl`) with the program and flags of the
+Galaxy batches below. Process walls 338.4 and 331.4 s, device walls 310.7 s both. AICLK read 1343 to 1350 MHz on
+both chips during the runs (`.clk`, sampled through each run). Other jobs kept the 16-thread host at a load of 11 to 54, which is
+where the 7 s between the two process walls comes from. Board B was not used: one of its chips was held at 800 MHz,
+and a run on a chip below 1300 MHz is not a number. The one case is charged the whole box, so $0.0590 is an upper
+bound for this box; a case on each board at once would cost about half per case and has not been measured. A
+100-iteration run before the two (`qb2a_P_A`) reproduced the Galaxy's history for that start, and both 800-iteration
+histories are byte-equal to the Galaxy's from the same two starts (`glx7c_0-1`, `glx7c_20-21`), so the drag grade of
+the Galaxy batch covers them.
 
 ### Blackhole Galaxy
 
@@ -68,8 +79,8 @@ drag grade of `glx7c` holds for all of them. It is in
 
 The Galaxy ran a later program than the QuietBox 2 row: the multigrid pressure solve and the assembly changes of the
 [tutorial](tutorial.md)'s Part 2 line, with `--usolve jacobi3 --tsolve jacobi`. On two chips that line takes 39.3 s
-for the first 100 iterations against 161 s for the v0.1.0 line. The QuietBox 2 has not run it as a whole box yet, so
-its row stays the v0.1.0 run. The multigrid pressure solve is an algorithm a GPU can use too; SPUMA's GAMG already is
+for the first 100 iterations against 161 s for the v0.1.0 line; the QuietBox 2 has run it on one board, not on both
+at once. The multigrid pressure solve is an algorithm a GPU can use too; SPUMA's GAMG already is
 one, with the settings its authors tuned for GPUs.
 
 The B200 row is derived. One case ran on one B200; the 8-GPU batch is assumed to take the same time, which flatters
@@ -90,11 +101,11 @@ same precision mode, every case passing the drag check. The server is priced as 
 | $/h | 10.207 | 10.308 | 10.396 | 10.386 |
 | cases in the batch | 16 | 32 | 64 | 64 |
 | $/case | 0.1579 | 0.1192 | 0.0958 | **0.0930** |
-| QuietBox 2 advantage per $ | 1.37x | 1.03x | 0.83x | **0.81x** |
+| QuietBox 2 advantage per $ | 2.68x | 2.02x | 1.62x | **1.58x** |
 
 The last column is the GPU at its best so far: the eight cases use the Richardson smoother in the pressure solver
 (`bench/nvidia/fvSolution.spuma.mbs.richardson`), the setting the SPUMA paper reports fastest on a GPU. At $0.0930 per
-case the packed H100 server is 1.24x cheaper than the QuietBox 2. These rows are derived: a whole 8-GPU server with
+case the packed H100 server costs 1.58x what the QuietBox 2's one measured case does. These rows are derived: a whole 8-GPU server with
 eight cases per GPU has not been measured. A cell of twelve cases per GPU (73 GiB of the 80) ran 300 iterations only
 and is not priced. Two things the packed number does not show: a packed batch returns its first result later
 (2,122 s for eight cases against 681 s for one case alone on that GPU), and each packed case holds one host core, 64
@@ -168,17 +179,17 @@ Build and run scripts: `bench/nvidia/spuma_build.sh`, `spdp_build.sh`, `spuma_pa
 | | Tenstorrent | NVIDIA |
 |---|---|---|
 | system | QuietBox 2: 2x p300c (4 Blackhole chips), AMD Ryzen 7 9700X host, 256 GB | 8x H100 80GB HBM3 SXM (700 W limit), 2x Xeon Platinum 8480+; 1x B200 |
-| clocks | AICLK 1350 MHz on all four chips for the whole run (`vq3_aiclk.log`, every 10 s) | GPU clocks as reported by nvidia-smi (`gpu.csv`, every second) |
+| clocks | AICLK 1343 to 1350 MHz on the two chips used (`qb2a_*.clk`); v0.1.0 run: 1350 MHz on all four (`vq3_aiclk.log`) | GPU clocks as reported by nvidia-smi (`gpu.csv`, every second) |
 | software | ttnn 0.68.0, tt-fluid at this release's device program | SPUMA (OpenFOAM v2412 GPU port), NVHPC, driver 615.71.09 |
 | precision | fp32 throughout | SPDP mixed |
 
 ## What the number is not
 
 - It is not a speed record. One H100 alone finishes a case in about 750 s, a pair of Blackhole chips in about 330 s
-  on the current program, and one p300c board took about 1300 s on the v0.1.0 one. Per dollar the QuietBox 2 row is
-  ahead of a GPU server that runs one case per GPU and behind a packed one; the Galaxy is ahead of both.
+  on the current program, and one p300c board took about 1300 s on the v0.1.0 one. Per dollar the QuietBox 2
+  and the Galaxy are both ahead of the GPU server, packed or not.
 - It is one case. HPC_motorbike Small is a realistic snappyHexMesh external-aerodynamics mesh, but other meshes and models will land
   elsewhere.
-- The Galaxy number is the mean of three batches. The packed GPU rows are one run of one GPU, with eight assumed.
+- The Galaxy number is the mean of three batches, the QuietBox 2 number the mean of two runs on one board. The packed GPU rows are one run of one GPU, with eight assumed.
 - The 65 M-cell occDrivAer car case is on the roadmap. We do not quote numbers for it here because its raw data is
   not in this release.
