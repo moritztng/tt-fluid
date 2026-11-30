@@ -877,7 +877,7 @@ class EllOps:
     def ddt(self, field, rDeltaT, old, c=1.0):
         M = EllMatrix(self, field)
         M.diag = M.diag + (c * rDeltaT) * self.V
-        M.source = M.source + _b(self.V, old) * (rDeltaT * old)
+        M.source = M.source + _b(self.V, old) * ((_b(rDeltaT, old) if np.ndim(rDeltaT) else rDeltaT) * old)
         return M
 
     def ddt_coupling(self, phiCorr, phi, U):

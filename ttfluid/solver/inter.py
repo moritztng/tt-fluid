@@ -109,11 +109,32 @@ def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0
     return lam
 
 
+def smooth(ops, r, coeff, sweeps=None):
+    """fvc::smooth: the smallest field above r in which no cell is below a neighbour's value / (1 + coeff). One sweep
+    raises every cell to its largest neighbour / (1 + coeff); sweeps past the fixed point change nothing, so a fixed
+    count (the device's) only has to be large enough. Returns (field, sweeps that changed a cell). OpenFOAM's wave
+    stops 1 % short of this (FaceCellWave's propagation tolerance) in an order that follows its face numbering."""
+    ratio, n = 1.0 + coeff, 0
+    while sweeps is None or n < sweeps:
+        if ops.name == "face":
+            m = ops.mesh
+            o, nb = m.owner[:m.nInternalFaces], m.neighbour
+            new = r.copy()
+            np.maximum.at(new, o, r[nb] / ratio); np.maximum.at(new, nb, r[o] / ratio)
+        else:
+            new = ops.rowmax(np.where(ops.e.internal, ops.nb(r) / ratio, 0.0), r)
+        if sweeps is None and (new == r).all():
+            break
+        r, n = new, n + 1
+    return r, n
+
+
 class InterFoam(PimpleFoam):
     """interFoam, laminar, static mesh, on the face backend or the cell-centric one (backend="ell")."""
 
     application, algorithm, ddt, nOuter, turb = "interFoam", "PIMPLE", "Euler", 1, None
-    limit, compress = True, True          # the failing arms switch these off
+    limit, compress, smoothing = True, True, True          # the failing arms switch these off
+    n_smooth = None                       # sweeps of the rDeltaT smoothing; None runs to the fixed point (host)
 
     def __init__(self, case, start="0", log=print, backend="face", dtype=np.float64, ell_order="face", chunk=1 << 16,
                  merge_patches=True, host_solver=None):
@@ -134,9 +155,13 @@ class InterFoam(PimpleFoam):
         from .foamio import read_dict, read_field
         g = read_dict(c.path / "constant/g")["value"]
         self.g = np.array([float(x) for x in g if x not in ("(", ")")])
-        self.gh = m.C @ self.g
-        self.ghf = ops.face_scalar((m.Cf @ self.g)[:m.nInternalFaces], {p.name: p.Cf @ self.g for p in m.patches
-                                                                         if p.type not in NO_BC})
+        # gh = g.x - ghRef: constant/hRef moves the level at which p_rgh is p (readhRef.H, gh.H)
+        hRef = _scalar(read_dict(c.path / "constant/hRef")["value"]) if (c.path / "constant/hRef").exists() else 0.0
+        gmag = np.linalg.norm(self.g)
+        ghRef = float(self.g @ np.abs(self.g)) / gmag * hRef if gmag > SMALL else 0.0
+        self.gh = m.C @ self.g - ghRef
+        self.ghf = ops.face_scalar((m.Cf @ self.g)[:m.nInternalFaces] - ghRef,
+                                   {p.name: p.Cf @ self.g - ghRef for p in m.patches if p.type not in NO_BC})
         if (t0 / "phi").exists():
             d = read_field(t0 / "phi")
             pv = {k: np.broadcast_to(np.asarray(e["value"], float), (m.patch[k].size,)).copy()
@@ -150,6 +175,9 @@ class InterFoam(PimpleFoam):
         a = _lookup(c.solution["solvers"], self.alpha.name)
         self.nAlphaCorr, self.nLimiterIter = int(_scalar(a["nAlphaCorr"])), int(_scalar(a.get("nLimiterIter"), 3))
         self.cAlpha = _scalar(a["cAlpha"])
+        # alphaApplyPrevCorr: a step starts by adding the last step's whole flux correction back under the limiter
+        self.prev_corr = str(a.get("alphaApplyPrevCorr", ["no"])[0]) in ("yes", "true", "on")
+        self.corr0 = None
         alg = c.solution["PIMPLE"]
         self.nCorr = int(_scalar(alg.get("nCorrectors"), 1))
         self.momentumPredictor = alg.get("momentumPredictor", ["yes"])[0] in ("yes", "true", "on")
@@ -162,10 +190,23 @@ class InterFoam(PimpleFoam):
         self.write_interval = (_scalar(ctl["writeInterval"]) if ctl.get("writeControl", [""])[0] == "adjustable"
                                else None)
         self.t_start, self.write_index = _scalar(ctl.get("startTime"), 0.0), 0
+        # localEuler: every cell advances by its own time step, 1 / rDeltaT (VoF/setRDeltaT.H; defaults as there)
+        self.lts = c.schemes["ddtSchemes"]["default"][0] == "localEuler"
+        if self.lts:
+            self.maxCo, self.maxAlphaCo = _scalar(alg.get("maxCo"), 0.9), _scalar(alg.get("maxAlphaCo"), 0.2)
+            self.maxDeltaT = _scalar(alg.get("maxDeltaT"), 1e15)
+            self.smoothing_coeff = _scalar(alg.get("rDeltaTSmoothingCoeff"), 0.1)
+            self.damping_coeff = _scalar(alg.get("rDeltaTDampingCoeff"), 1.0)
+            self.alphaSpread = _scalar(alg.get("alphaSpreadMin"), 0.01), _scalar(alg.get("alphaSpreadMax"), 0.99)
+            self.adjust = False
+            self.rDeltaT = (np.asarray(read_field(t0 / "rDeltaT")["internal"], float) * np.ones(m.nCells)
+                            if (t0 / "rDeltaT").exists() else np.ones(m.nCells)).astype(dtype)
         self.deltaN = 1e-8 / np.cbrt(m.V.mean())
         self.time, self.t = 0, _scalar(c.control.get("startTime"), 0.0)
         self.averages, self.means, self.averaged_time = field_averages(c.control, known=("U",)), {}, 0.0
         self.mixture()
+        self.rho, self.mu = self._props()
+        self.rhoPhi = ops.interp(self.rho.internal, {k: b.value for k, b in self.rho.bc.items()}) * self.phi
 
     def fields(self):
         return [self.U, self.p_rgh, self.alpha]
@@ -208,18 +249,25 @@ class InterFoam(PimpleFoam):
         M = ops.ddt(a, rDeltaT, a.internal.copy())
         M += ops.div(phi, a, "upwind", bounded=False)
         M.solve(self.case.solver_controls(a.name))
-        aphi = ops.scheme_flux(phi, a, None)       # the matrix's flux: phi times the upwind value of the new alpha
+        aphi = upwind = ops.scheme_flux(phi, a, None)       # the matrix's flux: phi times the upwind value of the new alpha
+
+        def correct(base, dphi):
+            """MULES::correct: alpha moved by the limited part of a flux correction, which is returned."""
+            dphi = dphi * (self._limit(rDeltaT, base, dphi) if self.limit else 1.0)
+            a.internal = (a.internal * rDeltaT - ops.surface_integrate(dphi)) / rDeltaT
+            a.correct_bc()
+            return dphi
+
+        if self.prev_corr and self.corr0 is not None:
+            aphi = aphi + correct(aphi, self.corr0)
         self.mixture()
         for corr in range(self.nAlphaCorr):
             un = ops.scheme_flux(phi, a, van_leer)
             if self.compress:       # phir alpha (1 - alpha) on the faces, phir = phic nHatf
                 lin = ops.interp(a.internal)
                 un = un + ops.interior(phic * self.nHatf * (lin * -1.0 + 1.0) * lin)
-            dphi = un - aphi
             a10 = a.internal.copy()
-            dphi = dphi * (self._limit(rDeltaT, un, dphi) if self.limit else 1.0)
-            a.internal = (a.internal * rDeltaT - ops.surface_integrate(dphi)) / rDeltaT
-            a.correct_bc()
+            dphi = correct(un, un - aphi)
             if corr == 0:
                 aphi = aphi + dphi
             else:               # every corrector after the first is under-relaxed by a half
@@ -227,6 +275,8 @@ class InterFoam(PimpleFoam):
                 a.correct_bc()
                 aphi = aphi + 0.5 * dphi
             self.mixture()
+        if self.prev_corr:
+            self.corr0 = aphi - upwind
         return aphi
 
     # ---- the time step -----------------------------------------------------------------------------------------
@@ -237,6 +287,26 @@ class InterFoam(PimpleFoam):
         a = self.alpha.internal
         near = (a >= 0.01) & (a <= 0.99)
         return 0.5 * s.max() * self.deltaT, 0.5 * (near * s).max() * self.deltaT
+
+    def time_scale(self):
+        """setRDeltaT.H under localEuler: each cell's 1 / deltaT from its own Courant number (maxCo on the mass flux,
+        maxAlphaCo on the volume flux where the face average of alpha is between the two spread bounds), smoothed so
+        that neighbours differ by at most 1 + rDeltaTSmoothingCoeff, and from the third step on let fall by at most
+        rDeltaTDampingCoeff a step."""
+        if not self.lts:
+            return super().time_scale()
+        ops, V = self.ops, self.mesh.V
+        r = np.maximum(1.0 / self.maxDeltaT, ops.sum_mag(self.rhoPhi) / ((2.0 * self.maxCo) * V * self.rho.internal))
+        if self.maxAlphaCo < self.maxCo:
+            bar = ops.face_average(ops.interp(self.alpha.internal, self._alpha_b()))
+            lo, hi = self.alphaSpread
+            r = np.maximum(r, ((bar >= lo) & (bar <= hi)) * ops.sum_mag(self.phi) / ((2.0 * self.maxAlphaCo) * V))
+        if self.smoothing and self.smoothing_coeff < 1:
+            r, self.smooth_sweeps = smooth(ops, r, self.smoothing_coeff, self.n_smooth)
+        if self.damping_coeff < 1 and self.time > 1:
+            r = np.maximum(r, (1.0 - self.damping_coeff) * self.rDeltaT)
+        self.rDeltaT = r
+        return r
 
     def _fit_write(self):
         """Time::adjustDeltaT: a whole number of steps to the next write time, the step at most doubled or cut to a fifth."""
