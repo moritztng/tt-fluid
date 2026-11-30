@@ -502,6 +502,8 @@ OpenFOAM's `force.dat`). On DTCHull itself the first step from the tutorial's st
 7.0e-15 in p_rgh, 2.1e-14 in alpha.water, 3.6e-14 in k, 3.0e-13 in omega, 8.6e-13 in nut and 3.4e-15 in the force on
 the hull, and the second step to 1.1e-12 or better in each (fp64 host solver, OpenFOAM's time-step field given).
 alpha.water leaves [0, 1] by 5.7e-6 after two steps, as OpenFOAM's does to the digits printed.
+Two steps from OpenFOAM's state after 3,900 of its 4,000 iterations, near the steady state, read OpenFOAM to 1.2e-12
+or better in every field.
 
 **The time-step field.** OpenFOAM smooths the local time step with a wave that visits faces in an order that depends
 on the mesh numbering and on the domain decomposition: OpenFOAM on 4 processors differs from OpenFOAM on one by up to
