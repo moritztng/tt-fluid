@@ -179,15 +179,6 @@ def test_adjustable_time_step_against_openfoam(pitz_rest, scheme, ref):
     assert err < 1e-9 and terr < 1e-10, (err, terr)
 
 
-def test_adjustable_time_step_is_refused_by_the_device_program(pitz_rest):
-    from ttfluid.resident.program import build
-
-    _edit(pitz_rest, "system/controlDict", "adjustTimeStep no;", "adjustTimeStep yes;")
-    s = PimpleFoam(str(pitz_rest), backend="ell", dtype=np.float32, **QUIET)
-    with pytest.raises(NotImplementedError, match="adjustTimeStep yes"):
-        build(s, 1)
-
-
 def test_a_fixed_time_step_against_the_adjusted_run_fails(pitz_rest):
     err, terr = _pimple_error(pitz_rest, "adjE_step3_v2412.npz", 3)
     assert err > 1e-2 and terr > 1e-2, (err, terr)

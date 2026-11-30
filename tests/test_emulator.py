@@ -60,6 +60,44 @@ def test_emulator_cavity_time_steps(tmp_path, monkeypatch):
         assert np.abs(np.asarray(state[name], float) - ref).max() / np.abs(ref).max() < bar, name
 
 
+def test_emulator_adjustable_time_step(tmp_path, monkeypatch):
+    """pimpleFoam with adjustTimeStep on the emulator: the device program carries the time step and takes the Courant
+    number as a maximum over all cells. Three steps of pitzDaily k-omega SST at maxCo 0.5 against the fp32 host
+    solver, whose steps are OpenFOAM's (tests/test_transient.py). The control is the time step the case file names,
+    which a program without the adjustment would report."""
+    import shutil
+
+    import numpy as np
+
+    from ttfluid.solver.pimple import PimpleFoam
+
+    root = Path(__file__).resolve().parents[1]
+    case = tmp_path / "pitzDaily"
+    shutil.copytree(root / "cases" / "pitzDaily", case)
+    for f in (root / "tests" / "data" / "pitz_transient" / "system").iterdir():
+        shutil.copy(f, case / "system" / f.name)
+    f = case / "system" / "controlDict"
+    text = f.read_text()
+    assert "adjustTimeStep no;" in text and "maxCo           5;" in text
+    f.write_text(text.replace("adjustTimeStep no;", "adjustTimeStep yes;").replace("maxCo           5;", "maxCo 0.5;"))
+    host = PimpleFoam(str(case), backend="ell", dtype=np.float32, log=lambda *a, **k: None)
+    fixed, steps = host.deltaT, []
+    for _ in range(3):
+        host.step()
+        steps.append(host.deltaT)
+    monkeypatch.setattr(sys, "argv", sys.argv[:1])
+    with pytest.raises(SystemExit):
+        cli.main(["check", str(case), "-n", "3", "--out", str(tmp_path / "r.jsonl"), "--", "--ref", str(tmp_path / "ref.pkl")])
+    history, state = pickle.load(open(tmp_path / "ref.pkl", "rb"))
+    got = [h["deltaT"] for h in history]
+    err = max(abs(g - s) / s for g, s in zip(got, steps))
+    assert len(got) == 3 and err < 1e-4, (got, steps)
+    assert max(abs(fixed - s) / s for s in steps) > 0.1, (fixed, steps)     # the control
+    for name, field, bar in (("U", host.U, 1e-3), ("p", host.p, 1e-2)):
+        ref = np.asarray(field.internal, float)
+        assert np.abs(np.asarray(state[name], float) - ref).max() / np.abs(ref).max() < bar, name
+
+
 # initial residuals of the last iteration on one chip: 2 iterations from OpenFOAM's iteration-1 fields for the RAS
 # models, 3 from the tutorial's 0/ for laminar
 LAST_MODEL = {"kEpsilon": (2, {"U": 0.21006041765213013, "p": 0.23029622435569763, "epsilon": 0.11481098085641861,

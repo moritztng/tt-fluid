@@ -29,6 +29,8 @@ class TracedOps(EllOps):
         self.perfs, self._bsl = [], {}     # _bsl: each patch's (cells, slots, positions) for bslots
 
     def ddt(self, field, rDeltaT, old, c=1.0):
+        if isinstance(rDeltaT, T):
+            return self._ddt_traced_step(field, rDeltaT, old, c)
         if not isinstance(c, T):
             return super().ddt(field, rDeltaT, old, c)
         # backward's coefficient is a traced scalar (it changes after the first step), and a scalar cannot give a
@@ -37,6 +39,17 @@ class TracedOps(EllOps):
         V = T(self.tr, sp, np.array(self.tr.const(np.asarray(rDeltaT * self.V, self.tr.dtype), sp), object))
         M = super().ddt(field, rDeltaT, old, 0.0)
         M.diag = M.diag + c * V
+        return M
+
+    def _ddt_traced_step(self, field, rDeltaT, old, c):
+        """adjustTimeStep: 1 / deltaT is a traced scalar too, so the volumes are a constant over the cells and both
+        the diagonal and the source are built from it."""
+        from ttfluid.solver.ops import EllMatrix, _b
+        sp = field.internal.space
+        rV = rDeltaT * T(self.tr, sp, np.array(self.tr.const(np.asarray(self.V, self.tr.dtype), sp), object))
+        M = EllMatrix(self, field)
+        M.diag = M.diag + c * rV
+        M.source = M.source + _b(rV, old) * old
         return M
 
     # slot folds: the k-th step of a fold over ELL slots is tagged slotfold[result] = k, so the Machine can run slot k
