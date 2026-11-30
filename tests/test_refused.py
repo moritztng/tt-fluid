@@ -20,21 +20,24 @@ OPTION = "FoamFile { version 2.0; format ascii; class dictionary; object fvOptio
 # (file, text to replace or None to write the file, replacement, key and value the refusal names[, SimpleFoam kwargs]);
 # a tuple of texts and a tuple of replacements make several edits
 ENTRIES = [
-    (SCHEMES, "default         steadyState;", "default Euler;", "ddtSchemes default Euler"),
+    (SCHEMES, "default         steadyState;", "default backward;", "ddtSchemes default backward"),
     (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default leastSquares;\n}\n\ndiv", "gradSchemes default leastSquares"),
-    (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default cellLimited Gauss linear 1;\n}\n\ndiv",
-     "gradSchemes default cellLimited Gauss linear 1"),
-    (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; grad(U) cellLimited Gauss linear 0.5;\n}\n\ndiv",
-     "gradSchemes grad(U) cellLimited Gauss linear 0.5"),
+    (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default cellMDLimited Gauss linear 1;\n}\n\ndiv",
+     "gradSchemes default cellMDLimited Gauss linear 1"),
+    (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; grad(U) cellLimited Gauss linear 1.5;\n}\n\ndiv",
+     "gradSchemes grad(U) cellLimited Gauss linear 1.5"),
     (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; grad(p) cellMDLimited Gauss linear 1;\n}\n\ndiv",
      "gradSchemes grad(p) cellMDLimited Gauss linear 1"),
-    (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; limited cellLimited Gauss linear 1;\n}\n\ndiv",
-     "gradSchemes limited cellLimited Gauss linear 1"),
+    (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; limited cellMDLimited Gauss linear 1;\n}\n\ndiv",
+     "gradSchemes limited cellMDLimited Gauss linear 1"),
+    (SCHEMES, ("default         Gauss linear;\n}\n\ndiv", "bounded Gauss linearUpwind grad(U);"),
+     ("default Gauss linear; limited cellLimited Gauss linear 1;\n}\n\ndiv", "bounded Gauss linearUpwind limited;"),
+     "divSchemes div(phi,U) bounded Gauss linearUpwind limited"),
     (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; grad(U) cellLimited Gauss linear 1;\n}\n\ndiv",
      "gradSchemes grad(U) cellLimited Gauss linear 1", {"backend": "face"}),
-    (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss limitedLinearV 1;", "divSchemes div(phi,U) bounded Gauss limitedLinearV 1"),
+    (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss limitedLinearV;", "divSchemes div(phi,U) bounded Gauss limitedLinearV"),
     (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss limitedLinear 1;", "divSchemes div(phi,U) bounded Gauss limitedLinear 1"),
-    (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss LUST grad(U);", "divSchemes div(phi,U) bounded Gauss LUST grad(U)"),
+    (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss QUICK;", "divSchemes div(phi,U) bounded Gauss QUICK"),
     (SCHEMES, ("default         Gauss linear;\n}\n\ndiv", "div(phi,k)      $turbulence;"),
      ("default Gauss linear; grad(U) cellLimited Gauss linear 1;\n}\n\ndiv", "div(phi,k) bounded Gauss linearUpwind grad(U);"),
      "divSchemes div(phi,k) bounded Gauss linearUpwind grad(U)"),
@@ -46,17 +49,20 @@ ENTRIES = [
     (SCHEMES, "div(phi,k)      $turbulence;", "", "divSchemes div(phi,k) none"),
     (SCHEMES, "div((nuEff*dev2(T(grad(U))))) Gauss linear;", "div((nuEff*dev2(T(grad(U))))) Gauss cubic;",
      "divSchemes div((nuEff*dev2(T(grad(U))))) Gauss cubic"),
-    (SCHEMES, "default         Gauss linear corrected;", "default Gauss linear limited corrected 0.33;",
-     "laplacianSchemes default Gauss linear limited corrected 0.33"),
-    (SCHEMES, "default         Gauss linear corrected;", "default Gauss linear uncorrected;", "laplacianSchemes default Gauss linear uncorrected"),
-    (SCHEMES, "default         Gauss linear corrected;", "default Gauss linear orthogonal;", "laplacianSchemes default Gauss linear orthogonal"),
-    (SCHEMES, "default         Gauss linear corrected;", "default Gauss linear corrected; laplacian(nuEff,U) Gauss linear limited 0.5;",
-     "laplacianSchemes laplacian(nuEff,U) Gauss linear limited 0.5"),
-    (SCHEMES, "default         corrected;", "default limited corrected 0.33;", "snGradSchemes default limited corrected 0.33"),
-    (SCHEMES, "default         corrected;", "default uncorrected;", "snGradSchemes default uncorrected"),
+    (SCHEMES, "default         Gauss linear corrected;", "default Gauss linear limited corrected 1.5;",
+     "laplacianSchemes default Gauss linear limited corrected 1.5"),
+    (SCHEMES, "default         Gauss linear corrected;", "default Gauss linear faceCorrected;", "laplacianSchemes default Gauss linear faceCorrected"),
+    (SCHEMES, "default         Gauss linear corrected;", "default Gauss linear limited corrected;", "laplacianSchemes default Gauss linear limited corrected"),
+    (SCHEMES, "default         Gauss linear corrected;", "default Gauss linear corrected; laplacian(nuEff,U) Gauss cubic corrected;",
+     "laplacianSchemes laplacian(nuEff,U) Gauss cubic corrected"),
+    (SCHEMES, "default         corrected;", "default limited -0.5;", "snGradSchemes default limited -0.5"),
+    (SCHEMES, "default         corrected;", "default faceCorrected;", "snGradSchemes default faceCorrected"),
     (SCHEMES, "default         linear;", "default cubic;", "interpolationSchemes default cubic"),
     (SCHEMES, "method          meshWave;", "method Poisson;", "wallDist method Poisson"),
-    (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 2;", "SIMPLE nNonOrthogonalCorrectors 2"),
+    (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors -1;", "SIMPLE nNonOrthogonalCorrectors -1"),
+    (SCHEMES, "default         Gauss linear corrected;", "default none; laplacian(nuEff,U) Gauss linear corrected;",
+     "laplacianSchemes / snGradSchemes for p none"),
+    (SOLUTION, "relaxationFactors\n{", "relaxationFactors\n{\n    fields { U 0.7; }", "relaxationFactors fields U 0.7"),
     (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 0; momentumPredictor no;", "SIMPLE momentumPredictor no"),
     (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 0; frozenFlow yes;", "SIMPLE frozenFlow yes"),
     ("system/fvOptions", None, OPTION % "momentumSource { type meanVelocityForce; selectionMode all; fields (U); Ubar (10 0 0); }",
@@ -101,13 +107,13 @@ def test_unimplemented_entry_is_refused_by_name(tmp_path, entry):
 
 def test_every_refusal_of_a_case_is_named_at_once(tmp_path):
     from ttfluid.solver.supported import Refused
-    case = _case(tmp_path, SCHEMES, "default         steadyState;", "default Euler;")
+    case = _case(tmp_path, SCHEMES, "default         steadyState;", "default backward;")
     f = case / SOLUTION
-    f.write_text(f.read_text().replace("nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 1;"))
+    f.write_text(f.read_text().replace("nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 1; frozenFlow yes;"))
     with pytest.raises(Refused) as e:
         SimpleFoam(case)
-    assert [x[:3] for x in e.value.entries] == [(SCHEMES, "ddtSchemes default", "Euler"),
-                                                (SOLUTION, "SIMPLE nNonOrthogonalCorrectors", "1")]
+    assert [x[:3] for x in e.value.entries] == [(SCHEMES, "ddtSchemes default", "backward"),
+                                                (SOLUTION, "SIMPLE frozenFlow", "yes")]
 
 
 @pytest.mark.parametrize("case", ["cases/pitzDaily", "tests/data/case_dicts/small/raw", "tests/data/case_dicts/occ/raw"])
@@ -127,6 +133,28 @@ def test_what_openfoam_does_not_apply_is_not_refused(tmp_path):
     s = SimpleFoam(case, backend="ell")
     assert s.case.div_scheme("div(phi,k)") == (True, "upwind") and s.damping == []
     assert s.case.div_scheme("div(phi,U)") == (True, "linearUpwind")
+
+
+def test_a_named_gradient_scheme_is_the_fields_own(tmp_path):
+    """windAroundBuildings' form: `limited cellLimited Gauss linear 1` is a name, grad(U) and linearUpwind both take
+    it. (The same name under linearUpwind while grad(U) stays `Gauss linear` is refused: the table above.)"""
+    case = _case(tmp_path, SCHEMES, "default         Gauss linear;\n}\n\ndiv",
+                 "default Gauss linear; limited cellLimited Gauss linear 1; grad(U) $limited; grad(k) $limited;\n}\n\ndiv")
+    f = case / SCHEMES
+    f.write_text(f.read_text().replace("linearUpwind grad(U);", "linearUpwind limited;"))
+    s = SimpleFoam(case, backend="ell")
+    assert s.ops.grad_limit == {"U": 1.0, "k": 1.0} and s.case.div_scheme("div(phi,U)") == (True, "linearUpwind")
+
+
+def test_laplacian_default_none_with_every_term_named(tmp_path):
+    """The conicalDiffuser's form: `default none` and one laplacian entry per field (with ones for fields the solver
+    never builds) is not refused, and each field gets its own scheme."""
+    case = _case(tmp_path, SCHEMES, "default         Gauss linear corrected;",
+                 "default none; laplacian(nuEff,U) Gauss linear limited corrected 0.33; "
+                 "laplacian((1|A(U)),p) Gauss linear corrected; laplacian(DkEff,k) Gauss linear uncorrected; "
+                 "laplacian(DomegaEff,omega) Gauss linear corrected; laplacian(1,Phi) Gauss linear corrected;")
+    s = SimpleFoam(case, backend="ell")
+    assert (s.ops.lap_limit["U"], s.ops.lap_limit["p"], s.ops.lap_limit["k"]) == (0.33, None, 0.0)
 
 
 def test_function_objects_that_only_write_are_skipped_by_name(tmp_path):
@@ -200,17 +228,15 @@ def test_field_average_is_read_in_a_transient_case_and_must_resolve(tmp_path):
     assert supported.function_objects(supported.control(case)) == ({}, [("avg", "fieldAverage")], [])
 
 
-def test_orthogonal_schemes_drop_the_correction_and_use_the_cell_distance(tmp_path):
-    """`orthogonal` is solved as stated: on pitzDaily's non-orthogonal mesh the coefficient is 1 / |d| and the
-    correction vectors are zero, where `corrected` has 1 / (n . d) and a correction."""
-    import numpy as np
+def test_orthogonal_schemes_are_read_per_field(tmp_path):
+    """`orthogonal` reaches every field's laplacian and snGrad (1 / |d|, no correction: tests/test_nonorth.py holds it
+    against OpenFOAM, and tests/test_transient.py the cavity that ships with it)."""
     case = _case(tmp_path, SCHEMES, "default         Gauss linear corrected;", "default Gauss linear orthogonal;")
     f = case / SCHEMES
     f.write_text(f.read_text().replace("default         corrected;", "default orthogonal;"))
-    m, ref = SimpleFoam(case, backend="ell").mesh, SimpleFoam(REPO / "cases" / "pitzDaily", backend="ell").mesh
-    assert np.array_equal(m.nonOrthDeltaCoeffs, 1.0 / np.linalg.norm(m.delta, axis=1))
-    assert not m.nonOrthCorrectionVectors.any() and ref.nonOrthCorrectionVectors.any()
-    assert np.abs(ref.nonOrthDeltaCoeffs / m.nonOrthDeltaCoeffs - 1).max() > 1e-3
+    s, ref = SimpleFoam(case, backend="ell"), SimpleFoam(REPO / "cases" / "pitzDaily", backend="ell")
+    assert set(s.ops.lap_limit.values()) == set(s.ops.sn_limit.values()) == {"orthogonal"}
+    assert set(ref.ops.lap_limit.values()) == {None}
 
 
 @pytest.mark.parametrize("model", ["kEpsilon", "realizableKE", "SpalartAllmaras", "laminar"])
