@@ -64,6 +64,8 @@ All notable changes to this project are documented here. The format follows
   values are final instead of at the end of the step, so the three U solves' counts no longer hold one-tile registers
   through the pressure solve's multigrid setup. The stack lowers again with its flags unchanged (250 tiles, 133 of
   them one-tile, from 253 and 136); `tests/test_stack_census.py` fails when that count grows.
+- `run_mesh --state-in` crashed with `KeyError: 'k.outlet.w'` on a state saved before inletOutlet stored its inflow
+  fraction. A fraction the file lacks now starts at zero, as OpenFOAM's inletOutlet starts it on a restart.
 - `ttfluid.tools.tutorial_census` counted a tutorial with a `setups.orig` directory (bump2D, turbulentFlatPlate) as
   one case read from `common` alone, which has no turbulence model. It now counts one case per setup, each read as
   the tutorial's Allrun assembles it.
