@@ -229,3 +229,28 @@ def test_emulator_rho_pimple_cavity_follows_the_host_solver(tmp_path, monkeypatc
     history, _ = pickle.load(open(tmp_path / "ref.pkl", "rb"))
     off = max(abs(history[i][k] / want[i][k] - 1) for i in range(3) for k in ("U", "p", "omega", "k"))
     assert off > 0.1 if arm else off < 1e-3, off
+
+
+@pytest.mark.parametrize("arm", [None, "ddt"])
+def test_emulator_rho_pimple_aerofoil_follows_the_host_solver(tmp_path, monkeypatch, arm):
+    """The same on the tutorial RAS/aerofoilNACA0012 of rhoPimpleFoam (energy in e, a waveTransmissive outlet whose
+    old patch value is program state): two time steps, initial residuals of U, e, p, k and omega equal to 1e-3. The
+    temperature moves by 32 K here, so the energy's residual is resolved in single precision and is in the check."""
+    import shutil
+    import numpy as np
+    from ttfluid.solver import pimple, rho_pimple
+    from ttfluid.solver.pimple import open_case
+    data = Path(__file__).parent / "data"
+    case = tmp_path / "naca"
+    shutil.copytree(data / "rhoPimpleNaca", case)
+    (case / "constant/polyMesh").symlink_to(data / "aerofoilNACA0012/constant/polyMesh")
+    host = open_case(case, backend="ell", log=lambda *a, **k: None)
+    want = [{k: float(np.max(v)) for k, v in host.step().items()} for _ in range(2)]
+    if arm:
+        monkeypatch.setattr(rho_pimple.RhoPimpleFoam, "_ddt", pimple.PimpleFoam._ddt)
+    monkeypatch.setattr(sys, "argv", sys.argv[:1])
+    with pytest.raises(SystemExit):
+        cli.main(["check", str(case), "-n", "2", "--out", str(tmp_path / "r.jsonl"), "--", "--ref", str(tmp_path / "ref.pkl")])
+    history, _ = pickle.load(open(tmp_path / "ref.pkl", "rb"))
+    off = max(abs(history[i][k] / want[i][k] - 1) for i in range(2) for k in ("U", "e", "p", "omega", "k"))
+    assert off > 0.1 if arm else off < 1e-3, off

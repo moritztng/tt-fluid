@@ -66,11 +66,13 @@ class RhoSimpleFoam(SimpleFoam):
             self.p.internal = self.p.internal - self.p_offset
             for k, b in self.p.bc.items():      # only conditions whose level is their value or reference value
                 if b.entry["type"] not in ("fixedValue", "zeroGradient", "freestreamPressure", "inletOutlet", "calculated",
-                                           "fixedFluxPressure"):
+                                           "fixedFluxPressure", "waveTransmissive"):
                     raise NotImplementedError(f"p_offset with a {b.entry['type']} patch ({k})")
                 b.value = b.value - self.p_offset
                 if hasattr(b, "ref"):
                     b.ref = b.ref - self.p_offset
+                if hasattr(b, "inf"):      # waveTransmissive: the far field and the old patch value
+                    b.inf, b.old = b.inf - self.p_offset, b.old - self.p_offset
         for f in (self.p, th.p, th.T):
             f.internal = f.internal.astype(dtype)
         th.init()
