@@ -7,6 +7,7 @@ Construction (mesh, wall distance, initial fields, the first flux) stays on the 
 """
 import numpy as np
 
+from ttfluid.solver.mesh import NO_BC
 from ttfluid.solver.ops import EllOps
 
 from . import krylov
@@ -112,6 +113,12 @@ class TracedOps(EllOps):
             return perfs
         return run_multi
 
+    def patch_flux(self, phi, name):
+        """EllOps.patch_flux as one gather into the patch's space."""
+        cells, slots, pos = self.patch_slots(name)
+        parts = [(phi.c[j], pos[slots == j], cells[slots == j]) for j in range(self.e.S) if (slots == j).any()]
+        return T(self.tr, self.pspace[name], np.array(self.tr.gather(self.pspace[name], parts), object))
+
     def bslots(self, d, like):
         """Per-slot array, patch values on each patch's boundary slots, 0 elsewhere."""
         e, tr = self.e, self.tr
@@ -169,7 +176,8 @@ def _zfill(tr, space, shape=()):
 
 # SIMPLE phases of one outer iteration, in order (ttfluid.solver.simple iterate: a marker label opens each; build(phase=True)).
 # "tail" is the state writeback, the outputs and the convergence test after iterate. Index = the device phase id.
-PHASES = ("mom", "U_solve", "p_asm", "p_solve", "flux", "turb_asm", "omega_solve", "k_solve", "tail")
+# turb_solve1 and 2 are the turbulence model's solves in its order (omega then k, epsilon then k).
+PHASES = ("mom", "U_solve", "p_asm", "p_solve", "flux", "turb_asm", "turb_solve1", "turb_solve2", "tail")
 
 
 class Program:
@@ -246,7 +254,7 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     ops = solver.ops
     assert isinstance(ops, EllOps)
     cells = Space("cells", m.nCells)
-    pspace = {p.name: Space("patch:" + p.name, p.size, p.faceCells) for p in m.patches if p.type != "empty"}
+    pspace = {p.name: Space("patch:" + p.name, p.size, p.faceCells) for p in m.patches if p.type not in NO_BC}
     for p in m.patches:
         if p.name in pspace:
             tr.index_space[id(p.faceCells)] = pspace[p.name]
@@ -296,6 +304,10 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         for k, b in f.bc.items():
             holders.append((f"{f.name}.{k}", (lambda b=b: b.value), (lambda v, b=b: setattr(b, "value", v)),
                             pspace[k]))
+    for f in solver.fields():     # stored inflow fractions (fields.InletOutlet.w) are carried from iteration to iteration
+        for k, b in f.bc.items():
+            if hasattr(b, "w"):
+                holders.append((f"{f.name}.{k}.w", (lambda b=b: b.w), (lambda v, b=b: setattr(b, "w", v)), pspace[k]))
     holders.append(("phi", lambda: solver.phi, lambda v: setattr(solver, "phi", v), cells))
     if getattr(solver, "ddt", None) == "backward":
         # the level before the old one: fields, U's patch values, flux

@@ -9,7 +9,7 @@ with it.
 OpenFOAM case
    │  ttfluid.solver.foamio      read polyMesh, 0/, constant/, system/ (fvSchemes, fvSolution, controlDict)
    v
-ttfluid.solver.SimpleFoam        SIMPLE/SIMPLEC + k-omega SST, numpy, fp64 or fp32
+ttfluid.solver.SimpleFoam        SIMPLE/SIMPLEC + turbulence model, numpy, fp64 or fp32
    │  ttfluid.resident.program   trace ONE outer iteration into a register-machine IR
    v
 ttfluid.resident.machine         partition cells over chips and cores (RCB), schedule, lower to per-core MIR
@@ -24,9 +24,10 @@ fields back to the host  ──>  OpenFOAM time directory (--write), per-iterati
 
 ## The solver: one algorithm, two operator backends
 
-`ttfluid/solver/simple.py` (SIMPLEC) and `ttfluid/solver/turbulence.py` (k-omega SST) are written once against the
-operator interface in `ttfluid/solver/ops.py`: interpolate, flux, grad, snGrad, surface integral, and the implicit
-`div`, `laplacian`, `Sp`, `SuSp`, which return a matrix with `relax`, `A`, `H`, `H1`, `flux` and `solve`.
+`ttfluid/solver/simple.py` (SIMPLEC) and `ttfluid/solver/turbulence.py` (k-omega SST, k-epsilon, realizable k-epsilon,
+Spalart-Allmaras) are written once against the operator interface in `ttfluid/solver/ops.py`: interpolate, flux, grad,
+snGrad, surface integral, and the implicit `div`, `laplacian`, `Sp`, `SuSp`, which return a matrix with `relax`, `A`,
+`H`, `H1`, `flux` and `solve`.
 
 `FaceOps` implements the interface face by face, the way OpenFOAM's `fvMatrix` and `fvm`/`fvc` operators do
 (`fvm.py`, `fvc.py`). It is the oracle, and the tests check it against OpenFOAM v2412.

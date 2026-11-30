@@ -23,20 +23,20 @@
 <line x1="450.0" y1="78" x2="450.0" y2="346" stroke="var(--grid)"/>
 <text class="ax" x="450.0" y="362" text-anchor="middle">0.4</text>
 <text class="l" x="200" y="107" text-anchor="end">Blackhole Galaxy (32 chips)</text>
-<path d="M210.0,92.0 H233.9 Q237.9,92.0 237.9,96.0 V110.0 Q237.9,114.0 233.9,114.0 H210.0 Z" fill="var(--c1)"/>
-<text class="v" x="245.9" y="107">$0.047</text>
+<path d="M210.0,92.0 H234.0 Q238.0,92.0 238.0,96.0 V110.0 Q238.0,114.0 234.0,114.0 H210.0 Z" fill="var(--c1)"/>
+<text class="v" x="246.0" y="107">$0.047</text>
 <text class="l" x="200" y="163" text-anchor="end">QuietBox 2, v0.1.0 program</text>
 <path d="M210.0,148.0 H275.2 Q279.2,148.0 279.2,152.0 V166.0 Q279.2,170.0 275.2,170.0 H210.0 Z" fill="var(--c2)"/>
 <text class="v" x="287.2" y="163">$0.115  (2.48x the cost)</text>
 <text class="l" x="200" y="219" text-anchor="end">8x H100 SXM, 1 case per GPU</text>
 <path d="M210.0,204.0 H368.2 Q372.2,204.0 372.2,208.0 V222.0 Q372.2,226.0 368.2,226.0 H210.0 Z" fill="var(--c2)"/>
-<text class="v" x="380.2" y="219">$0.270  (5.81x the cost)</text>
+<text class="v" x="380.2" y="219">$0.270  (5.80x the cost)</text>
 <text class="l" x="200" y="275" text-anchor="end">8x H100, 8 cases/GPU (derived)</text>
 <path d="M210.0,260.0 H261.8 Q265.8,260.0 265.8,264.0 V278.0 Q265.8,282.0 261.8,282.0 H210.0 Z" fill="var(--c2)"/>
-<text class="v" x="273.8" y="275">$0.093  (2.00x the cost)</text>
+<text class="v" x="273.8" y="275">$0.093  (1.99x the cost)</text>
 <text class="l" x="200" y="331" text-anchor="end">8x B200 (derived)</text>
 <path d="M210.0,316.0 H426.7 Q430.7,316.0 430.7,320.0 V334.0 Q430.7,338.0 426.7,338.0 H210.0 Z" fill="var(--c2)"/>
-<text class="v" x="438.7" y="331">$0.368  (7.91x the cost)</text>
+<text class="v" x="438.7" y="331">$0.368  (7.89x the cost)</text>
 <text class="ax" x="24" y="402">bench/per_dollar.py on results/: batch wall x $/h / cases per batch.</text>
 <text class="ax" x="24" y="418">Blue: Tenstorrent, fp32. Orange: NVIDIA, SPUMA mixed precision.</text>
 <text class="h" x="540" y="34">Drag coefficient vs OpenFOAM fp64</text>

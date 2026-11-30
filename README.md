@@ -4,7 +4,8 @@
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
 **tt-fluid runs OpenFOAM's incompressible solvers entirely on Tenstorrent chips: simpleFoam for steady flow and
-icoFoam, pisoFoam and pimpleFoam for transient flow, laminar or with k-omega SST.** It
+icoFoam, pisoFoam and pimpleFoam for transient flow, laminar or with a turbulence model (k-omega SST, k-epsilon or
+Spalart-Allmaras; LES for the transient solvers).** It
 reads an ordinary OpenFOAM case directory and runs every iteration or time step on the device: momentum assembly, the
 turbulence model, all linear solves and the flux correction. The solver is the one `application` names in
 `system/controlDict`. It writes the fields back as OpenFOAM time directories.
@@ -12,9 +13,9 @@ OpenFOAM is not needed at run time. The same program also runs on a CPU emulator
 device closely but not bit for bit.
 
 On the OpenFOAM HPC benchmark's motorbike case (HPC_motorbike Small: 8.66 M cells, 800 SIMPLE iterations), a
-32-chip Tenstorrent Blackhole Galaxy runs 16 cases at once in 333 s, **$0.047 per case**. An 8x H100 SXM server running
+32-chip Tenstorrent Blackhole Galaxy runs 16 cases at once in 334 s, **$0.047 per case**. An 8x H100 SXM server running
 the GPU port of OpenFOAM (SPUMA) at its cheapest documented price costs $0.270 per case with one case per GPU and
-**$0.093 with eight cases per GPU under NVIDIA MPS, so the Galaxy is 2.00x cheaper per case than the packed GPU
+**$0.093 with eight cases per GPU under NVIDIA MPS, so the Galaxy is 1.99x cheaper per case than the packed GPU
 server.** A $9,999 QuietBox 2 costs $0.115 per case on the older v0.1.0 program; its run of the current one is
 pending. Mean drag over the Galaxy's runs is 4 drag counts (0.1 %) below OpenFOAM's fp64 CPU result, against a bar of
 12.5; nine SPUMA runs average 8 counts above it.
@@ -43,27 +44,27 @@ number in this README is printed by a script in this repository from raw data in
 
 | system | price | cases at once | batch wall | $/case | $/case over the Galaxy's | $/case over the QuietBox 2's | how | raw data |
 |---|---|---|---|---|---|---|---|---|
-| Tenstorrent Blackhole Galaxy (32 Blackhole chips) | $160,000 | 16 (one per pair of chips) | 333.3 s | **$0.0465** | 1.00x | 0.40x | measured, all 32 chips at once, AICLK 1343 MHz or more on every chip | [logs](results/tenstorrent/galaxy-blackhole) |
+| Tenstorrent Blackhole Galaxy (32 Blackhole chips) | $160,000 | 16 (one per pair of chips) | 333.9 s | **$0.0466** | 1.00x | 0.40x | measured, all 32 chips at once, mean of three batches, AICLK 1343 MHz or more on every chip | [logs](results/tenstorrent/galaxy-blackhole) |
 | Tenstorrent QuietBox 2 (2x p300c, 4 Blackhole chips), v0.1.0 program | $9,999 | 2 (one per board) | 1310.3 s | $0.1154 | 2.48x | 1.00x | measured, both boards at once, AICLK 1350 MHz on all 4 chips | [logs](results/tenstorrent/quietbox2-p300x4) |
-| 8x H100 SXM (HGX), SPUMA, mixed precision | $249,200 | 8 (one per GPU) | 771.5 s | $0.2704 | 5.81x | 2.34x | measured, 8 cases at once | [runs](results/nvidia/dgx-h100) |
-| same server, 2 cases per GPU under NVIDIA MPS | $249,200 | 16 | 891.3 s | $0.1579 | 3.40x | 1.37x | one H100 measured with 2 cases, 8x derived | [cells](results/nvidia/h100-packed) |
+| 8x H100 SXM (HGX), SPUMA, mixed precision | $249,200 | 8 (one per GPU) | 771.5 s | $0.2704 | 5.80x | 2.34x | measured, 8 cases at once | [runs](results/nvidia/dgx-h100) |
+| same server, 2 cases per GPU under NVIDIA MPS | $249,200 | 16 | 891.3 s | $0.1579 | 3.39x | 1.37x | one H100 measured with 2 cases, 8x derived | [cells](results/nvidia/h100-packed) |
 | same server, 4 cases per GPU | $249,200 | 32 | 1331.6 s | $0.1192 | 2.56x | 1.03x | one H100 measured with 4 cases, 8x derived | [cells](results/nvidia/h100-packed) |
 | same server, 8 cases per GPU | $249,200 | 64 | 2122.3 s | $0.0958 | 2.06x | 0.83x | one H100 measured with 8 cases, 8x derived | [cells](results/nvidia/h100-packed) |
-| same server, 8 cases per GPU, Richardson smoother | $249,200 | 64 | 2062.2 s | **$0.0930** | **2.00x** | **0.81x** | one H100 measured with 8 cases, 8x derived | [cells](results/nvidia/h100-packed) |
-| 8x B200 (HGX), SPUMA, mixed precision | $384,228 | 8 (one per GPU) | 690.5 s | $0.3678 | 7.91x | 3.19x | one B200 measured, 8x derived | [run](results/nvidia/b200) |
+| same server, 8 cases per GPU, Richardson smoother | $249,200 | 64 | 2062.2 s | **$0.0930** | **1.99x** | **0.81x** | one H100 measured with 8 cases, 8x derived | [cells](results/nvidia/h100-packed) |
+| 8x B200 (HGX), SPUMA, mixed precision | $384,228 | 8 (one per GPU) | 690.5 s | $0.3678 | 7.89x | 3.19x | one B200 measured, 8x derived | [run](results/nvidia/b200) |
 
 Reproduce the table: `python3 bench/per_dollar.py`. The two ratio columns are a system's cost per case over the
 Galaxy's and over the QuietBox 2's: above 1.00x the Tenstorrent system is the cheaper one, below it the other.
 
-The Galaxy row is one batch: 16 cases started together, one on each pair of chips, and the box is charged from the
-first launch to the last exit (333.3 s). It runs the multigrid line of the
+The Galaxy row is the mean of three batches. In each, 16 cases started together, one on each pair of chips, and the
+box is charged from the first launch to the last exit (333.3, 333.6 and 334.8 s). It runs the multigrid line of the
 [tutorial](docs/tutorial.md#part-2-hpc_motorbike-small-on-a-quietbox-2) with `--usolve jacobi3 --tsolve jacobi`
-(`glx7c.status` has every case's flags, chips, commit and final state). The Galaxy is priced at its $160,000 list price and at 10 kW, the top of its rated average; its power supplies read
-8.4 kW on average during the batch.
+(`glx7c.status`, `lock3.status` and `lock5.status` have every case's flags, chips, commit and final state). The Galaxy is priced at its $160,000 list price and at 10 kW, the top of its rated average; its power supplies read
+8.4 kW on average during the batches. The H100 side is one run so far.
 
 The GPU rows are packed until the GPU is full. One case uses 6 GiB of an H100's 80, so the server is priced with 2, 4
 and 8 cases on each GPU under NVIDIA MPS, the last also with the pressure smoother the SPUMA paper reports fastest on
-a GPU (Richardson). That row, $0.0930 per case, is the one the Galaxy is 2.00x cheaper than. The packed rows are derived: one
+a GPU (Richardson). That row, $0.0930 per case, is the one the Galaxy is 1.99x cheaper than. The packed rows are derived: one
 H100 was measured with 2, 4 and 8 cases at once, every case passing the drag check, and the server is taken as eight
 such GPUs. A whole 8-GPU server with eight cases per GPU (64 busy host cores) has not been measured.
 
@@ -159,18 +160,28 @@ with `ruff` and a full-history `gitleaks` scan.
 
 ## Limitations
 
-- Incompressible flow only. Steady: simpleFoam with k-omega SST on the device (steady laminar runs on the CPU solver).
-  Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme and a fixed time step, PIMPLE
-  with any number of outer correctors and equation relaxation, laminar, k-omega SST or LES with the Smagorinsky, WALE or
-  kEqn model (delta `cubeRootVol`). Not yet on the device: `adjustTimeStep yes` (the CPU solver follows it, the device
-  refuses it), field relaxation of p, other LES models and deltas. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
-- Boundary conditions: fixedValue, uniformFixedValue, zeroGradient, fixedGradient, inletOutlet, noSlip, slip,
-  symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions. Cyclic and wedge
-  patches are not supported yet.
+- Incompressible flow only. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
+  realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
+- Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme and a fixed time step, PIMPLE
+  with any number of outer correctors and equation relaxation. Graded against OpenFOAM with laminar flow, k-omega SST
+  and LES with the Smagorinsky, WALE or kEqn model (delta `cubeRootVol`). Not yet on the device: `adjustTimeStep yes`
+  (the CPU solver follows it, the device refuses it), other LES models and deltas. The transient solvers refuse field
+  relaxation of p, MRF zones and porous zones. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
+- Boundary conditions: fixedValue, uniformFixedValue, surfaceNormalFixedValue, uniformNormalFixedValue (both without a
+  ramp), zeroGradient, fixedGradient, totalPressure (incompressible form), inletOutlet, pressureInletOutletVelocity,
+  flowRateInletVelocity (constant volumetric rate, uniform profile),
+  noSlip, slip, symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions.
+  inletOutlet and pressureInletOutletVelocity take flow both ways (no tangentialVelocity entry).
+- Cyclic patches, translational and rotational, with matching faces on the two sides. cyclicAMI and wedge patches are
+  not supported yet. A rotational pair does not fit one chip's memory yet and runs on the CPU solver only.
+- `constant/MRFProperties` zones (constant omega) and a pressure pinned by `pRefCell`.
+- Porous zones: `explicitPorositySource` in fvOptions with the DarcyForchheimer or fixedCoeff model on a cellZone.
+- `relaxationFactors { fields { p } }` is applied, as are the equation factors.
 - Schemes: `Gauss linear` gradients (`cellLimited Gauss linear 1` on a named field), `upwind`, `linear`,
   `linearUpwind`, `linearUpwindV` and `limitedLinear` convection, `Gauss linear corrected` laplacians, no non-orthogonal
-  correctors. The only fvOption is `velocityDampingConstraint`. A case that asks for anything else is refused with the
-  file, the key and the value, so a case that loads solves what its dictionaries state.
+  correctors. The fvOptions read are `velocityDampingConstraint` and `explicitPorositySource`. A case that asks for
+  anything else is refused with the file, the key and the value, so a case that loads solves what its dictionaries
+  state.
 - The device works in fp32. Results differ from OpenFOAM's fp64 at the level shown in the accuracy table, and a
   one-chip run differs from a two-chip run by about 1 % in residuals after 3 iterations because the partition changes
   the order of fp32 sums. Each partition is deterministic.
@@ -185,7 +196,7 @@ with `ruff` and a full-history `gitleaks` scan.
 - A whole QuietBox 2 run of the program the Galaxy ran, and the larger occDrivAer meshes (up to 65 M cells).
 - Lower large cases in parallel across chips (`ttfluid/lower/spmd.py`) so host RAM stops being the limit.
 - Close the first-iteration SST gap on pitzDaily.
-- More boundary conditions and the simpleFoam variants that keep the same structure (e.g. porosity, MRF).
+- More boundary conditions, porosity, and MRF zones on the device.
 
 ## Repository layout
 

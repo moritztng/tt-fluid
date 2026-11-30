@@ -20,8 +20,11 @@ SNGRAD = ("corrected", "orthogonal")
 TRANSIENT = ("icoFoam", "pisoFoam", "pimpleFoam")
 DDT = {False: ("steadyState",), True: ("Euler", "backward")}
 INTERPOLATION = ("linear",)
-TRANSPORTED = {"kOmegaSST": ("k", "omega"), "Smagorinsky": (), "WALE": (), "kEqn": ("k",)}                 # the fields a turbulence model convects, beside U
-FVOPTIONS = ("velocityDampingConstraint",)
+# the fields each turbulence model convects, beside U (laminar: none)
+TRANSPORTED = {"kOmegaSST": ("k", "omega"), "kEpsilon": ("k", "epsilon"), "realizableKE": ("k", "epsilon"),
+               "SpalartAllmaras": ("nuTilda",), "Smagorinsky": (), "WALE": (), "kEqn": ("k",)}
+FVOPTIONS = ("velocityDampingConstraint", "explicitPorositySource")
+FVOPTION_SELECTION = {"velocityDampingConstraint": ("all",), "explicitPorositySource": ("cellZone",)}
 FVOPTION_FILES = ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints")
 # SIMPLE switches solutionControl reads that change the algorithm, with the only value implemented
 SIMPLE = {"nNonOrthogonalCorrectors": 0, "momentumPredictor": True, "frozenFlow": False, "transonic": False}
@@ -165,8 +168,8 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
         mode = _words(c.get("selectionMode", d.get("selectionMode", "all")))
         if typ not in FVOPTIONS:
             out.append((f, f"{name} type", typ, " | ".join(FVOPTIONS)))
-        elif mode != "all":
-            out.append((f, f"{name} selectionMode", mode, "all"))
+        elif mode not in FVOPTION_SELECTION[typ]:
+            out.append((f, f"{name} selectionMode", mode, " | ".join(FVOPTION_SELECTION[typ])))
 
     tp = case / "constant/transportProperties"
     model = _words(read_dict(tp).get("transportModel", "Newtonian")) if tp.exists() else "Newtonian"

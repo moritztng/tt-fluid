@@ -167,11 +167,6 @@ class FvMatrix:
               for k, b in self.psi.bc.items()}
         return f, fb
 
-    def setReference(self, cell, value):
-        """Pin a level-free psi (a pressure no patch fixes) to `value` in one cell (fvMatrix::setReference)."""
-        self.source[cell] += self.diag[cell] * value
-        self.diag[cell] += self.diag[cell]
-
     def setValues(self, cells, values=None):
         """Fix psi in cells (fvMatrix::setValues): eliminate them from the system."""
         m = self.mesh

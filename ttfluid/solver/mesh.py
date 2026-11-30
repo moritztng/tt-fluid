@@ -13,6 +13,7 @@ from . import foamio
 
 VSMALL = 1e-300
 ROOTVSMALL = 1e-150
+NO_BC = ("empty", "cyclic")     # patch types that carry no boundary condition: no faces in the system, or coupled
 
 
 @dataclass
@@ -39,6 +40,74 @@ def _dot(a, b):
 
 def _mag(a):
     return np.sqrt(_dot(a, a))
+
+
+@dataclass
+class Cyclic:
+    """A cyclic pair as one face per matched pair of patch faces: owner side = patch a, neighbour side = patch b.
+    Scalars are the pair's (computed on a, as cyclicFvPatch does); vectors exist once per side, in that side's frame
+    (O: owner, N: neighbour), oriented as an interior face's are: Sf and corr point from owner to neighbour.
+    R: what the owner side sees of a vector on the neighbour side is R v (forwardT of patch a); the neighbour sees
+    R^T v. None for a pair without rotation."""
+    a: str
+    b: str
+    o: np.ndarray
+    n: np.ndarray
+    R: np.ndarray
+    magSf: np.ndarray = None
+    weights: np.ndarray = None
+    nonOrthDeltaCoeffs: np.ndarray = None
+    SfO: np.ndarray = None
+    SfN: np.ndarray = None
+    corrO: np.ndarray = None
+    corrN: np.ndarray = None
+    dO: np.ndarray = None       # face centre - cell centre, each side in its own frame
+    dN: np.ndarray = None
+    dNinO: np.ndarray = None    # ... and the other side's, rotated into this frame
+    dOinN: np.ndarray = None
+    deltaO: np.ndarray = None   # owner centre -> neighbour centre
+    deltaN: np.ndarray = None
+
+
+def _radial(ctrs, axis, centre):
+    """cyclicPolyPatch::findFaceMaxRadius: the radial vector of the face centre farthest from the rotation axis."""
+    n = ctrs - centre
+    r = n - _dot(n, axis)[:, None] * axis
+    return r[np.argmax(_dot(r, r))]
+
+
+def cyclic_rotation(d, CfA, CfB):
+    """forwardT of a rotational cyclic patch (cyclicPolyPatch::calcTransforms, ROTATIONAL): from the rotation axis
+    and the radial directions of the two halves, not from the face normals."""
+    axis = _vec(d["rotationAxis"])
+    axis = axis / _mag(axis)
+    centre = _vec(d.get("rotationCentre", (0.0, 0.0, 0.0)))
+    n0, n1 = _radial(CfA, axis, centre), _radial(CfB, axis, centre)
+    n0, n1 = n0 / _mag(n0), n1 / _mag(n1)
+    E0 = np.stack([axis, np.cross(n0, axis), n0])
+    E1 = np.stack([axis, np.cross(n1, axis), n1])
+    return (E1.T @ E0).T
+
+
+def make_cyclic(a, b, C):
+    """The pair of cyclic patches a (owner side) and b; C: cell centres."""
+    tr = a.dict.get("transform", "unknown")
+    tr = tr[0] if isinstance(tr, list) else tr
+    R = cyclic_rotation(a.dict, a.Cf, b.Cf) if tr == "rotational" else None
+    rot = (lambda v: v) if R is None else (lambda v: v @ R.T)
+    rotT = (lambda v: v) if R is None else (lambda v: v @ R)
+    c = Cyclic(a.name, b.name, a.faceCells, b.faceCells, R)
+    c.SfO, c.SfN, c.magSf = a.Sf, -b.Sf, a.magSf
+    c.dO, c.dN = a.Cf - C[c.o], b.Cf - C[c.n]
+    c.dNinO, c.dOinN = rot(c.dN), rotT(c.dO)
+    c.deltaO = c.dO - c.dNinO
+    c.deltaN = c.dOinN - c.dN
+    dn = _dot(b.nf, c.dN)
+    c.weights = dn / (_dot(a.nf, c.dO) + dn)
+    c.nonOrthDeltaCoeffs = 1.0 / np.maximum(_dot(a.nf, c.deltaO), 0.05 * _mag(c.deltaO))
+    c.corrO = a.nf - c.deltaO * c.nonOrthDeltaCoeffs[:, None]
+    c.corrN = -b.nf - c.deltaN * c.nonOrthDeltaCoeffs[:, None]
+    return c
 
 
 def face_geometry(points, offs, flat):
@@ -101,6 +170,15 @@ def cell_geometry(nCells, owner, neighbour, Cf, Sf):
     return C, V * (1.0 / 3.0)
 
 
+def _word(v):
+    return v[0] if isinstance(v, list) else v
+
+
+def _vec(v):
+    """A vector entry of a boundary dict, read as tokens ('(', '1', '0', '0', ')') or as numbers."""
+    return np.array([float(str(x).strip("()")) for x in np.ravel(v) if str(x).strip("()")])
+
+
 class Mesh:
     def __init__(self, case):
         pm = Path(case) / "constant" / "polyMesh"
@@ -152,6 +230,18 @@ class Mesh:
             p.deltaCoeffs = 1.0 / np.maximum(_mag(p.delta), VSMALL)
             self.patches.append(p)
         self.patch = {p.name: p for p in self.patches}
+        # cyclic pairs become faces between cells (ell.Ell); their patches then carry no faces, like empty ones
+        self.cyclic = []
+        for p in self.patches:
+            if p.type == "cyclic" and not any(p.name in (c.a, c.b) for c in self.cyclic):
+                q = self.patch[_word(p.dict["neighbourPatch"])]
+                assert q.size == p.size and _word(q.dict["neighbourPatch"]) == p.name, (p.name, q.name)
+                self.cyclic.append(make_cyclic(p, q, self.C))
+        for p in self.patches:
+            if p.type == "cyclic":
+                e = np.zeros((0, 3))
+                p.size, p.faceCells, p.Sf, p.Cf, p.nf, p.delta = 0, p.faceCells[:0], e, e, e, e
+                p.magSf, p.deltaCoeffs = p.magSf[:0], p.deltaCoeffs[:0]
         self.merged = {}
 
         # solution directions: a direction is solved unless every face normal in it belongs to an empty patch

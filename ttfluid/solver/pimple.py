@@ -52,6 +52,8 @@ class PimpleFoam(SimpleFoam):
         if self.application == "icoFoam":     # laminar by definition: no turbulence model, no stress term
             kw["turbulence"] = False
         super().__init__(case, **kw)
+        if self.mrf is not None or self.porous is not None:
+            raise NotImplementedError(f"{self.application} with MRF or porous zones")
         alg = self.case.solution[self.algorithm]
         self.nCorr = int(_scalar(alg.get("nCorrectors"), 1))
         self.nOuter = int(_scalar(alg.get("nOuterCorrectors"), 1)) if self.algorithm == "PIMPLE" else 1
@@ -85,7 +87,7 @@ class PimpleFoam(SimpleFoam):
     def old_old(self):
         """The level before the old one. Before the first step it is a copy of the fields, weighted by w00 = 0."""
         if self.old is None:
-            fields = [self.U, *(self.turb.transported if self.turb is not None else ())]
+            fields = [self.U, *(self.turb.fields()[:-1] if self.turb is not None else ())]
             self.old = [{f.name: f.internal.copy() for f in fields}, {k: b.value.copy() for k, b in self.U.bc.items()},
                         self.phi]
         return self.old
@@ -113,7 +115,7 @@ class PimpleFoam(SimpleFoam):
         rDeltaT = 1.0 / self.deltaT
         c, c0, c00 = self._ddt_coeffs()
         # the old-time level: every transported field, U's patch values and the flux
-        fields = [U, *(turb.transported if turb is not None else ())]
+        fields = [U, *(turb.fields()[:-1] if turb is not None else ())]
         x0 = {f.name: f.internal.copy() for f in fields}
         U0b, phi0 = {k: b.value.copy() for k, b in U.bc.items()}, self.phi
         # fvc::ddtCorr(U, phi): the part of the old flux that the interpolated old velocity does not carry
@@ -145,9 +147,7 @@ class PimpleFoam(SimpleFoam):
                 self.correct_pressure(UEqn, res, ddt_corr, "pFinal" if last else "p")
             if turb is not None and final:
                 self._phase("turb_asm")
-                r = turb.correct(self.phi, self._solve_turb)
-                if r is not None:
-                    res["omega"], res["k"] = r
+                res.update(turb.correct(self.phi, self._solve_turb))
         self.old, self.w00 = [x0, U0b, phi0], 1.0
         self.deltaT0 = self.deltaT
         self.t += self.deltaT
