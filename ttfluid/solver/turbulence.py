@@ -20,8 +20,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .ops import FaceOps
-from .fields import VolField, FixedValue, update_coeffs
+from .ops import FaceOps, add_source
+from .fields import FixedGradient, FixedValue, VolField, update_coeffs
 
 SMALL = 1e-15
 SMALL_F32 = 1e-6    # floatScalarSMALL: what SMALL is in an OpenFOAM single-precision build
@@ -70,7 +70,24 @@ class OmegaWallFunction(FixedValue):
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
+        self.check_blending(patch, entry)
         self.value = field.internal[patch.faceCells].copy()
+
+    def check_blending(self, patch, entry):
+        blend, n = entry.get("blending"), entry.get("n")
+        if not (blend in (None, "binomial2") or (blend == "binomial" and n is not None and float(n) == 2.0)):
+            raise NotImplementedError(f"omegaWallFunction on patch {patch.name}: blending {blend!r} n {n!r}; "
+                                      "implemented: binomial2 (the default) or binomial with n 2")
+
+
+class EpsilonWallFunction(OmegaWallFunction):
+    """epsilonWallFunction: the same machinery; its blending is stepwise without lowReCorrection (the defaults)."""
+
+    def check_blending(self, patch, entry):
+        blend, low = entry.get("blending"), str(entry.get("lowReCorrection", "false"))
+        if blend not in (None, "stepwise") or low not in ("false", "off", "no", "0"):
+            raise NotImplementedError(f"epsilonWallFunction on patch {patch.name}: blending {blend!r} "
+                                      f"lowReCorrection {low}; implemented: stepwise without lowReCorrection")
 
 
 class NutkWallFunction(FixedValue):
@@ -85,9 +102,39 @@ class NutUSpaldingWallFunction(FixedValue):
     """nutUSpaldingWallFunction: fixedValue; values computed by KOmegaSST.nutU_spalding() from the previous values."""
 
 
-REGISTRY = {"omegaWallFunction": OmegaWallFunction, "epsilonWallFunction": OmegaWallFunction,
+class NutLowReWallFunction(FixedValue):
+    """nutLowReWallFunction: nut is zero on the wall (calcNut)."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        self.value[:] = 0.0
+
+
+class KLowReWallFunction(FixedValue):
+    """kLowReWallFunction: fixedValue; values computed by KOmegaSST.k_lowre_wall() when the k equation is built."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        self.Ceps2, self.Ck, self.Bk, self.C = (float(entry.get(n, d)) for n, d in
+                                                (("Ceps2", 1.9), ("Ck", -0.416), ("Bk", 8.366), ("C", 11.0)))
+
+
+class TurbulentIntensityKineticEnergyInlet(FixedValue):
+    """turbulentIntensityKineticEnergyInlet on a patch where every face flows in: k = 1.5 (intensity |U|)^2 of the
+    patch velocity, set by KOmegaSST at construction (it holds that the patch is an inlet)."""
+
+
+class TurbulentMixingLengthFrequencyInlet(FixedValue):
+    """turbulentMixingLengthFrequencyInlet on a patch where every face flows in: omega = sqrt(k) / (Cmu^0.25 L) of
+    the patch k, set by KOmegaSST at construction."""
+
+
+REGISTRY = {"omegaWallFunction": OmegaWallFunction, "epsilonWallFunction": EpsilonWallFunction,
             "nutkWallFunction": NutkWallFunction, "nutUWallFunction": NutUWallFunction,
-            "nutUSpaldingWallFunction": NutUSpaldingWallFunction}
+            "nutUSpaldingWallFunction": NutUSpaldingWallFunction, "nutLowReWallFunction": NutLowReWallFunction,
+            "kLowReWallFunction": KLowReWallFunction,
+            "turbulentIntensityKineticEnergyInlet": TurbulentIntensityKineticEnergyInlet,
+            "turbulentMixingLengthFrequencyInlet": TurbulentMixingLengthFrequencyInlet}
 
 
 # ---- geometry helpers (exact transcriptions) ------------------------------------------------------------------------
@@ -564,6 +611,15 @@ class RAS:
     # wall-function coefficients (wallFunctionCoefficients defaults)
     Cmu, kappa, E = 0.09, 0.41, 9.8
 
+    rDeltaT = 0.0     # 1 / deltaT under `ddtSchemes default Euler`; 0 is steadyState
+
+    def _ddt(self, eq, field):
+        """fvm::ddt(field) with Euler in a steady solver: V / deltaT on the diagonal and times the field's value
+        at the start of the iteration on the right-hand side. Nothing under steadyState."""
+        if self.rDeltaT:
+            eq += self.ops.Sp(self.rDeltaT, field)
+            add_source(eq, self.ops.V * (self.rDeltaT * field.internal))
+
     def __init__(self, mesh, U, nu, case_dir, time="0", relax=None, wall_distance=None, ops=None, div=None,
                  fluid=None):
         # `fluid`: a compressible solver, whose rho, rho_b, mu and mu_b weight the equations (nu = mu / rho); None
@@ -588,6 +644,21 @@ class RAS:
         for _ in range(10):
             self.yPlusLam = math.log(max(self.E * self.yPlusLam, 1.0)) / self.kappa
         self.Cmu25 = self.Cmu ** 0.25
+
+        # the two inlet conditions: constant once the patch velocity is (inletOutlet with valueFraction 1 on inflow)
+        for n, b in (self.k.bc.items() if hasattr(self, "k") else ()):
+            if isinstance(b, TurbulentIntensityKineticEnergyInlet):
+                Up, Sf = np.asarray(U.bc[n].value, float), mesh.patch[n].Sf
+                if not U.bc[n].fixes_value or ((Up * Sf).sum(axis=1) >= 0).any():
+                    raise NotImplementedError(f"turbulentIntensityKineticEnergyInlet on patch {n}: implemented for "
+                                              "a fixed velocity that flows in on every face")
+                b.value = 1.5 * float(b.entry["intensity"]) ** 2 * (Up * Up).sum(axis=1)
+        for n, b in (self.omega.bc.items() if hasattr(self, "omega") else ()):
+            if isinstance(b, TurbulentMixingLengthFrequencyInlet):
+                if not isinstance(self.k.bc[n], FixedValue) or isinstance(self.k.bc[n], KLowReWallFunction):
+                    raise NotImplementedError(f"turbulentMixingLengthFrequencyInlet on patch {n}: implemented beside "
+                                              "a fixed k on the same patch")
+                b.value = np.sqrt(self.k.bc[n].value) / (self.Cmu25 * float(b.entry["mixingLength"]))
 
     @classmethod
     def names(cls):
@@ -622,6 +693,9 @@ class RAS:
         """ddt(f) + div(phi, f) - laplacian(D, f), the left side of every model equation (D: cell and patch values of
         the diffusivity; ddt only under a transient solver)."""
         ops = self.ops
+        for n, b in f.bc.items():           # kLowReWallFunction::updateCoeffs, when OpenFOAM builds the k matrix
+            if isinstance(b, KLowReWallFunction):
+                b.value = self.k_lowre_wall(n, b)
         eq = ops.div(phi, f, self.div[f.name][1], bounded=self.div[f.name][0])
         if self.ddt is not None:
             eq += self.ddt(f)
@@ -632,6 +706,7 @@ class RAS:
             ops.sub_laplacian(eq, Df, f)                 # eq -= laplacian, never whole
         else:
             eq -= ops.laplacian(Df, f)
+        self._ddt(eq, f)
         return eq
 
     def _small(self):
@@ -754,8 +829,22 @@ class RAS:
                 b.value = self.nutU_wall(n)
             elif isinstance(b, NutUSpaldingWallFunction):
                 b.value = self.nutU_spalding(n, b.value)
-            elif not isinstance(b, FixedValue):
+            elif isinstance(b, FixedValue):
+                pass  # fixedValue patches ignore assignment
+            elif isinstance(b, FixedGradient):
+                b.evaluate()   # zeroGradient, and slip / symmetry on a scalar: the cell's nut (correctBoundaryConditions)
+            else:
                 b.value = calc(n)
+
+    def k_lowre_wall(self, name, b):
+        """kLowReWallFunction::updateCoeffs: k on the wall from the wall cell's k (log law above yPlusLam, the
+        low-Reynolds fit below), never under SMALL."""
+        kc = self.k.internal[self.mesh.patch[name].faceCells]
+        uTau = self.Cmu25 * np.sqrt(kc)
+        yPlus = uTau * self.wd.near[name] / self.nu
+        log = b.Ck / self.kappa * np.log(np.maximum(yPlus, SMALL)) + b.Bk
+        low = 2400.0 / b.Ceps2 ** 2 * (1.0 / (yPlus + b.C) ** 2 + 2.0 * yPlus / b.C ** 3 - 1.0 / b.C ** 2)
+        return np.maximum(np.where(yPlus > self.yPlusLam, log, low) * (uTau * uTau), SMALL)
 
     def bound(self, f, lb):
         """bound(): cells below lb get max(average of max(f, lb) over the faces, lb) where f <= 0."""
@@ -894,7 +983,7 @@ class KOmegaSST(RAS):
         D_b = {n: aO_b[n] * nut.bc[n].value + self.nub(n) for n in aO_b}
 
         eq = self.transport(phi, omega, D, D_b)
-        eq.source += ops.V * rhow(gamma * GbyNu)
+        add_source(eq, ops.V * rhow(gamma * GbyNu))
         eq += ops.SuSp(rhow((2.0 / 3.0) * gamma * divU), omega)
         eq += ops.Sp(rhow(beta * om), omega)
         eq += ops.SuSp(rhow((F1 - 1.0) * CD / om), omega)
@@ -913,7 +1002,7 @@ class KOmegaSST(RAS):
         D_b = {n: aK_b[n] * nut.bc[n].value + self.nub(n) for n in aK_b}
         om = omega.internal
         eq = self.transport(phi, k, D, D_b)
-        eq.source += ops.V * rhow(np.minimum(G, (self.c1 * self.betaStar) * k.internal * om))
+        add_source(eq, ops.V * rhow(np.minimum(G, (self.c1 * self.betaStar) * k.internal * om)))
         eq += ops.SuSp(rhow((2.0 / 3.0) * divU), k)
         eq += ops.Sp(rhow(self.betaStar * om), k)
         eq.relax(self.relax["k"])
@@ -965,7 +1054,7 @@ class KEpsilon(RAS):
                          lambda w, y, k, sk: w * self.Cmu75 * (k * sk) / (self.kappa * y))
 
         eq = self._eq(phi, epsilon, self.sigmaEps)
-        eq.source += ops.V * ((self.C1 * self.Cmu) * GbyNu * k.internal)
+        add_source(eq, ops.V * ((self.C1 * self.Cmu) * GbyNu * k.internal))
         eq += ops.SuSp(((2.0 / 3.0) * self.C1 - self.C3) * divU, epsilon)
         eq += ops.Sp(self.C2 * epsilon.internal / k.internal, epsilon)
         eq.relax(self.relax["epsilon"])
@@ -976,7 +1065,7 @@ class KEpsilon(RAS):
         self.bound(epsilon, self.epsilonMin)
 
         eq = self._eq(phi, k, self.sigmak)
-        eq.source += ops.V * G
+        add_source(eq, ops.V * G)
         eq += ops.SuSp((2.0 / 3.0) * divU, k)
         eq += ops.Sp(epsilon.internal / k.internal, k)
         eq.relax(self.relax["k"])
@@ -1048,7 +1137,7 @@ class RealizableKE(KEpsilon):
                          lambda w, y, k, sk: w * self.Cmu75 * (k * sk) / (self.kappa * y))
 
         eq = self._eq(phi, epsilon, self.sigmaEps)
-        eq.source += ops.V * (C1 * magS * epsilon.internal)
+        add_source(eq, ops.V * (C1 * magS * epsilon.internal))
         eq += ops.Sp(self.C2 * epsilon.internal / (k.internal + np.sqrt(self.nu * epsilon.internal)), epsilon)
         eq.relax(self.relax["epsilon"])
         for n in self.ewf:   # boundaryManipulate: epsilonWallFunction::manipulateMatrix
@@ -1058,7 +1147,7 @@ class RealizableKE(KEpsilon):
         self.bound(epsilon, self.epsilonMin)
 
         eq = self._eq(phi, k, self.sigmak)
-        eq.source += ops.V * G
+        add_source(eq, ops.V * G)
         eq += ops.SuSp((2.0 / 3.0) * divU, k)
         eq += ops.Sp(epsilon.internal / k.internal, k)
         eq.relax(self.relax["k"])
@@ -1110,7 +1199,7 @@ class SpalartAllmaras(RAS):
         gn, _ = ops.grad(nt)
 
         eq = self.transport(phi, nt, (x + nu) / self.sigmaNut, {n: (b.value + nu) / self.sigmaNut for n, b in nt.bc.items()})
-        eq.source += ops.V * ((self.Cb2 / self.sigmaNut) * _dot(gn, gn) + self.Cb1 * Stilda * x)
+        add_source(eq, ops.V * ((self.Cb2 / self.sigmaNut) * _dot(gn, gn) + self.Cb1 * Stilda * x))
         eq += ops.Sp(self.Cw1 * fw * x / (self.y * self.y), nt)
         eq.relax(self.relax["nuTilda"])
         res = {"nuTilda": solver(eq, "nuTilda")}

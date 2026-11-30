@@ -9,7 +9,7 @@ from . import fvc, linsolve, supported
 from .fields import FixedFluxPressure, PressureInletOutletVelocity, VolField
 from .foamio import read_dict
 from .mesh import Mesh
-from .ops import EllOps, FaceOps
+from .ops import EllOps, FaceOps, add_source
 
 
 # ---- case dictionaries -----------------------------------------------------------------------------------------
@@ -44,8 +44,8 @@ def _scheme(tokens, all_divs):
     t = t[1:] if bounded else t
     assert t[0] == "Gauss", t
     name = t[1]
-    if name == "limitedLinear":
-        return bounded, ("limitedLinear", float(t[2]))
+    if name in ("limitedLinear", "limitedLinearV"):
+        return bounded, (name, float(t[2]))
     return bounded, name
 
 
@@ -144,8 +144,6 @@ class SimpleFoam:
         if skipped:      # they only write output; the ones that change the solve were refused above
             log("system/controlDict function objects not run: " + ", ".join(f"{n} ({t})" for n, t in skipped))
         self.mesh = m = case_mesh(self.case.path, merge_patches)
-        if supported.sn_grad(self.case.path) == "orthogonal":
-            m.orthogonal_schemes()
         for q in m.patches:     # coupled patches whose faces do not match one to one need interpolation weights
             if q.type in ("cyclicAMI", "cyclicACMI", "cyclicSlip", "mixingPlane", "wedge"):
                 raise NotImplementedError(f"patch {q.name}: type {q.type} is not supported")
@@ -155,9 +153,11 @@ class SimpleFoam:
         if host_solver is not None:      # opt-in fast host linear solves (pyamg CG for p, CSR BiCGStab otherwise)
             assert host_solver == "amg" and backend == "ell", (host_solver, backend)
             self.ops.krylov = linsolve.host_krylov
-        for key, v in self.case.schemes.get("gradSchemes", {}).items():
-            if v[0] == "cellLimited" and re.fullmatch(r"grad\(\w+\)", key):
-                self.ops.grad_limit.add(key[5:-1])
+        for name in ("U", "p") + supported.TRANSPORTED.get(model, ()):
+            self.ops.lap_limit[name], self.ops.sn_limit[name] = supported.correction(self.case.schemes, name)
+            v = supported.lookup(self.case.schemes.get("gradSchemes", {}), f"grad({name})") or ["Gauss"]
+            if v[0] == "cellLimited":       # named or as the default: every gradient of the field is limited
+                self.ops.grad_limit[name] = float(v[-1])
         self.U = VolField.read(m, self.case.path / "0/U")
         self.p = VolField.read(m, self.case.path / f"0/{self.pressure}")
         self.U.name, self.p.name = "U", self.pressure
@@ -177,6 +177,11 @@ class SimpleFoam:
             self.turb = M(m, self.U, self.nu, self.case.path, ops=self.ops,
                           relax={n: self.case.relax(n) for n in M.solves},
                           div={n: self.case.div_scheme(f"div(phi,{n})") for n in M.solves}, **self._turb_kw())
+        # Euler in a steady case; the transient solvers set the models' own ddt hook
+        if (self.turb is not None and self.algorithm == "SIMPLE"
+                and supported._words(self.case.schemes.get("ddtSchemes", {}).get("default", "")) == "Euler"):
+            dt = self.case.control["deltaT"]
+            self.turb.rDeltaT = 1.0 / float(dt[0] if isinstance(dt, list) else dt)   # U and p have no ddt in simpleFoam
         for f in self.fields():
             f.internal = f.internal.astype(dtype)
             f.correct_bc()
@@ -321,19 +326,23 @@ class SimpleFoam:
             if isinstance(b, FixedFluxPressure):
                 b.set_flux_gradient(ops.patch_flux(phiHbyA, n), U, rAtU)
         alpha, p0, pb0 = self._before_relax_p()
-        rAtUf = self._rAUf(rAtU)
-        for n in range(self.nNonOrth, -1, -1):
+        rAtUf, divHbyA = self._rAUf(rAtU), V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
+        # correctNonOrthogonal(): the p equation again with the correction from the p just solved, the flux from the
+        # last one (solved with `name`'s controls); the residual reported and controlled on is the first solve's
+        for corr in range(self.nNonOrth + 1):
+            if corr:
+                self._phase("p_asm")
             pEqn = ops.laplacian(rAtUf, p)
-            pEqn.source += V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
+            add_source(pEqn, divHbyA)
             if self.pref is not None:             # setReference: source += diag * value, diag += diag in the cell
                 M = getattr(pEqn, "M", pEqn)
-                pEqn.source += M.diag * self.pref[1]
+                add_source(pEqn, M.diag * self.pref[1])
                 M.diag = M.diag * self.pref[0]
-            if self.matrix_hook is not None:      # e.g. drivaer/grade_pmatrix.py: the p system as handed to the solver
+            if self.matrix_hook is not None:  # e.g. drivaer/grade_pmatrix.py: the p system as handed to the solver
                 self.matrix_hook("p", pEqn)
             self._phase("p_solve")
-            r = pEqn.solve(self.case.solver_controls(name if n == 0 else "p"), symmetric=True)
-            res.setdefault("p", r)                # the first solve's initial residual, as OpenFOAM's residualControl
+            r = pEqn.solve(self.case.solver_controls(name if corr == self.nNonOrth else "p"), symmetric=True)
+            res.setdefault("p", r)
         self._phase("flux")
         self.phi = phiHbyA - pEqn.flux()
         self._relax_p(p0, pb0, alpha)

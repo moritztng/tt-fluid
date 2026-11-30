@@ -311,7 +311,7 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         self.phi = phiHbyA - pEqn.flux()
         self._relax_p(p0, pb0, alpha)
         flux = pEqn.flux()             # fvMatrix::flux() reads the field: the corrector sees the relaxed p_rgh
-        U.internal[:] = HbyA + rAU[:, None] * ops.reconstruct(ops.per(phig - flux, rhorAUf))
+        U.internal[:] = HbyA + rAU[:, None] * ops.reconstruct(phig - flux, rhorAUf)
         U.internal[:, ~m.solutionD] = 0.0
         U.correct_bc()
         self._set_p()

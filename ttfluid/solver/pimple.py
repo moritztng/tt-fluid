@@ -134,6 +134,7 @@ class PimpleFoam(SimpleFoam):
         pimple = self.algorithm == "PIMPLE"
         for outer in range(self.nOuter):
             final = outer == self.nOuter - 1
+            self.final = final      # the device program reports the solves of the final corrector only
             Uname = "UFinal" if final and pimple else "U"
             self._phase("mom")
             UEqn = self.momentum(res, stress=not ico)
@@ -179,10 +180,13 @@ class PimpleFoam(SimpleFoam):
 
 
 def open_case(case, **kw):
-    """The solver of a case: PimpleFoam when controlDict's application is a transient one, RhoSimpleFoam and
+    """The solver of a case: InterFoam or PimpleFoam when controlDict's application is one of theirs, RhoSimpleFoam and
     BuoyantSimpleFoam for theirs, else SimpleFoam."""
     from .simple import Case
     app = Case(case).control.get("application", ["simpleFoam"])[0]
+    if app == "interFoam":
+        from .inter import InterFoam
+        return InterFoam(case, **kw)
     from . import supported
     if app in supported.COMPRESSIBLE:
         from .rho_simple import BuoyantSimpleFoam, RhoSimpleFoam

@@ -115,6 +115,16 @@ def test_refuses_other_turbulence_models(tmp_path):
         SimpleFoam(case)
 
 
+def test_dictionary_merge_without_semicolon():
+    """`Phi { $p }` (HPC conicalDiffuser fvSolution): OpenFOAM merges the dictionary p in, semicolon or not."""
+    from ttfluid.solver.foamio import parse_dict_text
+    for text in ("s { p { solver PCG; maxIter 2; }; Phi { $p }; U { solver smooth; }; }",
+                 "s { p { solver PCG; maxIter 2; } Phi { $p } U { solver smooth; } }",
+                 "s { p { solver PCG; maxIter 2; } Phi { $p; } U { solver smooth; } }"):
+        d = parse_dict_text(text)["s"]
+        assert dict(d["Phi"]) == dict(d["p"]) and d["U"]["solver"] == ["smooth"]
+
+
 def test_scoped_parent_variable_and_bare_merge(tmp_path):
     """simpleCar's ${../forceCoeffs1/CofR} and windAroundBuildings' ${_plane} without a semicolon, with a stray ';'
     after a closing brace: values as `foamDictionary -expand` of OpenFOAM v2412 prints them."""
