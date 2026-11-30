@@ -1,7 +1,12 @@
 """pressureInletOutletVelocity with flow entering and leaving through one patch, against OpenFOAM v2412: the porous
 simpleCar case of test_porosity.py (shipped coefficients, laminar, every solve to 1e-13) with its upper wall turned into
 an open patch (pressureInletOutletVelocity, p fixed 0). OpenFOAM's flux enters through 131, 128 and 128 of that patch's
-225 faces after iterations 1, 2 and 3 (tests/data/simpleCarOpen_v2412.npz)."""
+225 faces after iterations 1, 2 and 3 (tests/data/simpleCarOpen_v2412.npz).
+
+inletOutlet with inflow: the same open patch with k-omega SST, k and omega inletOutlet on it (inletValue 0.2 and 5),
+turned DarcyForchheimer zone. OpenFOAM restarted from its own iteration-1 fields and flux (tests/data/simpleCarOpenSST),
+two iterations (simpleCarOpenSST_v2412.npz): a restart, because the patch's valueFraction is not in the files and both
+codes then start it at zero."""
 import shutil
 from pathlib import Path
 
@@ -68,3 +73,39 @@ def test_tangential_velocity_refused(tmp_path):
     (c / "0/U").write_text(u)
     with pytest.raises(NotImplementedError, match="tangentialVelocity"):
         SimpleFoam(c, turbulence=False, backend="ell", log=lambda *a, **k: None)
+
+
+def make_sst(tmp_path):
+    c = tmp_path / "simpleCarOpenSST"
+    shutil.copytree(DATA / "simpleCarOpenSST", c)
+    shutil.copytree(DATA / "simpleCarPorous/constant/polyMesh", c / "constant/polyMesh")
+    shutil.copy(c / "constant/polyMesh/boundary.open", c / "constant/polyMesh/boundary")
+    return c
+
+
+def run_sst(case):
+    ref = np.load(DATA / "simpleCarOpenSST_v2412.npz")
+    s = SimpleFoam(case, backend="ell", log=lambda *a, **k: None)
+    err = {}
+    for it in (1, 2):
+        s.iterate()
+        for name, f in (("U", s.U), ("p", s.p), ("k", s.turb.k), ("omega", s.turb.omega), ("nut", s.turb.nut)):
+            r = ref[f"{it}/{name}"]
+            err[name] = max(err.get(name, 0.0), np.abs(f.internal - r).max() / np.abs(r).max())
+    return err
+
+
+def test_inlet_outlet_with_inflow(tmp_path):
+    assert max(run_sst(make_sst(tmp_path)).values()) < 1e-8
+
+
+def test_arm_inlet_outlet_as_zero_gradient(tmp_path, monkeypatch):
+    """The inflow fraction never refreshed: zeroGradient on every face, what inletOutlet was before."""
+    monkeypatch.setattr(fields.InletOutlet, "update_coeffs", lambda self: None)
+    assert run_sst(make_sst(tmp_path))["k"] > 1e-4
+
+
+def test_arm_inflow_fraction_always_current(tmp_path, monkeypatch):
+    """The fraction taken from the current flux at every use: grad(k) must see the stored one."""
+    monkeypatch.setattr(fields.InletOutlet, "_w", lambda self: fields._inflow(self))
+    assert run_sst(make_sst(tmp_path))["k"] > 1e-5

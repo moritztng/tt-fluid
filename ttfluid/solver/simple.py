@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from . import fvc, linsolve
-from .fields import InletOutlet, PressureInletOutletVelocity, VolField
+from .fields import PressureInletOutletVelocity, VolField
 from .foamio import read_dict
 from .mesh import Mesh
 from .ops import EllOps, FaceOps
@@ -179,7 +179,7 @@ class SimpleFoam:
             self.phi = self.ops.surface(d["internal"], pv)
         else:
             self.phi = self.ops.flux(self.U.internal, fvc.boundary_values(self.U))
-        for f in self.fields():   # pressureInletOutletVelocity switches on the sign of the current flux
+        for f in self.fields():   # inletOutlet and pressureInletOutletVelocity switch on the sign of the current flux
             f.flux = lambda name: self.ops.patch_flux(self.phi, name)
             for b in f.bc.values():
                 if isinstance(b, PressureInletOutletVelocity):
@@ -237,22 +237,6 @@ class SimpleFoam:
             cells = np.full(self.mesh.nCells, self.nu, self.ops.dtype)
             patches = {k: np.full(b.patch.size, self.nu) for k, b in self.U.bc.items()}
         return self.ops.interp(cells, patches), cells, patches
-
-    def check_outflow(self):
-        """inletOutlet is modelled as zeroGradient (fields.InletOutlet; pressureInletOutletVelocity has both sides):
-        hold that every face of such a patch flows out. Host path only; a traced flux is not a number yet."""
-        phi, e = self.phi, getattr(self.ops, "e", None)
-        if e is None or not isinstance(phi, np.ndarray):
-            return
-        g = np.empty(e.nGhost)
-        g[-1 - e.face[e.boundary]] = phi[e.boundary]
-        for f in (self.U, getattr(self.turb, "k", None), getattr(self.turb, "omega", None)):
-            for name, b in (f.bc.items() if f is not None else ()):
-                if isinstance(b, InletOutlet):
-                    sl = e.ghost[name]
-                    worst = g[sl.start - e.nCells:sl.stop - e.nCells].min()
-                    if worst < 0:
-                        raise NotImplementedError(f"inflow {worst:.3g} on inletOutlet patch {name} of {f.name}")
 
     def iterate(self):
         ops, m, U, p = self.ops, self.mesh, self.U, self.p
@@ -327,7 +311,6 @@ class SimpleFoam:
         res["p"] = pEqn.solve(self.case.solver_controls("p"), symmetric=True)
         self._phase("flux")
         self.phi = phiHbyA - pEqn.flux()
-        self.check_outflow()
         if p0 is not None:      # p.relax(): the flux above is the unrelaxed solution's, the momentum corrector's p is not
             p.internal = p0 + alpha * (p.internal - p0)
             p.correct_bc()

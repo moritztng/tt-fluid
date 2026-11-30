@@ -193,15 +193,62 @@ def _inflow(bc):
     return np.where(phip < 0, 1.0, 0.0)
 
 
-class InletOutlet(ZeroGradient):
-    """inletOutlet where every face flows out: zeroGradient, which is what OpenFOAM's mixed condition reduces to at
-    valueFraction = 1 - pos0(phi) = 0. The solver checks the outflow on its host path (SimpleFoam.check_outflow); a
-    face with inflow needs the fixed inletValue with OpenFOAM's stored valueFraction (it is refreshed only when the
-    field's matrix is built or the field is evaluated, so grad(k) sees the previous iteration's), not modelled yet."""
+class InletOutlet(BC):
+    """inletOutlet (mixedFvPatchField, refGradient 0): zeroGradient where the flux leaves, fixedValue inletValue where
+    it enters. As in OpenFOAM the inflow fraction `w` (valueFraction = 1 - pos0(phi)) is stored state: it starts at
+    zero and is refreshed from the current flux by update_coeffs() (when the field's matrix is built, see
+    update_coeffs below, or where the solver asks, as kOmegaSST does for omega) and by an evaluate() that no update
+    preceded. Anything between (grad(k) in the next iteration) sees the fraction of the last refresh."""
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
-        self.inletValue = entry.get("inletValue")
+        v = entry.get("inletValue")
+        if v is None:
+            raise ValueError(f"inletOutlet patch {patch.name} of {field.name} has no inletValue")
+        self.ref = np.broadcast_to(np.asarray(v, float), self.value.shape).copy()
+        self.w = np.zeros(patch.size)
+        self.updated = False
+
+    def update_coeffs(self):
+        if not self.updated:
+            w = _inflow(self)
+            if w is not None:
+                self.w = w
+            self.updated = True
+
+    def _w(self):
+        return self.w if self.field.width == 1 else self.w[:, None]
+
+    def evaluate(self):
+        if getattr(self.field, "flux", None) is None:
+            return                      # construction: the value read from the file stands, as in OpenFOAM
+        self.update_coeffs()
+        w = self._w()
+        self.value = w * self.ref + (1.0 - w) * self.internal()
+        self.updated = False
+
+    def snGrad(self):
+        return self._w() * (self.ref - self.internal()) * self._dc()
+
+    def valueInternalCoeffs(self, _):
+        return 1.0 - self._w() + self._ones(0.0)
+
+    def valueBoundaryCoeffs(self, _):
+        return self._w() * self.ref
+
+    def gradientInternalCoeffs(self):
+        return -self._w() * self._dc() + self._ones(0.0)
+
+    def gradientBoundaryCoeffs(self):
+        return self._w() * self._dc() * self.ref
+
+
+def update_coeffs(field):
+    """fvMatrix's constructor: psi.boundaryFieldRef().updateCoeffs(). Called where an equation's first term is built."""
+    for b in field.bc.values():
+        u = getattr(b, "update_coeffs", None)
+        if u is not None:
+            u()
 
 
 class PressureInletOutletVelocity(BC):

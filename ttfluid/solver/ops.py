@@ -14,6 +14,7 @@ import numpy as np
 
 from . import fvc, fvm, linsolve
 from .ell import Ell
+from .fields import update_coeffs
 from .mesh import NO_BC
 
 
@@ -105,6 +106,7 @@ class FaceOps:
         return num / den
 
     def div(self, phi, field, scheme, bounded=True):
+        update_coeffs(field)
         return FaceMatrix(fvm.div(phi.i, phi.b, field, scheme, bounded=bounded))
 
     def laplacian(self, gamma, field):
@@ -563,6 +565,7 @@ class EllOps:
     def div(self, phi, field, scheme, bounded=True):
         """Gauss convection with OpenFOAM's weights; upwind decisions taken on the owner-oriented flux."""
         e = self.e
+        update_coeffs(field)
         x = field.internal
         M = EllMatrix(self, field)
         own = e.side > 0

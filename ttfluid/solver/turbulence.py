@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from .ops import FaceOps
-from .fields import VolField, FixedValue
+from .fields import VolField, FixedValue, update_coeffs
 
 SMALL = 1e-15
 SMALL_F32 = 1e-6    # floatScalarSMALL: what SMALL is in an OpenFOAM single-precision build
@@ -770,6 +770,7 @@ class KOmegaSST:
         GbyNu0 = _gbynu0(gU)
         G = nut.internal * GbyNu0
 
+        update_coeffs(omega)     # omega_.boundaryFieldRef().updateCoeffs(): every omega patch, not only the walls
         self.omega_wall_update(G)
 
         gk, gkb = ops.grad(k)
