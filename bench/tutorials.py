@@ -544,7 +544,7 @@ def _device(d, n, chips, arch, timeout, nodes):
     rows.unlink(missing_ok=True)
     p = subprocess.run([sys.executable, "-m", "ttfluid", "run", str(d / "case"), "-n", str(n), "--arch", arch, "--chips",
                         str(chips), "--no-check", "--out", str(rows), "--write", str(out)]
-                       + (["--sysfs-nodes", nodes] if nodes else []), capture_output=True, text=True,
+                       + (["--", "--sysfs-nodes", nodes] if nodes else []), capture_output=True, text=True,
                        timeout=timeout, cwd=Path(__file__).resolve().parents[1])
     (d / f"k{chips}.log").write_text(p.stdout + p.stderr)
     row = json.loads(rows.read_text().splitlines()[-1]) if rows.exists() else {}
