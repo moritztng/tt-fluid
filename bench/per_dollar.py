@@ -121,6 +121,18 @@ def pitzdaily(r):
     ]
 
 
+GALAXY = dict(name="Tenstorrent Blackhole Galaxy (32 Blackhole chips)", capex=160_000, kw=10.0)
+EPYC = dict(name="1x EPYC 9355P server (32 cores), OpenFOAM v2412 fp64", capex=10_019.85, kw=0.35)
+
+
+def cpu_best(out):
+    """The CPU server at its best on one case: bench/cpu/bench.sh times K copies at once with R ranks each, several
+    (K, R) and three runs of each. Returns (K, R, s) of the packing with the lowest time per case, fastest run."""
+    c = [(int(k), int(r), float(w)) for k, r, w in re.findall(
+        r"^CELL \S+ case=\S+ cases=(\d+) ranks=(\d+) .* rc=0 .*loop_makespan_s=([\d.]+)", Path(out).read_text(), re.M)]
+    return min(c, key=lambda x: x[2] / x[0])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", default=str(Path(__file__).resolve().parents[1] / "results"))
