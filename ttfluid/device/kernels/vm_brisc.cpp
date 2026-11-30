@@ -374,10 +374,16 @@ void kernel_main() {
     constexpr uint32_t KW = (KP + 3) & ~3u;       // their stride in words, so every block starts 16-B aligned
     constexpr uint32_t PP = (P + 3) & ~3u;        // one chip's P partials, padded the same way
 #if defined(CFD_MESH) && defined(CFD_RED2)
-    // two-stage reductions only (K * P > 1024): a fold tile gets this chip's P partials or the K chip sums, no pairs
+    // two-stage reductions (K * P > 1024): a fold tile gets this chip's P partials or the K chip sums; under
+    // CFD_RED2J up to three sums per reduction on both stages, so the broadcast holds three blocks of K chip sums
     constexpr uint32_t KF = K > P ? K : P;
+#ifdef CFD_RED2J
+    constexpr uint32_t BW = 12 * ((KF + 3) & ~3u) + 16;
+#else
     constexpr uint32_t BW = 4 * ((KF + 3) & ~3u) + 16;
-    constexpr uint32_t XB = 16;                   // all-gather block per chip: its chip sum
+#endif
+    constexpr uint32_t KF4 = (KF + 3) & ~3u;      // words per sum in the scope-2 broadcast
+    constexpr uint32_t XB = 16;                   // all-gather block per chip: its chip sums (up to 3 words)
 #elif defined(CFD_MESH)
     constexpr uint32_t KF = KP;
     constexpr uint32_t BW = 8 * KW + 16;          // {K * P partials, seq last} (the sync layout run_mesh.py assumes)
@@ -1112,9 +1118,11 @@ void kernel_main() {
                         const uint32_t blk = xr + 512 + (nxg & 1) * K * XB, u = (nxg + 1) >> 1;
                         const uint32_t crow = E0 + 1536 + 16 * (2 * (nxg & 1)), ccol = crow + 16;   // sync offsets
                         uint32_t* own = reinterpret_cast<uint32_t*>(blk + pid * bs);
-                        if (scope == 2)
+                        if (scope == 2) {
                             own[0] = A[part * 1024];
-                        else
+                            if (more) own[1] = A[part2 * 1024];
+                            if (more > 1) own[2] = A[part3 * 1024];
+                        } else
                             for (uint32_t j = 0; j <= more; ++j)
                                 for (uint32_t k = 0; k < P; ++k) own[j * PP + k] = stp[j * KW + k];
                         asm volatile("" ::: "memory");
@@ -1132,7 +1140,8 @@ void kernel_main() {
                         invalidate_l1_cache();
                         const uint32_t* all = reinterpret_cast<const uint32_t*>(blk);
                         if (scope == 2)
-                            for (uint32_t k = 0; k < K; ++k) stp[k] = all[4 * k];
+                            for (uint32_t j = 0; j <= more; ++j)
+                                for (uint32_t k = 0; k < K; ++k) stp[j * KW + k] = all[4 * k + j];
                         else
                             for (uint32_t c = 0; c < K; ++c)
                                 for (uint32_t j = 0; j <= more; ++j)
@@ -1152,11 +1161,17 @@ void kernel_main() {
                     // scope != 2 already passed every core's B_WAITC + partial barrier, so multicast straight to fold
                     // (same invariant as fold2/fold3); scope == 2 has no per-core gather barrier and goes via bc.
                     const uint32_t dst0 = scope == 2 ? bc : (arena + fold * 4096);
+#if defined(CFD_MESH) && defined(CFD_RED2)
+                    const uint32_t dst2 = scope == 2 ? bc + 4 * KF4 : (arena + fold2 * 4096);
+                    const uint32_t dst3 = scope == 2 ? bc + 8 * KF4 : (arena + fold3 * 4096);
+#else
+                    const uint32_t dst2 = arena + fold2 * 4096, dst3 = arena + fold3 * 4096;
+#endif
                     noc_async_write_multicast_loopback_src(stage, mc_base | dst0, 4 * nb, P, true);
                     if (more)
-                        noc_async_write_multicast_loopback_src(stage + 4 * KW, mc_base | (arena + fold2 * 4096), 4 * nb, P, true);
+                        noc_async_write_multicast_loopback_src(stage + 4 * KW, mc_base | dst2, 4 * nb, P, true);
                     if (more > 1)
-                        noc_async_write_multicast_loopback_src(stage + 8 * KW, mc_base | (arena + fold3 * 4096), 4 * nb, P, true);
+                        noc_async_write_multicast_loopback_src(stage + 8 * KW, mc_base | dst3, 4 * nb, P, true);
                     noc_semaphore_set_multicast_loopback_src(stage + (4096 - 8) * 4, mc_base | (bc + BW - 16), P);
                     if (!wbar(26)) { run = false; break; }
                 }
@@ -1167,6 +1182,16 @@ void kernel_main() {
                     const uint32_t* bcp = const_cast<const uint32_t*>(Bc);
                     uint32_t* F = const_cast<uint32_t*>(A + fold * 1024);
                     for (uint32_t k = 0; k < nb; ++k) F[k] = bcp[k];
+#if defined(CFD_MESH) && defined(CFD_RED2)
+                    if (more) {
+                        F = const_cast<uint32_t*>(A + fold2 * 1024);
+                        for (uint32_t k = 0; k < nb; ++k) F[k] = bcp[KF4 + k];
+                    }
+                    if (more > 1) {
+                        F = const_cast<uint32_t*>(A + fold3 * 1024);
+                        for (uint32_t k = 0; k < nb; ++k) F[k] = bcp[2 * KF4 + k];
+                    }
+#endif
                     asm volatile("" ::: "memory");
                 }
                 break;

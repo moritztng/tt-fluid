@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 
 import numpy as np
 
-from .machine import LANES, DBASE, KBASE, bf16_rne, widen_bf16
+from .machine import LANES, DBASE, KBASE, bf16_rne, red_pairs, widen_bf16
 from .trace import SCALAR
 
 UN = {"neg": np.negative, "abs": np.abs, "sqrt": np.sqrt, "tanh": np.tanh, "log": np.log, "exp": np.exp,
@@ -341,8 +341,9 @@ class MachineEmu:
                     rc, rp, sc, sl = self.hplan[m.halo_plan[hs]]
                     H[hs][rc, rp] = A[phys[ins[2]]][sc, sl]
                 elif op in ("red", "red2"):
-                    scope, G = (ins[3] if op == "red" and len(ins) > 3 else 0), m.maps.group
-                    for fr, pr in zip(ins[1::2], ins[2::2]) if op == "red2" else [(ins[1], ins[2])]:
+                    pairs, scope = red_pairs(ins)
+                    G = m.maps.group
+                    for fr, pr in pairs:
                         self._chk(pr, pc)
                         f = A[phys[fr]]
                         x = A[phys[pr]][:, 0]
