@@ -204,7 +204,7 @@ class Encoded:
         return set(s)
 
     def __init__(self, m, page=False, pdev=None, tab_stream=False, look=False, cores=None, tab_sort=False, phase=None,
-                 gtile=False, tab_dense=0, tab_break=0, arena=True, kfold_broken=0, evict=None):
+                 gtile=False, tab_dense=0, tab_break=0, arena=True, kfold_broken=0, evict=None, workers=1):
         """page: the compute stream is paged from DRAM through a ring NCRISC fills (vm_ncrisc N_CODE): every basic
         block starts on a PW-word page, the padding is C_JMP (in paged mode JMP and BRT end a block and compute moves
         on to the next delivered page), and NCRISC pushes the pages of a MIR instruction before any of its own ops
@@ -228,6 +228,7 @@ class Encoded:
         C_TBEG. Paged: that gather's N_CODE also looks ahead over the loop's pages. Same values, same order."""
         phase = phase or {}
         self.m, self.page, self.look = m, page, look
+        self.workers = max(1, int(workers))
         self.kfold, self.kfold_broken, self.kfold_broke = None, kfold_broken, None   # --kfold: the tables (P, words), see _arena
         self.kfold_regs = None
         self.dp, self.dp_map, self.dp_broke, self.dp_stats = None, {}, None, None
@@ -336,43 +337,62 @@ class Encoded:
             self.arena, self.home, self.consts = self.chip_arena(evict=evict, populate_tables=False)
         if need_kf or need_dp:
             n_cores = len(self.cores)
-            if arena:
-                chunks = [(slice(0, n_cores), self.arena, self.home, self.consts)]
-            else:
-                def _chip_chunks():
-                    for k0 in range(0, n_cores, P):
-                        sl = slice(k0, min(k0 + P, n_cores))
-                        A_k, H_k, C_k = self.chip_arena(sl, evict=evict, populate_tables=False)
-                        yield sl, A_k, H_k, C_k
-                chunks = _chip_chunks()
             kf_buf = np.zeros((n_cores, m.kfold_tiles * LANES), np.uint32) if need_kf else None
             coded_orig = set()
             if need_dp:
                 from .deadpass import analyze_deadpass, dp_pack_core
                 skip_gtile = {gj + 2 for gj in gt}
                 eligible_j, per_core_masks, any_dead, dp_ranges = None, [], None, {}
-            for sl, A_k, H_k, C_k in chunks:
+
+            def _analyze_chunk(sl, A_k, H_k, C_k):
                 sub_cores = self.cores[sl]
+                kf_local = None
+                coded_k = set()
                 if need_kf:
                     n_kf = m.cpages + m.T
+                    kf_local = np.zeros((len(sub_cores), m.kfold_tiles * LANES), np.uint32)
                     for r in range(len(sub_cores)):
                         pal, code = kfold_table(C_k[r, :m.cpages].view(np.uint32), n_kf)
                         if self.kfold_broken and int(sub_cores[r]) == 0:
                             self._kfold_break(C_k[r, :m.cpages].view(np.uint32), pal, code)
                         w = kfold_words(pal, code)
-                        kf_buf[sl.start + r, :len(w)] = w
-                    kf_sl = kf_buf[sl]
+                        kf_local[r, :len(w)] = w
                     for r_c, o in m.coff.items():
-                        if r_c in coded_orig:
-                            continue
                         sz = m.size(r_c)
-                        if sz > 0 and (kfold_codes(kf_sl, np.arange(o, o + sz)[None].repeat(len(kf_sl), 0)) > 0).any():
-                            coded_orig.add(r_c)
+                        if sz > 0 and (kfold_codes(kf_local, np.arange(o, o + sz)[None].repeat(len(kf_local), 0)) > 0).any():
+                            coded_k.add(r_c)
+                dp_out = None
                 if need_dp:
-                    el_j, pcm_k, ad_k, dpr_k = analyze_deadpass(
+                    dp_out = analyze_deadpass(
                         m, sub_cores, C_k, A_k, H_k,
                         skip_mir=skip, skip_gtile=skip_gtile, tab_stream=bool(tab_stream),
                         dense_gather_j=dense_gather_j)
+                return sl, kf_local, coded_k, dp_out
+
+            if arena:
+                chunk_res = [_analyze_chunk(slice(0, n_cores), self.arena, self.home, self.consts)]
+            else:
+                slices = [slice(k0, min(k0 + P, n_cores)) for k0 in range(0, n_cores, P)]
+
+                def _chip_work(sl):
+                    A_k, H_k, C_k = self.chip_arena(sl, evict=evict, populate_tables=False)
+                    try:
+                        return _analyze_chunk(sl, A_k, H_k, C_k)
+                    finally:
+                        del A_k, H_k, C_k
+
+                if self.workers > 1 and len(slices) > 1:
+                    with ThreadPoolExecutor(min(self.workers, len(slices))) as ex:
+                        chunk_res = list(ex.map(_chip_work, slices))
+                else:
+                    chunk_res = [_chip_work(sl) for sl in slices]
+
+            for sl, kf_local, coded_k, dp_out in chunk_res:
+                if need_kf:
+                    kf_buf[sl] = kf_local
+                    coded_orig.update(coded_k)
+                if need_dp:
+                    el_j, pcm_k, ad_k, dpr_k = dp_out
                     if eligible_j is None:
                         eligible_j = el_j
                         any_dead = list(ad_k)
@@ -380,8 +400,7 @@ class Encoded:
                         any_dead = [a or b for a, b in zip(any_dead, ad_k)]
                     per_core_masks.extend(pcm_k)
                     dp_ranges = dpr_k
-                if not arena:
-                    del A_k, H_k, C_k
+            del chunk_res
             if need_kf:
                 self.kfold = kf_buf
                 coded_orig = self._all_chips_union(coded_orig)
@@ -799,7 +818,7 @@ class Encoded:
             self.tab_cursor, self.tab_halo_cursor = self.tab, self.tab_halo
             self.tab_stream = S = stream(self, sort=tab_sort,
                                          dense=[(o, sh, tab_dense, dense_ftm.get((o, sh), 0)) for o, sh in twin],
-                                         brk=tab_break)
+                                         brk=tab_break, workers=max(8, self.workers))
             self.tab = _pad(S["l1"])
             self.tab_blob = _pad(S["blob"])
             self.tab_halo = np.array(S["halo_off"], np.uint32)
@@ -874,7 +893,7 @@ class Encoded:
             return out, hs0, hs1
 
         if nm > 1:
-            with ThreadPoolExecutor(min(8, nm)) as ex:
+            with ThreadPoolExecutor(min(max(8, self.workers), nm)) as ex:
                 map_res = list(ex.map(_build_map, range(nm)))
         else:
             map_res = [_build_map(mid) for mid in range(nm)]
@@ -888,10 +907,10 @@ class Encoded:
         # per plan, Machine.hoff), word tab_halo - NH - q plan q's offset from tab_halo (q > 0). RT arg 1 = tab_halo,
         # bit 31 set when the directory exists (tab_halo keeps its full range). One plan: slot s at s * hmax.
         nq = len(maps.plans)
-        self.halo_off, self.halo_dir = [], [0] * P
-        core_parts = []
-        self.tab_len = []
-        for r, i in enumerate(cores.tolist()):
+        cores_list = cores.tolist()
+
+        def _assemble_core(r):
+            i = cores_list[r]
             hdr = np.zeros(1 + nm, dt)
             hdr[0] = nm
             pos = 1 + nm
@@ -902,11 +921,12 @@ class Encoded:
                 parts_r.append(arr)
                 pos += len(arr)
             hw = []
+            hdir_r = 0
             if nq > 1:
                 hw += [0] * (NH - 1 + nq)
-                self.halo_dir[r] = 1
+                hdir_r = 1
             h_loc = len(hw)
-            self.halo_off.append(pos + h_loc)
+            hoff_r = pos + h_loc
             for q, pl in enumerate(maps.plans):
                 if q:
                     hw[h_loc - NH - q] = len(hw) - h_loc
@@ -924,8 +944,18 @@ class Encoded:
                     hw[h_loc - 1 - s] = m.halo_plan.get(s, 0) | (m.hoff[s] if s < m.nhalo else 0) << 8
             hw_arr = np.asarray(hw, dt)
             parts_r.append(hw_arr)
-            core_parts.append(parts_r)
-            self.tab_len.append(pos + len(hw_arr))
+            return parts_r, hoff_r, hdir_r, pos + len(hw_arr)
+
+        if self.workers > 1 and P > 1:
+            with ThreadPoolExecutor(min(self.workers, P)) as ex:
+                core_res = list(ex.map(_assemble_core, range(P)))
+        else:
+            core_res = [_assemble_core(r) for r in range(P)]
+        core_parts = [x[0] for x in core_res]
+        self.halo_off = [x[1] for x in core_res]
+        self.halo_dir = [x[2] for x in core_res]
+        self.tab_len = [x[3] for x in core_res]
+        del core_res
         for mt in maps.tab:
             if WIDE:
                 assert len(mt["idx"]) == 0 or mt["idx"].max() < 1 << 22

@@ -134,7 +134,7 @@ def bpatch_auto(loc, bpatch_min):
     return (4 if lm >= bpatch_min else 0), lm
 
 
-def stream(E, sort=False, dense=None, brk=0):
+def stream(E, sort=False, dense=None, brk=0, workers=8):
     """dense: [(map, shift, min local entries a tile[, force_tm])]: twin j is map nm + j, the same entries as its map,
     stored dense on a core when the local residue entries per tile reach the minimum (encode.py points the pages whose
     window and residue come from one L1 vector at the twin). force_tm > 0: when dense, extend the dense table to at
@@ -263,7 +263,7 @@ def stream(E, sort=False, dense=None, brk=0):
         return np.array(L, np.uint32), B_arr, h_off, stg, stg_b, loc_i, nd_i
 
     if RUNSTATS is None and P > 1:
-        with ThreadPoolExecutor(min(8, P)) as ex:
+        with ThreadPoolExecutor(min(max(1, int(workers)), P)) as ex:
             res = list(ex.map(_core, range(P)))
     else:
         res = [_core(i) for i in range(P)]

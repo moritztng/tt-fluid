@@ -833,15 +833,16 @@ class Maps:
         self._aid_refs.append(raw_parts)
         return mid
 
-    def finish(self, hrun=False):
+    def finish(self, hrun=False, workers=1):
         self.key2id.clear()
         self._aid2id.clear()
         self._aid_refs.clear()
         lay, P = self.lay, self.lay.P
         cells = self.prog.cells.name
         rem_pairs = defaultdict(list)
-        self.flat = []
-        for dsp, parts in self.maps:
+
+        def _prep_map(mid):
+            dsp, parts = self.maps[mid]
             n = dsp.n
             which = np.full(n, -1, np.int16 if len(parts) < 32767 else np.int32)
             src = np.zeros(n, np.int32)
@@ -850,17 +851,30 @@ class Maps:
                 which[d] = k
                 src[d] = p
             own_d = lay.owner[dsp.name]
-            rows = []
+            rows, lrem = [], defaultdict(list)
             for k, (ssp, _, _) in enumerate(parts):
                 e = np.nonzero(which == k)[0]
                 so = lay.owner[ssp.name][src[e]]
                 loc = so == own_d[e]
                 if not loc.all():
                     rem = e[~loc]
-                    rem_pairs[ssp.name].append((own_d[rem].astype(np.int64) << 32) | src[rem].astype(np.int64))
+                    lrem[ssp.name].append((own_d[rem].astype(np.int64) << 32) | src[rem].astype(np.int64))
                 rows.append((k, e.astype(np.int32), loc, src[e].astype(np.int32)))
             del which, src      # each row keeps its own sources: the unwritten lanes are the elements no row names
-            self.flat.append((dsp, rows))
+            return (dsp, rows), lrem
+
+        nm = len(self.maps)
+        if workers > 1 and nm > 1:
+            with ThreadPoolExecutor(min(workers, nm)) as ex:
+                prep_res = list(ex.map(_prep_map, range(nm)))
+        else:
+            prep_res = [_prep_map(mid) for mid in range(nm)]
+        self.flat = []
+        for flat_m, lrem in prep_res:
+            self.flat.append(flat_m)
+            for sp_name, arrs in lrem.items():
+                rem_pairs[sp_name].extend(arrs)
+        del prep_res
 
         def _remote_for(name):
             plist = rem_pairs.get(name)
@@ -888,19 +902,22 @@ class Maps:
         # per map: arrays over all written (core, lane): core, lane, kind, part, idx
         # cores=(lo, hi) builds rows for those cores only (a chip of a mesh lowered on its own: the same rows, in the
         # same order, as building all and selecting)
-        self.tab = []
         lo, hi = self.cores or (0, P)
-        for m in range(len(self.flat)):
+        assert P < 1 << 15
+        cat = lambda xs, t: np.concatenate(xs).astype(t) if xs else np.zeros(0, t)
+
+        def _build_tab(m):
             (dsp, rows), self.flat[m] = self.flat[m], None     # freed as the tables grow
             own_d, lane_d = lay.owner[dsp.name], lay.lane[dsp.name]
             unw = np.ones(dsp.n, bool)
             C, L, K, Pt, I = [], [], [], [], []
+            parts_m = self.maps[m][1]
             for k, e, loc, se in rows:
                 unw[e] = False
                 if self.cores:
                     sel = (own_d[e] >= lo) & (own_d[e] < hi)
                     e, loc, se = e[sel], loc[sel], se[sel]
-                ssp = self.maps[len(self.tab)][1][k][0]
+                ssp = parts_m[k][0]
                 C.append(own_d[e]); L.append(lane_d[e]); Pt.append(np.full(len(e), k))
                 K.append(np.where(loc, 0, 1))
                 idx = lay.lane[ssp.name][se].copy()
@@ -918,12 +935,16 @@ class Maps:
             del unw
             # narrow rows (15 B, was 40 B in int64): readers compare, index and subtract; Encoded widens before packing.
             # Unwritten lanes (kind 3, most rows of the multigrid maps) are only (zc, zl): core and lane, 4 B a row.
-            cat = lambda xs, t: np.concatenate(xs).astype(t) if xs else np.zeros(0, t)
-            assert P < 1 << 15
             zt = np.uint16 if len(z) == 0 or lane_d[z].max() < 1 << 16 else np.uint32   # > 65,536 lanes: encode.WIDE
-            self.tab.append(dict(core=cat(C, np.int32), lane=cat(L, np.int32), kind=cat(K, np.int8),
-                                 part=cat(Pt, np.int16), idx=cat(I, np.int32), zc=own_d[z].astype(np.int16),
-                                 zl=lane_d[z].astype(zt), nparts=len(self.maps[len(self.tab)][1])))
+            return dict(core=cat(C, np.int32), lane=cat(L, np.int32), kind=cat(K, np.int8),
+                        part=cat(Pt, np.int16), idx=cat(I, np.int32), zc=own_d[z].astype(np.int16),
+                        zl=lane_d[z].astype(zt), nparts=len(parts_m))
+
+        if workers > 1 and nm > 1:
+            with ThreadPoolExecutor(min(workers, nm)) as ex:
+                self.tab = list(ex.map(_build_tab, range(nm)))
+        else:
+            self.tab = [_build_tab(m) for m in range(nm)]
         self.flat = None
         pl = self.plans[0]
         self.send, self.recv_off, self.senders, self.receivers = pl["send"], pl["recv_off"], pl["senders"], pl["receivers"]
@@ -1516,7 +1537,8 @@ def slot_extents(code, space, cells, slotfold, L, T, extra=None):
 class Machine:
     def __init__(self, prog, mesh, P, nslot=NSLOT, log=print, layout="rcb", tiles=None, l1_vec=None, fuse=False, scratch_cap=32,
                  span_homes=False, hoist=False, cap_min=False, sched=False, amg_vec=False, ptiles=False, bcast_run=False, joint_red=False, fold1=False,
-                 gsplit=False, fusepart=False, bgather=False, wplace=False, mad=False, bscal=False, hsplit=False, bloc=0, hrun=False, chip_cores=None, red2=None, chip_line=False, redm=False, red2_joint=False, pseg=False, dedup=False, narrow=False, lsched=False, sliced=False, cse_ir=False, hlate=False, hre=0, span=0, lsplit=False, order="index", hpack=False, gsmin=0.0, gbatch=False, tdefer=False, kfold=False, deadpass=False, deadpass_broken=0):
+                 gsplit=False, fusepart=False, bgather=False, wplace=False, mad=False, bscal=False, hsplit=False, bloc=0, hrun=False, chip_cores=None, red2=None, chip_line=False, redm=False, red2_joint=False, pseg=False, dedup=False, narrow=False, lsched=False, sliced=False, cse_ir=False, hlate=False, hre=0, span=0, lsplit=False, order="index", hpack=False, gsmin=0.0, gbatch=False, tdefer=False, kfold=False, deadpass=False, deadpass_broken=0, workers=1):
+        self.workers = max(1, int(workers))
         # two-stage reductions: fold the chip's partials, then the K chip sums. Needed when K * P partials do not fit
         # one fold tile, and the default from 8 chips (r13 2x4: 520.3 vs 546.9 ms/it). Joint sums ride both stages.
         self.red2 = bool(chip_cores) and ((P > LANES or P >= 8 * chip_cores) if red2 is None else red2)
@@ -1650,7 +1672,7 @@ class Machine:
         if mad:
             self._mad()
         self._fetches()
-        self.maps.finish(hrun)
+        self.maps.finish(hrun, workers=self.workers)
         hw = halo_runs(self.maps.plans[0]["send"])
         log("halo send lists (cells plan): %d words in %d runs, %.1f %% of the words in runs of 16 or more%s" % (hw[0], hw[1], 100.0 * hw[2] / max(hw[0], 1), " (--hpack)" if hpack else ""))
         assert not (hsplit and len(self.maps.plans) > 1), "hsplit reads plan 0 only (vm_ncrisc N_HALO)"
@@ -2442,7 +2464,7 @@ class Machine:
 
         nm = len(self.maps.tab)
         if nm > 1:
-            with ThreadPoolExecutor(min(8, nm)) as ex:
+            with ThreadPoolExecutor(min(max(8, self.workers), nm)) as ex:
                 res = list(ex.map(_one, range(nm)))
         else:
             res = [_one(mid) for mid in range(nm)]
