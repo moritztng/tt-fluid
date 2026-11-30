@@ -2,6 +2,7 @@
 the cell-centric one (fp64): single time steps from rest and from OpenFOAM's own state at t = 0.2 s, and the arms that
 must fail."""
 import re
+import tarfile
 import shutil
 from pathlib import Path
 
@@ -970,10 +971,13 @@ def test_two_phase_transport_and_other_models_are_refused(tmp_path):
     f = case / "constant" / "turbulenceProperties"
     text = f.read_text()
     for sub, model in ((("simulationType RAS", "simulationType twoPhaseTransport"), "twoPhaseTransport"),
-                       (("kOmegaSST", "kEpsilon"), "kEpsilon")):
+                       (("kOmegaSST", "realizableKE"), "realizableKE")):
         f.write_text(text.replace(*sub))
         with pytest.raises(Refused, match=f"turbulence model {model}"):
             open_case(case)
+    f.write_text(text.replace("kOmegaSST", "kEpsilon"))      # graded with `density variable` only
+    with pytest.raises(Refused, match="density uniform"):
+        open_case(case)
 
 
 def test_local_time_stepping_with_alpha_spreading_and_a_moving_mesh_are_refused(tmp_path):
@@ -1000,3 +1004,33 @@ def test_literal_wave_is_openfoams_time_scale(tmp_path, tol):
     raw = s.time_scale()
     off = np.abs(inter.smooth_wave(s.mesh, raw, s.smoothing_coeff, tol) / ref["1.2/rDeltaT"] - 1.0).max()
     assert (off < 1e-12) if tol else (off > 1e-4), off
+
+
+def _ras_case(tmp_path):
+    """multiphase/interFoam/RAS/damBreak (k-epsilon with `density variable`) from OpenFOAM's t = 0.2 s state of the
+    tutorial as shipped, its own fvSchemes and turbulenceProperties, its fvSolution with every solve at 1e-14."""
+    with tarfile.open(DATA / "damBreakRAS_t0.2.tgz") as t:
+        t.extractall(tmp_path)
+    case, src = _case(tmp_path, 0.0005), tmp_path / "damBreakRAS_t0.2"
+    for f in src.rglob("*"):
+        if f.is_file():
+            shutil.copy(f, case / f.relative_to(src))
+    return case
+
+
+@pytest.mark.parametrize("ops", ["face", "ell"])
+@pytest.mark.parametrize("arm", [None, "density uniform"])
+def test_k_epsilon_with_variable_density(tmp_path, ops, arm):
+    """Three steps of the RAS damBreak tutorial against OpenFOAM v2412: with `density variable` the k and epsilon
+    equations carry the mixture's density and are transported by rhoPhi. Read as `density uniform` (the volume flux,
+    no density) the bar is missed by orders."""
+    ref = np.load(DATA / "damBreakRAS_v2412.npz")
+    s = InterFoam(_ras_case(tmp_path), log=lambda *a: None, backend=ops)
+    assert s.rho_turb and [f.name for f in s.fields()] == ["U", "p_rgh", "alpha.water", "k", "epsilon", "nut"]
+    if arm:
+        s.rho_turb, s.turb.fluid = False, None
+    worst = 0.0
+    for t in ("0.2005", "0.201", "0.2015"):
+        s.step()
+        worst = max(worst, *(maxrel(f.internal, ref[f"{t}/{f.name}"]) for f in s.fields()))
+    assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst

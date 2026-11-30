@@ -38,7 +38,9 @@ VOF_DIV = {"div(rhoPhi,U)": ("Gauss upwind", "Gauss linear", "Gauss linearUpwind
            "div(phi,alpha)": ("Gauss vanLeer",),
            "div(phirb,alpha)": ("Gauss linear", "Gauss vanLeer", "Gauss interfaceCompression"),
            "div(((rho*nuEff)*dev2(T(grad(U)))))": ("Gauss linear",)}
-VOF_MODELS = ("laminar", "kOmegaSST")     # with a model, a gradient may also be cellLimited (its convection terms')
+# the models of interFoam, each with the turbulenceProperties `density` it is graded with (variable: the model's
+# equations carry the mixture's density and rhoPhi transports them); with a model a gradient may also be cellLimited
+VOF_MODELS = {"laminar": None, "kOmegaSST": "uniform", "kEpsilon": "variable"}
 # key: (the value implemented, what OpenFOAM takes when the key is missing)
 # under localEuler: the two alpha-driven reshapings of the time-step field (OpenFOAM runs 1 and 5 sweeps by default),
 # and the alpha and PIMPLE settings graded with it (DTCHull's); key: (the value implemented, OpenFOAM's default)
@@ -311,11 +313,16 @@ def vof_refusals(case):
             out.append(("system/fvSolution", f"relaxationFactors fields {name}", _words(f), 1))
     if turb not in VOF_MODELS:
         out.append(("constant/turbulenceProperties", "turbulence model", turb, " | ".join(VOF_MODELS)))
+    tp = case / "constant/turbulenceProperties"
+    density = _words(read_dict(tp).get("density", "uniform")) if tp.exists() else "uniform"
+    if VOF_MODELS.get(turb) not in (None, density):
+        out.append(("constant/turbulenceProperties", "density", density, f"{VOF_MODELS[turb]} with {turb}"))
+    flux = "rhoPhi" if density == "variable" else "phi"
     for f in TRANSPORTED.get(turb, ()) if turb in VOF_MODELS else ():
-        v = lookup(S.get("divSchemes", {}), f"div(phi,{f})")
+        v = lookup(S.get("divSchemes", {}), f"div({flux},{f})")
         bad = _div(v, f, "scalar", S.get("gradSchemes", {}))
         if bad:
-            out.append(("system/fvSchemes", f"divSchemes div(phi,{f})", _words(v or "(no entry)"), bad))
+            out.append(("system/fvSchemes", f"divSchemes div({flux},{f})", _words(v or "(no entry)"), bad))
     out += [(f, "(the file)", what, "a case without it") for f, what in (
         ("constant/dynamicMeshDict", "a moving mesh"), ("constant/MRFProperties", "a rotating zone"),
         ("constant/porosityProperties", "a porous zone")) if (case / f).exists()]
