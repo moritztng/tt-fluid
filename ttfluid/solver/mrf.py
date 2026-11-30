@@ -19,10 +19,10 @@ from . import foamio
 
 def cell_zones(polymesh):
     """{name: cell labels} of constant/polyMesh/cellZones (ascii)."""
-    f = Path(polymesh) / "cellZones"
-    if not f.exists():
+    try:
+        raw = foamio.raw_bytes(Path(polymesh) / "cellZones")
+    except FileNotFoundError:
         return {}
-    raw = f.read_bytes()
     if b"format      binary" in raw.split(b"}", 1)[0]:
         raise NotImplementedError("binary cellZones")
     out = {}

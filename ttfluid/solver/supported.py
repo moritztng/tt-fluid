@@ -10,7 +10,7 @@ from pathlib import Path
 from .foamio import read_dict
 
 # convection schemes by the rank of the transported field; limitedLinear and linearUpwind take an argument (below)
-DIV = {"vector": ("upwind", "linear", "linearUpwind", "linearUpwindV", "limitedLinearV"),
+DIV = {"vector": ("upwind", "linear", "linearUpwind", "linearUpwindV", "LUST", "limitedLinearV"),
        "scalar": ("upwind", "linear", "linearUpwind", "limitedLinear")}
 GRAD = ("Gauss linear", "cellLimited Gauss linear <k>")    # 0 < k <= 1, on a named field or as the default
 # the non-orthogonal correction of a laplacian (after `Gauss linear`) and of an snGrad; <psi> in [0, 1]. simpleFoam
@@ -186,7 +186,7 @@ def _div(tokens, field, rank, grads):
     ok = "[bounded] Gauss " + " | ".join(DIV[rank])
     if t[0] != "Gauss" or len(t) < 2 or t[1] not in DIV[rank]:
         return ok
-    if t[1].startswith("linearUpwind") and (len(t) < 3 or lookup(grads, t[2]) != lookup(grads, f"grad({field})")):
+    if t[1] in ("linearUpwind", "linearUpwindV", "LUST") and (len(t) < 3 or lookup(grads, t[2]) != lookup(grads, f"grad({field})")):
         return f"{t[1]} with the gradient scheme of grad({field})"
     if t[1].startswith("limitedLinear") and not (len(t) == 3 and re.fullmatch(r"[0-9.eE+-]+", t[2])):
         return f"{t[1]} <k>"
