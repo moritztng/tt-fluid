@@ -10,6 +10,7 @@ the momentum equation, the mixture's momentum matrix, the p_rgh corrector).
 import numpy as np
 
 from . import fvc, fvm, supported
+from . import waves
 from .fields import FixedGradient, VolField
 from .mesh import NO_BC, Mesh
 from .ops import EllOps, FaceOps, Surf
@@ -163,10 +164,11 @@ class InterFoam(PimpleFoam):
         self.ops = ops = EllOps(m, dtype, ell_order, chunk=chunk) if backend == "ell" else FaceOps(m, dtype)
         self.log = log
         t0 = c.path / start
-        self.U = VolField.read(m, t0 / "U")
+        self.U = VolField.read(m, t0 / "U", registry={"waveVelocity": waves.WaveVelocity})
         self.p = self.p_rgh = VolField.read(m, t0 / "p_rgh", registry={"fixedFluxPressure": FixedGradient})
         ph = [x for x in c.transport["phases"] if x not in ("(", ")")]
-        self.alpha = VolField.read(m, t0 / f"alpha.{ph[0]}", registry={"constantAlphaContactAngle": ContactAngle})
+        self.alpha = VolField.read(m, t0 / f"alpha.{ph[0]}", registry={"constantAlphaContactAngle": ContactAngle,
+                                                                           "waveAlpha": waves.WaveAlpha})
         self.U.name, self.p_rgh.name, self.alpha.name = "U", "p_rgh", f"alpha.{ph[0]}"
         self.rho1, self.rho2 = (_scalar(c.transport[p]["rho"]) for p in ph)
         self.nu1, self.nu2 = (_scalar(c.transport[p]["nu"]) for p in ph)
@@ -175,6 +177,7 @@ class InterFoam(PimpleFoam):
         g = read_dict(c.path / "constant/g")["value"]
         self.g = np.array([float(x) for x in g if x not in ("(", ")")])
         self.gh = m.C @ self.g
+        waves.attach(self, t0)
         self.ghf = ops.face_scalar((m.Cf @ self.g)[:m.nInternalFaces], {p.name: p.Cf @ self.g for p in m.patches
                                                                          if p.type not in NO_BC})
         if (t0 / "phi").exists():
@@ -359,9 +362,16 @@ class InterFoam(PimpleFoam):
     def before_momentum(self, rDeltaT):
         """alpha with the current flux, then the mass flux and the mixture properties of the new alpha."""
         n = self.nAlphaSubCycles         # alphaEqnSubCycle.H: n steps of deltaT / n with the one flux, rhoPhi their mean
+        # a wave model is recomputed when the time index moves, and a sub-cycle moves it: (time, key of the index)
+        self.wave_clock = (self.t + self.deltaT / n, (self.time, 0 if n > 1 else -1))
         aphi = self.alpha_step(rDeltaT * n, self.alpha0)      # every outer corrector starts from the time step's old alpha
-        for _ in range(n - 1):
+        for k in range(1, n):
+            self.wave_clock = (self.t + self.deltaT * (k + 1) / n, (self.time, k))
             aphi = aphi + self.alpha_step(rDeltaT * n, self.alpha.internal.copy())
+        self.wave_clock = (self.t + self.deltaT, (self.time, -1))
+        for b in self.U.bc.values():        # the momentum assembly updates the velocity patches (updateCoeffs)
+            if isinstance(b, waves.WaveVelocity):
+                b.evaluate()
         self.rhoPhi = aphi * ((self.rho1 - self.rho2) / n) + self.phi * self.rho2
         self.rho, self.mu = self._props()
         if any(isinstance(b, ContactAngle) for b in self.alpha.bc.values()):
