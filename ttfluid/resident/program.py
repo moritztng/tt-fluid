@@ -309,6 +309,9 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
             if hasattr(b, "w"):
                 holders.append((f"{f.name}.{k}.w", (lambda b=b: b.w), (lambda v, b=b: setattr(b, "w", v)), pspace[k]))
     holders.append(("phi", lambda: solver.phi, lambda v: setattr(solver, "phi", v), cells))
+    for name, get, put, patch in getattr(solver, "state_holders", lambda: ())():
+        # state a solver carries beside its fields (a compressible solver's density): cells, or a patch's faces
+        holders.append((name, get, put, cells if patch is None else pspace[patch]))
     if getattr(solver, "ddt", None) == "backward":
         # the level before the old one: fields, U's patch values, flux
         x00, U00b, _ = solver.old_old()
@@ -437,4 +440,6 @@ def apply_state(solver, state, iterations):
         for k, b in f.bc.items():
             b.value = np.asarray(state[f"{f.name}.{k}"], np.float64)
     solver.phi = state["phi"]
+    for name, _, put, _ in getattr(solver, "state_holders", lambda: ())():
+        put(np.asarray(state[name], np.float64))
     solver.time = iterations
