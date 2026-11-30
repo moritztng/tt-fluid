@@ -412,7 +412,7 @@ class SimpleFoam:
             if self.matrix_hook is not None:  # e.g. drivaer/grade_pmatrix.py: the p system as handed to the solver
                 self.matrix_hook("p", pEqn)
             self._phase("p_solve")
-            r = pEqn.solve(self.case.solver_controls(name if corr == self.nNonOrth else "p"), symmetric=phid is None)
+            r = pEqn.solve(self.case.solver_controls(name if corr == self.nNonOrth else "p"), symmetric=phid is None, elliptic=True)
             res.setdefault("p", r)
         self._phase("flux")
         self.phi = phiHbyA - lap.flux()
