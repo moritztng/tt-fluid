@@ -27,7 +27,7 @@ def _numbers(tokens):
 
 class WaveModel:
     """waveModel: the patch in its own frame (x into the domain, z against gravity), one paddle."""
-    ramp = None
+    ramp = rows = None
 
     def __init__(self, solver, patch, d, start):
         self.s, self.patch, self.key = solver, patch, None
@@ -54,8 +54,19 @@ class WaveModel:
         else:
             self.h = (_scalar(d["waterDepth"]) if "waterDepth" in d else self.water_level()) + SMALL
 
+    def _cells(self):
+        return self.s.alpha.internal[self.patch.faceCells]
+
+    def _faces(self, x):
+        """A host array over the patch's faces as a value a traced step can compare with: it rides on the patch's
+        cell values (a device program keeps a host array's face axis only next to a value of that patch)."""
+        a = self._cells()
+        return x if isinstance(a, np.ndarray) else a * 0.0 + x
+
     def water_level(self):
-        a, magSf = self.s.alpha.internal[self.patch.faceCells], self.patch.magSf
+        a, magSf = self._cells(), self.patch.magSf
+        if not isinstance(a, np.ndarray):      # traced: the device's own sum over the patch
+            return self.initialDepth + (a * magSf).sum() * (self.zSpan / (magSf.sum() + 1e-300))
         # summed face by face as OpenFOAM does: a level that sits on a face edge decides by the last bit which faces are wet
         return self.initialDepth + np.cumsum(magSf * a)[-1] * self.zSpan / (np.cumsum(magSf)[-1] + 1e-300)
 
@@ -84,17 +95,39 @@ class WaveModel:
         level = self.level(t, tc)
         return level, self.velocity(t, tc, level), self.fill_alpha(level)
 
+    def table(self, t, deltaT, n, steps):
+        """The rows of the next `steps` time steps from time t, per step one for each update: the alpha sub-cycles
+        0..n-1 (when there are several) and -1, the momentum assembly at the new time. A device program carries
+        them as state (rows[0] is the step it runs, the rest move up one a step); None: this model reads the
+        solution and is traced as it stands."""
+        keys = (list(range(n)) if n > 1 else []) + [-1]
+        self.rows = [{k: list(self.row(t + j * deltaT + deltaT * ((k + 1) / n if k >= 0 else 1.0))) for k in keys}
+                     for j in range(steps)]
+        for r in self.rows:
+            for v in r.values():
+                v[0] = np.full(self.patch.size, v[0])
+        return self.rows
+
+    def advance(self):
+        for now, nxt in zip(self.rows or (), (self.rows or ())[1:]):      # in place: a program's state reads these lists
+            for k in now:
+                now[k][:] = nxt[k]
+
     def correct(self):
         t, key = self.s.wave_clock
         if key == self.key:
             return
         self.key = key
-        level, U, self.alpha = self.row(t)
+        level, U, self.alpha = self.row(t) if self.rows is None else self.rows[0][key[1]]
         if self.active:
             now = self.water_level()
-            wet = self.zMin < now        # a dry patch (level 0) has no wet face and no correction
-            U[:, 0] = np.where(wet, U[:, 0] + (level - now) * np.sqrt(self.g / now), 0.0) if wet.any() else 0.0
-        self.U = U @ self.R.T
+            # wet faces take the difference of the levels as a shallow-water velocity, dry ones none at all (a dry
+            # patch, level 0, has no wet face)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                d = np.where(self._faces(self.zMin) < now, (level - now) * np.sqrt(self.g / now), -U[:, 0])
+            U = U + d[:, None] * np.array([1.0, 0.0, 0.0])
+        R = self.R
+        self.U = U[:, 0][:, None] * R[:, 0] + U[:, 1][:, None] * R[:, 1] + U[:, 2][:, None] * R[:, 2]      # U @ R.T
 
     def fill_alpha(self, level):
         return self.fill(level)
@@ -464,12 +497,13 @@ class ShallowWaterAbsorption(WaveModel):
         return self.h
 
     def velocity(self, t, tc, level):
-        U = self.s.U.internal[self.patch.faceCells].copy()
-        U[:, :2] = 0.0
-        return U
+        return self.s.U.internal[self.patch.faceCells] * np.array([0.0, 0.0, 1.0])
 
     def fill_alpha(self, level):
-        return self.s.alpha.internal[self.patch.faceCells].copy()
+        return self._cells() * 1.0
+
+    def table(self, t, deltaT, n, steps):
+        return None
 
 
 MODELS = {"StokesI": StokesI, "StokesII": StokesII, "StokesV": StokesV, "Boussinesq": Boussinesq, "Grimshaw": Grimshaw, "McCowan": McCowan, "cnoidal": Cnoidal, "streamFunction": StreamFunction,
