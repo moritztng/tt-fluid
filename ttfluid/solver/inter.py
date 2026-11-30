@@ -281,15 +281,16 @@ class InterFoam(PimpleFoam):
                 un = un + ops.scheme_flux((back - ops.scheme_flux(back, a, self.alphar)) * -1.0, a, self.alphar)
             if self.MULESCorr:
                 dphi = un - aphi
-                a10 = a.internal.copy()
+                a10, a10b = a.internal.copy(), self._alpha_b()
                 dphi = dphi * (self._limit(rDeltaT, un, dphi) if self.limit else 1.0)
                 a.internal = (a.internal * rDeltaT - ops.surface_integrate(dphi)) / rDeltaT
                 a.correct_bc()
                 if corr == 0:
                     aphi = aphi + dphi
-                else:               # every corrector after the first is under-relaxed by a half
+                else:               # every corrector after the first is under-relaxed by a half, patch values too
                     a.internal = 0.5 * a.internal + 0.5 * a10
-                    a.correct_bc()
+                    for k, b in a.bc.items():
+                        b.value = 0.5 * b.value + 0.5 * a10b[k]
                     aphi = aphi + 0.5 * dphi
             else:       # the upwind flux of the current alpha is the bounded one; the rest is limited. Patches: all of it
                 aphi = un

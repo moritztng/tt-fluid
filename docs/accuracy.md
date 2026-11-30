@@ -506,6 +506,15 @@ device program in single precision on the emulator against the double-precision 
 | `div(rhoPhi,U) Gauss limitedLinear 0.2` | 1.0e-10 | U 3.8e-2 | 5.0e-7, 1.2e-6, 2.3e-6 |
 | `div(phirb,alpha) Gauss vanLeer` | 4.3e-11 | U 1.2e-1 | 3.2e-7, 1.3e-6, 4.1e-6 |
 | `div(phirb,alpha) Gauss interfaceCompression` | 4.6e-11 | U 1.3e-1 | 2.9e-7, 2.1e-6, 2.6e-6 |
+| `constantAlphaContactAngle` walls (45 degrees, `limit gradient`), `MULESCorr no`, 2 sub-cycles | 2.2e-13 | U 7.6e-3 (walls read as `zeroGradient`) | 1.3e-7, 1.5e-6, 3.7e-6 |
+| the same walls, `MULESCorr yes` | 9.7e-11 | U 7.6e-3 | 3.3e-7, 2.4e-6, 3.8e-6 |
+
+The contact-angle wall is also graded on its own tutorial, capillaryRise (20 x 400 cells, 1 mm wide): from rest 7.6e-14 and from a
+developed meniscus 3.6e-14 against OpenFOAM, with the wall read as `zeroGradient` p_rgh off by 5.7. On the emulator that case reads
+alpha 2.0e-7 and U 4.4e-7 against the fp64 solver but p_rgh 3.2e-5, just over the 3e-5 bar: the fp32 solver on the host alone is
+1.9e-5 from fp64 there. That reading is open. A single-step reference has to start from a state written with tight solves: from the
+tutorial's own state at 0.05 s, whose flux is not divergence-free (2e-7), OpenFOAM's next step and ours differ by 2e-7 in p_rgh with
+or without the contact angle.
 
 None of these has run on a chip yet.
 

@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from ttfluid.solver import inter
+from ttfluid.solver.fields import ZeroGradient
 from ttfluid.solver.inter import InterFoam
 from ttfluid.solver.ops import EllOps
 from ttfluid.solver.pimple import open_case
@@ -393,6 +394,81 @@ def test_device_program_on_the_emulator(tmp_path, ref, alpha_ref, arm):
 
 
 SCHEMES, SOLUTION = "system/fvSchemes", "system/fvSolution"
+CONTACT = {"explicit MULES in two sub-cycles": ("ca", "no", 2), "semi-implicit MULES": ("cai", "yes", 1)}
+
+
+def _contact_case(tmp_path, corr, sub):
+    """damBreak at t = 0.2 s with its three walls turned into 45 degree contact-angle walls."""
+    case = _case(tmp_path, 0.0005, DATA / "damBreak_t0.2")
+    f = case / "0" / "alpha.water"
+    text, n = re.subn(r"type\s+zeroGradient;", "type constantAlphaContactAngle; theta0 45; limit gradient; value uniform 0;",
+                      f.read_text())
+    assert n == 3
+    f.write_text(text)
+    if (corr, sub) != ("yes", 1):
+        _alpha_entries(case, corr, sub)
+    return case
+
+
+class _NoAngle(ZeroGradient):
+    """The failing arm: the contact-angle wall read as the zeroGradient wall it replaces."""
+
+    def turn(self, g, deltaN):
+        return g
+
+
+@BACKENDS
+@pytest.mark.parametrize("what", CONTACT)
+def test_contact_angle_walls(tmp_path, what, ops, monkeypatch):
+    """constantAlphaContactAngle (capillaryRise's wall) on damBreak's walls, three steps against OpenFOAM run that way,
+    on both alpha paths: the wall turns the interface normal, sets the wall gradient and so the wall value, and with it
+    the curvature, the wall density and the fluxes. Read as zeroGradient the first step is off by orders more than the
+    bar."""
+    name, corr, sub = CONTACT[what]
+    ref = np.load(DATA / "damBreak_contact_v2412.npz")
+    case = _contact_case(tmp_path, corr, sub)
+    s = InterFoam(case, log=lambda *a: None, backend=ops)
+    for e in _errors(s, ref, [f"{name}/{t}" for t in ("0.2005", "0.201", "0.2015")]):
+        assert max(e.values()) < BAR, e
+    monkeypatch.setattr(inter, "ContactAngle", _NoAngle)
+    e = next(_errors(InterFoam(case, log=lambda *a: None, backend=ops), ref, (f"{name}/0.2005",)))
+    assert max(e.values()) > 1e3 * BAR, e
+
+
+@pytest.mark.parametrize("what", CONTACT)
+@pytest.mark.parametrize("arm", [False, True])
+def test_contact_angle_walls_on_the_emulator(tmp_path, what, arm, monkeypatch):
+    """The same walls in the traced fp32 program on the emulator (16 cores), two steps, solves to 1e-7, against OpenFOAM
+    in fp64 and against the fp64 solver at the same tolerance; the wall gradient (and the interface normal flux on the
+    explicit path) is device state. Built with the walls as zeroGradient it must fail."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+    name, corr, sub = CONTACT[what]
+    ref = np.load(DATA / "damBreak_contact_v2412.npz")
+    case = _contact_case(tmp_path, corr, sub)
+    f = case / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    d = InterFoam(case, log=lambda *a: None, backend="ell")
+    d.step(), d.step()
+    if arm:
+        monkeypatch.setattr(inter, "ContactAngle", _NoAngle)
+    s = open_case(case, log=lambda *a: None, backend="ell", dtype=np.float32)
+    me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    st = me.state()
+    err = {n: maxrel(np.asarray(st[n], float).reshape(ref[f"{name}/0.201/{n}"].shape), ref[f"{name}/0.201/{n}"])
+           for n in ("alpha.water", "U", "p_rgh")}
+    fp32 = {x.name: maxrel(np.asarray(st[x.name], float).reshape(x.internal.shape), x.internal)
+            for x in (d.alpha, d.U, d.p_rgh)}
+    print(what, arm, err, fp32)
+    if arm:
+        assert err["alpha.water"] > 1e-4 and fp32["alpha.water"] > 1e-4, (err, fp32)
+    else:
+        assert err["alpha.water"] < 5e-5 and err["U"] < 2e-3 and err["p_rgh"] < 1e-3, err
+        assert fp32["alpha.water"] < 3e-6 and fp32["U"] < 3e-5 and fp32["p_rgh"] < 3e-5, fp32
+
+
 REFUSED = {     # one edit to the shipped case -> the entry InterFoam must refuse it by, and the census verdict
     "alpha scheme": (SCHEMES, r"Gauss vanLeer", "Gauss MUSCL", "divSchemes div(phi,alpha)", "Gauss MUSCL"),
     "compression scheme": (SCHEMES, r"div\(phirb,alpha\) Gauss linear", "div(phirb,alpha) Gauss upwind",
