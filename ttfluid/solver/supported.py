@@ -21,9 +21,10 @@ LAPLACIAN = tuple(f"Gauss linear {s}" for s in SNGRAD)
 TRANSIENT_SNGRAD = ("corrected", "orthogonal")
 # time schemes by application; the transient ones run a fixed time step and one outer corrector. A steady case may
 # name Euler as the default (the turbulence equations then carry 1 / deltaT)
-TRANSIENT = ("icoFoam", "pisoFoam", "pimpleFoam", "rhoPimpleFoam")
-COMPRESSIBLE = ("rhoSimpleFoam", "buoyantSimpleFoam", "rhoPimpleFoam")
-BUOYANT = ("buoyantSimpleFoam",)      # these build U from the pressure equation only: momentumPredictor no
+TRANSIENT = ("icoFoam", "pisoFoam", "pimpleFoam", "rhoPimpleFoam", "buoyantPimpleFoam")
+COMPRESSIBLE = ("rhoSimpleFoam", "buoyantSimpleFoam", "rhoPimpleFoam", "buoyantPimpleFoam")
+# buoyantSimpleFoam builds U from the pressure equation only (momentumPredictor no); buoyantPimpleFoam takes either
+BUOYANT = ("buoyantSimpleFoam", "buoyantPimpleFoam")
 # constant/thermophysicalProperties thermoType, the values implemented per entry
 THERMO = {"type": ("hePsiThermo", "heRhoThermo"), "mixture": ("pureMixture",), "transport": ("const", "sutherland"), "thermo": ("hConst",),
           "equationOfState": ("perfectGas",), "specie": ("specie",),
@@ -380,7 +381,7 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
             out.append(("system/fvSolution", f"relaxationFactors fields {name}", _words(f),
                         1 if transient else "fields { p ... } only"))
     simple = {} if transient else sol.get("SIMPLE", {})
-    if app in BUOYANT and "momentumPredictor" not in simple:
+    if app in BUOYANT and not transient and "momentumPredictor" not in simple:
         out.append(("system/fvSolution", "SIMPLE momentumPredictor", "(no entry: yes)", "no"))
     for key, want in SIMPLE.items():
         if key == "momentumPredictor":

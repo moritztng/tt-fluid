@@ -338,8 +338,31 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         for k, b in pt.bc.items():
             b.value = p.bc[k].value + self.rho_b[k] * self.gh_b[k] + shift
 
+    momentumPredictor = False      # buoyantSimpleFoam here: U comes from the pressure equation alone
+
+    def _sn(self, f):
+        """fvc::snGrad(f), corrected on a non-orthogonal mesh."""
+        m, ops = self.mesh, self.ops
+        return ops.snGrad(f, ops.grad(f)[0] if m.nonOrthCorrectionVectors.any() else np.zeros((m.nCells, 3), ops.dtype))
+
+    def _rho_field(self):
+        rf = self._rhof
+        rf.internal = self.rho
+        for k, b in rf.bc.items():
+            b.value = self.rho_b[k]
+        return rf
+
     def solve_momentum(self, UEqn, res, name="U"):
-        """momentumPredictor no: U comes from the pressure equation."""
+        """solve(UEqn == reconstruct((-ghf snGrad(rho) - snGrad(p_rgh)) |Sf|)), when the case asks for the predictor."""
+        if not self.momentumPredictor:
+            return
+        ops = self.ops
+        src = ops.V[:, None] * ops.reconstruct(-(self.ghf * self._sn(self._rho_field()) + self._sn(self.p)) * ops.magSf)
+        add_source(UEqn, src)
+        self._phase("U_solve")
+        res["U"] = UEqn.solve(self.case.solver_controls(name))
+        self._phase("p_asm")
+        UEqn.source -= src
 
     def energy(self, res):
         super().energy(res)
@@ -353,13 +376,10 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         rhorAUf = self._rAUf(rAU)
         HbyA = rAU[:, None] * UEqn.H()
         HbyAb = {k: HbyA[b.patch.faceCells] if b.assignable else b.value.copy() for k, b in U.bc.items()}
-        rf = self._rhof
-        rf.internal = rho
-        for k, b in rf.bc.items():
-            b.value = rho_b[k]
-        g = ops.grad(rf)[0] if m.nonOrthCorrectionVectors.any() else np.zeros((m.nCells, 3), ops.dtype)
-        phig = -rhorAUf * self.ghf * ops.snGrad(rf, g) * ops.magSf
+        phig = -rhorAUf * self.ghf * self._sn(self._rho_field()) * ops.magSf
         phiHbyA = ops.flux(rho[:, None] * HbyA, {k: rho_b[k][:, None] * v for k, v in HbyAb.items()}) + phig
+        if ddt_corr is not None:
+            phiHbyA = phiHbyA + rhorAUf * ddt_corr
         for n, b in p.bc.items():                                          # constrainPressure
             if isinstance(b, FixedFluxPressure):
                 b.set_flux_gradient(ops.patch_flux(phiHbyA, n), U, rAU, rho_b[n])
@@ -367,11 +387,12 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         for n in range(self.nNonOrth, -1, -1):
             pEqn = ops.laplacian(rhorAUf, p)
             add_source(pEqn, ops.V * ops.surface_integrate(phiHbyA))
+            self._p_ddt(pEqn)
             if self.pref is not None:
                 M = getattr(pEqn, "M", pEqn)
                 add_source(pEqn, M.diag * self._hot * p.internal)
                 M.diag = M.diag * self.pref[0]
-            r = pEqn.solve(self.case.solver_controls(self.pressure), symmetric=True)
+            r = pEqn.solve(self.case.solver_controls(name if name and not n else self.pressure), symmetric=True)
             res.setdefault(self.pressure, r)
         self.phi = phiHbyA - pEqn.flux()
         self._relax_p(p0, pb0, alpha)
@@ -384,5 +405,9 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
             V, pt = m.V, th.p
             shift = (self.initialMass - np.sum(th.psi * (pt.internal + self.p_offset) * V)) / np.sum(th.psi * V)
             self._set_p(shift)
-            if not self.level:         # p_rgh follows, as in OpenFOAM
-                self._set_p_rgh()
+            self._level_p_rgh()
+
+    def _level_p_rgh(self):
+        """A closed volume's p_rgh = p - rho gh once p has its level."""
+        if not self.level:
+            self._set_p_rgh()
