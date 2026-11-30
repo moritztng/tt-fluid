@@ -208,7 +208,7 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
             raise NotImplementedError("buoyantSimpleFoam: the float64 host solver only, the device program is not built")
         if np.dtype(kw.get("dtype", np.float64)) != np.float64 and "p_offset" not in kw:
             # single precision holds p and p_rgh less the case's pressure level: the flow is driven by about 1 Pa of 1e5
-            kw["p_offset"] = float(np.mean(np.asarray(read_field(Path(case) / "0/p")["internal"], np.float64)))
+            kw["p_offset"] = self.device_level(case)
         super().__init__(case, **kw)
         m, ops, th = self.mesh, self.ops, self.thermo
         g = np.asarray([float(t) for t in read_dict(self.case.path / "constant/g")["value"] if t not in "()"])
@@ -232,6 +232,16 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         if self.pref is not None:      # setReference to the value p_rgh has in pRefCell
             hot[int(np.argmax(self.pref[0]))] = 1.0
         self._hot = hot
+
+    @staticmethod
+    def device_level(case):
+        """The pressure level a float32 solver of this case holds p and p_rgh less: the mean of 0/p."""
+        return float(np.mean(np.asarray(read_field(Path(case) / "0/p")["internal"], np.float64)))
+
+    def state_levels(self):
+        """What a device state's pressures lack against this solver's (resident.program.apply_state)."""
+        d = self.device_level(self.case.path) - self.p_offset
+        return {"p_rgh": d, "p": d}
 
     def _thermo_p(self):
         p = VolField.read(self.mesh, self.case.path / "0/p")
