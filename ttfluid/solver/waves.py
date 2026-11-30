@@ -76,14 +76,20 @@ class WaveModel:
         frac, z = np.where(below, 1.0, frac), np.where(below, self.z, z)
         return np.where(~below & (zmin > level), -1.0, frac), z
 
+    def row(self, t):
+        """The level, the velocity of every face (patch frame) and the patch alpha of the update at time t. For a
+        generation model these hang on t alone (a table a device program can be handed); an absorption model reads
+        the solution here."""
+        tc = 1.0 if self.ramp is None else min(max(t / self.ramp, 0.0), 1.0)
+        level = self.level(t, tc)
+        return level, self.velocity(t, tc, level), self.fill_alpha(level)
+
     def correct(self):
         t, key = self.s.wave_clock
         if key == self.key:
             return
         self.key = key
-        tc = 1.0 if self.ramp is None else min(max(t / self.ramp, 0.0), 1.0)
-        level = self.level(t, tc)
-        U, self.alpha = self.velocity(t, tc, level), self.fill_alpha(level)
+        level, U, self.alpha = self.row(t)
         if self.active:
             now = self.water_level()
             wet = self.zMin < now        # a dry patch (level 0) has no wet face and no correction
