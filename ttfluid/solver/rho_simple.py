@@ -41,6 +41,7 @@ class RhoSimpleFoam(SimpleFoam):
         self._Kf = VolField("Ekp" if self.thermo.energy == "e" else "K", self.mesh, np.zeros(self.mesh.nCells, self.ops.dtype),
                             {".*": {"type": "fixedValue", "value": 0.0}})
         alg = self.case.solution["SIMPLE"]
+        self.transonic = alg.get("transonic", ["no"])[0] in ("yes", "true", "on")
         # pressureControl: pMin and pMax, or factors of the smallest and largest value on the patches that fix p
         pb = [b.value + self.p_offset for b in self.p.bc.values() if b.fixes_value and b.value.size]
         lim = lambda key, ref: (_scalar(alg[key]) if key in alg else
@@ -71,7 +72,7 @@ class RhoSimpleFoam(SimpleFoam):
         for f in (self.p, th.p, th.T):
             f.internal = f.internal.astype(dtype)
         th.init()
-        self.rho, self.rho_b = th.rho()
+        self.rho, self.rho_b = self._rho_th = th.rho()
         f = self.case.path / "0/rho"      # createFields.H: READ_IF_PRESENT, the relaxed density of a restart
         if f.exists() and self.restart_rho:
             d = read_field(f)
@@ -82,13 +83,20 @@ class RhoSimpleFoam(SimpleFoam):
                         d["boundary"][n]["value"], dtype), (self.mesh.patch[k].size if len(parts) == 1 else s,))
                         for n, s in parts])
 
+        for k, b in self.U.bc.items():      # flowRateInletVelocity massFlowRate reads the density's patch value;
+            if getattr(b, "mass", False):   # without a value in the file its constructor evaluates it
+                b.rho = lambda k=k: self.rho_b[k]
+                if "value" not in b.entry:
+                    b.update_coeffs()
+
     def _thermo_p(self):
         """The thermodynamic pressure field: the solved one here."""
         return self.p
 
     def _thermo_rho(self):
-        """thermo.rho() where the pressure corrector asks for it: psi p of the new pressure (hePsiThermo)."""
-        return self.thermo.rho()
+        """thermo.rho() where the pressure corrector asks for it: psi p of the new pressure (hePsiThermo), or the
+        density heRhoThermo stored at its last correct(), before the pressure changed."""
+        return self._rho_th if self.thermo.stores_rho else self.thermo.rho()
 
     def _energy_source(self):
         """The energy equation's explicit sources per unit volume, or None."""
@@ -136,6 +144,33 @@ class RhoSimpleFoam(SimpleFoam):
     def _flux(self, v, vb):
         return self.ops.interp(self.rho, self.rho_b) * self.ops.flux(v, vb)
 
+    def _phid(self, phiHbyA):
+        """transonic: phid = interpolate(psi) / interpolate(rho) phiHbyA carries p in the pressure equation, and
+        phiHbyA gives up interpolate(psi p) / interpolate(rho) phiHbyA, the same flux at the p of the last iteration."""
+        if not self.transonic:
+            return None
+        ops, th, p0 = self.ops, self.thermo, self.p_offset
+        per_rho = ops.per(phiHbyA, ops.interp(self.rho, self.rho_b))
+        psip = ops.interp(th.psi * (th.p.internal + p0), {k: v * (th.p.bc[k].value + p0) for k, v in th.psi_b.items()})
+        return ops.interp(th.psi, th.psi_b) * per_rho, psip * per_rho
+
+    def _transonic_p(self, phid, lap, divHbyA):
+        """fvc::div(phiHbyA) + fvm::div(phid, p) - fvm::laplacian(rhorAUf, p), relaxed as an equation (which makes it
+        diagonally dominant even at factor 1). p is stored less p_offset: the offset's convection is a source (relax()
+        adds the diagonal's change to both sides, so it needs none)."""
+        ops, p, p0 = self.ops, self.p, self.p_offset
+        bounded, scheme = self.case.div_scheme("div(phid,p)")
+        pEqn = ops.div(phid, p, scheme, bounded=bounded)
+        pEqn -= lap
+        add_source(pEqn, -divHbyA - p0 * ops.V * ops.surface_integrate(phid))
+        a = self.case.relax("p")
+        if a:
+            pEqn.relax(a)
+        return pEqn
+
+    def _phid_flux(self, phid):
+        return self.ops.scheme_flux(phid, self.p, None) + phid * self.p_offset
+
     def _rAUf(self, rAU):
         return self.ops.interp(self.rho * rAU, {k: v * rAU[self.mesh.patch[k].faceCells] for k, v in self.rho_b.items()})
 
@@ -170,6 +205,8 @@ class RhoSimpleFoam(SimpleFoam):
                 if not b.fixes_value:
                     b.value = np.minimum(np.maximum(b.value, lo), hi)
         th.correct()
+        if th.stores_rho:
+            self._rho_th = th.rho()
 
     def iterate(self):
         res = {}
@@ -178,6 +215,8 @@ class RhoSimpleFoam(SimpleFoam):
         UEqn.relax(self.case.relax("U"))
         self.solve_momentum(UEqn, res)
         self.energy(res)
+        if self.consistent:     # pcEqn.H opens with rho = thermo.rho(), pEqn.H keeps the iteration's density
+            self.rho, self.rho_b = self._thermo_rho()
         self.correct_pressure(UEqn, res)
         p = self.p
         if self.pMin is not None or self.pMax is not None:      # pressureControl.limit, then the patches
@@ -186,7 +225,7 @@ class RhoSimpleFoam(SimpleFoam):
             if self.pMin is not None:
                 p.internal = np.maximum(p.internal, self.pMin)
             p.correct_bc()
-        a = self.case.relax("rho", "fields") or 1.0
+        a = 1.0 if self.transonic else self.case.relax("rho", "fields") or 1.0      # if (!transonic) rho.relax()
         rho, rho_b = self._thermo_rho()
         self.rho = rho0 + a * (rho - rho0)
         self.rho_b = {k: rho0_b[k] + a * (v - rho0_b[k]) for k, v in rho_b.items()}

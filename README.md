@@ -164,9 +164,13 @@ with `ruff` and a full-history `gitleaks` scan.
 
 ## Limitations
 
-- Compressible flow: rhoSimpleFoam only, for one gas with hePsiThermo, pureMixture, perfectGas, hConst and constant
-  transport, energy in e or h, laminar or k-omega SST, without the `transonic` and `consistent` switches. Graded on
-  the tutorial aerofoilNACA0012 (Mach 0.72), see [docs/accuracy.md](docs/accuracy.md) section 7. In fp32 the pressure
+- Compressible flow: rhoSimpleFoam only, for one gas with hePsiThermo or heRhoThermo, pureMixture, perfectGas, hConst
+  and constant or Sutherland transport, energy in e or h, laminar, k-omega SST or k-epsilon, with or without the
+  `transonic` and `consistent` switches. Graded on the tutorials aerofoilNACA0012 (Mach 0.72) and squareBend, see
+  [docs/accuracy.md](docs/accuracy.md) section 7. squareBend's pieces (the transonic pressure equation, SIMPLEC, a
+  mass-flow inlet, k-epsilon with a variable density, heRhoThermo, Sutherland) run in the host solver and not yet
+  on the device. squareBend as shipped (`relTol 0.1`) diverges on the host: set `relTol 1e-6`, `tolerance 1e-12` and
+  `maxIter 20000` in its `system/fvSolution`. In fp32 the pressure
   residual of that case stays near 1.5e-3, so a device run ends on its iteration count and not on the case's
   residualControl. Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
   transfer, radiation. Each is refused by name.
