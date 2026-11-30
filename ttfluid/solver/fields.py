@@ -227,6 +227,7 @@ class InletOutlet(BC):
     zero and is refreshed from the current flux by update_coeffs() (when the field's matrix is built, see
     update_coeffs below, or where the solver asks, as kOmegaSST does for omega) and by an evaluate() that no update
     preceded. Anything between (grad(k) in the next iteration) sees the fraction of the last refresh."""
+    fixes_value = True    # mixedFvPatchField::fixesValue(): ddtCorr's coupling is zero here, MULES counts the patch value
 
     fixes_value = True    # mixedFvPatchField::fixesValue()
     ref_key = "inletValue"
@@ -411,6 +412,7 @@ class PressureInletOutletVelocity(BC):
     valueFraction = neg(phi) (I - n n)): zeroGradient where the flux leaves; where it enters the tangential part is
     fixed to zero and the normal part is zeroGradient. The matrix takes the fixed part implicitly through
     snGradTransformDiag = sqrt(1 - n_i^2) per component. A tangentialVelocity entry is refused."""
+    fixes_value = True    # directionMixedFvPatchField::fixesValue(), though assignable: ddtCorr's coupling is zero here
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
