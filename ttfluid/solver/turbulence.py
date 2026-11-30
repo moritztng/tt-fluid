@@ -70,11 +70,24 @@ class OmegaWallFunction(FixedValue):
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
+        self.check_blending(patch, entry)
+        self.value = field.internal[patch.faceCells].copy()
+
+    def check_blending(self, patch, entry):
         blend, n = entry.get("blending"), entry.get("n")
         if not (blend in (None, "binomial2") or (blend == "binomial" and n is not None and float(n) == 2.0)):
             raise NotImplementedError(f"omegaWallFunction on patch {patch.name}: blending {blend!r} n {n!r}; "
                                       "implemented: binomial2 (the default) or binomial with n 2")
-        self.value = field.internal[patch.faceCells].copy()
+
+
+class EpsilonWallFunction(OmegaWallFunction):
+    """epsilonWallFunction: the same machinery; its blending is stepwise without lowReCorrection (the defaults)."""
+
+    def check_blending(self, patch, entry):
+        blend, low = entry.get("blending"), str(entry.get("lowReCorrection", "false"))
+        if blend not in (None, "stepwise") or low not in ("false", "off", "no", "0"):
+            raise NotImplementedError(f"epsilonWallFunction on patch {patch.name}: blending {blend!r} "
+                                      f"lowReCorrection {low}; implemented: stepwise without lowReCorrection")
 
 
 class NutkWallFunction(FixedValue):
@@ -112,7 +125,7 @@ class TurbulentMixingLengthFrequencyInlet(FixedValue):
     the patch k, set by KOmegaSST at construction."""
 
 
-REGISTRY = {"omegaWallFunction": OmegaWallFunction, "epsilonWallFunction": OmegaWallFunction,
+REGISTRY = {"omegaWallFunction": OmegaWallFunction, "epsilonWallFunction": EpsilonWallFunction,
             "nutkWallFunction": NutkWallFunction,
             "nutUSpaldingWallFunction": NutUSpaldingWallFunction, "nutLowReWallFunction": NutLowReWallFunction,
             "kLowReWallFunction": KLowReWallFunction,
