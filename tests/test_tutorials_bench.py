@@ -1,4 +1,5 @@
 """bench/tutorials.py: the pieces that need neither docker nor a built tutorial tree."""
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -108,3 +109,13 @@ def test_verdict_needs_openfoam_inside_the_bar_of_itself():
     assert tutorials.verdict(off, {"U": 1e-9}) == "FAIL" and tutorials.verdict({"U": float("nan")}, {"U": 1e-9}) == "FAIL"
     assert tutorials.verdict(off, loose).startswith("OPENFOAM-DIFFERS") and tutorials.verdict(ok, off).startswith("OPENFOAM-DIFFERS")
     assert tutorials.verdict(ok, {}).startswith("OPENFOAM-DIFFERS")
+
+
+def test_records_merge_the_chip_legs_over_the_grades(tmp_path):
+    (tmp_path / "g.json").write_text(json.dumps({"t/a": {"status": "LOADS", "solver": "icoFoam", "cells": 4, "detail": "PimpleFoam",
+                                                         "vs_openfoam": {"U": 1e-9}, "self": {"U": 1e-9}, "grade": "stale"}}))
+    (tmp_path / "c.json").write_text(json.dumps({"t/a": {"status": "LOADS", "chip_grade": "PASS", "chip": {"U": 2e-5}, "chip_run": {
+        "chips": 1, "aiclk": [1350, 1350], "steps": 10, "digest": "0123456789ab"}}}))
+    res = tutorials.records([tmp_path / "g.json", tmp_path / "c.json"])
+    assert res["t/a"]["grade"] == "PASS" and res["t/a"]["chip_grade"] == "PASS" and res["t/a"]["solver"] == "icoFoam"
+    assert "PASS U 1.0e-09 (1e-09); chip PASS U 2.0e-05 (chips 1, aiclk 1350-1350, 0123456789ab) |" in tutorials.table(res)

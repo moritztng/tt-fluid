@@ -19,7 +19,7 @@ Each case is opened in its own process, so one that runs out of memory or time i
     python3 bench/tutorials.py chip WORK --json OUT.json --tutorial T [--chips K]   # needs Tenstorrent chips
     python3 bench/tutorials.py arm WORK --tutorial T --edit FILE OLD NEW
     python3 bench/tutorials.py readme README.md --json OUT.json
-    python3 bench/tutorials.py refusals|shares|table . --json OUT.json      # markdown to stdout
+    python3 bench/tutorials.py refusals|shares|table . --json OUT.json [CHIP.json]     # markdown to stdout
 
 `grade` takes the tutorials that load. OpenFOAM first runs each as shipped (WORK/shipped; to endTime, or CAP
 iterations or time steps if that is longer) and its end state becomes the 0/ of a second copy (WORK/tight) in which
@@ -289,9 +289,13 @@ def verdict(e, f):
     return "FAIL" if f and max(f.values()) <= BAR / 10 else "OPENFOAM-DIFFERS from itself"
 
 
-def records(path):
-    """The records of a JSON file, each graded tutorial's verdict taken from its numbers again."""
-    res = json.loads(Path(path).read_text())
+def records(paths):
+    """The records of the JSON files, a later file's entries of a tutorial over an earlier one's (the grades and the
+    chip legs are written by different runs); each graded tutorial's verdict is taken from its numbers again."""
+    res = {}
+    for path in paths:
+        for rel, r in json.loads(Path(path).read_text()).items():
+            res.setdefault(rel, {}).update(r)
     for r in res.values():
         if "vs_openfoam" in r:
             r["grade"] = verdict(r["vs_openfoam"], r.get("self"))
@@ -398,10 +402,14 @@ def summary(res):
 def table(res):
     """Markdown: the summary, then one line per tutorial."""
     lines = [summary(res), f"| tutorial | solver | status | cells | first entry (file, key, value) or error; from OpenFOAM "
-             f"after {STEPS} steps (OpenFOAM from itself) |", "|---|---|---|---|---|"]
+             f"after {STEPS} steps (OpenFOAM from itself); chip from the float64 solver |", "|---|---|---|---|---|"]
     for rel, r in sorted(res.items()):
         detail = re.sub(r"\|", "/", r["detail"]) if r["status"] != "LOADS" else r.get("grade", "")
         detail += "".join(f" {k} {v:.1e} ({r['self'].get(k, float('nan')):.0e})" for k, v in r.get("vs_openfoam", {}).items())
+        if "chip_grade" in r:      # the leg's chips, the clock range read during it and the digest of its fields
+            run = r.get("chip_run", {})
+            detail += f"; chip {r['chip_grade']}" + "".join(f" {k} {v:.1e}" for k, v in r.get("chip", {}).items()) + (
+                f" (chips {run['chips']}, aiclk {run['aiclk'][0]}-{run['aiclk'][1]}, {run['digest']})" if run else "")
         more = f" (+{len(r['entries']) - 1} more)" if len(r.get("entries", ())) > 1 else ""
         lines.append(f"| {rel} | {r['solver']} | {r['status']} | {r.get('cells', '')} | {detail}{more} |")
     return "\n".join(lines) + "\n"
@@ -465,7 +473,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("command", choices=("build", "load", "grade", "chip", "arm", "readme", "refusals", "shares", "table", "one", "solve"))
     ap.add_argument("work", help="working directory (build, load) or a case (one)")
-    ap.add_argument("--json", help="write every tutorial's record here")
+    ap.add_argument("--json", nargs="+", help="every tutorial's record: written to the first file, read from all")
     ap.add_argument("--md", help="write the table here")
     ap.add_argument("--npz", help="solve: where the fields go")
     ap.add_argument("--tutorial", help="arm, chip: the tutorial, as the table names it")
@@ -486,7 +494,7 @@ def main(argv=None):
     if a.command == "chip":
         res = records(a.json)
         r = chip(a.work, a.tutorial, res[a.tutorial], a.chips, nodes=a.sysfs_nodes)
-        Path(a.json).write_text(json.dumps(res, indent=1, sort_keys=True))
+        Path(a.json[0]).write_text(json.dumps(res, indent=1, sort_keys=True))
         print(r.get("chip_grade", "prepared"), " ".join(f"{k} {v:.1e}" for k, v in r.get("chip", {}).items()), r.get("chip_run", ""))
         return
     if a.command == "arm":
@@ -495,7 +503,7 @@ def main(argv=None):
         return
     def save(res):
         if a.json:
-            Path(a.json).write_text(json.dumps(res, indent=1, sort_keys=True))
+            Path(a.json[0]).write_text(json.dumps(res, indent=1, sort_keys=True))
     res = load(a.work) if a.command == "load" else grade(a.work, records(a.json), save=save)
     save(res)
     if a.md:
