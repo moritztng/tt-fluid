@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
   inletOutlet and pressureInletOutletVelocity with flow entering and leaving through the patch.
 - Boundary condition totalPressure in its incompressible form (p0 minus the dynamic head where the flow enters).
 - Boundary condition flowRateInletVelocity for a constant volumetric flow rate with the uniform profile.
+- Boundary conditions freestream, freestreamVelocity and freestreamPressure (subsonic form): the airFoil2D
+  tutorial's patches.
 - `relaxationFactors { fields { p } }` is applied. It was ignored before, so a SIMPLE case without `consistent yes`
   ran with unrelaxed pressure.
 - A case with a cyclicAMI, cyclicACMI, cyclicSlip, mixingPlane or wedge patch, or with an fvOption the solver does not
