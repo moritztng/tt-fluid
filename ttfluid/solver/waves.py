@@ -131,6 +131,74 @@ class StokesII(StokesI):
         return super().velocity(t, tc, level) + np.where((frac > 0)[:, None], frac[:, None] * Uf * tc, 0.0)
 
 
+def _stokes_v(kh):
+    """The fifth-order Stokes coefficients (Skjelbreia and Hendrickson) at k h, as OpenFOAM's StokesV writes them:
+    polynomials in cosh^2 over powers of sinh."""
+    s, c = np.sinh(kh), np.cosh(kh)
+    c2 = c * c
+    q, r = 6 * c2 - 1, 8 * c2 ** 2 - 11 * c2 + 3
+
+    def P(*a):
+        return np.polyval(a, c2)
+    return {
+        "B11": 1.0, "A11": 1 / s, "A13": -c2 * (5 * c2 + 1) / (8 * s ** 5),
+        "A15": -P(1184, -1440, -1992, 2641, -249, 18) / (1536 * s ** 11),
+        "A22": 3 / (8 * s ** 4), "A24": P(192, -424, -312, 480, -17) / (768 * s ** 10),
+        "A33": (13 - 4 * c2) / (64 * s ** 7),
+        "A35": P(512, 4224, -6800, -12808, 16704, -3154, 107) / (4096 * s ** 13 * q),
+        "A44": P(80, -816, 1338, -197) / (1536 * s ** 10 * q),
+        "A55": -P(2880, -72480, 324000, -432000, 163470, -16245) / (61440 * s ** 11 * q * r),
+        "B22": (2 * c2 + 1) * c / (4 * s ** 3), "B24": P(272, -504, -192, 322, 21) * c / (384 * s ** 9),
+        "B33": 3 * (8 * c2 ** 3 + 1) / (64 * s ** 6),
+        "B35": P(88128, -208224, 70848, 54000, -21816, 6264, -54, -81) / (12288 * s ** 12 * q),
+        "B44": P(768, -448, -48, 48, 106, -21) * c / (384 * s ** 9 * q),
+        "B55": P(192000, -262720, 83680, 20160, -7280, 7160, -1800, -1050, 225) / (12288 * s ** 10 * q * r),
+        "C1": P(8, -8, 9) / (8 * s ** 4), "C2": P(3840, -4096, 2592, -1008, 5944, -1830, 147) / (512 * s ** 10 * q)}
+
+
+class StokesV(StokesI):
+    """Fifth order. As in OpenFOAM the wave number of the level and the velocity stays StokesI's (linear dispersion); the
+    fifth-order solve supplies the expansion parameter lambda alone."""
+
+    def __init__(self, solver, patch, d, start):
+        super().__init__(solver, patch, d, start)
+        H, h, T, g, pi = self.H, self.h, self.T, self.g, np.pi
+
+        def f(k, lam):        # wave height and dispersion residuals
+            c = _stokes_v(k * h)
+            amp = lam + lam ** 3 * c["B33"] + lam ** 5 * (c["B35"] + c["B55"])
+            return np.array([pi * H / h - 2 * pi / (k * h) * amp,
+                             2 * pi * h / (g * T ** 2) - k * h / (2 * pi) * np.tanh(k * h) * (1 + lam ** 2 * c["C1"] + lam ** 4 * c["C2"])])
+        k = 2 * pi / (np.sqrt(g * h) * T)
+        lam, res, n = H / 2 * k, np.ones(2), 0
+        while np.abs(res).max() > 1e-12 and n < 10000:      # Newton; the Jacobian by complex step
+            res = f(k, lam)
+            J = np.stack([f(k + 1e-30j, lam).imag, f(k, lam + 1e-30j).imag], axis=1) / 1e-30
+            dk, dl = np.linalg.solve(J, -res)
+            k, lam, n = k + dk, lam + dl, n + 1
+        if np.abs(res).max() > 1e-3:
+            raise ValueError(f"StokesV: no convergence, residuals {res}")
+        self.lam = lam
+
+    def _amps(self, names):
+        c, lam = _stokes_v(self.k * self.h), self.lam
+        return [sum(lam ** int(n[2]) * c[n] for n in row) for row in names]
+
+    def level(self, t, tc):
+        amp = self._amps([("B11",), ("B22", "B24"), ("B33", "B35"), ("B44",), ("B55",)])
+        ph = self._phase(t)
+        return self.h + tc * sum(a * np.cos((m + 1) * ph) for m, a in enumerate(amp)) / self.k
+
+    def velocity(self, t, tc, level):
+        frac, z = self.paddle(level)
+        amp = self._amps([("A11", "A13", "A15"), ("A22", "A24"), ("A33", "A35"), ("A44",), ("A55",)])
+        ph, kz = self._phase(t), self.k * z
+        u = sum((m + 1) * self.omega / self.k * a * np.cosh((m + 1) * kz) * np.cos((m + 1) * ph) for m, a in enumerate(amp))
+        w = sum((m + 1) * self.omega / self.k * a * np.sinh((m + 1) * kz) * np.sin((m + 1) * ph) for m, a in enumerate(amp))
+        Uf = np.stack([u * np.cos(self.angle), u * np.sin(self.angle), w], axis=1)
+        return np.where((frac > 0)[:, None], frac[:, None] * Uf * tc, 0.0)
+
+
 class ShallowWaterAbsorption(WaveModel):
     active = True
 
@@ -146,7 +214,7 @@ class ShallowWaterAbsorption(WaveModel):
         return self.s.alpha.internal[self.patch.faceCells].copy()
 
 
-MODELS = {"StokesI": StokesI, "StokesII": StokesII, "shallowWaterAbsorption": ShallowWaterAbsorption}
+MODELS = {"StokesI": StokesI, "StokesII": StokesII, "StokesV": StokesV, "shallowWaterAbsorption": ShallowWaterAbsorption}
 
 
 class WaveVelocity(FixedValue):
