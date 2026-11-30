@@ -165,7 +165,8 @@ def _zfill(tr, space, shape=()):
 
 # SIMPLE phases of one outer iteration, in order (ttfluid.solver.simple iterate: a marker label opens each; build(phase=True)).
 # "tail" is the state writeback, the outputs and the convergence test after iterate. Index = the device phase id.
-PHASES = ("mom", "U_solve", "p_asm", "p_solve", "flux", "turb_asm", "omega_solve", "k_solve", "tail")
+# turb_solve1 and 2 are the turbulence model's solves in its order (omega then k, epsilon then k).
+PHASES = ("mom", "U_solve", "p_asm", "p_solve", "flux", "turb_asm", "turb_solve1", "turb_solve2", "tail")
 
 
 class Program:

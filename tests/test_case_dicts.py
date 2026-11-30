@@ -103,13 +103,13 @@ def test_verbatim_code_block():
 
 
 def test_refuses_other_turbulence_models(tmp_path):
-    """A case that asks for a model tt-fluid does not implement is refused, not silently run as k-omega SST."""
+    """A case that asks for a model tt-fluid does not implement is refused, not silently run as another one."""
     import shutil
 
     from ttfluid.solver.simple import SimpleFoam
     case = tmp_path / "pitzDaily"
     shutil.copytree(Path(__file__).parents[1] / "cases" / "pitzDaily", case)
     tp = case / "constant" / "turbulenceProperties"
-    tp.write_text(tp.read_text().replace("kOmegaSST", "kEpsilon"))
-    with pytest.raises(ValueError, match="kEpsilon"):
+    tp.write_text(tp.read_text().replace("kOmegaSST", "LRR"))
+    with pytest.raises(ValueError, match="LRR"):
         SimpleFoam(case)

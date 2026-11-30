@@ -97,7 +97,7 @@ def main(argv=None):
         p.add_argument("--chips", type=int, default=1, choices=[1, 2, 4, 8, 16, 32])
         p.add_argument("--out", default="ttfluid_runs.jsonl", help="append one JSON result row per run here")
         if name == "run":
-            p.add_argument("--write", default="", metavar="DIR", help="write the final U, p, k, omega, nut into a copy "
+            p.add_argument("--write", default="", metavar="DIR", help="write the final fields into a copy "
                            "of the case at DIR")
             p.add_argument("--no-check", action="store_true", help="skip the CPU emulator reference")
     a = ap.parse_args(argv)

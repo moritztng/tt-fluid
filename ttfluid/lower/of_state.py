@@ -23,7 +23,6 @@ import numpy as np
 from ttfluid.solver import ell as ell_mod  # noqa: E402
 from ttfluid.solver import foamio, simple, turbulence  # noqa: E402
 
-FIELDS = ("U", "p", "k", "omega", "nut", "phi")
 T0 = time.time()
 
 
@@ -34,7 +33,7 @@ def log(*a):
 def merged_fields(case, tdir):
     """read_field dicts: CASE/0's entries with TIMEDIR's values."""
     out = {}
-    for f in FIELDS:
+    for f in simple.case_fields(case) + ("phi",):
         c, t = case / "0" / f, tdir / f
         if not t.exists():
             assert f == "phi" or not c.exists(), (f, "missing in", tdir)
@@ -64,7 +63,7 @@ def case_view(case, names, d):
     for x in ("system", "constant"):
         if not (d / x).exists():
             (d / x).symlink_to((case / x).resolve())
-    for f in FIELDS:
+    for f in simple.case_fields(case) + ("phi",):
         (d / "0" / f).unlink(missing_ok=True)
         if f in names:
             (d / "0" / f).write_text("// of_state.py: read through install()\n")

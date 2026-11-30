@@ -1,0 +1,146 @@
+"""A case either solves what its dictionaries state or is refused by name.
+
+Each row of ENTRIES edits one entry of the shipped pitzDaily case into something the solver does not implement and
+requires SimpleFoam to refuse the case naming the file, the key and the value. Before ttfluid.solver.supported the
+solver read past most of them and solved a different problem.
+"""
+import re
+import shutil
+from pathlib import Path
+
+import pytest
+
+from conftest import set_model
+from ttfluid.solver.simple import SimpleFoam
+
+REPO = Path(__file__).parents[1]
+SCHEMES, SOLUTION, TRANSPORT = "system/fvSchemes", "system/fvSolution", "constant/transportProperties"
+OPTION = "FoamFile { version 2.0; format ascii; class dictionary; object fvOptions; }\n%s\n"
+# (file, text to replace or None to write the file, replacement, key and value the refusal names[, SimpleFoam kwargs]);
+# a tuple of texts and a tuple of replacements make several edits
+ENTRIES = [
+    (SCHEMES, "default         steadyState;", "default Euler;", "ddtSchemes default Euler"),
+    (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default leastSquares;\n}\n\ndiv", "gradSchemes default leastSquares"),
+    (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default cellLimited Gauss linear 1;\n}\n\ndiv",
+     "gradSchemes default cellLimited Gauss linear 1"),
+    (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; grad(U) cellLimited Gauss linear 0.5;\n}\n\ndiv",
+     "gradSchemes grad(U) cellLimited Gauss linear 0.5"),
+    (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; grad(p) cellMDLimited Gauss linear 1;\n}\n\ndiv",
+     "gradSchemes grad(p) cellMDLimited Gauss linear 1"),
+    (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; limited cellLimited Gauss linear 1;\n}\n\ndiv",
+     "gradSchemes limited cellLimited Gauss linear 1"),
+    (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; grad(U) cellLimited Gauss linear 1;\n}\n\ndiv",
+     "gradSchemes grad(U) cellLimited Gauss linear 1", {"backend": "face"}),
+    (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss limitedLinearV 1;", "divSchemes div(phi,U) bounded Gauss limitedLinearV 1"),
+    (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss limitedLinear 1;", "divSchemes div(phi,U) bounded Gauss limitedLinear 1"),
+    (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss LUST grad(U);", "divSchemes div(phi,U) bounded Gauss LUST grad(U)"),
+    (SCHEMES, ("default         Gauss linear;\n}\n\ndiv", "div(phi,k)      $turbulence;"),
+     ("default Gauss linear; grad(U) cellLimited Gauss linear 1;\n}\n\ndiv", "div(phi,k) bounded Gauss linearUpwind grad(U);"),
+     "divSchemes div(phi,k) bounded Gauss linearUpwind grad(U)"),
+    (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded linearUpwind grad(U);", "divSchemes div(phi,U) bounded linearUpwind grad(U)"),
+    (SCHEMES, "div(phi,k)      $turbulence;", "div(phi,k) bounded Gauss vanLeer;", "divSchemes div(phi,k) bounded Gauss vanLeer"),
+    (SCHEMES, "div(phi,k)      $turbulence;", "div(phi,k) bounded Gauss linearUpwind;", "divSchemes div(phi,k) bounded Gauss linearUpwind"),
+    (SCHEMES, "div(phi,omega)  $turbulence;", "div(phi,omega) bounded Gauss linearUpwindV grad(omega);",
+     "divSchemes div(phi,omega) bounded Gauss linearUpwindV grad(omega)"),
+    (SCHEMES, "div(phi,k)      $turbulence;", "", "divSchemes div(phi,k) none"),
+    (SCHEMES, "div((nuEff*dev2(T(grad(U))))) Gauss linear;", "div((nuEff*dev2(T(grad(U))))) Gauss cubic;",
+     "divSchemes div((nuEff*dev2(T(grad(U))))) Gauss cubic"),
+    (SCHEMES, "default         Gauss linear corrected;", "default Gauss linear limited corrected 0.33;",
+     "laplacianSchemes default Gauss linear limited corrected 0.33"),
+    (SCHEMES, "default         Gauss linear corrected;", "default Gauss linear uncorrected;", "laplacianSchemes default Gauss linear uncorrected"),
+    (SCHEMES, "default         Gauss linear corrected;", "default Gauss linear orthogonal;", "laplacianSchemes default Gauss linear orthogonal"),
+    (SCHEMES, "default         Gauss linear corrected;", "default Gauss linear corrected; laplacian(nuEff,U) Gauss linear limited 0.5;",
+     "laplacianSchemes laplacian(nuEff,U) Gauss linear limited 0.5"),
+    (SCHEMES, "default         corrected;", "default limited corrected 0.33;", "snGradSchemes default limited corrected 0.33"),
+    (SCHEMES, "default         corrected;", "default uncorrected;", "snGradSchemes default uncorrected"),
+    (SCHEMES, "default         linear;", "default cubic;", "interpolationSchemes default cubic"),
+    (SCHEMES, "method          meshWave;", "method Poisson;", "wallDist method Poisson"),
+    (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 2;", "SIMPLE nNonOrthogonalCorrectors 2"),
+    (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 0; momentumPredictor no;", "SIMPLE momentumPredictor no"),
+    (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 0; frozenFlow yes;", "SIMPLE frozenFlow yes"),
+    ("system/fvOptions", None, OPTION % "momentumSource { type meanVelocityForce; selectionMode all; fields (U); Ubar (10 0 0); }",
+     "momentumSource type meanVelocityForce"),
+    ("constant/fvOptions", None, OPTION % "porosity1 { type explicitPorositySource; explicitPorositySourceCoeffs { selectionMode all; } }",
+     "porosity1 type explicitPorositySource"),
+    ("system/fvOptions", None, OPTION % "limitU { type velocityDampingConstraint; selectionMode cellZone; cellZone z; UMax 100; }",
+     "limitU selectionMode cellZone"),
+    (TRANSPORT, "transportModel  Newtonian;", "transportModel CrossPowerLaw;", "transportModel CrossPowerLaw"),
+]
+
+
+def _case(tmp_path, file=None, old=None, new=None):
+    case = tmp_path / "pitzDaily"
+    shutil.copytree(REPO / "cases" / "pitzDaily", case)
+    if file is not None:
+        f = case / file
+        if old is None:
+            f.write_text(new)
+        else:
+            text = f.read_text()
+            for o, n in zip(*((old, new) if isinstance(old, tuple) else ((old,), (new,)))):
+                assert text.count(o) == 1, (file, o)
+                text = text.replace(o, n)
+            f.write_text(text)
+    return case
+
+
+@pytest.mark.parametrize("entry", ENTRIES, ids=[f"{e[0]}: {e[3]}" for e in ENTRIES])
+def test_unimplemented_entry_is_refused_by_name(tmp_path, entry):
+    file, old, new, named = entry[:4]
+    with pytest.raises(NotImplementedError, match=re.escape(f"{file}: {named}")):
+        SimpleFoam(_case(tmp_path, file, old, new), **{"backend": "ell", **(entry[4] if len(entry) > 4 else {})})
+
+
+def test_every_refusal_of_a_case_is_named_at_once(tmp_path):
+    from ttfluid.solver.supported import Refused
+    case = _case(tmp_path, SCHEMES, "default         steadyState;", "default Euler;")
+    f = case / SOLUTION
+    f.write_text(f.read_text().replace("nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 1;"))
+    with pytest.raises(Refused) as e:
+        SimpleFoam(case)
+    assert [x[:3] for x in e.value.entries] == [(SCHEMES, "ddtSchemes default", "Euler"),
+                                                (SOLUTION, "SIMPLE nNonOrthogonalCorrectors", "1")]
+
+
+@pytest.mark.parametrize("case", ["cases/pitzDaily", "tests/data/case_dicts/small/raw", "tests/data/case_dicts/occ/raw"])
+def test_supported_cases_are_not_refused(case):
+    from ttfluid.solver.supported import refusals
+    assert refusals(REPO / case) == []
+
+
+def test_what_openfoam_does_not_apply_is_not_refused(tmp_path):
+    """An fvOption switched off, a divergence scheme found through `default`, and schemes of terms the solver never
+    builds (div(phi,epsilon) with k-omega SST) are all fine, as they are in OpenFOAM."""
+    case = _case(tmp_path, "system/fvOptions", None, OPTION % "off { type meanVelocityForce; active no; }")
+    f = case / SCHEMES
+    f.write_text(f.read_text().replace("default         none;", "default bounded Gauss upwind;")
+                 .replace("div(phi,k)      $turbulence;", "").replace("div(phi,epsilon) $turbulence;", "div(phi,epsilon) Gauss LUST grad(epsilon);"))
+    f.write_text(f.read_text().replace("linearUpwind grad(U);", "linearUpwind Gauss linear;"))     # names `Gauss`: default
+    s = SimpleFoam(case, backend="ell")
+    assert s.case.div_scheme("div(phi,k)") == (True, "upwind") and s.damping == []
+    assert s.case.div_scheme("div(phi,U)") == (True, "linearUpwind")
+
+
+@pytest.mark.parametrize("model", ["kEpsilon", "realizableKE", "SpalartAllmaras", "laminar"])
+def test_each_model_refuses_by_its_own_fields(tmp_path, model):
+    """A model's own transported fields are checked and no other's: vanLeer on each is refused by name, and with it
+    on k and omega instead only the models that convect k refuse."""
+    from ttfluid.solver.supported import TRANSPORTED, refusals
+    from ttfluid.solver.turbulence import MODELS
+    assert {m: set(M.solves) for m, M in MODELS.items()} == {m: set(v) for m, v in TRANSPORTED.items()}
+    case = _case(tmp_path)
+    set_model(case, model)
+    own = TRANSPORTED.get(model, ())
+    assert refusals(case, transported=("U",) + own) == []
+    f = case / SCHEMES
+    stock = f.read_text()
+    f.write_text(stock.replace("turbulence      bounded Gauss limitedLinear 1;", "turbulence bounded Gauss vanLeer;"))
+    assert stock != f.read_text()
+    if own:
+        with pytest.raises(NotImplementedError, match=re.escape(f"divSchemes div(phi,{own[-1]}) bounded Gauss vanLeer")):
+            SimpleFoam(case, backend="ell")
+    else:
+        SimpleFoam(case, backend="ell")
+    f.write_text(stock.replace("div(phi,k)      $turbulence;", "div(phi,k) bounded Gauss vanLeer;")
+                 .replace("div(phi,omega)  $turbulence;", "div(phi,omega) bounded Gauss vanLeer;"))
+    assert [r[1] for r in refusals(case, transported=("U",) + own)] == ["divSchemes div(phi,k)"] * ("k" in own)
