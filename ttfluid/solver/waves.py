@@ -20,6 +20,11 @@ def _word(x):
     return str(x[0] if isinstance(x, (list, tuple)) else x)
 
 
+def _numbers(tokens):
+    """The numbers of a dictionary list, nested or not, in file order; a size written before a bracket is not one."""
+    return np.array([float(t) for i, t in enumerate(tokens) if t not in "()" and tokens[i + 1:i + 2] != ["("]])
+
+
 class WaveModel:
     """waveModel: the patch in its own frame (x into the domain, z against gravity), one paddle."""
     ramp = None
@@ -196,6 +201,60 @@ class StokesV(StokesI):
         u = sum((m + 1) * self.omega / self.k * a * np.cosh((m + 1) * kz) * np.cos((m + 1) * ph) for m, a in enumerate(amp))
         w = sum((m + 1) * self.omega / self.k * a * np.sinh((m + 1) * kz) * np.sin((m + 1) * ph) for m, a in enumerate(amp))
         Uf = np.stack([u * np.cos(self.angle), u * np.sin(self.angle), w], axis=1)
+        return np.where((frac > 0)[:, None], frac[:, None] * Uf * tc, 0.0)
+
+
+class StreamFunction(StokesI):
+    """Fenton's stream function wave: the Fourier coefficients (Bjs, Ejs), the wave length and the mean velocity are
+    the dictionary's."""
+
+    def __init__(self, solver, patch, d, start):
+        super().__init__(solver, patch, d, start)
+        self.L, self.uMean = _scalar(d["waveLength"]), _scalar(d["uMean"])
+        self.k = 2 * np.pi / self.L
+        self.B, self.Ej = _numbers(d["Bjs"]), _numbers(d["Ejs"])
+
+    def level(self, t, tc):
+        j = np.arange(1, len(self.Ej) + 1)
+        return self.h + tc * np.cumsum(self.Ej * np.cos(j * self._phase(t)))[-1] / self.k
+
+    def velocity(self, t, tc, level):
+        frac, z = self.paddle(level)
+        ph, k, u, w = self._phase(t), self.k, 0.0, 0.0
+        for j, b in enumerate(self.B, 1):
+            u = u + j * b * np.cosh(j * k * z) / np.cosh(j * k * self.h) * np.cos(j * ph)
+            w = w + j * b * np.sinh(j * k * z) / np.cosh(j * k * self.h) * np.sin(j * ph)
+        u, w = self.L / self.T - self.uMean + np.sqrt(self.g / k) * u, np.sqrt(self.g / k) * w
+        Uf = np.stack([u * np.cos(self.angle), u * np.sin(self.angle), w], axis=1)
+        return np.where((frac > 0)[:, None], frac[:, None] * Uf * tc, 0.0)
+
+
+class IrregularMultiDirectional(WaveModel):
+    """A sum of first-order components, each with its own period, height, phase and direction (lists of lists in
+    the dictionary), added in the dictionary's order."""
+
+    def __init__(self, solver, patch, d, start):
+        super().__init__(solver, patch, d, start)
+        self.ramp, self.active = _scalar(d.get("rampTime")), _word(d["activeAbsorption"]) in ("yes", "true", "on")
+        T, self.Hs, self.phase, dirs = (_numbers(d[k]) for k in ("wavePeriods", "waveHeights", "wavePhases", "waveDirs"))
+        L0 = self.g * T ** 2 / (2 * np.pi)
+        L = L0
+        for _ in range(100):
+            L = L0 * np.tanh(2 * np.pi * self.h / L)
+        self.ks, self.omegas, self.dirs = 2 * np.pi / L, 2 * np.pi / T, np.deg2rad(dirs)
+
+    def _phase(self, t):
+        return self.ks * self.xP * np.cos(self.dirs) + self.ks * self.yP * np.sin(self.dirs) - self.omegas * t + self.phase
+
+    def level(self, t, tc):
+        return self.h + tc * np.cumsum(self.Hs * 0.5 * np.cos(self._phase(t)))[-1]
+
+    def velocity(self, t, tc, level):
+        frac, z = self.paddle(level)
+        ph, ksz, sh = self._phase(t), self.ks * z[:, None], np.sinh(self.ks * self.h)
+        a = self.Hs * 0.5 * self.omegas * np.cos(ph) * (np.cosh(ksz) / sh)
+        w = self.Hs * 0.5 * self.omegas * np.sin(ph) * (np.sinh(ksz) / sh)
+        Uf = np.stack([np.cumsum(c, axis=1)[:, -1] for c in (a * np.cos(self.dirs), a * np.sin(self.dirs), w)], axis=1)
         return np.where((frac > 0)[:, None], frac[:, None] * Uf * tc, 0.0)
 
 
@@ -407,7 +466,8 @@ class ShallowWaterAbsorption(WaveModel):
         return self.s.alpha.internal[self.patch.faceCells].copy()
 
 
-MODELS = {"StokesI": StokesI, "StokesII": StokesII, "StokesV": StokesV, "Boussinesq": Boussinesq, "Grimshaw": Grimshaw, "McCowan": McCowan, "cnoidal": Cnoidal, "shallowWaterAbsorption": ShallowWaterAbsorption}
+MODELS = {"StokesI": StokesI, "StokesII": StokesII, "StokesV": StokesV, "Boussinesq": Boussinesq, "Grimshaw": Grimshaw, "McCowan": McCowan, "cnoidal": Cnoidal, "streamFunction": StreamFunction,
+          "irregularMultiDirectional": IrregularMultiDirectional, "shallowWaterAbsorption": ShallowWaterAbsorption}
 
 
 class WaveVelocity(FixedValue):
