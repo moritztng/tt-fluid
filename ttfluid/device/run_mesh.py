@@ -256,6 +256,9 @@ ap.add_argument("--preflight", action="store_true", help="CPU lowering: lower, c
                 "would lower. With --cache the sizes are kept and the same line is then refused in its first seconds")
 ap.add_argument("--stages", help="CPU lowering: seconds and peak resident GB of every lowering stage as JSON lines in this file "
                 "(ttfluid/lower/stages.py)")
+ap.add_argument("--workers", type=int, default=1, help="CPU lowering: worker threads for Maps.finish, encode, kfold/deadpass, and "
+                "per-chip image build/write (memory-bounded to workers chips in flight; bit-identical to 1)")
+ap.add_argument("--workers-break", action="store_true", help=argparse.SUPPRESS)   # tests only: drop cross-chip halo on chip > 0 in parallel lowering
 a = ap.parse_args()
 if a.tsort is None and not a.from_images:
     a.tsort = int(a.tabstream)
@@ -506,7 +509,7 @@ else:
                            rcb=a.amg and lcache.source_digest(["ttfluid.resident.machine"]))   # --amg aggregates on the cores' partition
             CACHE = lcache.Cache(a.cache, a.min_free_gb, omit=a.cache_omit.split(","), keep_gb=a.cache_keep_gb)
             # the sizes this exact line came to before: a refusal that took the whole lowering to reach is raised here instead
-            NOT_SIZES = ("images", "save", "mcache", "stages", "cache", "cache_omit", "cache_keep_gb", "min_free_gb", "preflight") + (() if a.l1 == "auto" else ("l1_bytes",))
+            NOT_SIZES = ("images", "save", "mcache", "stages", "cache", "cache_omit", "cache_keep_gb", "min_free_gb", "preflight", "workers", "workers_break") + (() if a.l1 == "auto" else ("l1_bytes",))
             SIZES = lcache.Sizes(CACHE, dict(trace=key, flags={k: v for k, v in vars(a).items() if k not in NOT_SIZES},
                                              source=lcache.source_digest(["ttfluid", "ttfluid.resident", "ttfluid.lower", "ttfluid.device"])),
                                  dict(case=key["case"], cores=K * P))
@@ -552,7 +555,11 @@ else:
                         l1_vec=None if a.l1 in (None, "auto") else int(a.l1), fuse=a.fuse, redm=bool(a.redm), red2_joint=bool(a.red2_joint), sched=a.sched, hoist=bool(a.hoist),
                         joint_red=bool(a.jointred), fold1=bool(a.fold1), fusepart=bool(a.fusepart), gsplit=bool(a.gsplit), wplace=a.wplace,
                         bcast_run=bool(a.bcast), bgather=bool(a.bgather), bscal=bool(a.bscal), scratch_cap=a.cap, narrow=a.narrow,
-                        amg_vec=a.amg_vec, ptiles=a.ptiles, lsched=a.lsched, sliced=a.sliced, dedup=a.dedup, cse_ir=a.cse, hlate=bool(a.hlate), hre=a.hre, pseg=a.pseg, span=a.span, lsplit=a.lsplit, order=a.order, hpack=bool(a.hpack), gsmin=a.gsmin, gbatch=bool(a.gbatch), span_homes=bool(a.span_homes), tdefer=bool(a.tdefer), kfold=bool(a.kfold), deadpass=bool(a.deadpass), deadpass_broken=a.deadpass_broken)
+                        amg_vec=a.amg_vec, ptiles=a.ptiles, lsched=a.lsched, sliced=a.sliced, dedup=a.dedup, cse_ir=a.cse, hlate=bool(a.hlate), hre=a.hre, pseg=a.pseg, span=a.span, lsplit=a.lsplit, order=a.order, hpack=bool(a.hpack), gsmin=a.gsmin, gbatch=bool(a.gbatch), span_homes=bool(a.span_homes), tdefer=bool(a.tdefer), kfold=bool(a.kfold), deadpass=bool(a.deadpass), deadpass_broken=a.deadpass_broken, workers=a.workers)
+        if (a.images or a.preflight) and not (a.save or a.mcache):
+            del mesh
+            import gc
+            gc.collect()
         if a.gdump:
             from ttfluid.tools import gcensus
             gcensus.dump(m, prog, a.gdump, [int(x) for x in a.gdump_cores.split(",")] if a.gdump_cores else list(range(0, P, 11)))
@@ -629,7 +636,7 @@ else:
         import ttfluid.resident.tabstream
         ST.methods(ttfluid.resident.tabstream, ["stream"])
         with ST("encode"):
-            E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None)
+            E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers)
 
         def fit_page(E):   # --l1 auto sizes the code ring too: it must hold the longest tile loop at once
             if a.l1 == "auto" and a.page and E.loop_pages >= a.page:
@@ -643,7 +650,7 @@ else:
             k = max(0, int((a.l1_bytes - (cb_bytes(E, full_gcache=True) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
             while True:
                 m.place(k, print)
-                E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None)
+                E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers)
                 fit_page(E)
                 cb = cb_bytes(E, full_gcache=True)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
@@ -751,32 +758,74 @@ else:
             total_bytes, dig = 0, {}
             existed = bool(a.images) and Path(a.images).exists()
             written = []
+            io_lock = threading.Lock()
             try:
-                for k in range(K):
-                    rows = slice(k * P, (k + 1) * P)
-                    with ST("chip_arena"):
+                if a.workers > 1 and K > 1:
+                    if not a.preflight:
+                        Image(shared, {}).write_shared(a.images)
+                        written.append(Path(a.images) / "shared.npz")
+
+                    def _do_chip(k):
+                        rows = slice(k * P, (k + 1) * P)
                         arrs = E.chip_arena(rows, evict=CACHE.evict if CACHE is not None else None)
-                    with ST("image"):
                         ch = Image.chip_of(E, tab, rows, L0, shared, lambda name: members(name, k), arrays=arrs)
                         del arrs
+                        if a.workers_break and k > 0:
+                            # Broken arm: zero cross-chip halo section on chip > 0 to prove parity gate catches dropped halos
+                            ch["tab"] = ch["tab"].copy()
+                            for r_i, ho in enumerate(ch["tab_halo"]):
+                                ch["tab"][r_i, int(ho):] = 0
                         used_k = Image.used_chip(ch)
                         chip_bytes = Image.disk_bytes(used_k)
-                        total_bytes += chip_bytes
-                    if a.preflight:
+                        if a.preflight:
+                            del ch, used_k
+                            return k, None, chip_bytes
+                        with io_lock:
+                            check_free(a.images, chip_bytes, a.min_free_gb)
+                        Image.write_chip_arrays(a.images, k, ch, used_k)
+                        dig_k = Image.digest_chip(shared, ch)
+                        with io_lock:
+                            written.append(Path(a.images) / f"chip{k}")
                         del ch, used_k
-                        continue
-                    check_free(a.images, chip_bytes, a.min_free_gb)
-                    with ST("write+digest"):
-                        if k == 0:
-                            Image(shared, {}).write_shared(a.images)
-                            written.append(Path(a.images) / "shared.npz")
-                        with ThreadPoolExecutor(2) as ex:
-                            fw = ex.submit(Image.write_chip_arrays, a.images, k, ch, used_k)
-                            fd = ex.submit(Image.digest_chip, shared, ch)
-                            fw.result()
-                            dig[k] = fd.result()
-                        written.append(Path(a.images) / f"chip{k}")
-                    del ch, used_k
+                        return k, dig_k, chip_bytes
+
+                    with ST("chips_parallel"):
+                        with ThreadPoolExecutor(min(a.workers, K)) as ex:
+                            chip_res = list(ex.map(_do_chip, range(K)))
+                    for k, dig_k, chip_bytes in chip_res:
+                        total_bytes += chip_bytes
+                        if dig_k is not None:
+                            dig[k] = dig_k
+                else:
+                    for k in range(K):
+                        rows = slice(k * P, (k + 1) * P)
+                        with ST("chip_arena"):
+                            arrs = E.chip_arena(rows, evict=CACHE.evict if CACHE is not None else None)
+                        with ST("image"):
+                            ch = Image.chip_of(E, tab, rows, L0, shared, lambda name: members(name, k), arrays=arrs)
+                            del arrs
+                            if a.workers_break and k > 0:
+                                ch["tab"] = ch["tab"].copy()
+                                for r_i, ho in enumerate(ch["tab_halo"]):
+                                    ch["tab"][r_i, int(ho):] = 0
+                            used_k = Image.used_chip(ch)
+                            chip_bytes = Image.disk_bytes(used_k)
+                            total_bytes += chip_bytes
+                        if a.preflight:
+                            del ch, used_k
+                            continue
+                        check_free(a.images, chip_bytes, a.min_free_gb)
+                        with ST("write+digest"):
+                            if k == 0:
+                                Image(shared, {}).write_shared(a.images)
+                                written.append(Path(a.images) / "shared.npz")
+                            with ThreadPoolExecutor(2) as ex:
+                                fw = ex.submit(Image.write_chip_arrays, a.images, k, ch, used_k)
+                                fd = ex.submit(Image.digest_chip, shared, ch)
+                                fw.result()
+                                dig[k] = fd.result()
+                            written.append(Path(a.images) / f"chip{k}")
+                        del ch, used_k
             except SystemExit:
                 if a.images and not a.preflight:
                     if not existed:
