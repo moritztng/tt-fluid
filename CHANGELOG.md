@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Changed
+- `inletOutlet` and `pressureInletOutletVelocity` patches now count as fixing their value in the flux correction of
+  the time derivative (ddtCorr), as OpenFOAM's mixed patches do. It changes transient runs wherever U has such a
+  patch (8e-5 in U on damBreak's open top after one step).
 - A case is refused when `fvSchemes`, `fvSolution`, `fvOptions` or `transportProperties` asks for something the solver
   does not implement, with one error naming every such entry by file, key and value. Before, a gradient scheme given
   as `default`, the laplacian, snGrad and interpolation schemes, `ddtSchemes`, `nNonOrthogonalCorrectors`,
@@ -14,6 +17,16 @@ All notable changes to this project are documented here. The format follows
   scheme is found through `divSchemes default` as in OpenFOAM.
 
 ### Added
+- interFoam (two incompressible phases with a free surface, volume of fluid with MULES) in the host solver and as a
+  device program: the alpha predictor, vanLeer and interface-compression fluxes under the MULES limiter
+  (`MULESCorr yes`, `nAlphaCorr`, `nLimiterIter`, `cAlpha`), mixture density and viscosity, surface tension,
+  `p_rgh` with `fixedFluxPressure`, and the adjustable time step (`maxCo`, `maxAlphaCo`) on the host. On the damBreak
+  tutorial (`cases/damBreak`) single time steps read OpenFOAM v2412 to 1e-9 in fp64 on both backends, and the
+  tutorial's own 494 steps to 1 s follow OpenFOAM step for step with converged solves. The fp32 device program on the
+  emulator sits 3.3e-6 from the fp64 solver after two steps; without the compression flux or the limiter it fails.
+  No chip run yet. The device program takes a fixed time step. Refused: `nAlphaSubCycles` above 1, `MULESCorr no`,
+  `momentumPredictor yes`, more than one outer corrector, a turbulence model. Not implemented: moving meshes,
+  interIsoFoam, more than two phases, phase change.
 - LES Smagorinsky (delta `cubeRootVol`) in the host reference solver for pisoFoam and pimpleFoam: two steps on
   pitzDaily read OpenFOAM v2412 to 1e-9 in fp64 (five steps to 5.8e-11), with controls that fail. The
   device program traces it as it is (arithmetic on grad U, no solve). On one Blackhole chip, 100 steps of pitzDaily
