@@ -27,9 +27,18 @@ def test_shipped_case_loads(case):
     assert r["solver"] == "simpleFoam" and r["model"] == "RAS kOmegaSST"
 
 
+@pytest.mark.parametrize("model", ["kEpsilon", "realizableKE", "SpalartAllmaras"])
+def test_no_turbulence_model_of_the_solver_is_named_missing(case, model):
+    _sub(case / "constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", rf"RASModel\1{model}")
+    r = tc.census(case)
+    assert r["model"] == f"RAS {model}" and r["unsupported"] == []
+    # the case has no div(phi,nuTilda) scheme, which the solver's own load reports
+    assert r["verdict"] == "PASS" or (model == "SpalartAllmaras" and r["verdict"].startswith("load: Refused: system/fvSchemes: divSchemes div(phi,nuTilda) none"))
+
+
 BREAK = {       # one edit to the passing case -> the verdict it must turn into
     "solver": ("system/controlDict", r"application\s+simpleFoam", "application pimpleFoam", "solver: pimpleFoam"),
-    "model": ("constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", r"RASModel\1kEpsilon", "model: RAS kEpsilon"),
+    "model": ("constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", r"RASModel\1LRR", "model: RAS LRR"),
     "patch": ("constant/polyMesh/boundary", r"type(\s+)patch;", r"type\1cyclicAMI;", "patch: cyclicAMI"),
     "bc": ("0/U", r"type(\s+)fixedValue;", r"type\1codedFixedValue;", "bc: codedFixedValue"),
     "scheme": ("system/fvSchemes", r"linearUpwind grad\(U\)", "LUST grad(U)", "scheme: div LUST"),
