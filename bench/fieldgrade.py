@@ -28,8 +28,9 @@ def load(run, field):
 def grade(run, ref, bars):
     out = {}
     for f in bars:
-        b = load(ref, f)
-        out[f] = float(np.abs(load(run, f).reshape(b.shape) - b).max() / np.abs(b).max())
+        b, r = load(ref, f), load(run, f)
+        r = r.reshape(b.shape) if r.size == b.size else np.broadcast_to(r, b.shape)   # a uniform internalField
+        out[f] = float(np.abs(r - b).max() / np.abs(b).max())
     return out
 
 

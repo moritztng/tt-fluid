@@ -179,7 +179,7 @@ with `ruff` and a full-history `gitleaks` scan.
 - Porous zones: `explicitPorositySource` in fvOptions with the DarcyForchheimer or fixedCoeff model on a cellZone.
 - `relaxationFactors { fields { p } }` is applied, as are the equation factors.
 - Schemes: `Gauss linear` gradients (`cellLimited Gauss linear 1` on a named field), `upwind`, `linear`,
-  `linearUpwind`, `linearUpwindV` and `limitedLinear` convection, `Gauss linear corrected` laplacians, no non-orthogonal
+  `linearUpwind`, `linearUpwindV`, `LUST` and `limitedLinear` convection, `Gauss linear corrected` laplacians, no non-orthogonal
   correctors. The fvOptions read are `velocityDampingConstraint` and `explicitPorositySource`. A case that asks for
   anything else is refused with the file, the key and the value, so a case that loads solves what its dictionaries
   state.
