@@ -59,6 +59,8 @@ class Thermo:
                 e["gradient"] = self.Cpv * np.asarray(e["gradient"], float)
             entries[k] = e
         self.he = VolField(self.energy, T.mesh, self.he_of(T.internal), entries)
+        self.mu = self.mu0 + 0.0 * T.internal      # const transport: set once
+        self.mu_b = {k: self.mu0 + 0.0 * b.value for k, b in T.bc.items()}
         for k, b in self.he.bc.items():
             b.value = self.he_of(T.bc[k].value)
         self.correct(update_T=False)
@@ -85,8 +87,6 @@ class Thermo:
                     b.value = self.T_of(he.bc[k].value)
         self.psi = 1.0 / (self.R * T.internal)
         self.psi_b = {k: 1.0 / (self.R * b.value) for k, b in T.bc.items()}
-        self.mu = self.mu0 + 0.0 * T.internal
-        self.mu_b = {k: self.mu0 + 0.0 * b.value for k, b in T.bc.items()}
 
     def rho(self):
         """psi p in the cells and on the patches."""

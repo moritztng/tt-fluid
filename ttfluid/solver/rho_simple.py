@@ -22,7 +22,6 @@ class RhoSimpleFoam(SimpleFoam):
             raise NotImplementedError("rhoSimpleFoam runs on backend='ell'")
         super().__init__(case, **kw)
         self.thermo.he.flux = self.thermo.T.flux
-        self.alphat = self.alphat_b = None
         if self.turb is not None:      # EddyDiffusivity: Prt of the RAS dictionary, the wall function's own
             from .turbulence import _ras_dict
             self.Prt = _scalar(_ras_dict(self.case.path).get("Prt", 1.0))
@@ -30,7 +29,9 @@ class RhoSimpleFoam(SimpleFoam):
                               registry={"compressible::alphatWallFunction": REGISTRY["calculated"]})
             self.Prt_b = {k: _scalar(b.entry.get("Prt", 0.85)) if b.entry["type"] != "calculated" else self.Prt
                           for k, b in a.bc.items()}
-            self.correct_alphat()
+        # the explicit convection of K (or K + p / rho) goes through a field with fixedValue patches
+        self._Kf = VolField("Ekp" if self.thermo.energy == "e" else "K", self.mesh, np.zeros(self.mesh.nCells, self.ops.dtype),
+                            {".*": {"type": "fixedValue", "value": 0.0}})
         alg = self.case.solution["SIMPLE"]
         # pressureControl: pMin and pMax, or factors of the smallest and largest value on the patches that fix p
         pb = [b.value for b in self.p.bc.values() if b.fixes_value and b.value.size]
@@ -64,7 +65,13 @@ class RhoSimpleFoam(SimpleFoam):
                         for n, s in parts])
 
     def fields(self):
-        return super().fields() + [self.thermo.T]
+        return super().fields() + [self.thermo.he, self.thermo.T]
+
+    def state_holders(self):
+        """(name, get, set, patch or None): the density, which is relaxed and so carried between iterations."""
+        h = [("rho", lambda: self.rho, lambda v: setattr(self, "rho", v), None)]
+        return h + [(f"rho.{k}", (lambda k=k: self.rho_b[k]), (lambda v, k=k: self.rho_b.__setitem__(k, v)), k)
+                    for k in self.rho_b]
 
     def _turb_kw(self):
         return {"fluid": self}
@@ -72,12 +79,15 @@ class RhoSimpleFoam(SimpleFoam):
     mu = property(lambda self: self.thermo.mu)
     mu_b = property(lambda self: self.thermo.mu_b)
 
-    def correct_alphat(self):
-        """alphat = rho nut / Prt after the model's correctNut; compressible::alphatWallFunction is the same
-        expression with the patch's Prt."""
+    def alphat(self):
+        """alphat = rho nut / Prt as the model's correctNut left it (cells, patches); compressible::alphatWallFunction
+        is the same expression with the patch's Prt. Read at the energy equation, where rho and nut still are what
+        they were then."""
+        if self.turb is None:
+            return None, None
         nut = self.turb.nut
-        self.alphat = self.rho * nut.internal / self.Prt
-        self.alphat_b = {k: self.rho_b[k] * b.value / self.Prt_b[k] for k, b in nut.bc.items()}
+        return (self.rho * nut.internal / self.Prt,
+                {k: self.rho_b[k] * b.value / self.Prt_b[k] for k, b in nut.bc.items()})
 
     def _create_phi(self):      # compressibleCreatePhi.H: interpolate(rho U) & Sf
         return self.ops.flux(self.rho[:, None] * self.U.internal,
@@ -111,13 +121,13 @@ class RhoSimpleFoam(SimpleFoam):
         work = he.name == "e"
         K = 0.5 * _sqr(U.internal) + (p.internal / self.rho if work else 0.0)
         Kb = {k: 0.5 * _sqr(b.value) + (p.bc[k].value / self.rho_b[k] if work else 0.0) for k, b in U.bc.items()}
-        name = "Ekp" if work else "K"
-        Kf = VolField(name, self.mesh, K, {".*": {"type": "fixedValue", "value": 0.0}})
+        Kf = self._Kf
+        Kf.internal = K
         for k, b in Kf.bc.items():
             b.value = Kb[k]
-        bounded, scheme = self.case.div_scheme(f"div(phi,{name})")
+        bounded, scheme = self.case.div_scheme(f"div(phi,{Kf.name})")
         EEqn.source = EEqn.source - ops.div(self.phi, Kf, scheme, bounded=bounded).explicit()
-        a, ab = th.alphaEff(self.alphat, self.alphat_b)
+        a, ab = th.alphaEff(*self.alphat())
         EEqn -= ops.laplacian(ops.interp(a, ab), he)
         EEqn.relax(self.case.relax(he.name))
         res[he.name] = EEqn.solve(self.case.solver_controls(he.name))
@@ -149,6 +159,5 @@ class RhoSimpleFoam(SimpleFoam):
         self.rho_b = {k: rho0_b[k] + a * (v - rho0_b[k]) for k, v in rho_b.items()}
         if self.turb is not None:
             res.update(self.turb.correct(self.phi, self._solve_turb))
-            self.correct_alphat()
         self.time += 1
         return res
