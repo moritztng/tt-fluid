@@ -1,0 +1,3 @@
+CELL 2026-11-30T08:52:34Z case=db1m cases=1 ranks=32 rep=1 load1_before=31.25 busy_before=2.5 load1_after=32.97 rc=0 app=interFoam ended=1/1 loop_makespan_s=94.27 process_makespan_s=95.07 steps=[1 cases x 600 steps ] loops_s=[94.27 ]
+CELL 2026-11-30T08:54:16Z case=db1m cases=1 ranks=32 rep=1 load1_before=30.41 busy_before=0.2 load1_after=31.98 rc=0 app=interFoam ended=1/1 loop_makespan_s=91.54 process_makespan_s=93.67 steps=[1 cases x 600 steps ] loops_s=[91.54 ]
+CELL 2026-11-30T08:55:55Z case=db1m cases=1 ranks=32 rep=2 load1_before=29.42 busy_before=0.1 load1_after=29.76 rc=0 app=interFoam ended=1/1 loop_makespan_s=91.61 process_makespan_s=92.76 steps=[1 cases x 600 steps ] loops_s=[91.61 ]
