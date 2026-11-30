@@ -1056,10 +1056,12 @@ class KEpsilon(RAS):
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
-        # both floors follow SMALL of the scalar type, as an OpenFOAM build of that precision has them: the step
-        # divides by k (epsilon / k) and by epsilon (nut)
-        self.kMin = _floor(self.ras, "kMin", self._small())
-        self.epsilonMin = _floor(self.ras, "epsilonMin", self._small())
+        # RASModel.C: kMin and epsilonMin are SMALL unless the RAS dictionary sets them. Both keep the double-precision
+        # value in fp32: the epsilon of a slow buoyant flow lies below the single-precision SMALL (hotRoom 5e-9), and a
+        # floor of 1e-6 there takes k to its floor too and the walls go laminar. A cell left at the floor does in fp32
+        # what it does in fp64 (it recovers on squareBend and diverges on pitzDaily in both), unlike omega's.
+        self.kMin = _floor(self.ras, "kMin", SMALL)
+        self.epsilonMin = _floor(self.ras, "epsilonMin", SMALL)
         self.ewf, self.cornerWeights = self._wall_patches(self.epsilon)
         self.Cmu75 = self.Cmu ** 0.75
         self.bound(self.k, self.kMin)
