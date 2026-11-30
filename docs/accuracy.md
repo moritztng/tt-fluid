@@ -228,7 +228,9 @@ with runs whose image digests are equal, as these are. Changes that leave the fi
 `--usolve jacobi3 --tsolve jacobi` replaces the Krylov solves of U, k and omega with Jacobi sweeps and changes the
 trajectory again. The Galaxy batch behind the cost table (`glx7c`) ran it: sixteen cases, the same eight starts
 twice, each start ending in the same final state on both of its chip pairs. One history per start is in the
-repository (`glx7c_*.hist.json`), and the eight pool to -4.2 +- 4.7 counts against the 12.5 bar.
+repository (`glx7c_*.hist.json`), and the eight pool to -4.2 +- 4.7 counts against the 12.5 bar. The two later batches
+in the cost table (`lock3`, `lock5`) ended every case in the same final state as `glx7c` (the `.sha` files), so they
+carry this grade.
 
 ```bash
 G=results/tenstorrent/galaxy-blackhole; Q=results/tenstorrent/quietbox2-p300x4

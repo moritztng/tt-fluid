@@ -48,18 +48,22 @@ it is busy.
 | wall kW | 10.00 (top of the rated 8-10 kW average, not measured) |
 | $/h | 8.038 |
 | cases in the batch | 16 |
-| batch wall | 333.3 s (first launch to last exit) |
-| $/case | **0.0465** |
-| Galaxy advantage per $ over the packed H100 server ($0.0930) | **2.00x** |
+| batch wall | 333.9 s (first launch to last exit, mean of three batches: 333.3, 333.6, 334.8 s) |
+| $/case | **0.0466** |
+| Galaxy advantage per $ over the packed H100 server ($0.0930) | **1.99x** |
 
-Sixteen cases started together, one on each pair of chips, on all 32 chips of one Galaxy
-(`results/tenstorrent/galaxy-blackhole/glx7c.status`: flags, chips, commit, process wall, device wall and final state
-of every case). All sixteen finished; the slowest process took 331.0 s and the device walls lie between 310.9 and
-313.8 s. AICLK was sampled every 10 s on every chip during the batch and never read below 1343 MHz
-(`glx7c_*.aiclk`); host load peaked at 17.9 on 64 cores. The power supplies read 8.37 kW on average over the batch
-(`glx7c_power.log`), so the 10 kW charged is above what the box drew; at 8.37 kW the ratio would be 2.08x. The sixteen
-cases are eight starts run twice (the potentialFoam start and seven with the velocity scaled by 1 +- k x 1e-7), and
-each start ended in the same final state on both of its chip pairs. Their drag grade is in
+Three batches ran on one Galaxy, `glx7c`, `lock3` and `lock5`. In each, sixteen cases started together, one on each
+pair of chips, on all 32 chips (`results/tenstorrent/galaxy-blackhole/<batch>.status`: flags, chips, commit, process
+wall, device wall and final state of every case). All 48 cases finished. The batch walls are 333.3, 333.6 and 334.8 s,
+0.4 % apart; the slowest process of a batch took 331.0 to 332.5 s and the device walls lie between 310.9 and 313.8 s
+in every batch. AICLK was sampled every 10 s on every chip during each batch and never read below 1343 MHz
+(`<batch>_*.aiclk`); host load peaked at 17.9, 17.5 and 30.9 on 64 cores. The power supplies read 8.38 kW on average
+(`<batch>_power.log`), so the 10 kW charged is above what the box drew; at 8.38 kW the ratio would be 2.08x. A fourth
+batch, `lock4`, shared the host with another tenant's 64-thread job (load 77.7) and took 344.2 s with the same device
+walls; it is not in the mean, and with it the ratio is 1.98x. The H100 side of the ratio is one run. The sixteen
+cases of a batch are eight starts run twice (the potentialFoam start and seven with the velocity scaled by
+1 +- k x 1e-7). Each start ended in the same final state on both of its chip pairs and in all three batches, so the
+drag grade of `glx7c` holds for all of them. It is in
 [accuracy.md](accuracy.md): -4.2 +- 4.7 counts against the 12.5 bar.
 
 The Galaxy ran a later program than the QuietBox 2 row: the multigrid pressure solve and the assembly changes of the
@@ -136,6 +140,6 @@ Build and run scripts: `bench/nvidia/spuma_build.sh`, `spdp_build.sh`, `spuma_pa
   ahead of a GPU server that runs one case per GPU and behind a packed one; the Galaxy is ahead of both.
 - It is one case. HPC_motorbike Small is a realistic snappyHexMesh external-aerodynamics mesh, but other meshes and models will land
   elsewhere.
-- The Galaxy number is one batch (n=1), and the packed GPU rows are one GPU measured and eight assumed.
+- The Galaxy number is the mean of three batches. The packed GPU rows are one run of one GPU, with eight assumed.
 - The 65 M-cell occDrivAer car case is on the roadmap. We do not quote numbers for it here because its raw data is
   not in this release.
