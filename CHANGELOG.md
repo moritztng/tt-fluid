@@ -14,6 +14,33 @@ All notable changes to this project are documented here. The format follows
   scheme is found through `divSchemes default` as in OpenFOAM.
 
 ### Added
+- LES Smagorinsky (delta `cubeRootVol`) in the host reference solver for pisoFoam and pimpleFoam: two steps on
+  pitzDaily read OpenFOAM v2412 to 1e-9 in fp64 (five steps to 5.8e-11), with controls that fail. The
+  device program traces it as it is (arithmetic on grad U, no solve). On one Blackhole chip, 100 steps of pitzDaily
+  against OpenFOAM: U 2.0e-5, p 4.0e-5, nut 1.1e-5 (bar 5e-4), 21.4 ms per time step. pitzDaily is one cell thick,
+  so this grades the model's arithmetic, not a resolved LES. WALE the same way on the host (1e-9 against OpenFOAM)
+  and on the emulator of the device program (nut 1.7e-4 after two steps); no chip run of WALE yet. kEqn, the
+  one-equation model with its transported k, likewise: host 9.2e-11 over five steps, emulator nut 8.5e-5 after two.
+- pimpleFoam with `nOuterCorrectors` above 1 and equation relaxation (`U`, `UFinal`): three outer correctors on
+  pitzDaily read OpenFOAM v2412 to 1e-9 in fp64, and the device program runs them (emulator, U 1.1e-4 after two
+  steps; one outer corrector is 0.10 off and fails). Field relaxation of p and `turbOnFinalIterOnly no` are refused.
+- `adjustTimeStep yes` in the CPU solver for pimpleFoam, Euler and backward (icoFoam and pisoFoam ignore the key, as
+  in OpenFOAM): twelve steps on pitzDaily follow OpenFOAM's time to 2e-12 and its fields to 1.3e-10. The device
+  program refuses it by name: the Courant number is a maximum over the cells and the device reduces by sums.
+- controlDict's `fieldAverage` of U and p (mean and prime2Mean, base time, no window) in the CPU solver's transient
+  runs, as `solver.means`: three steps against the UMean, UPrime2Mean, pMean and pPrime2Mean OpenFOAM v2412 writes,
+  1e-9. The device program carries the means as state (emulator, three steps: UMean 2.2e-4, UPrime2Mean 3.3e-4
+  from OpenFOAM's files) and returns them with the fields; they are not written to the time directory yet.
+- `orthogonal` laplacian and snGrad schemes are solved as stated (1 / |d|, no non-orthogonal correction) when every
+  laplacianSchemes and snGradSchemes entry of the case names them; a mix is refused. The refusal list follows the
+  application: icoFoam, pisoFoam and pimpleFoam take Euler or backward and refuse steadyState, and the device
+  program refuses `adjustTimeStep yes`.
+- Transient solvers on the device: icoFoam, pisoFoam and pimpleFoam (PISO correctors, ddtCorr, one outer corrector,
+  laminar or k-omega SST, Euler or backward). On one Blackhole chip against OpenFOAM v2412: the
+  cavity tutorial at t = 0.5 s to 1.9e-6, pitzDaily with SST after 100 steps to 2.7e-4, and the HPC lid-driven cavity
+  3D with 1 M cells in 0.0587 s per time step, and 0.0589 s on the slowest chip with 32 such cases at once on a
+  Galaxy ($6.2e-5 per 15-step run). Rows in `results/tenstorrent/transient`, grades in docs/accuracy.md
+  section 5, `bench/fieldgrade.py` prints one.
 - Cyclic patches with matching faces, translational and rotational.
 - `constant/MRFProperties` zones with a constant omega, and a pressure pinned by `pRefCell` / `pRefValue`.
 - Porous zones: fvOptions `explicitPorositySource` with the DarcyForchheimer or fixedCoeff model on a cellZone.
@@ -114,6 +141,13 @@ All notable changes to this project are documented here. The format follows
   read -3.3 +- 4.9.
 - PBiCGStab's breakdown test compared against 1e-300, which is zero in fp32, so it could never stop a solve. It now
   uses the smallest magnitude of the precision.
+- `ttfluid.tools.tutorial_census` named k-epsilon, realizable k-epsilon and Spalart-Allmaras cases as unsupported
+  although the solver runs them. It now takes its list of models from the solver. When a case is refused at load, the
+  verdict shows the entry that was refused instead of the case path.
+  icoFoam, pisoFoam and pimpleFoam cases and the LES models are checked the same way: the tool lists them (it printed
+  no line for a transient case), loads each with the solver its `application` names, and takes its scheme and fvOption
+  lists from the solver, so `Gauss linear orthogonal` (the cavity tutorial) is no longer named missing and
+  `limited corrected 1` is named instead of failing at load.
 
 ## [0.1.0] - 2026-10-19
 

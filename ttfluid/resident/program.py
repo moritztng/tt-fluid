@@ -28,6 +28,17 @@ class TracedOps(EllOps):
         self.tr, self.pspace = tr, pspace
         self.perfs, self._bsl = [], {}     # _bsl: each patch's (cells, slots, positions) for bslots
 
+    def ddt(self, field, rDeltaT, old, c=1.0):
+        if not isinstance(c, T):
+            return super().ddt(field, rDeltaT, old, c)
+        # backward's coefficient is a traced scalar (it changes after the first step), and a scalar cannot give a
+        # host array its space: the volumes go in as a constant over the cells first
+        sp = field.internal.space
+        V = T(self.tr, sp, np.array(self.tr.const(np.asarray(rDeltaT * self.V, self.tr.dtype), sp), object))
+        M = super().ddt(field, rDeltaT, old, 0.0)
+        M.diag = M.diag + c * V
+        return M
+
     # slot folds: the k-th step of a fold over ELL slots is tagged slotfold[result] = k, so the Machine can run slot k
     # only over the cells that have a k-th face (a lane prefix of each core under --sliced), the rest being padding,
     # which every fold here already treats as neutral (0 to a sum, the init or the cell's own value to a min / max)
@@ -298,13 +309,38 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
             if hasattr(b, "w"):
                 holders.append((f"{f.name}.{k}.w", (lambda b=b: b.w), (lambda v, b=b: setattr(b, "w", v)), pspace[k]))
     holders.append(("phi", lambda: solver.phi, lambda v: setattr(solver, "phi", v), cells))
+    if getattr(solver, "ddt", None) == "backward":
+        # the level before the old one: fields, U's patch values, flux
+        x00, U00b, _ = solver.old_old()
+        for n in x00:
+            holders.append((f"{n}_00", (lambda n=n: solver.old[0][n]), (lambda v, n=n: solver.old[0].__setitem__(n, v)),
+                            cells))
+        for k in U00b:
+            holders.append((f"U_00.{k}", (lambda k=k: solver.old[1][k]), (lambda v, k=k: solver.old[1].__setitem__(k, v)),
+                            pspace[k]))
+        holders.append(("phi_00", lambda: solver.old[2], lambda v: solver.old.__setitem__(2, v), cells))
+    for fname, (_, prime2) in (getattr(solver, "averages", None) or {}).items():
+        # fieldAverage: the means are state, zero before the first step (its weight is 1)
+        x = np.asarray(getattr(solver, fname).internal)
+        solver.means.setdefault(fname + "Mean", np.zeros_like(x))
+        if prime2:
+            solver.means.setdefault(fname + "Prime2Mean", np.zeros(x.shape[:1] + ((6,) if x.ndim > 1 else ()), x.dtype))
+    for key in getattr(solver, "means", {}):
+        holders.append((key, (lambda key=key: solver.means[key]), (lambda v, key=key: solver.means.__setitem__(key, v)),
+                        cells))
     for name, get, put, sp in holders:
         put(wrap(name, get(), sp))
 
+    if getattr(solver, "adjust", False):
+        # the Courant number is a maximum over all cells, and the Machine's cross-core reduction is a sum
+        # (machine._lower, "reduce"); the time step would then be carried like the step counter (krylov.Var)
+        raise NotImplementedError(f"{solver.case.path}: system/controlDict adjustTimeStep yes runs on the CPU solver "
+                                  "only; the device program takes a fixed time step (set adjustTimeStep no)")
     solver.ops = tops
     if solver.turb is not None:
         solver.turb.ops = tops
-        solver.turb.bound = solver.turb._bound_apply
+        if hasattr(solver.turb, "_bound_apply"):
+            solver.turb.bound = solver.turb._bound_apply
 
     OUTER, END = tr.new_label(), tr.new_label()
     one = T(tr, SCALAR, np.array(tr.imm(1.0), object))
@@ -320,6 +356,12 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         # the counter starts at -warm: the first warm + 1 solves all recompute (the transient), then one in amg_lag
         tops.amg_levels.lag = (amg_lag, krylov.Var(one * float(-amg_lag_warm)), store)
     tr.label(OUTER)
+    if getattr(solver, "averages", None):
+        solver.average_weight = 1.0 / (IT.t + 1.0)
+    if getattr(solver, "ddt", None) == "backward":
+        # the first step of a run is Euler: the second-order part is weighted by min(steps done, 1). A run started
+        # from a saved state takes one Euler step too.
+        solver.w00 = np.minimum(IT.t, 1.0)
     res = solver.iterate()
     if phase:
         solver.phase_hook("tail")
