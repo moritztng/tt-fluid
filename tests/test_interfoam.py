@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from ttfluid.solver import inter
 from ttfluid.solver.inter import InterFoam
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,3 +91,36 @@ def test_adjustable_run_to_openfoam_state(tmp_path):
     for f in (s.alpha, s.U, s.p_rgh):
         want = np.asarray(read_field(DATA / "damBreak_t0.2" / f.name)["internal"], float)
         assert maxrel(f.internal, want) < 1e-7, f.name
+
+
+def test_cell_centric_limiter_is_the_face_limiter(tmp_path, monkeypatch):
+    """mules_limit_ell (gather + per-slot arithmetic + row sum, the device form) gives the lambda of the face loop
+    on every face, from both of its sides, in steps where the limiter cuts fluxes."""
+    from ttfluid.solver.ell import Ell
+    s = InterFoam(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), log=lambda *a: None)
+    m, e, face = s.mesh, Ell(s.mesh), inter.mules_limit
+    seen = {"cut": 0, "worst": 0.0, "calls": 0}
+
+    def slots(surf, bkeys):
+        g = np.concatenate([np.broadcast_to(surf.b[k], (m.patch[k].size,)) for k in bkeys])
+        f = np.where(e.face >= 0, e.face, 0)
+        return np.where(e.internal, e.side * surf.i[f], np.where(e.boundary, g[np.where(e.face < 0, -1 - e.face, 0)], 0.0))
+
+    def both(mesh, rDeltaT, psi, phi_b, corr, n_iter):
+        lam = face(mesh, rDeltaT, psi, phi_b, corr, n_iter)
+        keys = [p.name for p in m.patches if p.name in psi.bc]
+        xg = np.concatenate([np.broadcast_to(psi.bc[k].value, (m.patch[k].size,)) for k in keys])
+        fixes = np.concatenate([np.full(m.patch[k].size, bool(psi.bc[k].fixes_value)) for k in keys])
+        phi_s = slots(inter.Surf(0.0 * corr.i, phi_b), keys)
+        got = inter.mules_limit_ell(e, rDeltaT, psi.internal, xg, fixes, phi_s, slots(corr, keys), n_iter, m.V)
+        want = np.where(e.internal, lam.i[np.where(e.face >= 0, e.face, 0)], slots(inter.Surf(0.0 * lam.i, lam.b), keys))
+        seen["worst"] = max(seen["worst"], np.abs(np.where(e.mask, got - want, 0.0)).max())
+        seen["cut"] += int((lam.i < 0.999).sum())
+        seen["calls"] += 1
+        return lam
+
+    monkeypatch.setattr(inter, "mules_limit", both)
+    for _ in range(3):
+        s.step()
+    assert seen["calls"] == 6 and seen["cut"] > 20, seen
+    assert seen["worst"] < 1e-12, seen

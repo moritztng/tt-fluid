@@ -74,6 +74,36 @@ def mules_limit(mesh, rDeltaT, psi, phi_b, corr, n_iter, psi_max=1.0, psi_min=0.
     return Surf(lam, lam_b)
 
 
+def mules_limit_ell(e, rDeltaT, x, xg, fixes, phi_s, corr, n_iter, V, psi_max=1.0, psi_min=0.0):
+    """mules_limit on the cell-centric layout (ell.Ell): the form the device runs. Every per-slot array is (nCells, S)
+    and outward positive from the row's cell. x: cell values, xg: the ghost (patch face) values, fixes: per ghost,
+    whether its patch fixes the value, phi_s: the full flux (read on patch slots only), corr: the flux correction.
+    One gather of psi, then two gathers per limiter iteration (the other cell's lambda+ and lambda-); the rest is
+    per-slot arithmetic and row sums. Both sides of a face take the same minimum, so lambda is one value per face."""
+    nC = len(x)
+    ext = lambda a, g: np.concatenate([a, g])[e.nbr]
+    xo = ext(x, xg)
+    seen = e.internal | (e.boundary & ext(np.zeros(nC, bool), fixes))
+    mx = np.minimum(np.where(seen, xo, psi_min).max(1), psi_max)
+    mn = np.maximum(np.where(seen, xo, psi_max).min(1), psi_min)
+    c = np.where(e.mask, corr, 0.0)
+    pos = np.where(e.side > 0, c > 0, c >= 0)     # a zero correction counts as the owner's inflow, from both sides
+    sum_p, msum_m = np.where(pos, c, 0.0).sum(1), np.where(pos, 0.0, -c).sum(1)
+    room_up = V * (rDeltaT * mx - x * rDeltaT)
+    room_down = V * (x * rDeltaT - rDeltaT * mn)
+    out = e.internal | (e.boundary & ((phi_s + c) > SMALL * SMALL))     # a patch face is limited only where the flux leaves
+    lam, zg = np.ones(c.shape), np.zeros(len(xg))
+    for _ in range(n_iter):
+        lc = lam * c
+        slp, mslm = np.where(lc > 0, lc, 0.0).sum(1), np.where(lc > 0, 0.0, -lc).sum(1)
+        lam_m = np.clip((slp + room_up) / (msum_m + ROOTVSMALL), 0.0, 1.0)
+        lam_p = np.clip((mslm + room_down) / (sum_p + ROOTVSMALL), 0.0, 1.0)
+        mine = np.where(pos, lam_p[:, None], lam_m[:, None])                      # my outflow, or my inflow
+        theirs = np.where(pos, ext(lam_m, zg), ext(lam_p, zg))                    # is the other cell's inflow, outflow
+        lam = np.where(out, np.minimum(lam, np.where(e.internal, np.minimum(mine, theirs), mine)), lam)
+    return lam
+
+
 class InterFoam:
     """interFoam on the face backend (fp64), fixed time step, laminar, static mesh."""
 
