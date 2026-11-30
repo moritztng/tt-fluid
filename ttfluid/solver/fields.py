@@ -370,6 +370,35 @@ class FlowRateInletVelocity(FixedValue):
             self.updated = True
 
 
+WH_M, WH_A = (30269.0, 30307.0, 30323.0), (171.0, 172.0, 170.0)
+
+
+def small_random_seed(shape, seed=0):
+    """Start state of small_random: three integers in [1, m) per number, as floats."""
+    rng = np.random.default_rng(seed)
+    return [rng.integers(1, int(m), size=shape).astype(np.float64) for m in WH_M]
+
+
+def small_random(state, big):
+    """Uniform numbers in [0, 1) from integers that single precision holds exactly (Wichmann and Hill 1982: three
+    generators x' = a x mod m, u = frac(x1 / m1 + x2 / m2 + x3 / m3), period 6.95e12). a x stays below 2^24, the
+    quotient is rounded by adding and subtracting `big` (2^23 in single, 2^52 in double precision) and the
+    remainder is put back into [0, m), so the state is the same integer on the CPU, the emulator and a chip and
+    only add, multiply and where are used. Returns (u, new state)."""
+    new, u = [], 0.0
+    for x, m, a in zip(state, WH_M, WH_A):
+        y = x * a
+        q = (y * (1.0 / m) + big) - big
+        r = y - q * m
+        r = np.where(r < 0.0, r + m, r)
+        r = np.where(r >= m, r - m, r)
+        new.append(r)
+        u = u + r * (1.0 / m)
+    u = np.where(u >= 1.0, u - 1.0, u)
+    u = np.where(u >= 1.0, u - 1.0, u)
+    return u, new
+
+
 class TurbulentInlet(FixedValue):
     """turbulentInlet: once per time index the patch value moves a fraction alpha towards the reference plus uniform
     noise, U = (1 - alpha) U + alpha (ref + rmsCorr (r - 0.5) fluctuationScale |ref|), rmsCorr =
@@ -395,7 +424,17 @@ class TurbulentInlet(FixedValue):
         if entry.get("value") is None:
             self.value = self.ref.copy()
 
+    def use_small_random(self, seed=0):
+        """Draw from small_random instead of OpenFOAM's generator: the numbers a device can make. Other numbers
+        than OpenFOAM's, the same distribution."""
+        self.small = small_random_seed(self.value.shape, seed)
+
     def _random(self):
+        if getattr(self, "small", None) is not None:
+            single = np.asarray(self.value).dtype == np.float32
+            self.small = [x.astype(np.float32) for x in self.small] if single and self.small[0].dtype != np.float32 else self.small
+            r, self.small = small_random(self.small, np.float32(2.0 ** 23) if single else 2.0 ** 52)
+            return r
         x, out = self.state, np.empty(self.value.size)
         for i in range(out.size):
             x = (0x5DEECE66D * x + 0xB) & 0xFFFFFFFFFFFF
