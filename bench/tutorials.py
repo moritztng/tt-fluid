@@ -16,6 +16,7 @@ every tutorial with the solver the device program is traced from and records one
 Each case is opened in its own process, so one that runs out of memory or time is a CRASHES line, not a lost table.
 
     python3 bench/tutorials.py grade WORK --json OUT.json  # needs docker; reads and extends OUT.json
+    python3 bench/tutorials.py chip WORK --json OUT.json --tutorial T [--chips K]   # needs Tenstorrent chips
     python3 bench/tutorials.py arm WORK --tutorial T --edit FILE OLD NEW
     python3 bench/tutorials.py readme README.md --json OUT.json
 
@@ -26,12 +27,14 @@ else changes. OpenFOAM runs
 that copy serially and on two ranks, the float64 reference solver runs it too, and per solved field the number is
 max |ours - OpenFOAM| / max |OpenFOAM| over the cells (a vector by its magnitude). PASS is every field inside BAR;
 `self` is the same distance between OpenFOAM's two runs. The comparison starts from OpenFOAM's own end state because
-from a uniform initial field OpenFOAM does not reproduce itself (docs/accuracy.md). `arm` repeats one tutorial with one
+from a uniform initial field OpenFOAM does not reproduce itself (docs/accuracy.md). `chip` runs one tutorial as shipped for STEPS steps on the device and compares it
+with the float64 solver's STEPS steps of the same case: every field inside BAR_CHIP. `arm` repeats one tutorial with one
 text of one dictionary changed on the solver's side only, to show the check fails on a wrong entry. `readme` writes
 the counts per solver between the two marker lines of a document.
 """
 import argparse
 import functools
+import hashlib
 import json
 import os
 import re
@@ -66,7 +69,7 @@ echo "ALL-DONE $(date -u +%H:%M:%S)"
 """
 
 
-STEPS, BAR, CAP = 10, 1e-6, 2000
+STEPS, BAR, BAR_CHIP, CAP = 10, 1e-6, 1e-3, 2000
 OUTPUT = "writeFormat ascii;\nwritePrecision 16;\npurgeWrite 0;\n"
 # runs in the container: every directory of /work/RUN.txt by its own application, CPUS at a time; a directory with a
 # decomposeParDict.tut runs on its two ranks and is reconstructed
@@ -193,11 +196,12 @@ def _times(case):
     return [float(c[k][0]) if k in c else d for k, d in (("startTime", 0.0), ("endTime", 0.0), ("deltaT", 1.0))]
 
 
-def shipped(src, dst):
-    """Copy a built case to dst as it is, but for the output format and an end at most CAP steps after its start."""
+def shipped(src, dst, cap=None):
+    """Copy a built case to dst as it is, but for the output format and an end at most cap (CAP) steps after its start."""
     _copy(src, dst)
     start, end, dt = _times(dst)
-    cap = f"endTime {start + CAP * dt:.12g};\n" if end - start > (CAP + 0.5) * dt else ""
+    cap = CAP if cap is None else cap
+    cap = f"endTime {start + cap * dt:.12g};\n" if end - start > (cap + 0.5) * dt else ""
     _rewrite(dst / "system/controlDict", lambda t: t + "\n" + cap + OUTPUT)
 
 
@@ -322,6 +326,34 @@ def arm(work, rel, edit):
     return distance(d / "arm.npz", last_time(d), list(np.load(d / "arm.npz")))
 
 
+def chip(work, rel, r, chips=1, arch="bh12", timeout=3600):
+    """Bar b for one tutorial: STEPS steps as shipped on `chips` chips against the float64 solver. Adds `chip`
+    {field: distance}, `chip_grade` and `chip_run` (chips, the clock read during the run, a digest of the fields)."""
+    import numpy as np
+    d = Path(work).resolve() / "chip" / rel
+    if not (d / "ours.npz").exists():
+        shipped(built_dir(Path(work).resolve() / "tutorials", rel), d / "case", cap=STEPS)
+        solve(d / "case", d / "ours.npz")
+    out, rows = d / f"k{chips}", d / f"k{chips}.jsonl"
+    shutil.rmtree(out, ignore_errors=True)
+    rows.unlink(missing_ok=True)
+    p = subprocess.run([sys.executable, "-m", "ttfluid", "run", str(d / "case"), "-n", str(STEPS), "--arch", arch, "--chips",
+                        str(chips), "--no-check", "--out", str(rows), "--write", str(out)], capture_output=True, text=True,
+                       timeout=timeout, cwd=Path(__file__).resolve().parents[1])
+    (d / f"k{chips}.log").write_text(p.stdout + p.stderr)
+    row = json.loads(rows.read_text().splitlines()[-1]) if rows.exists() else {}
+    if p.returncode or "written" not in row:
+        r["chip_grade"] = f"RUN-FAILS rc {p.returncode}: " + " ".join(p.stderr.split())[-160:]
+        return r
+    names = list(np.load(d / "ours.npz"))
+    r["chip"] = e = distance(row["written"], d / "ours.npz", names)
+    r["chip_grade"] = "PASS" if all(v <= BAR_CHIP for v in e.values()) else "FAIL"
+    digest = hashlib.sha256(b"".join(np.ascontiguousarray(_field(row["written"], n)).tobytes() for n in names)).hexdigest()[:12]
+    r["chip_run"] = {"chips": chips, "aiclk": [min(c["min"] for c in row["aiclk"]), max(c["max"] for c in row["aiclk"])],
+                     "steps": STEPS, "digest": digest}
+    return r
+
+
 COLUMNS = (("tutorials", lambda r: True), ("load", lambda r: r["status"] == "LOADS"),
            ("agree with OpenFOAM", lambda r: r.get("grade") == "PASS"), ("pass on a chip", lambda r: r.get("chip_grade") == "PASS"),
            ("refused", lambda r: r["status"] == "REFUSED"), ("no mesh", lambda r: r["status"] == "NO-MESH"),
@@ -361,12 +393,13 @@ def readme(res, path):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("command", choices=("build", "load", "grade", "arm", "readme", "one", "solve"))
+    ap.add_argument("command", choices=("build", "load", "grade", "chip", "arm", "readme", "one", "solve"))
     ap.add_argument("work", help="working directory (build, load) or a case (one)")
     ap.add_argument("--json", help="write every tutorial's record here")
     ap.add_argument("--md", help="write the table here")
     ap.add_argument("--npz", help="solve: where the fields go")
-    ap.add_argument("--tutorial", help="arm: the tutorial, as the table names it")
+    ap.add_argument("--tutorial", help="arm, chip: the tutorial, as the table names it")
+    ap.add_argument("--chips", type=int, default=1, help="chip: how many chips the case runs on")
     ap.add_argument("--edit", nargs=3, metavar=("FILE", "OLD", "NEW"), help="arm: the one text the solver reads changed")
     a = ap.parse_args(argv)
     if a.command == "build":
@@ -377,6 +410,12 @@ def main(argv=None):
         return solve(a.work, a.npz)
     if a.command == "readme":
         return readme(json.loads(Path(a.json).read_text()), a.work)
+    if a.command == "chip":
+        res = json.loads(Path(a.json).read_text())
+        r = chip(a.work, a.tutorial, res[a.tutorial], a.chips)
+        Path(a.json).write_text(json.dumps(res, indent=1, sort_keys=True))
+        print(r["chip_grade"], " ".join(f"{k} {v:.1e}" for k, v in r.get("chip", {}).items()), r.get("chip_run", ""))
+        return
     if a.command == "arm":
         e = arm(a.work, a.tutorial, a.edit)
         print(" ".join(f"{k} {v:.1e}" for k, v in e.items()), "PASS" if all(v <= BAR for v in e.values()) else "FAIL")
