@@ -169,8 +169,9 @@ with `ruff` and a full-history `gitleaks` scan.
   `transonic` and `consistent` switches. Graded on the tutorials aerofoilNACA0012 (Mach 0.72) and squareBend, see
   [docs/accuracy.md](docs/accuracy.md) section 7. squareBend's pieces (the transonic pressure equation, SIMPLEC, a
   mass-flow inlet, k-epsilon with a variable density, heRhoThermo, Sutherland) run in the host solver and not yet
-  on the device. squareBend as shipped (`relTol 0.1`) diverges on the host: set `relTol 1e-6`, `tolerance 1e-12` and
-  `maxIter 20000` in its `system/fvSolution`. In fp32 the pressure
+  on the device. squareBend as shipped (`relTol 0.1`) diverges on the host: give k and epsilon their own
+  entry with `relTol 1e-6`, `tolerance 1e-12` and `maxIter 20000` in its `system/fvSolution`; U, e and p can stay as
+  shipped. In fp32 the pressure
   residual of that case stays near 1.5e-3, so a device run ends on its iteration count and not on the case's
   residualControl. Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
   transfer, radiation. Each is refused by name.

@@ -533,8 +533,13 @@ iteration 2; 4.8e-11 at iteration 12).
 **squareBend as shipped needs a tighter relTol on the host.** The tutorial solves every equation with GAMG to
 `relTol 0.1`. The host solver uses Krylov methods, and a Krylov solve stopped that early leaves k negative where it
 is small (k spans four decades in this case): k is bounded from iteration 5 and the run diverges at iteration 24.
-`relTol 0.01` fails the same way. With `relTol 1e-6`, `tolerance 1e-12` and `maxIter 20000` in `system/fvSolution`
-the run converges as OpenFOAM's does: at iteration 100, where both are still converging (residual of e 3e-3), the
+`relTol 0.01` and `relTol 1e-3` fail the same way. Only k and epsilon need the tighter solve: with
+`"(k|epsilon)"` at `relTol 1e-6`, `tolerance 1e-12`, `maxIter 20000` and U, e and p as shipped, the fields at
+iteration 156 differ from OpenFOAM's shipped run by 0.02 % to 0.09 % rms of their scale (U 2.3e-4, p 8.0e-4,
+T 2.4e-4, k 8.8e-4, epsilon 7.2e-4). OpenFOAM's own entry is a sweep solver, and a sweep keeps a positive field
+positive where a Krylov step does not: with Jacobi sweeps for the transport equations at the shipped `relTol 0.1`
+k stays positive and the run converges too (0.06 % to 0.3 % rms at 156: U 8.2e-4, p 3.0e-3, k 2.5e-3). With
+`relTol 1e-6`, `tolerance 1e-12` and `maxIter 20000` on every equation the run converges as OpenFOAM's does: at iteration 100, where both are still converging (residual of e 3e-3), the
 fields differ from OpenFOAM's shipped run by 0.1 % to 0.5 % rms of their scale (U 9.8e-4, p 3.1e-3, T 9.0e-4,
 k 4.6e-3). At iteration 156, where OpenFOAM meets the case's residualControl, they differ by 0.01 % to 0.05 % rms
 (U 1.7e-4, p 5.4e-4, T 8.9e-5, rho 2.9e-4, k 3.6e-4, epsilon 3.2e-4; largest anywhere 2.0e-3, in epsilon), and the

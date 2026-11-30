@@ -72,7 +72,7 @@ def main():
         log(f"saved sys_geo: n {n} nnz {K.nnz}")
     cur = {}
 
-    def krylov(symmetric):
+    def krylov(symmetric, elliptic=False):
         if not symmetric:
             return linsolve.pbicgstab
 
