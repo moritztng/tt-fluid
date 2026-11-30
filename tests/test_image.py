@@ -39,6 +39,27 @@ def test_put_state_is_the_inverse_of_state():
     assert np.count_nonzero(A) + np.count_nonzero(H) == 4 * n
 
 
+def test_put_state_zeroes_an_inflow_fraction_an_older_state_lacks():
+    """A state saved before inletOutlet's inflow fraction was carried (no "k.outlet.w") still loads: the fraction
+    starts at zero, as OpenFOAM's restart and of_state.py start it, over whatever the image held."""
+    P, n, m = 2, 300, 40
+    sp = {"cells": n, "outlet": m}
+    maps = {f"ids/{s}": np.arange(c) for s, c in sp.items()}
+    maps.update({f"core/{s}": np.arange(c, dtype=np.int32) % P for s, c in sp.items()})
+    maps.update({f"lane/{s}": np.arange(c, dtype=np.int32) // P for s, c in sp.items()})
+    shared = dict(scalars=dict(K=1, P=P), spaces=sp, const_state={},
+                  state=[["k", [], [["cells", 0, 2]]], ["k.outlet", [], [["outlet", 2, 1]]],
+                         ["k.outlet.w", [], [["outlet", 3, 1]]]])
+    img = Image(shared, {0: maps})
+    rng = np.random.default_rng(3)
+    old = {"k": rng.random(n).astype(np.float32), "k.outlet": rng.random(m).astype(np.float32)}
+    A = np.full((P, 4, LANES), 7.0, np.float32)
+    img.put_state(0, A, None, old)
+    back = img.state(lambda k: A, lambda k: None)
+    assert np.array_equal(back["k"], old["k"]) and np.array_equal(back["k.outlet"], old["k.outlet"])
+    assert np.array_equal(back["k.outlet.w"], np.zeros(m, np.float32))
+
+
 def lay(sg, k, W):
     """upload_placed on the host: what W workers per part (kernels/place.cpp) leave in a chip's array, from the staged
     pages, the maps and the arguments they get."""
@@ -273,3 +294,17 @@ def test_contiguous_layout_roundtrip_parts_and_zero_skip(tmp_path):
     big = np.ones((2048, LANES), np.uint32)
     par_zero(big)
     assert not big.any()
+
+
+def test_set_outer_patches_the_outer_cap_when_a_solver_shares_its_value():
+    """An image lowered at n = a linear solver's maxIter (1000, the Medium motorbike images) carries the cap pattern
+    once per such solver loop and once for the outer loop, which is the program's last test. The old single-site
+    assert refused this image; patching the first site would cap a solver instead."""
+    from ttfluid.lower.image_dev import set_outer
+    from ttfluid.resident.encode import C_BIN, C_END, C_FILL, C_UN
+    imm = int(np.float32(1000).view(np.uint32))
+    cap = lambda r: [C_FILL | r << 8, imm, C_BIN["sub"] | 2 << 8 | r << 16, C_UN["ltz"] | 2 << 8]
+    c = np.array([7] + cap(3) + [7, 7] + cap(5) + [7] + cap(4) + [C_END], np.uint32)
+    p = set_outer(c, 1000, 5)
+    assert np.nonzero(p != c)[0].tolist() == [len(c) - 4]
+    assert p[len(c) - 4] == np.float32(5).view(np.uint32)

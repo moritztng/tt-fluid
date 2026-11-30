@@ -102,6 +102,14 @@ def test_verbatim_code_block():
     assert d["f"]["a"]["codeData"] == ["#{ int x; struct s { int y; }; #}"]
 
 
+def test_dictionary_named_in_a_list_entry_is_merged():
+    """`U { $meanOnly; }` inside a list (rhoSimpleFoam/gasMixing/injectorPipe): the entries of meanOnly, in place."""
+    d = foamio.parse_dict_text("meanOnly { mean on; base time; } fields ( U { $meanOnly; } p { $meanOnly; window 2; } );")
+    assert d["fields"] == "( U { mean on ; base time ; } p { mean on ; base time ; window 2 ; } )".split()
+    with pytest.raises(ValueError, match="dictionary used as a value"):
+        foamio.parse_dict_text("a { b 1; } c $a 2;")
+
+
 def test_refuses_other_turbulence_models(tmp_path):
     """A case that asks for a model tt-fluid does not implement is refused, not silently run as another one."""
     import shutil
@@ -111,8 +119,9 @@ def test_refuses_other_turbulence_models(tmp_path):
     shutil.copytree(Path(__file__).parents[1] / "cases" / "pitzDaily", case)
     tp = case / "constant" / "turbulenceProperties"
     tp.write_text(tp.read_text().replace("kOmegaSST", "LRR"))
-    with pytest.raises(ValueError, match="LRR"):
+    with pytest.raises(NotImplementedError, match="constant/turbulenceProperties: model LRR") as e:
         SimpleFoam(case)
+    assert e.value.entries[0][:3] == ("constant/turbulenceProperties", "model", "LRR")
 
 
 def test_dictionary_merge_without_semicolon():
@@ -143,3 +152,65 @@ a
     assert a["second"]["CofR"] == ["(", "3.5", "0", "0", ")"] and a["second"]["lRef"] == ["2"]
     for name, point in (("p1", ["(", "1", "2", "3", ")"]), ("p2", ["(", "4", "5", "6", ")"])):
         assert dict(a[name]) == {"type": ["plane"], "normal": ["(", "1", "0", "0", ")"], "point": point}
+
+
+def test_eval_in_a_verbatim_string_and_degrees():
+    """`#eval "#{ 1.0/3.0 * 180 #}"` (pimpleFoam/LES/planeChannel) and degToRad (pimpleFoam/LES/NACA4412)."""
+    d = foamio.parse_dict_text('a #eval "#{ 1.0/3.0 * 180 #}"; b #eval{ degToRad(180) };')
+    assert float(d["a"][0]) == 60.0 and abs(float(d["b"][0]) - 3.141592653589793) < 1e-15
+
+
+def test_unknown_patch_field_type_is_refused_by_name(tmp_path):
+    """pimpleFoam/RAS/TJunction asks for uniformTotalPressure: the file, the patch and the type, not a KeyError."""
+    import shutil
+
+    from ttfluid.solver import supported
+    from ttfluid.solver.simple import SimpleFoam
+    case = tmp_path / "pitzDaily"
+    shutil.copytree(Path(__file__).parents[1] / "cases" / "pitzDaily", case)
+    f = case / "0" / "p"
+    f.write_text(f.read_text().replace("zeroGradient", "uniformTotalPressure", 1))
+    with pytest.raises(supported.Refused) as e:
+        SimpleFoam(case)
+    assert e.value.entries[0][0] == "0/p" and e.value.entries[0][2] == "uniformTotalPressure"
+
+
+def test_field_files_as_three_tutorials_write_them(tmp_path):
+    """snappyHexMesh/addLayersToFaceZone writes dimensions by unit name, atmDownstreamDevelopment keeps variables
+    beside the patches of boundaryField, and turbulentFlatPlate's k-epsilon setup asks epsilonWallFunction for
+    lowReCorrection: all three are read as OpenFOAM reads them; a blending other than stepwise is refused by file,
+    patch and key."""
+    import shutil
+
+    from ttfluid.solver import supported
+    from ttfluid.solver.simple import SimpleFoam
+    assert foamio._dimensions(["[", "m^2/s^2", "]"]) == foamio._dimensions("[ 0 2 -2 0 0 0 0 ]".split())
+    assert foamio._dimensions(["[", "m", "s^-1", "]"]) == [0, 1, -1, 0, 0, 0, 0]
+    assert foamio._dimensions(["[", "kg/m/s^2", "]"]) == [1, -1, -2, 0, 0, 0, 0]
+    with pytest.raises(ValueError, match="furlong"):
+        foamio._dimensions(["[", "furlong", "]"])
+    case = tmp_path / "pitzDaily"
+    shutil.copytree(Path(__file__).parents[1] / "cases" / "pitzDaily", case)
+    p, eps = case / "0" / "p", case / "0" / "epsilon"
+    plain = foamio.read_field(p)
+    p.write_text(p.read_text().replace("[0 2 -2 0 0 0 0]", "[m^2/s^2]").replace("boundaryField\n{", "boundaryField\n{\n    kappa 0.4;"))
+    named = foamio.read_field(p)
+    assert "[m^2/s^2]" in p.read_text() and "kappa 0.4;" in p.read_text()
+    assert named["dimensions"] == plain["dimensions"] and list(named["boundary"]) == list(plain["boundary"])
+    from conftest import set_model
+    set_model(case, "kEpsilon")
+    SimpleFoam(case)
+    eps.write_text(eps.read_text().replace("epsilonWallFunction;", "epsilonWallFunction; lowReCorrection on;", 1))
+    s = SimpleFoam(case)
+    assert sorted(b.low for b in s.turb.epsilon.bc.values() if hasattr(b, "low")) == [False, True]
+    eps.write_text(eps.read_text().replace("stepwise;", "max;", 1))      # OpenFOAM wrote the default out
+    with pytest.raises(supported.Refused) as e:
+        SimpleFoam(case)
+    assert e.value.entries[0][0] == "0/epsilon" and e.value.entries[0][1].endswith(" blending")
+
+
+def test_a_coupled_solve_states_one_tolerance_per_component():
+    from ttfluid.solver.simple import _scalar
+    assert _scalar(["(", "1e-05", "1e-05", "1e-05", ")"]) == 1e-5 and _scalar(["0.1"]) == 0.1 and _scalar(None, 2.0) == 2.0
+    with pytest.raises(NotImplementedError, match="per component"):
+        _scalar(["(", "1e-05", "1e-06", "1e-05", ")"])

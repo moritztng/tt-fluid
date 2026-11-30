@@ -400,7 +400,7 @@ to the residual OpenFOAM's 67 iterations reach, and is compared with a converged
 bar is how far OpenFOAM's own 67-iteration run is from that converged run. `bench/fieldgrade.py RUN REF --bar U=1.24e-3 --bar p=9.1e-3`
 prints the grade for a device state or an OpenFOAM time directory.
 
-## 6. interFoam against OpenFOAM v2412 (damBreak, laminar; DTCHull, k-omega SST)
+## 6. interFoam against OpenFOAM v2412 (damBreak, laminar and k-epsilon; DTCHull, k-omega SST)
 
 The case is the damBreak tutorial (`cases/damBreak`, 2,268 cells): a water
 column collapses under gravity, runs along the floor, hits an obstacle and splashes. Every reference is OpenFOAM v2412
@@ -486,6 +486,120 @@ by 0.16 %. A chip in a full box is as fast as a chip alone. All 32 alpha fields 
 One simulated second of this case (50,000 steps) is 0.89 h of the box for 32 cases, 0.224 $ a case at the box's
 8.04 $/h (`bench/per_dollar.py`). There is no GPU number to set against it yet.
 
+**The settings beside the tutorial's.** Each entry below was graded by running OpenFOAM with it and the solver with
+it, from OpenFOAM's state at t = 0.2 s with every solve at 1e-14, on both the face and the cell-centric form (bar
+1e-9). The arm is the solver reading the entry as the tutorial's value: it has to miss the bar by orders. The schemes
+for non-orthogonal meshes were graded on the same case with its points sheared by 16.7 degrees. The last column is the
+device program in single precision on the emulator against the double-precision solver, two steps at 1e-7 solves
+(alpha, U, p_rgh; bars 3e-6, 3e-5, 3e-5).
+
+| entry | worst field against OpenFOAM | read as the tutorial's | emulator |
+|---|---|---|---|
+| `MULESCorr no` | 2.2e-13 | alpha 7.0e-3 | 1.0e-7, 1.6e-6, 2.7e-6 |
+| `nAlphaSubCycles 2` | 1.9e-10 | alpha 5.4e-3 | 8.7e-7, 3.0e-6, 3.1e-6 (3 sub-cycles) |
+| `MULESCorr no`, `nAlphaSubCycles 3` | 2.2e-13 | alpha 5.0e-3 | 2.6e-7, 2.7e-6, 2.1e-6 |
+| `nOuterCorrectors 3` | 4.3e-11 | U 7.0e-3 | 3.5e-7, 8.1e-7, 2.5e-6 |
+| laplacian and snGrad `orthogonal` | 1.4e-10 | U 1.4e-2 | 5.3e-7, 2.0e-6, 2.5e-6 |
+| `uncorrected` | 1.4e-10 | U 1.4e-2 | 5.3e-7, 2.7e-6, 3.9e-6 |
+| `limited corrected 0.33` | 1.4e-10 | U 1.6e-2 | 5.2e-7, 1.8e-6, 3.5e-6 |
+| `nNonOrthogonalCorrectors 1` | 1.3e-10 | U 6.3e-4 | 5.1e-7, 2.5e-6, 3.8e-6 |
+| `limited corrected 0.33`, `nNonOrthogonalCorrectors 2` | 1.3e-10 | U 3.8e-5 (one of two) | 5.4e-7, 4.4e-7, 3.5e-6 |
+| `div(rhoPhi,U) Gauss vanLeerV` | 1.1e-10 | U 3.2e-2 | 3.7e-7, 1.8e-6, 2.7e-6 |
+| `div(rhoPhi,U) Gauss limitedLinear 0.2` | 1.0e-10 | U 3.8e-2 | 5.0e-7, 1.2e-6, 2.3e-6 |
+| `div(phirb,alpha) Gauss vanLeer` | 4.3e-11 | U 1.2e-1 | 3.2e-7, 1.3e-6, 4.1e-6 |
+| `div(phirb,alpha) Gauss interfaceCompression` | 4.6e-11 | U 1.3e-1 | 2.9e-7, 2.1e-6, 2.6e-6 |
+| `constantAlphaContactAngle` walls (45 degrees, `limit gradient`), `MULESCorr no`, 2 sub-cycles | 2.2e-13 | U 7.6e-3 (walls read as `zeroGradient`) | 1.3e-7, 1.5e-6, 3.7e-6 |
+| the same walls, `MULESCorr yes` | 9.7e-11 | U 7.6e-3 | 3.3e-7, 2.4e-6, 3.8e-6 |
+
+On one Blackhole chip (anx-glx chip 29, aiclk 1350, 3 runs of 2 damBreak steps from OpenFOAM's 0.2 s state, fp32, solves 1e-7):
+
+| entries on the chip | chip vs fp32 emulator (bar 1e-5) | chip vs fp64 host (bars 3e-6, 3e-5, 3e-5) | chip vs OpenFOAM v2412 | failing arm | sha |
+|---|---|---|---|---|---|
+| `MULESCorr no`, 3 sub-cycles | 9.5e-7, 2.2e-6, 5.4e-6 | 9.9e-7, 6.9e-7, 5.6e-6 | 9.9e-7, 6.9e-7, 5.6e-6 | graded as the tutorial's entries: alpha 1.2e-2 | 9b35ad9 |
+| the tutorial's entries (`MULESCorr yes`, 1 sub-cycle) | 4.2e-7, 1.7e-6, 5.0e-6 | 6.6e-7, 1.2e-6, 3.0e-6 | | | 9b35ad9 |
+| 45 degree contact-angle walls, `MULESCorr no`, 2 sub-cycles | 4.2e-7, 1.1e-6, 3.3e-6 | 4.2e-7, 7.2e-7, 2.7e-6 | 4.2e-7, 7.1e-7, 2.7e-6 | walls read as `zeroGradient`: alpha 1.8e-3 | 59734d3 |
+
+Columns are alpha, U, p_rgh. Three outer correctors have no chip number: that program's circular buffers are 37 KB over the
+core's L1 region. The other rows of the table above are emulator readings.
+
+The contact-angle wall is also graded on its own tutorial, capillaryRise (20 x 400 cells, 1 mm wide): from rest 7.6e-14 and from a
+developed meniscus 3.6e-14 against OpenFOAM, with the wall read as `zeroGradient` p_rgh off by 5.7. On the emulator that case reads
+alpha 2.0e-7 and U 4.4e-7 against the fp64 solver but p_rgh 3.2e-5, just over the 3e-5 bar: the fp32 solver on the host alone is
+1.9e-5 from fp64 there. That reading is open.
+
+interFoam corrects the flux it starts from: before the first step it solves `laplacian(pcorr) == div(phi)` (solver entry `pcorr`)
+and subtracts that flux, so a state written with loose solves, or a case with no `phi` file at all, starts divergence-free. With
+that in the solver the tutorial's own capillaryRise state at 0.05 s (flux divergence 2e-7) steps to 2.4e-14 of OpenFOAM; before,
+p_rgh was off by 2e-7. damBreak started at 0.2 s with the `phi` file removed agrees to the bar, and with the correction switched
+off it does not (tests/test_interfoam.py `test_start_without_a_flux_file`).
+
+Wave patches (`waveVelocity`, `waveAlpha`), three steps from OpenFOAM's state, host fp64 against OpenFOAM, bar 1e-9, both backends:
+
+| case | worst of alpha, U, p_rgh, phi | failing arm, first step |
+|---|---|---|
+| StokesI inlet during its ramp (active absorption), `shallowWaterAbsorption` outlet, 3 alpha sub-cycles, 100 x 15 cells | 1.4e-10 | both patches frozen at the start values: U 2.8e-2 |
+| the same case at 12 s, the wave at the outlet | 4.7e-12 | both frozen U 3.2e-2; the outlet alone U 5.0e-3 |
+| StokesII inlet during its ramp, 100 x 11 cells | 7.2e-11 | |
+| StokesII at 12 s | 3.0e-12 | read as StokesI: U 0.22 |
+| StokesV at 12 s, 150 x 14 cells (during the ramp 1.6e-11) | 1.2e-12 | read as StokesII: U 3.8e-2 |
+| Boussinesq solitary wave as the crest enters, 100 x 30 cells | 6.9e-12 | read as Grimshaw: U 0.17 |
+| Grimshaw solitary wave, 3D 70 x 4 x 8 cells with an open top whose faces reverse (2 correctors; 3 correctors 4.5e-13, 2 outer correctors 1.5e-12) | under 1e-9 on 3 steps | read as Boussinesq: fails; top reading phi: 3.4e-6 |
+| McCowan solitary wave, same mesh | 2.1e-12 | read as Grimshaw: fails |
+| cnoidal wave at 12 s, 150 x 14 cells (during the ramp 1.9e-11; elliptic parameter 0.99789999999994516 as in OpenFOAM's log) | 2.9e-12 | read as StokesI: fails |
+| stream function wave at 12 s, 200 x 16 cells (during the ramp 7.2e-11) | 1.1e-12 | read as StokesI: fails |
+| irregular multi-directional sea, 1482 components, 3D 75 x 4 x 12 cells, at 12 s (at 1 s 4.6e-12) | 1.2e-12 | phases dropped: fails |
+| StokesI on the tutorial's own mesh (37,500 cells), from 0.97 s | alpha 5.4e-12, p_rgh 5.5e-12, U 1.2e-9, phi 3.2e-9 (OpenFOAM against itself 9.8e-10): no verdict | both frozen: U 1.7e-2 |
+
+The inlet model is recomputed whenever the time index changes, and alpha sub-cycling changes it: with three sub-cycles the inlet
+level and velocity are those of each sub-cycle's own time, then of the new time at the momentum assembly. The water level the
+active absorption measures is a sequential sum over the patch faces (the still level sits on a face edge, so the order of the sum
+decides which faces count as wet). The references are written with every solve at 1e-18 and PCG: p_rgh carries the 5880 Pa
+hydrostatic jump, and at 1e-14 the solver tolerance alone shows as 1e-7 in U. On the tutorial's own mesh the last row is over the
+bar by a factor of three in phi; two OpenFOAM runs of that step that differ only in the pressure solver (PCG, GAMG) are themselves
+9.8e-10 apart in phi, so the bar sits at OpenFOAM's own spread there. Under the fleet rule for such rows (pass when both are under the bar, fail when ours is over and OpenFOAM's spread is under a tenth of it) the row has no verdict: OpenFOAM is not reproducible from its own state there. StokesV keeps StokesI's wave number in the level and the velocity, as OpenFOAM does: its fifth-order solve supplies the
+expansion parameter alone (0.0775691930568 for the tutorial, OpenFOAM's log to 14 digits). The open top of the Grimshaw and McCowan tutorials is a totalPressure patch that names rhoPhi as its flux. Only the alpha
+equation writes rhoPhi, so the faces that count as inflow stand through the pressure correctors of an outer corrector while phi
+changes under them; the patch reads the flux its entry names and multiplies the dynamic term by the density's patch value. McCowan's
+level and constants come from Newton iterations OpenFOAM stops at a residual of 1e-5, repeated here loop for loop. The cnoidal model's elliptic parameter is the best of
+OpenFOAM's scan in steps of 1e-4, its elliptic functions the same arithmetic-geometric mean loops. The irregular sea adds its components in the
+dictionary's order. All nine laminar/waves tutorials of OpenFOAM v2412 now open on the host.
+
+Wave patches in the device program (`test_wave_program` and one run per model). A wave patch has a part that depends on time
+alone (the model's level, its velocity per face and its alpha) and a part that depends on the state (the water level the
+absorption measures at the patch). The time part is built on the host as a table with one row per step and per alpha sub-cycle
+and travels as state of the program; the absorption is traced, so it reads the level of the device's own fields. Two steps of the
+program in single precision (emulator, linear solves at 1e-7) against the fp64 host from OpenFOAM's state, relative to each
+field's maximum, bars 3e-6 (alpha), 3e-5 (U), 3e-5 (p_rgh):
+
+| model | alpha | U | p_rgh |
+|---|---|---|---|
+| StokesI | 2.2e-7 | 1.4e-5 | 1.8e-6 |
+| StokesII | 1.7e-7 | 8.3e-6 | 1.7e-7 |
+| StokesV | 2.7e-7 | 6.2e-6 | 1.9e-6 |
+| Boussinesq | 1.2e-6 | 1.4e-5 | 8.6e-7 |
+| Grimshaw | 3.6e-7 | 7.5e-6 | 2.3e-7 |
+| McCowan | 3.6e-7 | 5.7e-6 | 2.9e-7 |
+| cnoidal | 2.0e-7 | 7.6e-6 | 1.1e-6 |
+| streamFunction | 3.3e-7 | 4.7e-6 | 5.3e-7 |
+| irregularMultiDirectional | 2.6e-7 | 2.8e-6 | 2.9e-6 |
+
+Failing arms (StokesI): the table held at its first row for both steps, 2.2e-2; no reference height, U 1.96e-4.
+
+The second arm is why these runs set a reference height. A wave flume starts from a deep column of still water, so p_rgh
+jumps by rho g h across the surface (5886 Pa in the StokesI tutorial) while the wave moves it by a few pascal, and single
+precision loses the wave under the jump. OpenFOAM's hRef removes it: p_rgh = p - rho (gh - ghRef). `InterFoam(h_ref="auto")`
+(`--h-ref auto` on the mesh runner) fits the height to the start's p_rgh, weighted by cell volume, or takes a height in
+metres; written fields are shifted back, so a written case holds OpenFOAM's p_rgh. It is off unless asked for, and the
+damBreak rows above were graded without it.
+
+Limits of the device wave path: a fixed time step only (an adjustable step changes the table's times, and the program refuses
+it); one program carries the rows of its own steps, so a run longer than one program's window needs the next table loaded;
+the patch level is a plain single-precision sum over the patch.
+
+On one Blackhole chip the coarse StokesI case (1,500 cells, two steps, three runs, aiclk 1350) reads the fp64 solver to
+5.1e-7 in alpha, 1.1e-5 in U and 3.1e-6 in p_rgh, inside the bars; the same program built without a reference height
+misses them (U 4.9e-4). The Grimshaw case (2,240 cells, 3D) does not fit one chip's circular-buffer memory yet.
+
 ### DTCHull: k-omega SST and local time stepping
 
 The case is OpenFOAM's `multiphase/interFoam/RAS/DTCHull` tutorial as shipped: a ship hull (the Duisburg Test Case)
@@ -517,7 +631,33 @@ momentum matrix reuses the velocity gradient the turbulence model computed a ste
 that (the numbers above). The device program computes the gradient where it is used. OpenFOAM with and without the
 entry differ by 2.5e-6 in U after one step.
 
-Not graded: any other interFoam case, any turbulence model but k-omega SST with interFoam, the adjustable time step on the device.
+### RAS damBreak: k-epsilon with variable density
+
+The tutorial `multiphase/interFoam/RAS/damBreak` sets `density variable` in turbulenceProperties. OpenFOAM then runs
+k-epsilon with the mixture's density in every term, transported by the mass flux, and starts from nut as written.
+Three steps from the tutorial's own state at 0.2 s (OpenFOAM v2412, every solve at 1e-14), relative to each field's
+largest value: U 1.4e-10, p_rgh 6.1e-12, alpha.water 1.9e-12, k 1.5e-10, epsilon 9.4e-11, nut 4.0e-11, on both
+forms (bar 1e-9). Read as `density uniform`, k is 2.7e-2 off after one step. k-epsilon with `density uniform` and
+k-omega SST with `density variable` are refused until graded.
+
+The whole tutorial as shipped (adjustable step, maxCo 1, its own tolerances) from rest to 1 s, our fp64 solver against
+OpenFOAM: the water front along the floor and the retained volume agree to under 0.005 % of the tank length and of the
+volume at every write time from 0.1 to 0.45 s (bars 0.5 % and 0.1 %), in 345 steps to OpenFOAM's 343. OpenFOAM run
+again with every solve at 1e-14 lands as close to its own shipped run. alpha stays within [-3.3e-4, 1 + 2.2e-4] at
+the write times, the same as OpenFOAM's [-3.4e-4, 1 + 2.2e-4]. Read as `density uniform` the front still agrees, the
+depth at the left wall is 0.3 % low by 0.45 s and alpha overshoots to 1 + 8.8e-4.
+
+In the device program, fp32 on the emulator, two steps from the 0.2 s state against the fp64 solver: alpha.water
+4.1e-7, U 1.4e-6, p_rgh 3.2e-6, k 4.6e-7, epsilon 3.6e-7, nut 9.3e-7. Built as `density uniform`, U is 1.2e-3 off.
+
+On one Blackhole chip, the same two steps: against the emulator alpha.water 4.8e-7, U 9.8e-7, p_rgh 3.8e-6, k 3.8e-7,
+epsilon 5.0e-7, nut 6.3e-7 (bar 1e-5); against the fp64 solver 7.1e-7, 4.6e-7, 2.2e-6, 5.2e-7, 5.1e-7, 7.9e-7. Graded
+against the fp64 solver read as `density uniform`, the same chip fields fail (U 1.2e-3, k 3.5e-2). The tutorial from
+rest on the chip at a fixed step of 0.0005 s (the device has no adjustable step), against OpenFOAM at the same step:
+front within 0.0098 % of the tank length and volume within 0.0031 % at 0.1 s and 0.45 s, 900 steps in 9.7 s of
+device time.
+
+Not graded: other turbulence models with interFoam, the adjustable time step on the device.
 
 ## 7. Compressible flow against OpenFOAM v2412 (rhoSimpleFoam, aerofoilNACA0012)
 
@@ -592,8 +732,157 @@ iterations 100 and 156), and the mass flow through the outlet is within 0.012 % 
 fields differ from OpenFOAM's shipped run by 0.1 % to 0.5 % rms of their scale (U 9.8e-4, p 3.1e-3, T 9.0e-4,
 k 4.6e-3). At iteration 156, where OpenFOAM meets the case's residualControl, they differ by 0.01 % to 0.05 % rms
 (U 1.7e-4, p 5.4e-4, T 8.9e-5, rho 2.9e-4, k 3.6e-4, epsilon 3.2e-4; largest anywhere 2.0e-3, in epsilon), and the
-host's residuals (U 6.8e-5, e 2.7e-4, p 4.5e-5) are at OpenFOAM's (Uz 9.8e-5, e 3.3e-4, p 4.6e-5). The case does not
-run on the device yet.
+host's residuals (U 6.8e-5, e 2.7e-4, p 4.5e-5) are at OpenFOAM's (Uz 9.8e-5, e 3.3e-4, p 4.6e-5). 
+
+**squareBend on the device.** One Blackhole chip runs the tutorial's 112,000 cells in fp32 for the same 156
+iterations (host=anx-glx chip=30 sha=1c6ff28 aiclk=1350, the transonic pressure equation solved by BiCGStab with the
+program's multigrid cycle). With k and epsilon at `relTol 1e-6` and U, e and p as shipped (n=156, 14.2 s, digest
+fafb8110d267b0e5) the fields at 156 differ from OpenFOAM's shipped run by 0.009 % to 0.04 % rms of their scale
+(U 1.2e-4, p 3.6e-4, T 9.0e-5, k 3.0e-4, epsilon 2.2e-4, nut 3.5e-4; largest anywhere 1.4e-3, in nut), and the
+pressure drop is 58,087 Pa against OpenFOAM's 58,120 Pa (-0.06 %). With the case's fvSolution untouched and
+`--tsolve jacobi` (n=156, 7.6 s, digest 8020ccef4fc12020) they differ by 0.04 % to 0.22 % rms (U 6.0e-4, p 2.2e-3,
+T 4.3e-4, k 1.7e-3, epsilon 1.5e-3, nut 1.2e-3; largest 8.6e-3, in epsilon) and the drop is 58,368 Pa (+0.43 %).
+The outlet mass flow is within 0.012 % of OpenFOAM's in both. Both chip states are as near to OpenFOAM as the
+fp64 host's with the same solves (above). There is no band to pass here: OpenFOAM's own drop still moves 2.7 %
+over its last 56 iterations, so these are distances and not a verdict. Over the first three iterations, where
+every solve stops at `relTol 0.1`, chip and fp32 emulator take different iteration counts and their fields differ
+by up to 2.5 % of scale; the 156-iteration states above are what is compared with OpenFOAM. What fails: the
+shipped tolerances with Krylov transport solves diverge at iteration 24 (host, above); that arm was not run on the
+chip.
+
+### rhoPimpleFoam (host solver)
+
+The transient solver is graded in the host solver on the tutorial `compressible/rhoPimpleFoam/RAS/cavity` (400 cells,
+k-omega SST, energy in h, Euler, two PISO correctors). Both sides start from OpenFOAM's state at 0.5 s and solve every
+linear system to 1e-14. The pressure sits at 1e5 Pa and varies by 0.06 Pa over the cavity, so OpenFOAM's own steps
+move when only the preconditioner of its pressure solve changes (DIC to diagonal). That movement is the floor, and the
+bar is five to ten times it.
+
+| after two steps | host against OpenFOAM | OpenFOAM against itself | bar |
+|---|---|---|---|
+| U | 1.0e-9 | 9.4e-10 | 1e-8 |
+| h | 1.8e-10 | 6.2e-10 | 1e-8 |
+| rho | 6.0e-12 | 1.5e-11 | 1e-10 |
+| k | 1.6e-9 | 2.0e-9 | 1e-8 |
+| omega | 9.4e-10 | 8.1e-10 | 1e-8 |
+| p, over its range | 8.6e-6 | 3.3e-5 | 2.5e-4 |
+
+Arms that fail the bar: the enthalpy equation without dpdt (h 3.0e-7), the kinetic energy's time derivative against
+a wrong old level (h 4.9e-7), and the pressure equation without psi ddt(p) (p off by more than its range). The
+tutorial as shipped (`relTol 0.1` smoothers) is not graded yet: after 100 steps the host's U differs from OpenFOAM's
+by 0.25 % rms, which is two different linear solvers at loose tolerances in a start-up transient. The test is
+`tests/test_rho_pimple.py`.
+
+With the energy in e (the same case with `sensibleInternalEnergy`, `div(phi,e)` and `div(phiv,p) Gauss linear`) e
+after one step reads OpenFOAM to 1e-15, and 2e-8 without the pressure work. After two steps it is 2.1e-9 off, with
+OpenFOAM 1.5e-9 from itself: the work term multiplies a divergence good to 1e-9 by 1e5 Pa.
+
+The tutorial `compressible/rhoPimpleFoam/RAS/aerofoilNACA0012` (16,000 cells, Mach 0.58, k-omega SST, energy in e,
+one non-orthogonal corrector, freestream patches and a waveTransmissive outlet) is the second case. Both sides start
+from OpenFOAM's state at 0.01 s (500 steps of the tutorial as shipped) and solve every linear system to 1e-14. Here
+the pressure varies by 3.7e4 Pa, so OpenFOAM's own floor is low: with other linear solvers its fields move by at
+most 1.2e-11 over three steps.
+
+| after two steps | host against OpenFOAM | bar |
+|---|---|---|
+| U | 3.2e-13 | 1e-10 |
+| p, over its range | 1.4e-12 | 1e-10 |
+| e | 2.0e-12 | 1e-10 |
+| rho | 7.9e-13 | 1e-10 |
+| k | 9.3e-13 | 1e-10 |
+| omega | 4.1e-12 | 1e-10 |
+| nut | 5.8e-12 | 1e-10 |
+
+Arms that fail the bar after one step: the flux correction of the time derivative kept on the freestream patches
+(p 2.6e-4), alphat with the density of the new step instead of the one it was stored with (e 2.3e-8), and the outlet
+as a freestreamPressure patch instead of waveTransmissive (p 1.8e-4). The device program of this case follows the host solver on the emulator in single precision (initial residuals
+of U, e, p, k and omega over two steps to 1e-3, `tests/test_emulator.py`); the temperature moves by 32 K here, so
+the energy is resolved. On one Blackhole chip the tutorial as shipped runs its first 500 steps (0.01 s) in 2.5 s
+(host=anx-glx chip=30 sha=42e2bb2 aiclk=1350 n=500 digest 9f248c22209319b7): the chip's fields differ from the fp64
+host solver's at the same step by 8e-6 to 1.3e-4 rms of their scale (U 8.1e-6, p 2.0e-5, T 6.1e-5, k 6.4e-5,
+omega 1.3e-4; largest anywhere 9.3e-3, in omega), where the host itself is 1e-4 to 1.8e-3 rms from OpenFOAM's
+shipped run (both at the tutorial's loose linear tolerances, so that is not a tight comparison). No bar was set
+for the chip run before it was read: it is a distance.
+
+As shipped (its own tolerances, 500 steps from the start to 0.01 s) the host solver's state differs from OpenFOAM's
+by U 9.9e-5 rms (4.2e-3 at the worst cell), p 2.7e-5 rms of its range, T 5.5e-4 rms of its 32 K range, k 9.1e-4 and
+omega 1.8e-3 rms. That is two different linear solvers at loose tolerances in a start-up transient and is not a
+grade.
+
+The third case is the tutorial `compressible/rhoPimpleFoam/LES/pitzDaily` (12,225 cells, the one-equation model
+kEqn with the density in every term, three outer correctors, fixed-temperature walls, waveTransmissive outlet) in
+the part of it the solver has: Euler for backward, `div(phi,e) Gauss limitedLinear 1` for LUST, hConst for eConst
+and a fixedValue inlet for turbulentInlet. Two steps from OpenFOAM's state at 0.002 s, linear solves at 1e-14:
+U 5.3e-12, p 1.6e-12, e 3.7e-13, k 1.3e-12, nut 1.9e-12, where OpenFOAM against itself reads at most 1.1e-12; bar
+1e-10. Arms that fail: the k equation without the density (k 2.9e-2), alphat's zeroGradient walls read as wall
+functions (e 2.6e-5), and the first step's old kinetic energy taken anew in every outer corrector (e 4.8e-7). 
+
+The same state with the tutorial's own dictionaries (backward, `div(phi,e) Gauss LUST grad(e)`, eConst with Cv 712,
+turbulentInlet; only the linear tolerances differ), three steps so that backward takes its level before the old one
+twice: U 3.6e-12, p 1.5e-12, e 2.6e-11, rho 3.3e-13, k 1.5e-12, nut 2.2e-12, bar 1e-10. e is Cv (T - Tref) with
+eConst, 160 times smaller than under hConst's level, hence its larger relative reading. Arms that fail: the
+outlet's waveTransmissive with Euler's weights (p 6.5e-4), the fields before the old level without their density
+(U 7.3e-5), the second step's kinetic energy before the old one taken as the run's first K instead of the first
+step's first outer corrector's (e 1.0e-4), the inlet drawn once before the first step as pimpleFoam does
+(U 3.5e-3), limitedLinear for LUST (e 3.8e-3) and hConst for eConst (e off by its level). The first step of such a run is Euler, as OpenFOAM's is without old-time files.
+
+A run continued from a state that carries them (the tutorial's own run stopped at 0.002 s, with `U_0`, `rho_0`,
+`p_0`, `k_0`, `phi_0` and `uniform/time`) is backward from its first step. Two steps: U 3.6e-12, p 7.9e-13,
+e 1.5e-11, rho 2.0e-13, k 1.5e-12, bar 1e-10. What OpenFOAM does there, each found by measurement: the energy has
+no file, yet it is backward at once, with both older levels the start value (the thermo model makes them where p
+has them); K's older levels are made from U's (createK.H), and its old level is then the start's, not the first
+outer corrector's as on a fresh start. Arms that fail: a first step that ignores the files (e 9.8e-3), K's old
+level from the first corrector (e 5.0e-4), the energy before the old level as zero (e 0.44). A state with the
+files but without `uniform/time`, or with one of them missing, is refused: OpenFOAM takes those differently. On
+the device this start is refused too.
+
+With PIMPLE `consistent yes` added to those dictionaries (and a fixed inlet), three steps: U 8.1e-13, p 1.1e-12,
+e 2.5e-11; the pressure corrector without SIMPLEC's rAtU is 1.2e-5 off in e, which fails. The emulator check
+below passes with it at the same bars.
+
+The fourth case is the tutorial `compressible/rhoPimpleFoam/RAS/angledDuct` (28,000 cells, k-epsilon, a
+DarcyForchheimer zone, a mass flow rate inlet with turbulentIntensityKineticEnergyInlet and
+turbulentMixingLengthDissipationRateInlet, `SIMPLErho yes`, `turbOnFinalIterOnly no`, p and pFinal relaxed by a
+table of the time, 50 outer correctors under a residualControl), from its start, linear solves at 1e-14 on both
+sides. With the tutorial's own PIMPLE dictionary (the criteria are never met in two steps, so both codes run 50
+outer correctors a step) the state after the second step reads U 1.6e-10, p 5.0e-11, T 1.3e-12, rho 1.4e-12,
+k 1.8e-10, epsilon 8.1e-11, nut 1.2e-10. With three outer correctors and no residualControl, two steps: 4.9e-10 or
+better in every field. The outer residualControl is read on two variants with 12 outer correctors whose criteria
+are met: by `tolerance 0.2` alone OpenFOAM runs 12 correctors in the first step and 2 in the second, by
+`relTol 0.3` alone 7 and 12; the host solver runs the same counts and reads 4.8e-9 and 6.0e-8 at worst after the
+second step. Ignoring the residualControl there runs 24 correctors and is off by 0.6 in U. The repository's test
+is the same case with the duct shortened to 4,400 cells, eight outer correctors and a residualControl met in the
+first step after five: 1.5e-10 or better over two steps, bar 1e-8, corrector counts equal. Arms that fail it: the
+residualControl ignored (U 0.71), SIMPLErho read as no (rho 0.41), p relaxed with the factor of time zero
+(p 0.64), no porous zone (U 0.43), and the two inlets' stored patch value moved when the matrix is built rather
+than after the solve (k 1.8e-4). The last one is what OpenFOAM does with every inletOutlet-like condition:
+updateCoeffs moves the value the matrix takes, and the stored patch value, which the gradient of the laplacian's
+non-orthogonal correction reads, follows at the evaluation after the solve. The device program refuses SIMPLErho,
+`turbOnFinalIterOnly no`, a porosity model, field relaxation of p and a residualControl of the outer correctors
+(its corrector count would depend on the state); these run in the host solver only.
+
+With the tutorial's own linear solver settings (smoothSolver with `relTol 0.1`, which is one or two symGaussSeidel
+sweeps a solve in OpenFOAM) the host solver does not get through the first time step: it solves those entries by
+PBiCGStab to the same relTol, which is not a smoother: after the 24th outer corrector the epsilon it returns is
+negative in places (-417), the eddy viscosity bounded from it is huge, and the next corrector's U and e blow up. With
+U, e, k and epsilon solved to 1e-12 and p as shipped the step completes. So the case is read at tight linear
+tolerances only, and a run with the dictionaries as shipped needs those four entries tightened.
+
+As a device program in single precision on the emulator (the same state with backward, eConst and LUST, a fixed
+inlet since turbulentInlet draws other numbers on a device), three steps against the float64 host solver: U 1.4e-6
+and k 4.3e-7 of their largest value (bar 5e-6), p 1.5e-5, T 4.2e-5 and rho 2.8e-5 of their range (bar 1e-4; the
+host itself is 4e-11 from OpenFOAM here). The initial residuals of p and k follow the host's to 1.5e-4 (bar 5e-4);
+U's and e's residuals (3e-7, 1e-5) are below what single precision resolves of them and are not in the check, the
+fields are. With Euler's weights in the program the fields are off by up to 2.0e-3 (p) and k's residual by 4.6e-3,
+which fails. Not on a chip yet.
+
+The device program in single precision follows the host solver on the emulator: over three steps of the same case the
+initial residuals of U, p, k and omega agree to 1e-3, and a program with ddt(U) in place of ddt(rho, U) does not
+(`tests/test_emulator.py`). The enthalpy is not part of that check. The lid moves at 1 m/s, the temperature varies by
+3e-5 K, and h then varies by 0.03 J/kg on a level of 3e5, which is one unit of single precision. On one chip (host=anx-glx
+chip=30 sha=0350268 aiclk=1350 n=100, 1 s of the tutorial in 0.42 s, digest aa5b565a23923525) U, k and omega are
+within 6.3e-7 rms of the fp64 host solver's, p within 4.5e-4 of its 0.06 Pa range and T within 3.0e-5 of its range,
+which is the unresolved temperature above.
 
 ## 8. Buoyant flow against OpenFOAM v2412 (buoyantSimpleFoam, buoyantCavity)
 
@@ -637,6 +926,64 @@ digits of that span (third row of the table: the walls no longer balance). The f
 anchors p_rgh once to zero in the reference cell. Three iterations of the device program's emulator then read the
 float64 host solver's residuals to 2.3e-4 (bar 1e-3, `tests/test_emulator.py`); without the buoyancy flux that test
 fails.
+
+### buoyantPimpleFoam
+
+The transient solver is graded on the tutorial `heatTransfer/buoyantPimpleFoam/hotRoom`
+as shipped (4,000 cells, k-epsilon, energy in h, a closed room with a heated patch of floor and a ceiling with a heat
+capacity, lumpedMassWallTemperature), first in the float64 host solver, then on one chip.
+
+**Two time steps.** From OpenFOAM's own state, every linear solve of both sides at 1e-14. Largest difference per field,
+relative to the field's range (p_rgh, dpdt, h, rho) or largest magnitude:
+
+| from | U | h | rho | p_rgh | k | epsilon | dpdt |
+|---|---|---|---|---|---|---|---|
+| the start | 4.0e-9 | 1.1e-10 | 2.2e-12 | 1.5e-9 | 3.2e-9 | 3.0e-9 | 6.0e-10 |
+| 200 s | 2.8e-7 | 4.2e-9 | 5.9e-11 | 7.1e-8 | 2.1e-8 | 1.2e-8 | 7.5e-8 |
+| OpenFOAM against itself, 200 s | 2.9e-7 | 3.5e-9 | 5.0e-11 | 8.0e-8 | 2.6e-8 | 1.5e-8 | 8.3e-8 |
+
+The last row is OpenFOAM with p_rgh solved by DIC-PCG and by diagonal PCG. At 200 s p_rgh spans 0.04 Pa on a level of
+1e5 Pa. After one step h agrees to 5.5e-14 and the ceiling's temperature to 1e-13 K. The bars of
+`tests/test_buoyant_pimple.py` sit about ten times above OpenFOAM's own differences.
+
+The gate fails when it should. After two steps from 200 s: an energy equation without dpdt is off by 4.1e-2 in h,
+without the work of gravity by 1.5e-3; a momentum equation without the buoyancy flux by 0.22 in U; a pressure equation
+without psi ddt(p_rgh) by 0.37 in p_rgh. After one step, against a bar of 1e-11 in h: the kinetic energy's old level
+taken new reads 6.9e-8, a ceiling whose temperature does not move 2.9e-8, and the turbulent heat diffusivity taken
+with the new density instead of the old 1.9e-7.
+
+**Run to 2000 s.** The room is not steady at the tutorial's end, and its answer there depends on how far each linear
+solve is taken: OpenFOAM as shipped and OpenFOAM with every solve at 1e-10 differ by 3.5 % in the heat through the
+floor. The comparison is therefore made with every solve at 1e-10 on both sides.
+
+| at 2000 s | floor | ceiling | ceiling's rise | T at mid height | U at mid height |
+|---|---|---|---|---|---|
+| OpenFOAM v2412, solves at 1e-10 | 26.420 W | -26.363 W | 0.01902 K | | |
+| host solver, solves at 1e-10 | 26.420 W | -26.363 W | to 1e-5 % | to 3.8e-8 K | to 1e-3 % |
+| host solver, no dpdt | +9.7 % | -18.6 % | -21 % | 0.10 K | 2.4 % |
+| OpenFOAM as shipped | +3.5 % | +8.0 % | +5.1 % | 0.039 K | 4.3 % |
+| OpenFOAM as shipped, diagonal PCG | +2.1 % | +3.9 % | +3.5 % | 0.019 K | 1.6 % |
+| host solver, shipped tolerances | +1.8 % | +3.3 % | +3.0 % | 0.017 K | 1.4 % |
+
+Mid height is the line y 2.5, z 5 through the room; U is relative to its largest magnitude there.
+
+**One Blackhole chip, 1000 steps to 2000 s.** The case as shipped with every solve asked to 1e-10, in single
+precision, against OpenFOAM v2412 fp64 at the same tolerances. Three runs on one chip give the same state.
+
+| at 2000 s | floor | ceiling | ceiling's rise | T at mid height | U at mid height |
+|---|---|---|---|---|---|
+| one Blackhole chip | -0.17 % | -0.23 % | -0.01 % | 0.0025 K | 1.0 % |
+| chip, no dpdt | +9.7 % | -18.6 % | -21 % | 0.10 K | 2.5 % |
+| chip, k and epsilon floored at 1e-6 | -1.9 % | -65 % | -31 % | 0.042 K | 16 % |
+| chip, shipped tolerances | +6.1 % | +6.4 % | +3.8 % | 0.042 K | 9.2 % |
+
+The bar is 1 % for each wall's heat, 1 % for the ceiling's rise, 0.01 K in temperature and 5 % in velocity. The chip
+reads the single-precision host solver to the digits shown. The 1000 steps take 10 s at 1350 MHz.
+
+Two settings matter in single precision. The room's epsilon falls to 5e-9, so a floor on k and epsilon of 1e-6 (an
+old single-precision default, now 1e-15) turns the turbulence off and the ceiling goes nearly laminar. And with the
+shipped tolerances the room's answer at 2000 s is not fixed to better than a few percent in either code: OpenFOAM
+as shipped is itself 3.5 % and 8 % off its own tight run.
 
 ## 9. Solver tolerances below single precision
 
@@ -706,3 +1053,33 @@ rounding. Expect the pressure drop over a porous zone on the device to be good t
 Every row has an arm that fails: the device state after 20 or 200 iterations is between 0.4 % and 35 % off the same
 reference, and the tests break each feature once (a rotational pair without its rotation, MRF without the Coriolis
 term, a porous zone with its axes not turned) and require the comparison to fail.
+
+## 11. The OpenFOAM tutorials, one procedure for all
+
+`bench/tutorials.py` builds every v2412 tutorial of the solvers tt-fluid runs with the tutorial's own Allrun, loads
+each, and compares the ones that load with OpenFOAM v2412 in double precision. OpenFOAM first runs the tutorial as
+shipped. From its end state OpenFOAM and the float64 solver both take 10 more iterations or time steps with every
+linear solve at 1e-14, and each solved field must be within 1e-6 of OpenFOAM's (largest difference over the cells,
+relative to the field's largest value). OpenFOAM also runs the same 10 steps on two ranks, and the table shows that
+distance beside ours. A tutorial passes when ours is within 1e-6. It fails when ours is not and OpenFOAM's own is
+within 1e-7; if OpenFOAM moves more than that between one rank and two, a larger distance of ours gets no verdict.
+
+The linear solves are set that tight because OpenFOAM's tolerance is a residual normalised over the whole field. From
+a nearly converged state 1e-10 is only a few digits of the update, and two linear solvers then stop 1e-5 apart where
+a field is small: on the bump2D tutorial (k-omega SST, omega spans seven decades) nut read 1.2e-5 from OpenFOAM at
+1e-10 and 2.2e-7 at 1e-14.
+
+The comparison starts from OpenFOAM's end state because it cannot start from the initial one. simpleFoam/pitzDaily
+ships uniform k and epsilon, and after one iteration with tight linear solves OpenFOAM on one rank and on two ranks
+agree on U and p (1.7e-11, 5.2e-12) but not on k, epsilon and nut (1.2e-2, 5.3e-3, 3.8e-2). The float64 solver is
+closer to the serial run than that (2.5e-4, 1.9e-4, 9.8e-4). From OpenFOAM's converged state, 10 iterations:
+
+| field | solver from OpenFOAM | OpenFOAM on two ranks from one |
+|---|---|---|
+| U | 9.4e-13 | 1e-13 |
+| p | 2.0e-12 | 6e-13 |
+| k | 7.0e-13 | 1e-12 |
+| epsilon | 1.1e-12 | 4e-13 |
+| nut | 7.0e-12 | 4e-12 |
+
+With `div(phi,k)` read as upwind instead of the tutorial's limitedLinear the same check reads k 1.5e-1 and fails.

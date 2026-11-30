@@ -9,7 +9,7 @@ import numpy as np
 
 from . import fvc, supported
 from .fields import REGISTRY, FixedFluxPressure, VolField
-from .foamio import read_dict, read_field
+from .foamio import exists, read_dict, read_field
 from .ops import add_source
 from .simple import SimpleFoam, _scalar
 from .thermo import Thermo
@@ -37,12 +37,16 @@ class RhoSimpleFoam(SimpleFoam):
             self.Prt = _scalar(_ras_dict(self.case.path).get("Prt", 1.0))
             a = VolField.read(self.mesh, self.case.path / "0/alphat",
                               registry={"compressible::alphatWallFunction": REGISTRY["calculated"]})
+            for k, b in a.bc.items():
+                if b.entry["type"] not in ("calculated", "compressible::alphatWallFunction", "zeroGradient"):
+                    raise NotImplementedError(f"alphat patch {k}: {b.entry['type']}")
             self.Prt_b = {k: _scalar(b.entry.get("Prt", 0.85)) if b.entry["type"] != "calculated" else self.Prt
                           for k, b in a.bc.items()}
+            self._alphat_zg = [k for k, b in a.bc.items() if b.entry["type"] == "zeroGradient"]
         # the explicit convection of K (or K + p / rho) goes through a field with fixedValue patches
         self._Kf = VolField("Ekp" if self.thermo.energy == "e" else "K", self.mesh, np.zeros(self.mesh.nCells, self.ops.dtype),
                             {".*": {"type": "fixedValue", "value": 0.0}})
-        alg = self.case.solution["SIMPLE"]
+        alg = self.case.solution[self.algorithm]
         self.transonic = alg.get("transonic", ["no"])[0] in ("yes", "true", "on")
         # pressureControl: pMin and pMax, or factors of the smallest and largest value on the patches that fix p
         pb = [b.value + self.p_offset for b in self.p.bc.values() if b.fixes_value and b.value.size]
@@ -66,17 +70,20 @@ class RhoSimpleFoam(SimpleFoam):
             self.p.internal = self.p.internal - self.p_offset
             for k, b in self.p.bc.items():      # only conditions whose level is their value or reference value
                 if b.entry["type"] not in ("fixedValue", "zeroGradient", "freestreamPressure", "inletOutlet", "calculated",
-                                           "fixedFluxPressure"):
+                                           "fixedFluxPressure", "waveTransmissive"):
                     raise NotImplementedError(f"p_offset with a {b.entry['type']} patch ({k})")
                 b.value = b.value - self.p_offset
                 if hasattr(b, "ref"):
                     b.ref = b.ref - self.p_offset
+                if hasattr(b, "inf"):      # waveTransmissive: the far field and the old patch value
+                    b.inf, b.old = b.inf - self.p_offset, b.old - self.p_offset
+                    b.old00 = b.old
         for f in (self.p, th.p, th.T):
             f.internal = f.internal.astype(dtype)
         th.init()
         self.rho, self.rho_b = self._rho_th = th.rho()
         f = self.case.path / "0/rho"      # createFields.H: READ_IF_PRESENT, the relaxed density of a restart
-        if f.exists() and self.restart_rho:
+        if exists(f) and self.restart_rho:
             d = read_field(f)
             self.rho = np.broadcast_to(np.asarray(d["internal"], dtype), self.rho.shape).copy()
             for k, parts in {**{k: [(k, 0)] for k in self.rho_b}, **self.mesh.merged}.items():
@@ -110,8 +117,10 @@ class RhoSimpleFoam(SimpleFoam):
         density heRhoThermo stored at its last correct(), before the pressure changed."""
         return self._rho_th if self.thermo.stores_rho else self.thermo.rho()
 
-    def _energy_source(self):
-        """The energy equation's explicit sources per unit volume, or None."""
+    time_derivative = None      # a transient solver's fvm::ddt of a field
+
+    def _energy_source(self, K):
+        """The energy equation's explicit sources per unit volume, or None. K: the cells' kinetic energy."""
 
     def fields(self):
         return super().fields() + [self.thermo.he, self.thermo.T]
@@ -132,11 +141,18 @@ class RhoSimpleFoam(SimpleFoam):
         """alphat = rho nut / Prt as the model's correctNut left it (cells, patches); compressible::alphatWallFunction
         is the same expression with the patch's Prt. Read at the energy equation, where rho and nut still are what
         they were then."""
+        return self._alphat(self.rho, self.rho_b)
+
+    def _alphat(self, rho, rho_b):
+        """rho nut / Prt in the cells and on the patches; a zeroGradient patch of 0/alphat takes its cells' value."""
         if self.turb is None:
             return None, None
         nut = self.turb.nut
-        return (self.rho * nut.internal / self.Prt,
-                {k: self.rho_b[k] * b.value / self.Prt_b[k] for k, b in nut.bc.items()})
+        a = rho * nut.internal / self.Prt
+        ab = {k: rho_b[k] * b.value / self.Prt_b[k] for k, b in nut.bc.items()}
+        for k in self._alphat_zg:
+            ab[k] = a[self.mesh.patch[k].faceCells]
+        return a, ab
 
     def _create_phi(self):      # compressibleCreatePhi.H: interpolate(rho U) & Sf
         return self.ops.flux(self.rho[:, None] * self.U.internal,
@@ -206,11 +222,15 @@ class RhoSimpleFoam(SimpleFoam):
         EEqn.source = EEqn.source - ops.div(self.phi, Kf, scheme, bounded=bounded).explicit()
         a, ab = th.alphaEff(*self.alphat())
         EEqn -= ops.laplacian(ops.interp(a, ab), he)
-        src = self._energy_source()
+        src = self._energy_source(K)
         if src is not None:
             EEqn.source = EEqn.source + ops.V * src
-        EEqn.relax(self.case.relax(he.name))
-        res[he.name] = EEqn.solve(self.case.solver_controls(he.name))
+        name = he.name
+        if self.time_derivative is not None:      # the final outer corrector solves with the <field>Final controls
+            EEqn += self.time_derivative(he)
+            name += "Final" * self.final
+        EEqn.relax(self.case.relax(name))
+        res[he.name] = EEqn.solve(self.case.solver_controls(name))
         for lo, hi in self.he_limits:
             he.internal = np.minimum(np.maximum(he.internal, lo), hi)
             for b in he.bc.values():
@@ -219,6 +239,16 @@ class RhoSimpleFoam(SimpleFoam):
         th.correct()
         if th.stores_rho:
             self._rho_th = th.rho()
+
+    def _limit_p(self):
+        """pressureControl.limit, then the patches."""
+        p = self.p
+        if self.pMin is not None or self.pMax is not None:
+            if self.pMax is not None:
+                p.internal = np.minimum(p.internal, self.pMax)
+            if self.pMin is not None:
+                p.internal = np.maximum(p.internal, self.pMin)
+            p.correct_bc()
 
     def iterate(self):
         res = {}
@@ -230,13 +260,7 @@ class RhoSimpleFoam(SimpleFoam):
         if self.consistent:     # pcEqn.H opens with rho = thermo.rho(), pEqn.H keeps the iteration's density
             self.rho, self.rho_b = self._thermo_rho()
         self.correct_pressure(UEqn, res)
-        p = self.p
-        if self.pMin is not None or self.pMax is not None:      # pressureControl.limit, then the patches
-            if self.pMax is not None:
-                p.internal = np.minimum(p.internal, self.pMax)
-            if self.pMin is not None:
-                p.internal = np.maximum(p.internal, self.pMin)
-            p.correct_bc()
+        self._limit_p()
         a = 1.0 if self.transonic else self.case.relax("rho", "fields") or 1.0      # if (!transonic) rho.relax()
         rho, rho_b = self._thermo_rho()
         self.rho = rho0 + a * (rho - rho0)
@@ -309,7 +333,7 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
     def _thermo_rho(self):      # heRhoThermo keeps the density of its last correct(), before the pressure changed
         return self._rho_th
 
-    def _energy_source(self):
+    def _energy_source(self, K):
         U, g = self.U.internal, self.g
         return self.rho * (U[:, 0] * g[0] + U[:, 1] * g[1] + U[:, 2] * g[2])
 
@@ -328,8 +352,31 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         for k, b in pt.bc.items():
             b.value = p.bc[k].value + self.rho_b[k] * self.gh_b[k] + shift
 
+    momentumPredictor = False      # buoyantSimpleFoam here: U comes from the pressure equation alone
+
+    def _sn(self, f):
+        """fvc::snGrad(f), corrected on a non-orthogonal mesh."""
+        m, ops = self.mesh, self.ops
+        return ops.snGrad(f, ops.grad(f)[0] if m.nonOrthCorrectionVectors.any() else np.zeros((m.nCells, 3), ops.dtype))
+
+    def _rho_field(self):
+        rf = self._rhof
+        rf.internal = self.rho
+        for k, b in rf.bc.items():
+            b.value = self.rho_b[k]
+        return rf
+
     def solve_momentum(self, UEqn, res, name="U"):
-        """momentumPredictor no: U comes from the pressure equation."""
+        """solve(UEqn == reconstruct((-ghf snGrad(rho) - snGrad(p_rgh)) |Sf|)), when the case asks for the predictor."""
+        if not self.momentumPredictor:
+            return
+        ops = self.ops
+        src = ops.V[:, None] * ops.reconstruct(-(self.ghf * self._sn(self._rho_field()) + self._sn(self.p)) * ops.magSf)
+        add_source(UEqn, src)
+        self._phase("U_solve")
+        res["U"] = UEqn.solve(self.case.solver_controls(name))
+        self._phase("p_asm")
+        UEqn.source -= src
 
     def energy(self, res):
         super().energy(res)
@@ -343,13 +390,10 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         rhorAUf = self._rAUf(rAU)
         HbyA = rAU[:, None] * UEqn.H()
         HbyAb = {k: HbyA[b.patch.faceCells] if b.assignable else b.value.copy() for k, b in U.bc.items()}
-        rf = self._rhof
-        rf.internal = rho
-        for k, b in rf.bc.items():
-            b.value = rho_b[k]
-        g = ops.grad(rf)[0] if m.nonOrthCorrectionVectors.any() else np.zeros((m.nCells, 3), ops.dtype)
-        phig = -rhorAUf * self.ghf * ops.snGrad(rf, g) * ops.magSf
+        phig = -rhorAUf * self.ghf * self._sn(self._rho_field()) * ops.magSf
         phiHbyA = ops.flux(rho[:, None] * HbyA, {k: rho_b[k][:, None] * v for k, v in HbyAb.items()}) + phig
+        if ddt_corr is not None:
+            phiHbyA = phiHbyA + rhorAUf * ddt_corr
         for n, b in p.bc.items():                                          # constrainPressure
             if isinstance(b, FixedFluxPressure):
                 b.set_flux_gradient(ops.patch_flux(phiHbyA, n), U, rAU, rho_b[n])
@@ -357,11 +401,12 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         for n in range(self.nNonOrth, -1, -1):
             pEqn = ops.laplacian(rhorAUf, p)
             add_source(pEqn, ops.V * ops.surface_integrate(phiHbyA))
+            self._p_ddt(pEqn)
             if self.pref is not None:
                 M = getattr(pEqn, "M", pEqn)
                 add_source(pEqn, M.diag * self._hot * p.internal)
                 M.diag = M.diag * self.pref[0]
-            r = pEqn.solve(self.case.solver_controls(self.pressure), symmetric=True)
+            r = pEqn.solve(self.case.solver_controls(name if name and not n else self.pressure), symmetric=True)
             res.setdefault(self.pressure, r)
         self.phi = phiHbyA - pEqn.flux()
         self._relax_p(p0, pb0, alpha)
@@ -374,5 +419,9 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
             V, pt = m.V, th.p
             shift = (self.initialMass - np.sum(th.psi * (pt.internal + self.p_offset) * V)) / np.sum(th.psi * V)
             self._set_p(shift)
-            if not self.level:         # p_rgh follows, as in OpenFOAM
-                self._set_p_rgh()
+            self._level_p_rgh()
+
+    def _level_p_rgh(self):
+        """A closed volume's p_rgh = p - rho gh once p has its level."""
+        if not self.level:
+            self._set_p_rgh()

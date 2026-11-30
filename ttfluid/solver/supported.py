@@ -12,6 +12,7 @@ from .foamio import read_dict
 # convection schemes by the rank of the transported field; limitedLinear and linearUpwind take an argument (below)
 DIV = {"vector": ("upwind", "linear", "linearUpwind", "linearUpwindV", "LUST", "limitedLinearV"),
        "scalar": ("upwind", "linear", "linearUpwind", "limitedLinear"),
+       "energy": ("upwind", "linear", "linearUpwind", "LUST", "limitedLinear"),    # LUST on e: graded in rhoPimpleFoam LES/pitzDaily
        "buoyant vector": ("upwind", "linear", "linearUpwind", "linearUpwindV", "LUST", "limitedLinearV", "limitedLinear")}
 GRAD = ("Gauss linear", "cellLimited Gauss linear <k>")    # 0 < k <= 1, on a named field or as the default
 # the non-orthogonal correction of a laplacian (after `Gauss linear`) and of an snGrad; <psi> in [0, 1]. simpleFoam
@@ -21,36 +22,44 @@ LAPLACIAN = tuple(f"Gauss linear {s}" for s in SNGRAD)
 TRANSIENT_SNGRAD = ("corrected", "orthogonal")
 # time schemes by application; the transient ones run a fixed time step and one outer corrector. A steady case may
 # name Euler as the default (the turbulence equations then carry 1 / deltaT)
-TRANSIENT = ("icoFoam", "pisoFoam", "pimpleFoam")
-COMPRESSIBLE = ("rhoSimpleFoam", "buoyantSimpleFoam")
-BUOYANT = ("buoyantSimpleFoam",)      # these build U from the pressure equation only: momentumPredictor no
+TRANSIENT = ("icoFoam", "pisoFoam", "pimpleFoam", "rhoPimpleFoam", "buoyantPimpleFoam")
+COMPRESSIBLE = ("rhoSimpleFoam", "buoyantSimpleFoam", "rhoPimpleFoam", "buoyantPimpleFoam")
+# buoyantSimpleFoam builds U from the pressure equation only (momentumPredictor no); buoyantPimpleFoam takes either
+BUOYANT = ("buoyantSimpleFoam", "buoyantPimpleFoam")
 # constant/thermophysicalProperties thermoType, the values implemented per entry
-THERMO = {"type": ("hePsiThermo", "heRhoThermo"), "mixture": ("pureMixture",), "transport": ("const", "sutherland"), "thermo": ("hConst",),
+THERMO = {"type": ("hePsiThermo", "heRhoThermo"), "mixture": ("pureMixture",), "transport": ("const", "sutherland"), "thermo": ("hConst", "eConst"),
           "equationOfState": ("perfectGas",), "specie": ("specie",),
           "energy": ("sensibleInternalEnergy", "sensibleEnthalpy")}
 DDT = {False: ("steadyState", "Euler"), True: ("Euler", "backward")}
 # interFoam (two phases, MULES): the schemes of each fvSchemes section and of its three convection terms, then the
 # fvSolution switches under PIMPLE and under the alpha solver entry
 VOF = ("interFoam",)
-VOF_SCHEMES = {"ddtSchemes": ("Euler", "localEuler"), "gradSchemes": ("Gauss linear",), "laplacianSchemes": ("Gauss linear corrected",),
-               "snGradSchemes": ("corrected",), "interpolationSchemes": ("linear",)}
-VOF_DIV = {"div(rhoPhi,U)": ("Gauss upwind", "Gauss linear", "Gauss linearUpwind grad(U)"),
-           "div(phi,alpha)": ("Gauss vanLeer",), "div(phirb,alpha)": ("Gauss linear",),
+VOF_SCHEMES = {"ddtSchemes": ("Euler", "localEuler"), "gradSchemes": ("Gauss linear",), "interpolationSchemes": ("linear",)}
+VOF_DIV = {"div(rhoPhi,U)": ("Gauss upwind", "Gauss linear", "Gauss linearUpwind grad(U)", "Gauss vanLeerV",
+                             "Gauss limitedLinear <k>"),
+           "div(phi,alpha)": ("Gauss vanLeer",),
+           "div(phirb,alpha)": ("Gauss linear", "Gauss vanLeer", "Gauss interfaceCompression"),
            "div(((rho*nuEff)*dev2(T(grad(U)))))": ("Gauss linear",)}
-VOF_MODELS = ("laminar", "kOmegaSST")     # with a model, a gradient may also be cellLimited (its convection terms')
+# the models of interFoam, each with the turbulenceProperties `density` it is graded with (variable: the model's
+# equations carry the mixture's density and rhoPhi transports them); with a model a gradient may also be cellLimited
+VOF_MODELS = {"laminar": None, "kOmegaSST": "uniform", "kEpsilon": "variable"}
 # key: (the value implemented, what OpenFOAM takes when the key is missing)
-VOF_PIMPLE = {"nOuterCorrectors": ("1", "1"), "nNonOrthogonalCorrectors": ("0", "0")}
-# under localEuler: the two alpha-driven reshapings of the time-step field (OpenFOAM runs 1 and 5 sweeps by default)
-VOF_LTS = {"nAlphaSpreadIter": ("0", "1"), "nAlphaSweepIter": ("0", "5")}
-VOF_ALPHA = {"nAlphaSubCycles": ("1", "1"), "MULESCorr": ("yes", "no")}
+# under localEuler: the two alpha-driven reshapings of the time-step field (OpenFOAM runs 1 and 5 sweeps by default),
+# and the alpha and PIMPLE settings graded with it (DTCHull's); key: (the value implemented, OpenFOAM's default)
+VOF_LTS = {"nAlphaSpreadIter": ("0", "1"), "nAlphaSweepIter": ("0", "5"), "nOuterCorrectors": ("1", "1")}
+VOF_LTS_ALPHA = {"nAlphaSubCycles": ("1", "1"), "MULESCorr": ("yes", "no")}
+APPLICATIONS = ("simpleFoam",) + TRANSIENT + COMPRESSIBLE + VOF
 INTERPOLATION = ("linear",)
 # the fields each turbulence model convects, beside U (laminar: none)
 TRANSPORTED = {"kOmegaSST": ("k", "omega"), "kEpsilon": ("k", "epsilon"), "realizableKE": ("k", "epsilon"),
                "SpalartAllmaras": ("nuTilda",), "Smagorinsky": (), "WALE": (), "kEqn": ("k",), "dynamicKEqn": ("k",)}
 FVOPTIONS = ("velocityDampingConstraint", "explicitPorositySource")
 FVOPTIONS_COMPRESSIBLE = ("limitTemperature",)
+FVOPTIONS_INCOMPRESSIBLE = ("meanVelocityForce",)
+# pisoFoam and pimpleFoam take no porosity; icoFoam has no fvOptions, OpenFOAM runs it without reading the file
+FVOPTIONS_TRANSIENT = {"icoFoam": ()}
 FVOPTION_SELECTION = {"velocityDampingConstraint": ("all",), "explicitPorositySource": ("cellZone",),
-                      "limitTemperature": ("all",)}
+                      "limitTemperature": ("all",), "meanVelocityForce": ("all", "cellZone")}
 FVOPTION_FILES = ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints")
 # controlDict function objects by what they do to a run. The solver computes the first kinds itself; the second kinds
 # change the solution or end the run, so a case with one is refused; any other kind only writes output and is skipped
@@ -89,6 +98,14 @@ def lookup(d, name):
         if k != "default" and re.fullmatch(k.strip('"'), name):
             hit = v
     return hit
+
+
+def schemes(case):
+    """system/fvSchemes as the solver reads it. `fusedGauss` (v2412) is `Gauss` computed in one face loop: the same
+    gradient, divergence and laplacian, so it is read as `Gauss`."""
+    gauss = lambda v: ({k: gauss(x) for k, x in v.items()} if isinstance(v, dict) else
+                       ["Gauss" if x == "fusedGauss" else x for x in v] if isinstance(v, list) else v)
+    return gauss(read_dict(Path(case) / "system/fvSchemes"))
 
 
 def active(entry):
@@ -173,10 +190,17 @@ def _code(d):
                     for v in d.values())
 
 
-def function_objects(control):
+def _abort_file(case, name, d):
+    """The file an `abort` function object watches (abort.C read: `file`, else <case>/<name>)."""
+    f = _words(d.get("file", f"<case>/{name}")).strip('"')
+    return Path(re.sub(r"<case>|\$\{?FOAM_CASE\}?", str(case), f))
+
+
+def function_objects(control, case=None):
     """controlDict's enabled function objects as (run, skipped, refused): `run` {name: entry} of the kinds the solver
     computes for this application, `skipped` [(name, type)] it leaves out, `refused` [(key, value, implemented)]:
-    the kinds that change the solve, and a kind it computes with an entry that did not resolve."""
+    the kinds that change the solve, and a kind it computes with an entry that did not resolve. `abort` ends a run
+    only once its file exists, so with the case directory given it is skipped while there is none."""
     run, skipped, refused = {}, [], []
     kinds = FUNCTIONS[_words(control.get("application", "simpleFoam")) in TRANSIENT + VOF]
     for name, d in (control.get("functions") or {}).items():
@@ -184,7 +208,9 @@ def function_objects(control):
             continue
         typ = _words(d.get("type", "(no type)"))
         writes = CODED_WRITES.search(_code(d)) if typ == "coded" else None
-        if typ in FUNCTIONS_REFUSED or writes:
+        if typ == "abort" and case is not None and not _unresolved(d) and not _abort_file(case, name, d).exists():
+            skipped.append((name, typ))
+        elif typ in FUNCTIONS_REFUSED or writes:
             refused.append((f"functions {name} type", f"{typ} ({writes.group(0)})" if writes else typ,
                             "function objects that leave the solution alone"))
         elif "type" not in d and any(u.startswith("#include ") for u in _unresolved(d)):
@@ -230,10 +256,10 @@ def application(case):
 def sn_grad(case):
     """The surface-normal gradient scheme of a case, one of TRANSIENT_SNGRAD, or None when its laplacianSchemes and
     snGradSchemes entries do not all name the same implemented one."""
-    S = read_dict(Path(case) / "system/fvSchemes")
-    names = {_words(v) for v in S.get("snGradSchemes", {}).values()}
-    for v in S.get("laplacianSchemes", {}).values():
-        w = _words(v)
+    S = schemes(case)
+    named = lambda sec: [w for w in map(_words, S.get(sec, {}).values()) if w != "none"]    # `default none`: per term
+    names = set(named("snGradSchemes"))
+    for w in named("laplacianSchemes"):
         names.add(w[len("Gauss linear "):] if w.startswith("Gauss linear ") else w)
     names = names or {"corrected"}
     return names.pop() if len(names) == 1 and names <= set(TRANSIENT_SNGRAD) else None
@@ -264,19 +290,68 @@ def _same(value, want):
     return value in (_TRUE if want == "yes" else _FALSE if want == "no" else (want,))
 
 
+def start_time(case, named=False):
+    """The fields are read from 0/ and the mesh from constant/polyMesh: a case that states another start (startTime
+    0.5, or latestTime beside a later time directory) is refused. `named`: the solver reads the start directory its
+    caller names (interFoam), so a startTime with its own directory is not refused."""
+    c = control(case)
+    start, mode = _words(c.get("startTime", "0")), _words(c.get("startFrom", "startTime"))
+    if mode == "startTime" and float(start) != 0.0 and not (named and (Path(case) / start).is_dir()):
+        return [("system/controlDict", "startTime", start, "0 (the fields are read from 0/)")]
+    later = [d.name for d in Path(case).iterdir() if d.is_dir() and re.fullmatch(r"[\d.eE+-]+", d.name) and float(d.name) > 0]
+    if mode == "latestTime" and later:
+        return [("system/controlDict", "startFrom", f"latestTime with {max(later, key=float)}/", "a start from 0/")]
+    return []
+
+
+def saved_state(case):
+    """A 0/ that OpenFOAM wrote during a run holds uniform/time with the step count. Under ddtSchemes backward
+    OpenFOAM then takes its first step as a backward one, from the old-time files (U_0, phi_0) or without them from
+    the start values. The solvers here start backward with an Euler step, as OpenFOAM does at time index 0 (the
+    old-time files alone change nothing there), so such a start is refused."""
+    f = Path(case) / "0/uniform/time"
+    if not f.exists() or _words(schemes(case).get("ddtSchemes", {}).get("default", "")) != "backward":
+        return []
+    index = _words(read_dict(f).get("index", "0"))
+    return [] if index == "0" else [("0/uniform/time", "index", index, "0, or a 0/ without uniform/time: "
+                                     "backward does not start from the level before the old one")]
+
+
+def moving_mesh(case):
+    """The refusal of a constant/dynamicMeshDict that asks for anything but a static mesh: no solver here moves or
+    refines its mesh."""
+    f = Path(case) / "constant/dynamicMeshDict"
+    kind = _words(read_dict(f).get("dynamicFvMesh", "(no entry)")) if f.exists() else "staticFvMesh"
+    return [] if kind == "staticFvMesh" else [("constant/dynamicMeshDict", "dynamicFvMesh", kind, "staticFvMesh, or no such file")]
+
+
+def _number(s):
+    try:
+        return float(s) == float(s)
+    except ValueError:
+        return False
+
+
+WAVE_MODELS = ("StokesI", "StokesII", "StokesV", "Boussinesq", "Grimshaw", "McCowan", "cnoidal", "streamFunction", "irregularMultiDirectional",
+               "shallowWaterAbsorption")       # ttfluid/solver/waves.py MODELS
+
+
 def vof_refusals(case):
     """`refusals` for interFoam: two Newtonian phases on a fixed mesh, laminar or with a model of VOF_MODELS, with
     the schemes of VOF_*."""
     from .simple import turbulence_model
     case, out = Path(case), []
-    S, sol = read_dict(case / "system/fvSchemes"), read_dict(case / "system/fvSolution")
+    S, sol = schemes(case), read_dict(case / "system/fvSolution")
     turb = turbulence_model(case)
     for sec, ok in VOF_SCHEMES.items():
         out += [("system/fvSchemes", f"{sec} {k}", _words(v), " | ".join(ok)) for k, v in S.get(sec, {}).items()
                 if _words(v) not in ok and not (sec == "gradSchemes" and turb != "laminar" and _cell_limited(_words(v)))]
+    for sec, ok in (("laplacianSchemes", LAPLACIAN), ("snGradSchemes", SNGRAD)):       # each per field, as simpleFoam
+        out += [("system/fvSchemes", f"{sec} {k}", _words(v), " | ".join(ok)) for k, v in S.get(sec, {}).items()
+                if not _corrected(_words(v), sec == "laplacianSchemes")]
     for key, ok in VOF_DIV.items():
         v = _words(lookup(S.get("divSchemes", {}), key) or "(no entry)")
-        if v not in ok:
+        if v not in ok and not (v.rsplit(" ", 1)[0] + " <k>" in ok and _number(v.rsplit(" ", 1)[1])):
             out.append(("system/fvSchemes", f"divSchemes {key}", v, " | ".join(ok)))
     tp = read_dict(case / "constant/transportProperties")
     phases = [x for x in tp.get("phases", []) if x not in ("(", ")")]
@@ -287,45 +362,92 @@ def vof_refusals(case):
         if model != "Newtonian":
             out.append(("constant/transportProperties", f"{ph} transportModel", model, "Newtonian"))
     alpha = lookup(sol.get("solvers", {}), f"alpha.{phases[0]}") if phases else None
-    lts = _words(S.get("ddtSchemes", {}).get("default", "")) == "localEuler"
-    for sec, d, wants in (("PIMPLE", sol.get("PIMPLE", {}), {**VOF_PIMPLE, **(VOF_LTS if lts else {})}),
-                          ("solvers alpha", alpha or {}, VOF_ALPHA)):
-        out += [("system/fvSolution", f"{sec} {k}", v, want) for k, (want, default) in wants.items()
-                for v in [_words(d.get(k, default))] if not _same(v, want)]
+    if _words(S.get("ddtSchemes", {}).get("default", "")) == "localEuler":
+        for sec, d, wants in (("PIMPLE", sol.get("PIMPLE", {}), VOF_LTS), ("solvers alpha", alpha or {}, VOF_LTS_ALPHA)):
+            out += [("system/fvSolution", f"{sec} {k}", v, f"{want} (with localEuler)") for k, (want, default) in wants.items()
+                    for v in [_words(d.get(k, default))] if not _same(v, want)]
     for name, f in sol.get("relaxationFactors", {}).get("fields", {}).items():
         if float(_words(f)) != 1:
             out.append(("system/fvSolution", f"relaxationFactors fields {name}", _words(f), 1))
     if turb not in VOF_MODELS:
         out.append(("constant/turbulenceProperties", "turbulence model", turb, " | ".join(VOF_MODELS)))
+    tp = case / "constant/turbulenceProperties"
+    density = _words(read_dict(tp).get("density", "uniform")) if tp.exists() else "uniform"
+    if VOF_MODELS.get(turb) not in (None, density):
+        out.append(("constant/turbulenceProperties", "density", density, f"{VOF_MODELS[turb]} with {turb}"))
+    flux = "rhoPhi" if density == "variable" else "phi"
     for f in TRANSPORTED.get(turb, ()) if turb in VOF_MODELS else ():
-        v = lookup(S.get("divSchemes", {}), f"div(phi,{f})")
+        v = lookup(S.get("divSchemes", {}), f"div({flux},{f})")
         bad = _div(v, f, "scalar", S.get("gradSchemes", {}))
         if bad:
-            out.append(("system/fvSchemes", f"divSchemes div(phi,{f})", _words(v or "(no entry)"), bad))
-    out += [(f, "(the file)", what, "a case without it") for f, what in (
-        ("constant/dynamicMeshDict", "a moving mesh"), ("constant/MRFProperties", "a rotating zone"),
-        ("constant/porosityProperties", "a porous zone")) if (case / f).exists()]
+            out.append(("system/fvSchemes", f"divSchemes div({flux},{f})", _words(v or "(no entry)"), bad))
+    out += start_time(case, named=True) + saved_state(case) + moving_mesh(case) + [(f, "(the file)", what, "a case without it") for f, what in (
+        ("constant/MRFProperties", "a rotating zone"), ("constant/porosityProperties", "a porous zone")) if (case / f).exists()]
     out += [(f, f"{name} type", typ, "no fvOption with interFoam") for f, name, typ, _ in fv_options(case)]
-    return out + [("system/controlDict", *r) for r in function_objects(control(case))[2]]
+    if (case / "constant/waveProperties").exists():       # read only by waveVelocity / waveAlpha patches, one model per patch
+        for name, d in read_dict(case / "constant/waveProperties").items():
+            if isinstance(d, dict) and "waveModel" in d:
+                out += [("constant/waveProperties", f"{name} {k}", _words(d.get(k, "(no entry)")), " | ".join(ok))
+                        for k, ok in (("waveModel", WAVE_MODELS), ("nPaddle", ("1",))) if _words(d.get(k, "")) not in ok]
+    return out + [("system/controlDict", *r) for r in function_objects(control(case), case)[2]]
+
+
+RHO_PIMPLE = {"transonic": ("no", "no")}
+
+
+def rho_pimple_refusals(case, full=False):
+    """What rhoPimpleFoam's solver refuses at construction, read from the dictionaries: the PIMPLE switches of
+    RHO_PIMPLE, an outerCorrectorResidualControl, a stored density (heRhoThermo) and adjustTimeStep.
+    `full` adds what `refusals` and `check_thermo` name themselves (the time scheme, the energy's convection scheme
+    and the thermo model), for the tutorial census, which reads this list alone."""
+    case = Path(case)
+    alg = read_dict(case / "system/fvSolution").get("PIMPLE", {})
+    out = [("system/fvSolution", f"PIMPLE {k}", v, want) for k, (want, default) in RHO_PIMPLE.items()
+           for v in [_words(alg.get(k, default))] if not _same(v, want)]
+    out += [("system/fvSolution", f"PIMPLE {k}", "(set)", "no entry") for k in
+            ("outerCorrectorResidualControl",) if k in alg]
+    tt = read_dict(case / "constant/thermophysicalProperties").get("thermoType", {})
+    if _words(tt.get("type", "hePsiThermo")) != "hePsiThermo":
+        out.append(("constant/thermophysicalProperties", "thermoType type", _words(tt["type"]), "hePsiThermo"))
+    if _words(control(case).get("adjustTimeStep", "no")) in _TRUE:
+        out.append(("system/controlDict", "adjustTimeStep", "yes", "no"))
+    if full:
+        S = read_dict(case / "system/fvSchemes")
+        ddt = _words(S.get("ddtSchemes", {}).get("default", "Euler"))
+        if ddt not in ("Euler", "backward"):
+            out.append(("system/fvSchemes", "ddtSchemes default", ddt, "Euler | backward"))
+        he = "e" if _words(tt.get("energy", "")) == "sensibleInternalEnergy" else "h"
+        words = _words(lookup(S.get("divSchemes", {}), f"div(phi,{he})") or "").replace("bounded ", "").split()
+        if len(words) > 1 and words[1] not in DIV["energy"]:
+            out.append(("system/fvSchemes", f"divSchemes div(phi,{he})", words[1], " | ".join(DIV["energy"])))
+        out += [("constant/thermophysicalProperties", f"thermoType {k}", _words(tt.get(k, "")), " | ".join(ok))
+                for k, ok in THERMO.items() if k != "type" and _words(tt.get(k, "")) not in ok]
+    return out
 
 
 def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="ell"):
     """[(file, key, value, implemented)] of every dictionary entry of `case` the solver does not implement.
     `transported`: the fields with a convection term (U first); `backend`: cellLimited gradients need 'ell'."""
     case, out = Path(case), []
-    S = read_dict(case / "system/fvSchemes")
+    S = schemes(case)
     bad = lambda key, value, ok: out.append(("system/fvSchemes", key, _words(value), ok))
     app = application(case)
+    if app not in APPLICATIONS:      # any other solver's equations are not the ones solved here
+        return [("system/controlDict", "application", app, " | ".join(APPLICATIONS))]
     if app in VOF:
         return vof_refusals(case)
     transient = app in TRANSIENT
+    # rhoPimpleFoam takes the old levels of a saved state itself (rho_pimple.py)
+    out += start_time(case) + (saved_state(case) if app != "rhoPimpleFoam" else []) + moving_mesh(case)
     if app == "icoFoam":      # laminar by definition: U is the only transported field
         transported, turbulence = tuple(transported)[:1], False
     for key, v in S.get("ddtSchemes", {}).items():
         if _words(v) not in (DDT[transient] if transient or key == "default" else DDT[False][:1]):
             bad(f"ddtSchemes {key}", v, " | ".join(DDT[transient]) + f" for {app}" if transient else "steadyState | Euler as default")
-    if app in COMPRESSIBLE and _words(S.get("ddtSchemes", {}).get("default", "steadyState")) != "steadyState":
-        bad("ddtSchemes default", S["ddtSchemes"]["default"], f"steadyState for {app}")      # no rho / deltaT term written
+    # the compressible solvers write no other rho / deltaT term; backward is graded in rhoPimpleFoam alone
+    ddt = ("Euler", "backward") if app == "rhoPimpleFoam" else ("Euler",) if transient else ("steadyState",)
+    if app in COMPRESSIBLE and _words(S.get("ddtSchemes", {}).get("default", "steadyState")) not in ddt:
+        bad("ddtSchemes default", S["ddtSchemes"]["default"], f"{' | '.join(ddt)} for {app}")
     for key, v in S.get("gradSchemes", {}).items():
         w, limited = _words(v), _cell_limited(_words(v))    # under any key: one that is no field's is only a name
         if w != GRAD[0] and not limited:
@@ -335,7 +457,7 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     divs = S.get("divSchemes", {})
     for i, name in enumerate(transported):
         key = f"div(phi,{name})"
-        rank = "scalar" if i else "buoyant vector" if app in BUOYANT else "vector"      # U by limitedLinear: graded in buoyantCavity
+        rank = "energy" if name in ("e", "h") else "scalar" if i else "buoyant vector" if app in BUOYANT else "vector"      # U by limitedLinear: graded in buoyantCavity
         ok = _div(lookup(divs, key), name, rank, S.get("gradSchemes", {}))
         if ok:
             bad(f"divSchemes {key}", lookup(divs, key) or "(no entry)", ok)
@@ -351,6 +473,8 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
         for sec, ok in (("laplacianSchemes", lap if sn is None else [f"Gauss linear {sn}"]),
                         ("snGradSchemes", TRANSIENT_SNGRAD if sn is None else [sn]), ("interpolationSchemes", INTERPOLATION)):
             for key, v in S.get(sec, {}).items():
+                if key == "default" and _words(v) == "none" and sec != "interpolationSchemes":
+                    continue        # every term then needs its own entry: checked per field below
                 if _words(v) not in ok or (sn is None and sec != "interpolationSchemes"):
                     bad(f"{sec} {key}", v, " | ".join(ok) + ("" if sn or sec == "interpolationSchemes" else
                                                               ", the same one in laplacianSchemes and snGradSchemes"))
@@ -361,14 +485,14 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
                     continue        # every term then needs its own entry: checked per field below
                 if not (_words(v) in ok if sec == "interpolationSchemes" else _corrected(_words(v), sec == "laplacianSchemes")):
                     bad(f"{sec} {key}", v, " | ".join(ok))
-        for name in transported + ("p",):
-            try:
-                correction(S, name)
-            except ValueError as e:
-                if str(e).startswith("laplacianSchemes:"):
-                    bad(f"laplacianSchemes laplacian(*,{name})", str(e).split(": ", 1)[1], "one scheme per field")
-                elif str(e) == "none":      # `default none` and no entry for this field's laplacian or snGrad
-                    bad(f"laplacianSchemes / snGradSchemes for {name}", "none", "an entry for the field")
+    for name in transported + ("p",):
+        try:
+            correction(S, name)
+        except ValueError as e:
+            if str(e).startswith("laplacianSchemes:") and not transient:    # a transient case names one scheme throughout
+                bad(f"laplacianSchemes laplacian(*,{name})", str(e).split(": ", 1)[1], "one scheme per field")
+            elif str(e) == "none":      # `default none` and no entry for this field's laplacian or snGrad
+                bad(f"laplacianSchemes / snGradSchemes for {name}", "none", "an entry for the field")
     if turbulence:
         wd = S.get("wallDist", {})
         if _words(wd.get("method", "meshWave")) != "meshWave":
@@ -378,19 +502,26 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
 
     sol = read_dict(case / "system/fvSolution")
     if transient:
-        alg = sol.get("PIMPLE" if app == "pimpleFoam" else "PISO", {})
-        if _words(alg.get("turbOnFinalIterOnly", "true")) not in _TRUE:
-            out.append(("system/fvSolution", f"{'PIMPLE' if app == 'pimpleFoam' else 'PISO'} turbOnFinalIterOnly",
+        section = "PISO" if app in ("icoFoam", "pisoFoam") else "PIMPLE"
+        alg = sol.get(section, {})
+        if app == "rhoPimpleFoam":
+            out += rho_pimple_refusals(case)
+        # pimpleFoam and rhoPimpleFoam correct the model in every outer corrector, PISO ignores the key
+        if (section == "PIMPLE" and app not in ("pimpleFoam", "rhoPimpleFoam")
+                and _words(alg.get("turbOnFinalIterOnly", "true")) not in _TRUE):
+            out.append(("system/fvSolution", f"{section} turbOnFinalIterOnly",
                         _words(alg["turbOnFinalIterOnly"]), "true"))
     # relaxationFactors: the equation factors are applied, and in simpleFoam the field factor of p (it relaxes no
     # other field). Any other field factor is not what the solver would do with it, so it is refused.
     for name, f in sol.get("relaxationFactors", {}).get("fields", {}).items():
         relaxed = ("p", "rho") + (("p_rgh",) if app in BUOYANT else ()) if app in COMPRESSIBLE else ("p",)
+        if app == "rhoPimpleFoam" and name in ("p", "p.*", "pFinal"):      # pcEqn.H / pEqn.H: p.relax()
+            continue
         if (transient or name not in relaxed) and float(_words(f)) != 1:
             out.append(("system/fvSolution", f"relaxationFactors fields {name}", _words(f),
                         1 if transient else "fields { p ... } only"))
     simple = {} if transient else sol.get("SIMPLE", {})
-    if app in BUOYANT and "momentumPredictor" not in simple:
+    if app in BUOYANT and not transient and "momentumPredictor" not in simple:
         out.append(("system/fvSolution", "SIMPLE momentumPredictor", "(no entry: yes)", "no"))
     for key, want in SIMPLE.items():
         if key == "momentumPredictor":
@@ -424,14 +555,23 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     for f, name, typ, d in fv_options(case):
         c = d.get(f"{typ}Coeffs", d)
         mode = _words(c.get("selectionMode", d.get("selectionMode", "all")))
-        known = FVOPTIONS + (FVOPTIONS_COMPRESSIBLE if compressible else ())
+        if compressible:
+            known = FVOPTIONS + FVOPTIONS_COMPRESSIBLE
+        else:
+            known = FVOPTIONS_TRANSIENT.get(app, FVOPTIONS[:1] + FVOPTIONS_INCOMPRESSIBLE) if transient else \
+                FVOPTIONS + FVOPTIONS_INCOMPRESSIBLE
         if typ not in known:
-            out.append((f, f"{name} type", typ, " | ".join(known)))
+            out.append((f, f"{name} type", typ, " | ".join(known) or f"no fvOption with {app}"))
         elif mode not in FVOPTION_SELECTION[typ]:
             out.append((f, f"{name} selectionMode", mode, " | ".join(FVOPTION_SELECTION[typ])))
 
+    if transient and (case / "constant/MRFProperties").exists():      # the time derivative is not written in a rotating frame
+        out += [("constant/MRFProperties", f"{name} cellZone", _words(z["cellZone"]), f"no active zone with {app}")
+                for name, z in read_dict(case / "constant/MRFProperties").items()
+                if isinstance(z, dict) and "cellZone" in z and active(z)]
+
     if (case / "system/controlDict").exists():
-        out += [("system/controlDict", *r) for r in function_objects(control(case))[2]]
+        out += [("system/controlDict", *r) for r in function_objects(control(case), case)[2]]
 
     tp = case / "constant/transportProperties"
     model = _words(read_dict(tp).get("transportModel", "Newtonian")) if tp.exists() else "Newtonian"

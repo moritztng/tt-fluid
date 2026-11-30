@@ -281,16 +281,44 @@ def upwind_weights(phi):
     return (phi >= 0).astype(float)
 
 
-def limited_weights(psi, phi, limiter):
+def van_leer(r):
+    return (r + np.abs(r)) / (1.0 + np.abs(r))
+
+
+def interface_compression(xP, xN):
+    """interfaceCompression's limiter (the quartic form): a function of the two cell values, not of r."""
+    return np.minimum(np.maximum(1 - np.maximum((1 - 4 * xP * (1 - xP)) ** 2, (1 - 4 * xN * (1 - xN)) ** 2), 0.0), 1.0)
+
+
+interface_compression.of_values = True
+
+
+def limited_weights(psi, phi, limiter, v=False):
     """Owner weights of a limited scheme (limitedScheme::weights): limiter(r) of the way from upwind to linear, r the
-    NVD/TVD ratio 2 d.grad(psi)_upwind / (psi_N - psi_P) - 1."""
+    NVD/TVD ratio 2 d.grad(psi)_upwind / (psi_N - psi_P) - 1. A vector field is limited on its squared magnitude
+    (limitFuncs::magSqr) or, with v, by the V schemes' r: both differences projected on the face's jump psi_N - psi_P."""
     mesh = psi.mesh
     o, n = mesh.owner[:mesh.nInternalFaces], mesh.neighbour
     x = psi.internal
-    g, _ = fvc.grad(psi)
+    if getattr(limiter, "of_values", False):
+        lim = limiter(x[o], x[n])
+        return lim * mesh.weights + (1 - lim) * upwind_weights(phi)
     d = mesh.C[n] - mesh.C[o]
-    gradf = x[n] - x[o]
-    gradcf = np.where(phi > 0, _dot(d, g[o]), _dot(d, g[n]))
+    up = np.where(phi > 0, o, n)
+    if x.ndim == 2 and v:
+        g, _ = fvc.grad(psi)
+        jump = x[n] - x[o]
+        gradf, gradcf = _dot(jump, jump), _dot(jump, (d[:, :, None] * g[up]).sum(axis=1))
+    else:
+        if x.ndim == 2:
+            bv = fvc.boundary_values(psi)
+            sq, xs = {k: _dot(b, b) for k, b in bv.items()}, _dot(x, x)
+            g = fvc.surface_integrate(mesh, mesh.Sf * fvc.interpolate(mesh, xs)[:, None],
+                                      {k: mesh.patch[k].Sf * b[:, None] for k, b in sq.items()})
+            x = xs
+        else:
+            g, _ = fvc.grad(psi)
+        gradf, gradcf = x[n] - x[o], _dot(d, g[up])
     big = np.abs(gradcf) >= 1000 * np.abs(gradf)
     with np.errstate(divide="ignore", invalid="ignore"):
         # Foam::sign(s) = (s >= 0) ? 1 : -1 (sign(0) = +1, unlike np.sign): matters wherever gradf == 0,
@@ -305,9 +333,9 @@ def limited_weights(psi, phi, limiter):
 LINEAR_UPWIND = ("linearUpwind", "linearUpwindV", "LUST")
 
 
-def limited_linear_weights(psi, phi, k=1.0):
+def limited_linear_weights(psi, phi, k=1.0, v=False):
     """limitedLinear(k): limiter max(min(2r/k, 1), 0)."""
-    return limited_weights(psi, phi, lambda r: np.maximum(np.minimum(2.0 / max(k, SMALL) * r, 1.0), 0.0))
+    return limited_weights(psi, phi, lambda r: np.maximum(np.minimum(2.0 / max(k, SMALL) * r, 1.0), 0.0), v=v)
 
 
 def div(phi, phib, psi, scheme, bounded=True):
@@ -331,8 +359,10 @@ def div(phi, phib, psi, scheme, bounded=True):
             corr = np.where((phi > 0)[:, None], _vdot(dO, g[o]), _vdot(dN, g[n]))
         if scheme == "LUST":   # LUST: 0.75 linear + 0.25 linearUpwind
             w, corr = 0.75 * mesh.weights + 0.25 * w, 0.25 * corr
-    elif isinstance(scheme, tuple) and scheme[0] == "limitedLinear":
-        w = limited_linear_weights(psi, phi, scheme[1])
+    elif isinstance(scheme, tuple) and scheme[0] in ("limitedLinear", "limitedLinearV"):
+        w = limited_linear_weights(psi, phi, scheme[1], v=scheme[0] == "limitedLinearV")
+    elif scheme == "vanLeerV":
+        w = limited_weights(psi, phi, van_leer, v=True)
     else:
         raise ValueError(scheme)
     M.lower = -w * phi

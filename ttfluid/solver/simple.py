@@ -32,6 +32,10 @@ def _lookup(d, name):
 def _scalar(v, default=None):
     if v is None:
         return default
+    if isinstance(v, list) and v[0] == "(":     # a coupled solve's value per component: (1e-05 1e-05 1e-05)
+        if len(set(map(float, v[1:-1]))) != 1:
+            raise NotImplementedError(f"a different value per component: {' '.join(v)}")
+        return float(v[1])
     return float(v[0] if isinstance(v, list) else v)
 
 
@@ -53,7 +57,7 @@ class Case:
     def __init__(self, case):
         self.path = Path(case)
         self.solution = _dict(self.path / "system/fvSolution")
-        self.schemes = _dict(self.path / "system/fvSchemes")
+        self.schemes = supported.schemes(self.path)
         self.control = supported.control(self.path)
         tp = self.path / "constant/transportProperties"       # a compressible case has thermophysicalProperties
         self.transport = _dict(tp) if tp.exists() else {}
@@ -69,7 +73,15 @@ class Case:
         dictionary without the two sub-dictionaries is the old flat form, read for both."""
         rf = self.solution.get("relaxationFactors", {})
         d = rf.get(kind, {}) if "fields" in rf or "equations" in rf else rf
-        return _scalar(_lookup(d, name), 0.0)
+        v = _lookup(d, name)
+        if isinstance(v, list) and v[0] == "table":      # a Function1 of the time: linear between its points, held outside
+            if self.now is None:
+                raise NotImplementedError(f"relaxationFactors {name}: a table of the time in a steady solver")
+            xy = np.array([float(x) for x in v[1:] if x not in "()"]).reshape(-1, 2)
+            return float(np.interp(self.now, xy[:, 0], xy[:, 1]))
+        return _scalar(v, 0.0)
+
+    now = None      # the time a transient solver's step ends at (a table of relaxation factors reads it)
 
     def div_scheme(self, key):
         divs = self.schemes["divSchemes"]
@@ -84,6 +96,28 @@ class Case:
             c = d.get(f"{typ}Coeffs", d)
             out.append((_scalar(c["UMax"]), _scalar(c.get("C"), 1.0)))
         return out
+
+    def mean_velocity_force(self, mesh):
+        """(flow direction, |Ubar|, relaxation, 0/1 over the cells of the zone) of the meanVelocityForce in fvOptions,
+        or None. One at most, on U."""
+        found = [(name, d.get(f"{typ}Coeffs", d)) for _, name, typ, d in supported.fv_options(self.path)
+                 if typ == "meanVelocityForce"]
+        if not found:
+            return None
+        name, c = found[0]
+        if len(found) > 1 or [str(x) for x in c.get("fields", ["U"]) if x not in "()"] != ["U"]:
+            raise NotImplementedError(f"meanVelocityForce {name}: one source, on U")
+        Ubar = np.array([float(x) for x in c["Ubar"] if x not in "()"])
+        mask = np.ones(mesh.nCells)
+        if c.get("selectionMode", ["all"])[0] == "cellZone":
+            from .mrf import cell_zones
+            zones, zone = cell_zones(self.path / "constant/polyMesh"), c["cellZone"][0]
+            if zone not in zones:
+                raise ValueError(f"{name}: cellZone {zone} is not in constant/polyMesh/cellZones")
+            mask = np.zeros(mesh.nCells)
+            mask[zones[zone]] = 1.0
+        mag = float(np.linalg.norm(Ubar))
+        return Ubar / mag, mag, _scalar(c.get("relaxation"), 1.0), mask
 
     def residual_control(self):
         rc = self.solution.get("SIMPLE", {}).get("residualControl", {})
@@ -123,7 +157,7 @@ def case_mesh(case, merge_patches=True):
         from . import foamio
         from .fields import group_runs
         m.merge_patches(group_runs(m, [foamio.read_field(Path(case) / "0" / f)["boundary"]
-                                       for f in case_fields(case) + ("p_rgh", "T", "alphat") if (Path(case) / "0" / f).exists()]))
+                                       for f in case_fields(case) + ("p_rgh", "T", "alphat") if foamio.exists(Path(case) / "0" / f)]))
     return m
 
 
@@ -133,6 +167,7 @@ class SimpleFoam:
 
     pressure = "p"            # the field the pressure equation solves
     algorithm = "SIMPLE"      # the fvSolution dictionary of the pressure-velocity coupling
+    needs_reference = True    # a pressure no patch fixes is pinned in a cell; psi ddt(p) needs none
 
     def __init__(self, case, turbulence=True, backend="face", dtype=np.float64, log=print, ell_order="face",
                  merge_patches=True, chunk=1 << 16, host_solver=None):
@@ -140,13 +175,14 @@ class SimpleFoam:
         model = turbulence_model(self.case.path) if turbulence else "laminar"
         transported = ("U",) + self._scalars() + supported.TRANSPORTED.get(model, ())
         supported.check(self.case.path, transported=transported, turbulence=turbulence, backend=backend)
-        skipped = supported.function_objects(self.case.control)[1]
+        skipped = supported.function_objects(self.case.control, self.case.path)[1]
         if skipped:      # they only write output; the ones that change the solve were refused above
             log("system/controlDict function objects not run: " + ", ".join(f"{n} ({t})" for n, t in skipped))
         self.mesh = m = case_mesh(self.case.path, merge_patches)
         for q in m.patches:     # coupled patches whose faces do not match one to one need interpolation weights
             if q.type in ("cyclicAMI", "cyclicACMI", "cyclicSlip", "mixingPlane", "wedge"):
-                raise NotImplementedError(f"patch {q.name}: type {q.type} is not supported")
+                raise supported.Refused(self.case.path, [("constant/polyMesh/boundary", f"{q.name} type", q.type,
+                                                          "patch | wall | empty | symmetry | symmetryPlane | cyclic")])
         self.log = log
         self.matrix_hook = None
         self.ops = EllOps(m, dtype, ell_order, chunk=chunk) if backend == "ell" else FaceOps(m, dtype)
@@ -170,12 +206,12 @@ class SimpleFoam:
         if turbulence:
             from .turbulence import MODELS
             if model not in MODELS and model != "laminar":
-                raise ValueError(f"{self.case.path}: constant/turbulenceProperties asks for {model}; tt-fluid implements "
-                                 f"laminar and the models {', '.join(MODELS)}")
+                raise supported.Refused(self.case.path, [("constant/turbulenceProperties", "model", model,
+                                                          "laminar, " + ", ".join(MODELS))])
         if turbulence and model != "laminar":
             M = MODELS[model]
             self.turb = M(m, self.U, self.nu, self.case.path, ops=self.ops,
-                          relax={n: self.case.relax(n) for n in M.solves},
+                          relax=self._turb_relax(M.solves),
                           div={n: self.case.div_scheme(f"div(phi,{n})") for n in M.solves}, **self._turb_kw())
         # Euler in a steady case; the transient solvers set the models' own ddt hook
         if (self.turb is not None and self.algorithm == "SIMPLE"
@@ -189,8 +225,8 @@ class SimpleFoam:
             self.turb.validate(dtype)
         # createPhi reads 0/phi when it exists (potentialFoam -writephi in motorBike's Allrun), else Sf & U_f
         phi0 = self.case.path / "0/phi"
-        if phi0.exists():
-            from . import foamio
+        from . import foamio
+        if foamio.exists(phi0):
             d = foamio.read_field(phi0)
             pv = {k: e["value"] for k, e in d["boundary"].items() if "value" in e}
             for new, parts in m.merged.items():
@@ -236,7 +272,7 @@ class SimpleFoam:
                            (r.diag1.astype(dtype), cols(r.off1)) if r.diag1.any() else None)
         # a pressure without a fixed value anywhere is pinned in pRefCell (fvMatrix::setReference)
         self.pref = None
-        if not any(b.fixes_value for b in self.p.bc.values()):
+        if self.needs_reference and not any(b.fixes_value for b in self.p.bc.values()):
             if "pRefCell" not in alg:
                 raise NotImplementedError(f"pressure reference: {self.algorithm} needs pRefCell (pRefPoint is not read)")
             cell, value = int(_scalar(alg["pRefCell"])), _scalar(alg.get("pRefValue"), 0.0)
@@ -245,6 +281,15 @@ class SimpleFoam:
             self.pref = (1.0 + hot, hot * value)
         # velocityDampingConstraint: diag += C V^(2/3) max(|U| - UMax, 0), after relax (UEqn.H fvOptions.constrain)
         self.damping = [(UMax, (C * np.cbrt(m.V) ** 2).astype(dtype)) for UMax, C in self.case.velocity_damping()]
+        # meanVelocityForce: a uniform force along Ubar in the zone that holds the mean velocity there at |Ubar|. Its
+        # size is carried from one iteration to the next (gradP0 + dGradP, both 0 at the start of a run; each one
+        # value held over the cells, so that a device program carries them as it carries a field)
+        self.mean_force, self.gradP0, self.dGradP = None, np.zeros(m.nCells, dtype), np.zeros(m.nCells, dtype)
+        f = self.case.mean_velocity_force(m)
+        if f is not None:
+            flow, magUbar, relaxation, mask = f
+            w = mask * m.V
+            self.mean_force = (flow.astype(dtype), magUbar, relaxation, mask.astype(dtype), (w / w.sum()).astype(dtype))
         self.time = 0
 
     def fields(self):
@@ -282,6 +327,10 @@ class SimpleFoam:
         if self.porous is not None:                                        # == fvOptions(U): Cd . U in the zones
             diag, off, speed = self.porous
             Ui = U.internal
+            if self.nu is None:      # DarcyForchheimer in a compressible solver: Cd = mu D + rho |U| F
+                mu, rho = self.thermo.mu, self.rho
+                diag, off = diag * mu, [a * mu[:, None] for a in off]
+                speed = speed and (speed[0] * rho, [b * rho[:, None] for b in speed[1]])
             if speed is not None:
                 magU = np.sqrt(Ui[:, 0] ** 2 + Ui[:, 1] ** 2 + Ui[:, 2] ** 2)
                 diag = diag + speed[0] * magU
@@ -289,7 +338,44 @@ class SimpleFoam:
             M = getattr(UEqn, "M", UEqn)
             M.diag = M.diag + diag
             UEqn.source -= off[0] * Ui[:, 0:1] + off[1] * Ui[:, 1:2] + off[2] * Ui[:, 2:3]
+        if self.mean_force is not None:                                    # == fvOptions(U): meanVelocityForce::addSup
+            flow, _, _, mask, _ = self.mean_force
+            add_source(UEqn, ((ops.V * mask) * (self.gradP0 + self.dGradP))[:, None] * flow)
         return UEqn
+
+    def _constrain(self, UEqn):
+        """fvOptions.constrain(UEqn), on the relaxed matrix. velocityDampingConstraint: the diagonal grows where |U|
+        is over UMax. meanVelocityForce: 1 / A is kept for `_correct_mean_force` and the last increment joins the
+        gradient."""
+        for UMax, cV in self.damping:
+            M = getattr(UEqn, "M", UEqn)
+            U = self.U
+            magU = np.sqrt(U.internal[:, 0] ** 2 + U.internal[:, 1] ** 2 + U.internal[:, 2] ** 2)
+            M.diag = M.diag + cV * np.maximum(magU - UMax, 0.0)
+        if self.mean_force is not None:
+            self.mean_rA = 1.0 / UEqn.A()
+            self.gradP0, self.dGradP = self.gradP0 + self.dGradP, 0.0 * self.gradP0
+
+    def _correct_mean_force(self):
+        """meanVelocityForce::correct, after the momentum solve and after the pressure corrector: the increment of the
+        gradient that takes the zone's mean velocity along Ubar to |Ubar|, and U moved by what it does through 1 / A."""
+        if self.mean_force is None:
+            return
+        flow, magUbar, relaxation, mask, w = self.mean_force
+        U, rA = self.U, self.mean_rA
+        Ui = U.internal
+        mean = (w * (Ui[:, 0] * flow[0] + Ui[:, 1] * flow[1] + Ui[:, 2] * flow[2])).sum()
+        dGradP = relaxation * (magUbar - mean) / (w * rA).sum()
+        self.dGradP = 0.0 * self.gradP0 + dGradP
+        U.internal[:] = Ui + ((mask * rA) * dGradP)[:, None] * flow
+        U.correct_bc()
+
+    def state_holders(self):
+        """(name, get, put, patch) of what an iteration carries beside the fields and the flux."""
+        if self.mean_force is None:
+            return []
+        return [(f"meanVelocityForce.{n}", (lambda n=n: getattr(self, n)), (lambda v, n=n: setattr(self, n, v)), None)
+                for n in ("gradP0", "dGradP")]
 
     def solve_momentum(self, UEqn, res, name="U"):
         """solve(UEqn == -grad(p)); UEqn itself is left without the pressure gradient."""
@@ -313,7 +399,7 @@ class SimpleFoam:
         HbyAb = {k: HbyA[b.patch.faceCells] if b.assignable else b.value.copy() for k, b in U.bc.items()}
         phiHbyA = self._flux(HbyA, HbyAb)
         if ddt_corr is not None:
-            phiHbyA = phiHbyA + ops.interp(rAU) * ddt_corr
+            phiHbyA = phiHbyA + self._rAUf(rAU) * ddt_corr
         if self.mrf is not None:                                           # MRF.makeRelative(phiHbyA)
             phiHbyA = phiHbyA * self.mrf_keep - self.mrf_flux
         phid = self._phid(phiHbyA)          # transonic: (the flux of p's convection, what phiHbyA gives up to it)
@@ -330,17 +416,20 @@ class SimpleFoam:
             if isinstance(b, FixedFluxPressure):
                 b.set_flux_gradient(ops.patch_flux(phiHbyA, n), U, rAtU)
         alpha, p0, pb0 = self._before_relax_p()
-        rAtUf, divHbyA = self._rAUf(rAtU), V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
+        rAtUf, divHbyA = self._rAUf(rAtU), None
         # correctNonOrthogonal(): the p equation again with the correction from the p just solved, the flux from the
         # last one (solved with `name`'s controls); the residual reported and controlled on is the first solve's
         for corr in range(self.nNonOrth + 1):
             if corr:
                 self._phase("p_asm")
             pEqn = lap = ops.laplacian(rAtUf, p)
+            if divHbyA is None:   # built after the first laplacian, where it is consumed: no live range over the assembly
+                divHbyA = V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
             if phid is None:
                 add_source(pEqn, divHbyA)
             else:
                 pEqn = self._transonic_p(phid, lap, divHbyA)
+            self._p_ddt(pEqn)
             if self.pref is not None:             # setReference: source += diag * value, diag += diag in the cell
                 M = getattr(pEqn, "M", pEqn)
                 add_source(pEqn, M.diag * self.pref[1])
@@ -360,10 +449,20 @@ class SimpleFoam:
         U.internal[:, ~m.solutionD] = 0.0
         U.correct_bc()
 
+    def _p_ddt(self, pEqn):
+        """The pressure equation's time derivative: none here, the compressible transient solver's psi ddt(p)."""
+
+    def _turb_relax(self, names):
+        return {n: self.case.relax(n) for n in names}
+
+    def _relaxed_p(self):
+        """The name p.relax() looks its factor up by."""
+        return self.pressure
+
     def _before_relax_p(self):
         """(factor, cell values, patch values) of the solved pressure before its equation, for p.relax()."""
         p = self.p
-        alpha = self.case.relax(self.pressure, "fields")
+        alpha = self.case.relax(self._relaxed_p(), "fields")
         p0 = p.internal.copy() if 0 < alpha < 1 else None
         return alpha, p0, {n: b.value.copy() for n, b in p.bc.items() if hasattr(b, "relax")} if p0 is not None else {}
 
@@ -413,17 +512,15 @@ class SimpleFoam:
         # --- momentum predictor (UEqn.H): div(phi,U) + turbulence->divDevSigma(U), relaxed, == -grad(p)
         UEqn = self.momentum(res)
         UEqn.relax(self.case.relax("U"))
-        for UMax, cV in self.damping:
-            M = getattr(UEqn, "M", UEqn)
-            U = self.U
-            magU = np.sqrt(U.internal[:, 0] ** 2 + U.internal[:, 1] ** 2 + U.internal[:, 2] ** 2)
-            M.diag = M.diag + cV * np.maximum(magU - UMax, 0.0)
         if self.mrf is not None:                                           # + MRF.DDt(U) = Omega x U in the zones
             c, Ui = self.mrf_cor, self.U.internal
             UEqn.source -= c[0] * Ui[:, 0:1] + c[1] * Ui[:, 1:2] + c[2] * Ui[:, 2:3]
+        self._constrain(UEqn)
         self.solve_momentum(UEqn, res)
+        self._correct_mean_force()
         # --- pressure correction (pEqn.H), SIMPLEC when consistent
         self.correct_pressure(UEqn, res)
+        self._correct_mean_force()
 
         # --- turbulence
         if self.turb is not None:

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from conftest import set_model
+from ttfluid.solver import supported
 from ttfluid.solver.simple import SimpleFoam
 
 REPO = Path(__file__).parents[1]
@@ -60,14 +61,14 @@ ENTRIES = [
     (SOLUTION, "tolerance       1e-06;\n        relTol          0.1;", "minIter 2; maxIter 2;", "solvers p maxIter 2 with minIter 2"),
     (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 0; momentumPredictor no;", "SIMPLE momentumPredictor no"),
     (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 0; frozenFlow yes;", "SIMPLE frozenFlow yes"),
-    ("system/fvOptions", None, OPTION % "momentumSource { type meanVelocityForce; selectionMode all; fields (U); Ubar (10 0 0); }",
-     "momentumSource type meanVelocityForce"),
+    ("system/fvOptions", None, OPTION % "momentumSource { type vectorSemiImplicitSource; selectionMode all; fields (U); }",
+     "momentumSource type vectorSemiImplicitSource"),
     ("constant/fvOptions", None, OPTION % "porosity1 { type explicitPorositySource; explicitPorositySourceCoeffs { selectionMode all; } }",
      "porosity1 selectionMode all"),
     ("system/fvOptions", None, OPTION % "limitU { type velocityDampingConstraint; selectionMode cellZone; cellZone z; UMax 100; }",
      "limitU selectionMode cellZone"),
     (TRANSPORT, "transportModel  Newtonian;", "transportModel CrossPowerLaw;", "transportModel CrossPowerLaw"),
-    (CONTROL, FUNCS, "stop { type abort; }", "functions stop type abort"),
+    (CONTROL, "application     simpleFoam;", "application rhoCentralFoam;", "application rhoCentralFoam"),
     (CONTROL, FUNCS, 'c { type coded; name c; codeExecute #{ mesh().lookupObjectRef<volVectorField>("U") *= 0.5; #}; }',
      "functions c type coded (lookupObjectRef)"),
     (CONTROL, FUNCS, "dt { type setTimeStep; deltaT 1; }", "functions dt type setTimeStep"),
@@ -120,7 +121,7 @@ def test_supported_cases_are_not_refused(case):
 def test_what_openfoam_does_not_apply_is_not_refused(tmp_path):
     """An fvOption switched off, a divergence scheme found through `default`, and schemes of terms the solver never
     builds (div(phi,epsilon) with k-omega SST) are all fine, as they are in OpenFOAM."""
-    case = _case(tmp_path, "system/fvOptions", None, OPTION % "off { type meanVelocityForce; active no; }")
+    case = _case(tmp_path, "system/fvOptions", None, OPTION % "off { type vectorSemiImplicitSource; active no; }")
     f = case / SCHEMES
     f.write_text(f.read_text().replace("default         none;", "default bounded Gauss upwind;")
                  .replace("div(phi,k)      $turbulence;", "").replace("div(phi,epsilon) $turbulence;", "div(phi,epsilon) Gauss LUST grad(epsilon);"))
@@ -128,6 +129,18 @@ def test_what_openfoam_does_not_apply_is_not_refused(tmp_path):
     s = SimpleFoam(case, backend="ell")
     assert s.case.div_scheme("div(phi,k)") == (True, "upwind") and s.damping == []
     assert s.case.div_scheme("div(phi,U)") == (True, "linearUpwind")
+
+
+def test_fused_gauss_is_read_as_gauss(tmp_path):
+    """pitzDaily_fused's form: every `Gauss` written `fusedGauss`. The case loads with the schemes of the plain one,
+    and a scheme that is refused under `Gauss` stays refused."""
+    f = _case(tmp_path) / SCHEMES
+    plain = SimpleFoam(f.parents[1], backend="ell").case.schemes
+    f.write_text(f.read_text().replace("Gauss", "fusedGauss"))
+    assert "fusedGauss" in f.read_text() and SimpleFoam(f.parents[1], backend="ell").case.schemes == plain
+    f.write_text(f.read_text().replace("fusedGauss limitedLinear 1", "fusedGauss vanLeer"))
+    with pytest.raises(supported.Refused, match="Gauss vanLeer"):
+        SimpleFoam(f.parents[1], backend="ell")
 
 
 def test_a_named_gradient_scheme_is_the_fields_own(tmp_path):
@@ -156,7 +169,7 @@ def test_function_objects_that_only_write_are_skipped_by_name(tmp_path):
     """Sampling, images and profiling do not change the solution: they are named in one line and left out, also
     when their own includes and variables do not resolve here (windAroundBuildings takes a colour scheme from an
     OpenFOAM etc file), and so is `coded` that cannot write to the solver's state. A switched-off `abort` is not
-    refused; the same unresolved variable outside `functions` is an error as before."""
+    refused; the same unresolved variable outside `functions` refuses the case by file and variable."""
     funcs = ('#includeFunc streamlines\n probes1 { type probes; fields (p); probeLocations ((0 0 0)); }\n'
              ' img { type runTimePostProcessing; colours { ${../colourScheme/paraview}; } title "v${FOAM_API}"; }\n'
              ' prof { #includeEtc "caseDicts/profiling/parallel.cfg"\n detail 1; }\n off { type abort; enabled no; }\n'
@@ -168,8 +181,9 @@ def test_function_objects_that_only_write_are_skipped_by_name(tmp_path):
     assert s.case.control["endTime"] == ["2000"]
     f = case / CONTROL
     f.write_text(f.read_text().replace("endTime         2000;", "endTime $FOAM_API;"))
-    with pytest.raises(KeyError, match="FOAM_API"):
+    with pytest.raises(supported.Refused, match=r"system/controlDict: variable \$FOAM_API") as e:
         SimpleFoam(case, backend="ell", log=lines.append)
+    assert e.value.entries[0][:3] == ("system/controlDict", "variable", "$FOAM_API")
 
 
 def _cavity(tmp_path, file, old, new):
@@ -177,8 +191,8 @@ def _cavity(tmp_path, file, old, new):
     case = tmp_path / "cavity"
     shutil.copytree(REPO / "cases" / "cavity", case)
     f = case / file
-    assert old in f.read_text(), (file, old)
-    f.write_text(f.read_text().replace(old, new, 1))
+    assert old is None or old in f.read_text(), (file, old)
+    f.write_text(new if old is None else f.read_text().replace(old, new, 1))      # old None: a file the case lacks
     return case
 
 
@@ -188,7 +202,10 @@ TRANSIENT_ENTRIES = [
     (SCHEMES, "default         orthogonal;", "default         corrected;", "laplacianSchemes default Gauss linear orthogonal"),
     (SCHEMES, "Gauss linear orthogonal;", "Gauss linear limited 0.5;", "laplacianSchemes default Gauss linear limited 0.5"),
     ("system/fvSolution", "PISO\n", "relaxationFactors { fields { p 0.3; } }\nPISO\n", "relaxationFactors fields p 0.3"),
-    ("system/fvSolution", "PISO\n{", "PISO\n{ turbOnFinalIterOnly no;", "PISO turbOnFinalIterOnly no"),
+    ("constant/fvOptions", None, "porous { type explicitPorositySource; selectionMode cellZone; cellZone z; }",
+     "porous type explicitPorositySource"),
+    ("constant/MRFProperties", None, "MRF1 { cellZone rotor; active yes; origin (0 0 0); axis (0 0 1); omega 10; }",
+     "MRF1 cellZone rotor"),
 ]
 
 
@@ -206,6 +223,68 @@ def test_transient_tutorial_and_backward_are_not_refused(tmp_path):
     from ttfluid.solver.supported import refusals
     assert refusals(REPO / "cases" / "cavity") == []
     assert refusals(_cavity(tmp_path, SCHEMES, "Euler;", "backward;")) == []
+
+
+def test_transient_laplacians_named_per_term(tmp_path):
+    """preProcessing/createZeroDirectory/cavity's form: `default none` and one laplacian entry per term. The case
+    opens with the scheme its terms name; a term without an entry is refused by its field."""
+    from ttfluid.solver.pimple import open_case
+    from ttfluid.solver.supported import refusals
+    per_term = "default none; laplacian(nu,U) Gauss linear orthogonal; laplacian((1|A(U)),p) Gauss linear orthogonal;"
+    case = _cavity(tmp_path, SCHEMES, "default         Gauss linear orthogonal;", per_term)
+    assert refusals(case) == []
+    s = open_case(case, backend="ell")
+    assert set(s.ops.lap_limit.values()) == {"orthogonal"}
+    f = case / SCHEMES
+    f.write_text(f.read_text().replace(" laplacian((1|A(U)),p) Gauss linear orthogonal;", ""))
+    assert [k for _, k, *_ in refusals(case)] == ["laplacianSchemes / snGradSchemes for p"]
+
+
+def test_turb_on_final_iter_only_is_taken_where_the_solver_implements_it(tmp_path):
+    """`turbOnFinalIterOnly no` corrects the turbulence model in every outer corrector: pimpleFoam does it on the
+    host (the device program refuses it), pisoFoam and icoFoam ignore the key as OpenFOAM's pisoControl does."""
+    from ttfluid.solver.pimple import PimpleFoam
+    from ttfluid.solver.supported import refusals
+    sol = "system/fvSolution"
+    for app, section in (("pimpleFoam", "PIMPLE"), ("icoFoam", "PISO")):
+        case = _cavity(tmp_path / app, "system/controlDict", "icoFoam", app)
+        f = case / "system/fvSchemes"
+        f.write_text(f.read_text().replace("div(phi,U)      Gauss linear;",
+                                           "div(phi,U) Gauss linear; div((nuEff*dev2(T(grad(U))))) Gauss linear;"))
+        f = case / sol
+        f.write_text(f.read_text() + f"\n{section} {{ nOuterCorrectors 2; nCorrectors 2; pRefCell 0; pRefValue 0; turbOnFinalIterOnly no; }}\n")
+        assert [k for _, k, *_ in refusals(case) if "turbOnFinalIterOnly" in k] == []
+        s = PimpleFoam(case, backend="ell", turbulence=False)
+        assert s.turb_every_outer == (app == "pimpleFoam")
+        assert s.program_refusals() == (["turbOnFinalIterOnly no"] if app == "pimpleFoam" else [])
+
+
+@pytest.mark.parametrize("app", ["icoFoam", "pimpleFoam", "simpleFoam", "interFoam"])
+def test_a_moving_mesh_is_refused_whatever_the_solver(tmp_path, app):
+    """wingMotion2D_pimpleFoam's form: constant/dynamicMeshDict. Every solver here keeps its mesh, so the case is
+    refused by the mesh class it names; `staticFvMesh` is the mesh the solvers have."""
+    from ttfluid.solver.supported import refusals
+    case = _cavity(tmp_path, "system/controlDict", "icoFoam", app)
+    named = lambda: [(f, k, v) for f, k, v, _ in refusals(case) if f == "constant/dynamicMeshDict"]
+    assert named() == []
+    (case / "constant/dynamicMeshDict").write_text("dynamicFvMesh staticFvMesh;\n")
+    assert named() == []
+    (case / "constant/dynamicMeshDict").write_text("dynamicFvMesh dynamicMotionSolverFvMesh;\nsolver displacementLaplacian;\n")
+    assert named() == [("constant/dynamicMeshDict", "dynamicFvMesh", "dynamicMotionSolverFvMesh")]
+
+
+def test_abort_is_refused_only_once_its_file_exists(tmp_path):
+    """OpenFOAM's abort object ends the run when its file appears; a case that has it and no such file loads."""
+    from ttfluid.solver import supported
+    case = _case(tmp_path, CONTROL, FUNCS, 'stop { type abort; } stop2 { type abort; file "<case>/ABORT"; }')
+    assert supported.function_objects(supported.control(case), case)[1:] == ([("stop", "abort"), ("stop2", "abort")], [])
+    assert [r[1] for r in supported.function_objects(supported.control(case))[2]] == ["abort", "abort"]
+    (case / "ABORT").touch()
+    assert [r[:3] for r in supported.refusals(case)] == [(CONTROL, "functions stop2 type", "abort")]
+    (case / "ABORT").unlink()
+    (case / "stop").touch()
+    with pytest.raises(NotImplementedError, match=re.escape(f"{CONTROL}: functions stop type abort")):
+        SimpleFoam(case, backend="ell")
 
 
 def test_field_average_is_read_in_a_transient_case_and_must_resolve(tmp_path):
@@ -264,3 +343,18 @@ def test_a_capped_pressure_solve_that_can_end_on_tolerance_is_not_refused(tmp_pa
     case = _case(tmp_path, SOLUTION, "relTol          0.1;\n        smoother        GaussSeidel;",
                  "relTol 0.1; minIter 1; maxIter 50;\n        smoother        GaussSeidel;")
     assert refusals(case) == []
+
+
+def test_a_start_time_other_than_zero_is_refused(tmp_path):
+    """icoFoam/cavity/cavityClipped's form: startTime 0.5 with the fields mapFields wrote into 0.5/. The fields are
+    read from 0/, so that start is refused rather than replaced by another."""
+    from ttfluid.solver.supported import refusals
+    case = _cavity(tmp_path, "system/controlDict", "startTime       0;", "startTime       0.5;")
+    assert ("system/controlDict", "startTime", "0.5") in [e[:3] for e in refusals(case)]
+    f = case / "system/controlDict"
+    f.write_text(f.read_text().replace("startTime       0.5;", "startTime       0;"))
+    assert [e for e in refusals(case) if e[0] == "system/controlDict"] == []
+    f.write_text(f.read_text().replace("startFrom       startTime;", "startFrom       latestTime;"))
+    assert [e for e in refusals(case) if e[0] == "system/controlDict"] == []          # 0/ alone: the latest is the start
+    (case / "0.005").mkdir()
+    assert ("system/controlDict", "startFrom", "latestTime with 0.005/") in [e[:3] for e in refusals(case)]

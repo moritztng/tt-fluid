@@ -90,13 +90,18 @@ class OmegaWallFunction(FixedValue):
 
 
 class EpsilonWallFunction(OmegaWallFunction):
-    """epsilonWallFunction: the same machinery; its blending is stepwise without lowReCorrection (the defaults)."""
+    """epsilonWallFunction: the same machinery; its blending is stepwise (the default). With lowReCorrection a face
+    under yPlusLam gives its cell the viscous value 2 k nu / y^2 and no G (RAS.wall_update)."""
 
     def check_blending(self, patch, entry):
         blend, low = entry.get("blending"), str(entry.get("lowReCorrection", "false"))
-        if blend not in (None, "stepwise") or low not in ("false", "off", "no", "0"):
-            raise NotImplementedError(f"epsilonWallFunction on patch {patch.name}: blending {blend!r} "
-                                      f"lowReCorrection {low}; implemented: stepwise without lowReCorrection")
+        self.low = low in ("true", "on", "yes", "1")
+        bad = [(k, v) for k, v, ok in (("blending", blend, blend in (None, "stepwise")),
+                                       ("lowReCorrection", low, self.low or low in ("false", "off", "no", "0"))) if not ok]
+        if bad:
+            from .supported import Refused
+            raise Refused(patch.name, [("0/epsilon", f"{patch.name} {k}", v, "stepwise blending, lowReCorrection a switch")
+                                       for k, v in bad])
 
 
 class NutkWallFunction(FixedValue):
@@ -120,6 +125,10 @@ class NutUSpaldingWallFunction(FixedValue):
     """nutUSpaldingWallFunction: fixedValue; values computed by KOmegaSST.nutU_spalding() from the previous values."""
 
 
+class NutUBlendedWallFunction(FixedValue):
+    """nutUBlendedWallFunction: fixedValue; values computed by KOmegaSST.nutU_blended() from the previous values."""
+
+
 class NutLowReWallFunction(FixedValue):
     """nutLowReWallFunction: nut is zero on the wall (calcNut)."""
 
@@ -137,16 +146,34 @@ class KLowReWallFunction(FixedValue):
                                                 (("Ceps2", 1.9), ("Ck", -0.416), ("Bk", 8.366), ("C", 11.0)))
 
 
-class TurbulentIntensityKineticEnergyInlet(FixedValue):
+class _LaggedInlet(FixedValue):
+    """An inlet whose value follows another patch field (`source`). As OpenFOAM's inletOutlet family has it:
+    updateCoeffs, when the field's matrix is built, moves only the value the matrix's boundary coefficients take
+    (`ref`); the stored patch value, which every explicit operator reads (grad, and through it the laplacian's
+    non-orthogonal correction and the limited schemes), follows at evaluate(), after the solve."""
+    source = None
+    ref = None
+
+    def valueBoundaryCoeffs(self, w):
+        return (self.value if self.ref is None else self.ref).copy()
+
+    def gradientBoundaryCoeffs(self):
+        return self._dc() * (self.value if self.ref is None else self.ref)
+
+    def evaluate(self):
+        if self.ref is not None:
+            self.value = self.ref
+
+
+class TurbulentIntensityKineticEnergyInlet(_LaggedInlet):
     """turbulentIntensityKineticEnergyInlet on a patch where every face flows in: k = 1.5 (intensity |U|)^2 of the
     patch velocity. Set by the model at construction where that velocity is constant; where it moves (`source`: a
-    mass flow rate inlet) the file's value stands until the k matrix is built, as OpenFOAM's updateCoeffs has it."""
-    source = None      # the velocity's patch condition when it changes between iterations
+    mass flow rate inlet) the file's value stands until k is evaluated after its first solve."""
 
     def update_coeffs(self):
         if self.source is not None:
             Up = self.source.value
-            self.value = (1.5 * float(self.entry["intensity"]) ** 2) * (Up[:, 0] ** 2 + Up[:, 1] ** 2 + Up[:, 2] ** 2)
+            self.ref = (1.5 * float(self.entry["intensity"]) ** 2) * (Up[:, 0] ** 2 + Up[:, 1] ** 2 + Up[:, 2] ** 2)
 
 
 class TurbulentMixingLengthFrequencyInlet(FixedValue):
@@ -154,20 +181,21 @@ class TurbulentMixingLengthFrequencyInlet(FixedValue):
     the patch k, set by KOmegaSST at construction."""
 
 
-class TurbulentMixingLengthDissipationRateInlet(FixedValue):
+class TurbulentMixingLengthDissipationRateInlet(_LaggedInlet):
     """turbulentMixingLengthDissipationRateInlet on a patch where every face flows in: epsilon = Cmu^0.75 k^1.5 / L
-    of the patch k; at construction beside a constant k, at every update of epsilon's patches beside a moving one."""
-    source = None      # (k's patch condition, Cmu^0.75) when k's value changes between iterations
+    of the patch k's stored value; at construction beside a constant k, at every update of epsilon's patches beside
+    a moving one (`source`: k's patch condition and Cmu^0.75)."""
 
     def update_coeffs(self):
         if self.source is not None:
             kb, Cmu75 = self.source
-            self.value = (Cmu75 / float(self.entry["mixingLength"])) * kb.value ** 1.5
+            self.ref = (Cmu75 / float(self.entry["mixingLength"])) * kb.value ** 1.5
 
 
 REGISTRY = {"omegaWallFunction": OmegaWallFunction, "epsilonWallFunction": EpsilonWallFunction,
             "nutkWallFunction": NutkWallFunction, "nutkRoughWallFunction": NutkRoughWallFunction, "nutUWallFunction": NutUWallFunction,
-            "nutUSpaldingWallFunction": NutUSpaldingWallFunction, "nutLowReWallFunction": NutLowReWallFunction,
+            "nutUSpaldingWallFunction": NutUSpaldingWallFunction, "nutUBlendedWallFunction": NutUBlendedWallFunction,
+            "nutLowReWallFunction": NutLowReWallFunction,
             "kLowReWallFunction": KLowReWallFunction,
             "turbulentIntensityKineticEnergyInlet": TurbulentIntensityKineticEnergyInlet,
             "turbulentMixingLengthFrequencyInlet": TurbulentMixingLengthFrequencyInlet,
@@ -741,6 +769,14 @@ class RAS:
             return self.nu(n)
         return self.nu if self.fluid is None else self.fluid.mu_b[n] / self.fluid.rho_b[n]
 
+    def volume_flux(self, phi):
+        """The volumetric flux of the flux the model is transported by: a compressible solver's is the mass flux,
+        a mixture (interFoam) gives its own."""
+        if self.fluid is None:
+            return phi
+        v = getattr(self.fluid, "volume_flux", None)
+        return v if v is not None else self.ops.per(phi, self.ops.interp(self.fluid.rho, self.fluid.rho_b))
+
     def rhow(self, x):
         """A cell quantity times the density (itself for constant density, whose equations are per unit mass)."""
         return x if self.fluid is None else self.fluid.rho * x
@@ -843,6 +879,32 @@ class RAS:
             out = np.where(err < tolerance, nutw, out)
         return out
 
+    def nutU_blended(self, name, nutw):
+        """nutUBlendedWallFunction::calcNut: uTau from the current nutw by at most ten averaged steps toward
+        (uTauVis^n + uTauLog^n)^(1/n), a face stopping once its relative step is under 0.001 (a frozen lane)."""
+        n = _entry_scalar(self.nut.bc[name].entry, "n", 4.0)
+        y, nuw = self.wd.near[name], self.nub(name)
+        Uw = self.U.bc[name]
+        g = Uw.snGrad()
+        magGradU = np.sqrt(g[:, 0] ** 2 + g[:, 1] ** 2 + g[:, 2] ** 2)
+        d = self.U.internal[self.mesh.patch[name].faceCells] - Uw.value
+        nf = self.mesh.patch[name].nf
+        d = d - nf * (d[:, 0] * nf[:, 0] + d[:, 1] * nf[:, 1] + d[:, 2] * nf[:, 2])[:, None]
+        magUp = np.sqrt(d[:, 0] ** 2 + d[:, 1] ** 2 + d[:, 2] ** 2)
+        tiny = ROOTVSMALL if magGradU.dtype == np.float64 else 1e-18
+        ut = np.sqrt((nutw + nuw) * magGradU)
+        live = ut > tiny
+        for _ in range(10):
+            u = np.where(live, ut, 1.0)
+            yPlus = y * u / nuw
+            uTauVis = magUp / yPlus
+            uTauLog = self.kappa * magUp / np.log(np.maximum(self.E * yPlus, 1 + 1e-4))
+            new = (uTauVis ** n + uTauLog ** n) ** (1.0 / n)
+            err = np.abs(u - new) / (u + tiny)
+            ut = np.where(live, 0.5 * (u + new), ut)
+            live = live & (err > 0.001)
+        return np.maximum(0.0, ut * ut / (magGradU + tiny) - nuw)
+
     def _spalding_uTau(self, name, nutw, magGradU, magUp, maxIter, tolerance, tiny):
         """calcUTau: (uTau, err of the last step taken; 0 on faces that never started)."""
         y, nuw, kappa, E = self.wd.near[name], self.nu, self.kappa, self.E
@@ -878,9 +940,15 @@ class RAS:
             nutw = self.nut.bc[n].value
             nuw = self.nuw = self.nub(n)      # read by value()
             sk = np.sqrt(k[fc])
-            np.add.at(f0, fc, value(w, y, k[fc], sk))
+            share = value(w, y, k[fc], sk)
             magGradUw = np.linalg.norm(self.U.bc[n].snGrad(), axis=1)
-            np.add.at(G0, fc, w * (nutw + nuw) * magGradUw * self.Cmu25 * sk / (self.kappa * y))
+            Gw = w * (nutw + nuw) * magGradUw * self.Cmu25 * sk / (self.kappa * y)
+            if getattr(f.bc[n], "low", False):       # epsilonWallFunction lowReCorrection
+                yPlus = self.Cmu25 * y * sk / nuw
+                share = np.where(yPlus < self.yPlusLam, w * 2.0 * k[fc] * nuw / (y * y), share)
+                Gw = np.where(yPlus < self.yPlusLam, 0.0, Gw)
+            np.add.at(f0, fc, share)
+            np.add.at(G0, fc, Gw)
         for n in names:
             fc = m.patch[n].faceCells
             f.bc[n].value = f0[fc].copy()
@@ -901,6 +969,8 @@ class RAS:
                 b.value = self.nutU_wall(n)
             elif isinstance(b, NutUSpaldingWallFunction):
                 b.value = self.nutU_spalding(n, b.value)
+            elif isinstance(b, NutUBlendedWallFunction):
+                b.value = self.nutU_blended(n, b.value)
             elif isinstance(b, FixedValue):
                 pass  # fixedValue patches ignore assignment
             elif isinstance(b, FixedGradient):
@@ -1022,8 +1092,8 @@ class KOmegaSST(RAS):
         nu, rhow = self.nuc(), self.rhow
 
         ops = self.ops
-        # the volumetric flux's divergence; a compressible solver's phi is the mass flux
-        divU = ops.surface_integrate(phi if self.fluid is None else ops.per(phi, ops.interp(self.fluid.rho, self.fluid.rho_b)))
+        # the volumetric flux's divergence
+        divU = ops.surface_integrate(self.volume_flux(phi))
         gU, gUb = ops.grad(self.U)
         S2, S2_b = _symm_magsqr2(gU), {n: _symm_magsqr2(v) for n, v in gUb.items()}
         GbyNu0 = _gbynu0(gU)
@@ -1096,10 +1166,12 @@ class KEpsilon(RAS):
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
-        # both floors follow SMALL of the scalar type, as an OpenFOAM build of that precision has them: the step
-        # divides by k (epsilon / k) and by epsilon (nut)
-        self.kMin = _floor(self.ras, "kMin", self._small())
-        self.epsilonMin = _floor(self.ras, "epsilonMin", self._small())
+        # RASModel.C: kMin and epsilonMin are SMALL unless the RAS dictionary sets them. Both keep the double-precision
+        # value in fp32: the epsilon of a slow buoyant flow lies below the single-precision SMALL (hotRoom 5e-9), and a
+        # floor of 1e-6 there takes k to its floor too and the walls go laminar. A cell left at the floor does in fp32
+        # what it does in fp64 (it recovers on squareBend and diverges on pitzDaily in both), unlike omega's.
+        self.kMin = _floor(self.ras, "kMin", SMALL)
+        self.epsilonMin = _floor(self.ras, "epsilonMin", SMALL)
         self.ewf, self.cornerWeights = self._wall_patches(self.epsilon)
         self.Cmu75 = self.Cmu ** 0.75
         self.bound(self.k, self.kMin)
@@ -1120,8 +1192,8 @@ class KEpsilon(RAS):
     def correct(self, phi, solver):
         ops, k, epsilon = self.ops, self.k, self.epsilon
         rhow = self.rhow
-        # the volumetric flux's divergence; a compressible solver's phi is the mass flux
-        divU = ops.surface_integrate(phi if self.fluid is None else ops.per(phi, ops.interp(self.fluid.rho, self.fluid.rho_b)))
+        # the volumetric flux's divergence
+        divU = ops.surface_integrate(self.volume_flux(phi))
         gU, _ = ops.grad(self.U)
         GbyNu = _gbynu0(gU)
         G = self.nut.internal * GbyNu
@@ -1316,8 +1388,10 @@ class LESEddyViscosity(RAS):
     name = None
     coeffs = {}
 
-    def __init__(self, mesh, U, nu, case_dir, time="0", ops=None, div=None, relax=None):
-        self.mesh, self.U, self.nu = mesh, U, float(nu)
+    def __init__(self, mesh, U, nu, case_dir, time="0", ops=None, div=None, relax=None, fluid=None):
+        self.mesh, self.U, self.nu, self.fluid = mesh, U, None if nu is None else float(nu), fluid
+        if fluid is not None and not self.compressible:
+            raise NotImplementedError(f"{type(self).__name__} with a variable density")
         self.ops = ops or FaceOps(mesh)
         self.div, self.relax = div, relax
         les = _les_dict(case_dir)
@@ -1391,9 +1465,11 @@ class WALE(LESEddyViscosity):
 
 class KEqn(LESEddyViscosity):
     """OpenFOAM's one-equation model: ddt(k) + div(phi, k) - laplacian(nut + nu, k) = G - (2/3) div(U) k
-    - Ce sqrt(k) / delta k with G = nut (grad U && devTwoSymm(grad U)), and nut = Ck delta sqrt(k)."""
+    - Ce sqrt(k) / delta k with G = nut (grad U && devTwoSymm(grad U)), and nut = Ck delta sqrt(k). Under a
+    compressible solver every term carries the density and div(U) is the volumetric flux's."""
 
     name, coeffs = "kEqn", {"Ck": 0.094, "Ce": 1.048}
+    compressible = True
     solves = ("k",)
     kMin = SMALL
 
@@ -1410,15 +1486,15 @@ class KEqn(LESEddyViscosity):
         self.nut.correct_bc()
 
     def correct(self, phi, solver):
-        ops, k, nut = self.ops, self.k, self.nut
-        divU = ops.surface_integrate(phi)
+        ops, k, nut, rhow = self.ops, self.k, self.nut, self.rhow
+        divU = ops.surface_integrate(phi if self.fluid is None else ops.per(phi, ops.interp(self.fluid.rho, self.fluid.rho_b)))
         gU, gUb = ops.grad(self.U)
         Ck, Ce = self.coefficients(gU, gUb)
         G = nut.internal * _gbynu0(gU)
-        eq = self.transport(phi, k, nut.internal + self.nu, {n: b.value + self.nu for n, b in nut.bc.items()})
-        eq.source += ops.V * G
-        eq += ops.SuSp((2.0 / 3.0) * divU, k)
-        eq += ops.Sp(Ce * np.sqrt(k.internal) / self.delta.astype(k.internal.dtype), k)
+        eq = self.transport(phi, k, nut.internal + self.nuc(), {n: b.value + self.nub(n) for n, b in nut.bc.items()})
+        add_source(eq, ops.V * rhow(G))
+        eq += ops.SuSp(rhow((2.0 / 3.0) * divU), k)
+        eq += ops.Sp(rhow(Ce * np.sqrt(k.internal) / self.delta.astype(k.internal.dtype)), k)
         eq.relax(self.relax["k"])
         res = {"k": solver(eq, "k")}
         k.correct_bc()
@@ -1442,6 +1518,8 @@ class DynamicKEqn(KEqn):
     filtered field has its cell's value, and delta is SMALL on every patch, which only Ce's denominator sees (it
     makes Ce vanish in the cells on a patch). The differences S(a b) - S(a) S(b) cancel where the flow is smooth, so
     two fp64 implementations agree to about 1e-6 on k, not to rounding."""
+
+    compressible = False      # graded for constant density only
 
     name, coeffs = "dynamicKEqn", {}
 

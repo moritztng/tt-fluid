@@ -460,7 +460,12 @@ class Image:
         fields = []
         spaces = set()
         for name, shape, regs in self.shared["state"]:
-            v = np.asarray(state[name], np.float32)
+            v = state.get(name)
+            if v is None and name.endswith(".w") and name[:-2] in state:
+                # a stored inflow fraction (fields.InletOutlet.w) missing from a state written before it was carried:
+                # zero, where OpenFOAM's inletOutlet starts its valueFraction on a restart and of_state.py puts it
+                v = np.zeros(len(state[name[:-2]]), np.float32)
+            v = np.asarray(state[name] if v is None else v, np.float32)
             v = v.reshape(v.shape[0], -1) if shape else v[:, None]
             assert v.shape[1] == len(regs), (name, v.shape, len(regs))
             reg_ops = []

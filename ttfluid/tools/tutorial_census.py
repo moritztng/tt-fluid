@@ -182,6 +182,14 @@ def _vof(case):
         return [f"unreadable: {type(e).__name__}"]
 
 
+def _rho_pimple(case):
+    """What rhoPimpleFoam's own list refuses in a case's switches and thermo type, as `key value`."""
+    try:
+        return [f"{k} {v}" for _, k, v, _ in supported.rho_pimple_refusals(case, full=True)]
+    except Exception as e:  # noqa: BLE001 - a dictionary the reader rejects is a finding too
+        return [f"unreadable: {type(e).__name__}"]
+
+
 def features(case):
     """What a case directory uses, read from its dictionaries only."""
     case = Path(case)
@@ -192,6 +200,7 @@ def features(case):
     north = re.search(r"\bnNonOrthogonalCorrectors\s+(\d+)", _text(case / "system/fvSolution"))
     solver = app.group(1) if app else "none"
     return {"solver": solver, "vof": _vof(case) if solver in supported.VOF else [],
+            "switches": _rho_pimple(case) if solver == "rhoPimpleFoam" else [],
             "model": _model(case), "patches": sorted(_patches(case)),
             "bcs": bcs, "fvOptions": sorted(_fvoptions(case)), "schemes": _schemes(case),
             "nNonOrthogonalCorrectors": int(north.group(1)) if north else 0, "mesh_tools": _mesh_tools(case)}
@@ -230,7 +239,7 @@ def unsupported(f):
         ok |= {"compressible::alphatWallFunction"} if name == "alphat" else set()
         seen |= {t for t in f["bcs"].get(name, ()) if t not in ok and t not in PATCH_WORDS}
     out += [("bc", t) for t in sorted(seen)]
-    options = FVOPTIONS | (set(supported.FVOPTIONS_COMPRESSIBLE) if compressible else set())
+    options = FVOPTIONS | set(supported.FVOPTIONS_COMPRESSIBLE if compressible else supported.FVOPTIONS_INCOMPRESSIBLE)
     out += [("fvOption", o) for o in f["fvOptions"] if o not in options]
     s = f["schemes"]
     ddt = s["ddt"].get("default", "steadyState")
@@ -243,7 +252,7 @@ def unsupported(f):
         out += [("scheme", f"{sec} {v}") for v in sorted(set(s[sec].values()) - {"none"}) if not ok.fullmatch(v)]
     if f["nNonOrthogonalCorrectors"] and transient:
         out.append(("scheme", "nNonOrthogonalCorrectors"))
-    return out
+    return out + [("scheme", x) for x in f.get("switches", ())]
 
 
 _SETUP = {"0.orig": "0.orig", "0": "0.orig", "constant": "constant", "system": "system"}     # built 0/ = restored 0.orig
