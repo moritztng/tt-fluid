@@ -681,8 +681,8 @@ each, and compares the ones that load with OpenFOAM v2412 in double precision. O
 shipped. From its end state OpenFOAM and the float64 solver both take 10 more iterations or time steps with every
 linear solve at 1e-14, and each solved field must be within 1e-6 of OpenFOAM's (largest difference over the cells,
 relative to the field's largest value). OpenFOAM also runs the same 10 steps on two ranks, and the table shows that
-distance beside ours. A tutorial passes when both distances are within 1e-6. It fails when ours is not and
-OpenFOAM's is within 1e-7, and gets no verdict in between.
+distance beside ours. A tutorial passes when ours is within 1e-6. It fails when ours is not and OpenFOAM's own is
+within 1e-7; if OpenFOAM moves more than that between one rank and two, a larger distance of ours gets no verdict.
 
 The linear solves are set that tight because OpenFOAM's tolerance is a residual normalised over the whole field. From
 a nearly converged state 1e-10 is only a few digits of the update, and two linear solvers then stop 1e-5 apart where

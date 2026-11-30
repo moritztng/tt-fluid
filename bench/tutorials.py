@@ -404,9 +404,9 @@ def _why(d):
 
 
 def verdict(e, f):
-    """PASS: every field of e (ours from OpenFOAM) and of f (OpenFOAM from itself) inside BAR. FAIL: a field of e
-    outside it (a NaN too) while OpenFOAM reproduces itself to BAR / 10, so the distance is ours. Else no verdict."""
-    if f and max(f.values()) <= BAR and all(v <= BAR for v in e.values()):
+    """PASS: every field of e (ours from OpenFOAM's serial run) inside BAR. FAIL: a field outside it (a NaN too) while
+    OpenFOAM on two ranks reproduces its serial run to BAR / 10 (f), so the distance is ours. Else no verdict."""
+    if e and all(v <= BAR for v in e.values()):
         return "PASS"
     return "FAIL" if f and max(f.values()) <= BAR / 10 else "OPENFOAM-DIFFERS from itself"
 

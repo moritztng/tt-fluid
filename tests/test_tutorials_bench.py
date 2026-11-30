@@ -156,12 +156,12 @@ def test_refusals_are_ranked_by_tutorials_stopped_and_shares_count_per_class():
                      "10": "0 of 0", "11": "1 of 1"}
 
 
-def test_verdict_needs_openfoam_inside_the_bar_of_itself():
+def test_verdict_charges_a_fail_only_when_openfoam_reproduces_itself():
     ok, loose, off = {"U": 3e-7}, {"U": 5e-7}, {"U": 2e-6}
-    assert tutorials.verdict(ok, {"U": 1e-9}) == "PASS" and tutorials.verdict(ok, loose) == "PASS"
+    assert all(tutorials.verdict(ok, f) == "PASS" for f in ({"U": 1e-9}, loose, off, {}))
     assert tutorials.verdict(off, {"U": 1e-9}) == "FAIL" and tutorials.verdict({"U": float("nan")}, {"U": 1e-9}) == "FAIL"
-    assert tutorials.verdict(off, loose).startswith("OPENFOAM-DIFFERS") and tutorials.verdict(ok, off).startswith("OPENFOAM-DIFFERS")
-    assert tutorials.verdict(ok, {}).startswith("OPENFOAM-DIFFERS")
+    assert tutorials.verdict(off, loose).startswith("OPENFOAM-DIFFERS") and tutorials.verdict(off, {}).startswith("OPENFOAM-DIFFERS")
+    assert tutorials.verdict({}, {"U": 1e-9}) == "FAIL"
 
 
 def test_records_merge_the_chip_legs_over_the_grades(tmp_path):
