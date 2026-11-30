@@ -158,7 +158,8 @@ class InterFoam(PimpleFoam):
         self.cAlpha, self.nAlphaSubCycles = _scalar(a["cAlpha"]), int(_scalar(a["nAlphaSubCycles"]))
         self.MULESCorr = a.get("MULESCorr", ["no"])[0] in ("yes", "true", "on")
         alg = c.solution["PIMPLE"]
-        self.nCorr, self.nNonOrth = (int(_scalar(alg.get(k), d)) for k, d in (("nCorrectors", 1), ("nNonOrthogonalCorrectors", 0)))
+        self.nCorr, self.nNonOrth, self.nOuter = (int(_scalar(alg.get(k), d)) for k, d in (
+            ("nCorrectors", 1), ("nNonOrthogonalCorrectors", 0), ("nOuterCorrectors", 1)))
         self.momentumPredictor = alg.get("momentumPredictor", ["yes"])[0] in ("yes", "true", "on")
         self.deltaT = _scalar(c.control["deltaT"])
         ctl = c.control
@@ -206,13 +207,13 @@ class InterFoam(PimpleFoam):
         return mules_limit_ell(ops, rDeltaT, a.internal, {k: b.value for k, b in a.bc.items()},
                                {k: b.fixes_value for k, b in a.bc.items()}, un, corr, self.nLimiterIter, **explicit)
 
-    def alpha_step(self, rDeltaT):
-        """alphaEqn.H over one step of 1 / rDeltaT: returns its alpha flux. With MULESCorr an implicit upwind predictor
-        and limited corrections of it, without it MULES::explicitSolve. Runs on either backend."""
+    def alpha_step(self, rDeltaT, a0):
+        """alphaEqn.H over one step of 1 / rDeltaT from the old level a0: returns its alpha flux. With MULESCorr an
+        implicit upwind predictor and limited corrections of it, without it MULES::explicitSolve. Runs on either
+        backend."""
         ops, a, phi = self.ops, self.alpha, self.phi
         with np.errstate(invalid="ignore", divide="ignore"):      # the padding slots of a row have no area
             phic = ops.interior(self.cAlpha * abs(phi / ops.magSf))
-        a0 = a.internal.copy()
         if self.MULESCorr:      # implicit upwind predictor: ddt(alpha) + div(phi, alpha) = 0
             M = ops.ddt(a, rDeltaT, a0)
             M += ops.div(phi, a, "upwind", bounded=False)
@@ -291,15 +292,20 @@ class InterFoam(PimpleFoam):
                         on_write(self)
 
     # ---- what goes into PimpleFoam's step -----------------------------------------------------------------------
+    def step(self):
+        self.alpha0, (self.rho0, _) = self.alpha.internal.copy(), self._props()        # the old time level
+        return super().step()
+
+    iterate = step
+
     def before_momentum(self, rDeltaT):
-        """alpha with the old flux, then the mass flux and the mixture properties of the new alpha."""
-        self.rho0, _ = self._props()
+        """alpha with the current flux, then the mass flux and the mixture properties of the new alpha."""
         if not self.MULESCorr:      # the first explicit flux needs the interface of the old alpha, which is the last
             self.mixture()          # step's: rebuilt, since a device program carries the fields between steps and no more
         n = self.nAlphaSubCycles         # alphaEqnSubCycle.H: n steps of deltaT / n with the one flux, rhoPhi their mean
-        aphi = self.alpha_step(rDeltaT * n)
+        aphi = self.alpha_step(rDeltaT * n, self.alpha0)      # every outer corrector starts from the time step's old alpha
         for _ in range(n - 1):
-            aphi = aphi + self.alpha_step(rDeltaT * n)
+            aphi = aphi + self.alpha_step(rDeltaT * n, self.alpha.internal.copy())
         self.rhoPhi = aphi * ((self.rho1 - self.rho2) / n) + self.phi * self.rho2
         self.rho, self.mu = self._props()
 

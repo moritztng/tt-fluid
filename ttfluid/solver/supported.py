@@ -37,7 +37,6 @@ VOF_DIV = {"div(rhoPhi,U)": ("Gauss upwind", "Gauss linear", "Gauss linearUpwind
            "div(phi,alpha)": ("Gauss vanLeer",), "div(phirb,alpha)": ("Gauss linear",),
            "div(((rho*nuEff)*dev2(T(grad(U)))))": ("Gauss linear",)}
 # key: (the value implemented, what OpenFOAM takes when the key is missing)
-VOF_PIMPLE = {"nOuterCorrectors": ("1", "1")}
 VOF_ALPHA = {"alphaApplyPrevCorr": ("no", "no")}
 INTERPOLATION = ("linear",)
 # the fields each turbulence model convects, beside U (laminar: none)
@@ -283,9 +282,8 @@ def vof_refusals(case):
         if model != "Newtonian":
             out.append(("constant/transportProperties", f"{ph} transportModel", model, "Newtonian"))
     alpha = lookup(sol.get("solvers", {}), f"alpha.{phases[0]}") if phases else None
-    for sec, d, wants in (("PIMPLE", sol.get("PIMPLE", {}), VOF_PIMPLE), ("solvers alpha", alpha or {}, VOF_ALPHA)):
-        out += [("system/fvSolution", f"{sec} {k}", v, want) for k, (want, default) in wants.items()
-                for v in [_words(d.get(k, default))] if not _same(v, want)]
+    out += [("system/fvSolution", f"solvers alpha {k}", v, want) for k, (want, default) in VOF_ALPHA.items()
+            for v in [_words((alpha or {}).get(k, default))] if not _same(v, want)]
     for name, f in sol.get("relaxationFactors", {}).get("fields", {}).items():
         if float(_words(f)) != 1:
             out.append(("system/fvSolution", f"relaxationFactors fields {name}", _words(f), 1))

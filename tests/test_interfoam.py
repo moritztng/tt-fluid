@@ -115,9 +115,11 @@ def test_momentum_predictor(tmp_path, ref, ops):
     assert next(_errors(s, ref, ("mp/0.2005",)))["U"] > 1e-5
 
 
-# fvSolution's alpha entries: (reference, MULESCorr, nAlphaSubCycles), each run by OpenFOAM from the t = 0.2 s state
-ALPHA = {"explicit MULES": ("ex", "no", 1), "two sub-cycles": ("sub2", "yes", 2),
-         "explicit MULES in three sub-cycles": ("exsub3", "no", 3)}
+# fvSolution's entries: (reference, MULESCorr, nAlphaSubCycles, nOuterCorrectors), each run by OpenFOAM from the
+# t = 0.2 s state
+ALPHA = {"explicit MULES": ("ex", "no", 1, 1), "two sub-cycles": ("sub2", "yes", 2, 1),
+         "explicit MULES in three sub-cycles": ("exsub3", "no", 3, 1), "three outer correctors": ("out3", "yes", 1, 3),
+         "explicit MULES in three sub-cycles, three outer correctors": ("out3ex", "no", 3, 3)}
 
 
 @pytest.fixture(scope="module")
@@ -125,11 +127,12 @@ def alpha_ref():
     return np.load(DATA / "damBreak_alpha_v2412.npz")
 
 
-def _alpha_entries(case, corr, sub):
+def _alpha_entries(case, corr, sub, outer=1):
     f = case / "system" / "fvSolution"
     text, n = re.subn(r"MULESCorr\s+yes", f"MULESCorr {corr}", f.read_text())
     text, m = re.subn(r"nAlphaSubCycles\s+1", f"nAlphaSubCycles {sub}", text)
-    assert n == m == 1
+    text, k = re.subn(r"nOuterCorrectors\s+1", f"nOuterCorrectors {outer}", text)
+    assert n == m == k == 1
     f.write_text(text)
     return case
 
@@ -137,16 +140,17 @@ def _alpha_entries(case, corr, sub):
 @BACKENDS
 @pytest.mark.parametrize("what", ALPHA)
 def test_alpha_entries(tmp_path, alpha_ref, what, ops):
-    """MULESCorr no (MULES::explicitSolve) and nAlphaSubCycles above 1 against OpenFOAM run with the same entries;
-    read as MULESCorr yes or as one sub-cycle the same step is off by orders more than the bar."""
-    name, corr, sub = ALPHA[what]
-    s = InterFoam(_alpha_entries(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), corr, sub), log=lambda *a: None,
-                  backend=ops)
-    assert (s.MULESCorr, s.nAlphaSubCycles) == (corr == "yes", sub)
+    """MULESCorr no (MULES::explicitSolve), nAlphaSubCycles and nOuterCorrectors above 1 against OpenFOAM run with
+    the same entries; read as MULESCorr yes, as one sub-cycle or as one outer corrector the same step is off by orders
+    more than the bar."""
+    name, corr, sub, outer = ALPHA[what]
+    s = InterFoam(_alpha_entries(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), corr, sub, outer),
+                  log=lambda *a: None, backend=ops)
+    assert (s.MULESCorr, s.nAlphaSubCycles, s.nOuter) == (corr == "yes", sub, outer)
     times = [k.split("/")[1] for k in alpha_ref if k.startswith(name + "/") and k.endswith("/U")]
     for e in _errors(s, alpha_ref, [f"{name}/{t}" for t in times]):
         assert max(e.values()) < BAR, e
-    for arm in ({"MULESCorr": True}, {"nAlphaSubCycles": 1}):
+    for arm in ({"MULESCorr": True}, {"nAlphaSubCycles": 1}, {"nOuter": 1}):
         s = InterFoam(s.case.path, log=lambda *a: None, backend=ops)
         if all(getattr(s, k) == v for k, v in arm.items()):
             continue
@@ -255,7 +259,7 @@ def test_alpha_equation_on_the_cell_centric_backend(tmp_path):
     case = _case(tmp_path, 0.0005, DATA / "damBreak_t0.2")
     f, e, broken = (InterFoam(case, log=lambda *a: None, backend=o) for o in ("face", "ell", "ell"))
     broken.compress = False
-    fa, ea, _ = (s.alpha_step(1.0 / s.deltaT) for s in (f, e, broken))
+    fa, ea, _ = (s.alpha_step(1.0 / s.deltaT, s.alpha.internal.copy()) for s in (f, e, broken))
     assert maxrel(e.alpha.internal, f.alpha.internal) < 1e-12 and maxrel(e.K, f.K) < 1e-6
     m = f.mesh
     assert all(np.abs(e.ops.patch_flux(ea, p.name) - fa.b[p.name]).max() < 1e-14 for p in m.patches if p.name in fa.b)
@@ -318,7 +322,6 @@ REFUSED = {     # one edit to the shipped case -> the entry InterFoam must refus
     "grad": (SCHEMES, r"default(\s+)Gauss linear;", r"default\1cellLimited Gauss linear 1;", "gradSchemes default", "cellLimited Gauss linear 1"),
     "interpolation": (SCHEMES, r"default(\s+)linear;", r"default\1cubic;", "interpolationSchemes default", "cubic"),
     "ddt": (SCHEMES, r"default(\s+)Euler", r"default\1localEuler", "ddtSchemes default", "localEuler"),
-    "outer correctors": (SOLUTION, r"nOuterCorrectors\s+1", "nOuterCorrectors 2", "PIMPLE nOuterCorrectors", "2"),
     "phase model": ("constant/transportProperties", r"transportModel(\s+)Newtonian", r"transportModel\1CrossPowerLaw",
                     "water transportModel", "CrossPowerLaw"),
 }
