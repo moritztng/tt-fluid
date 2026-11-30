@@ -100,3 +100,11 @@ def test_refusals_are_ranked_by_tutorials_stopped_and_shares_count_per_class():
     share = {line.split(" | ")[0].strip("| "): line.split(" | ")[2] for line in tutorials.shares(res).splitlines()[2:]}
     assert share == {"3": "0 of 1", "4": "0 of 2", "5": "1 of 3", "6": "0 of 0", "7": "0 of 3", "8": "0 of 0", "9": "0 of 0",
                      "10": "0 of 0", "11": "1 of 1"}
+
+
+def test_verdict_needs_openfoam_inside_the_bar_of_itself():
+    ok, loose, off = {"U": 3e-7}, {"U": 5e-7}, {"U": 2e-6}
+    assert tutorials.verdict(ok, {"U": 1e-9}) == "PASS" and tutorials.verdict(ok, loose) == "PASS"
+    assert tutorials.verdict(off, {"U": 1e-9}) == "FAIL" and tutorials.verdict({"U": float("nan")}, {"U": 1e-9}) == "FAIL"
+    assert tutorials.verdict(off, loose).startswith("OPENFOAM-DIFFERS") and tutorials.verdict(ok, off).startswith("OPENFOAM-DIFFERS")
+    assert tutorials.verdict(ok, {}).startswith("OPENFOAM-DIFFERS")

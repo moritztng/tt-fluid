@@ -576,7 +576,8 @@ each, and compares the ones that load with OpenFOAM v2412 in double precision. O
 shipped. From its end state OpenFOAM and the float64 solver both take 10 more iterations or time steps with every
 linear solve at 1e-10, and each solved field must be within 1e-6 of OpenFOAM's (largest difference over the cells,
 relative to the field's largest value). OpenFOAM also runs the same 10 steps on two ranks, and the table shows that
-distance beside ours; where it is above 1e-7 the tutorial gets no verdict.
+distance beside ours. A tutorial passes when both distances are within 1e-6. It fails when ours is not and
+OpenFOAM's is within 1e-7, and gets no verdict in between.
 
 The comparison starts from OpenFOAM's end state because it cannot start from the initial one. simpleFoam/pitzDaily
 ships uniform k and epsilon, and after one iteration with tight linear solves OpenFOAM on one rank and on two ranks

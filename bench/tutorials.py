@@ -26,8 +26,9 @@ iterations or time steps if that is longer) and its end state becomes the 0/ of 
 every linear solve is set to tolerance 1e-10, relTol 0, residualControl is off and the run is STEPS steps; nothing
 else changes. OpenFOAM runs
 that copy serially and on two ranks, the float64 reference solver runs it too, and per solved field the number is
-max |ours - OpenFOAM| / max |OpenFOAM| over the cells (a vector by its magnitude). PASS is every field inside BAR;
-`self` is the same distance between OpenFOAM's two runs. The comparison starts from OpenFOAM's own end state because
+max |ours - OpenFOAM| / max |OpenFOAM| over the cells (a vector by its magnitude). `self` is the same distance between OpenFOAM's two runs.
+PASS is every field of both inside BAR; a field of ours outside it is a FAIL when OpenFOAM reproduces itself ten
+times better than BAR, and no verdict otherwise. The comparison starts from OpenFOAM's own end state because
 from a uniform initial field OpenFOAM does not reproduce itself (docs/accuracy.md). `chip` runs one tutorial as shipped for STEPS steps on the device and compares it
 with the float64 solver's STEPS steps of the same case: every field inside BAR_CHIP. `arm` repeats one tutorial with one
 text of one dictionary changed on the solver's side only, to show the check fails on a wrong entry. `readme` writes
@@ -280,6 +281,23 @@ def _why(d):
     return " ".join((d / "log.openfoam").read_text(errors="replace").split())[-160:] if (d / "log.openfoam").exists() else "no log"
 
 
+def verdict(e, f):
+    """PASS: every field of e (ours from OpenFOAM) and of f (OpenFOAM from itself) inside BAR. FAIL: a field of e
+    outside it (a NaN too) while OpenFOAM reproduces itself to BAR / 10, so the distance is ours. Else no verdict."""
+    if f and max(f.values()) <= BAR and all(v <= BAR for v in e.values()):
+        return "PASS"
+    return "FAIL" if f and max(f.values()) <= BAR / 10 else "OPENFOAM-DIFFERS from itself"
+
+
+def records(path):
+    """The records of a JSON file, each graded tutorial's verdict taken from its numbers again."""
+    res = json.loads(Path(path).read_text())
+    for r in res.values():
+        if "vs_openfoam" in r:
+            r["grade"] = verdict(r["vs_openfoam"], r.get("self"))
+    return res
+
+
 def grade(work, res, timeout=7200, save=lambda res: None):
     """Bar a' for every tutorial of res that loads: adds `vs_openfoam` and `self` {field: distance} and `grade`.
     save(res) is called after each tutorial, so a long run that dies keeps what it had."""
@@ -316,10 +334,7 @@ def grade(work, res, timeout=7200, save=lambda res: None):
             names = list(np.load(d / "ours.npz"))
             r["vs_openfoam"] = e = distance(d / "ours.npz", ref, names)
             r["self"] = f = distance(ref2, ref, names) if ref2 else {}
-            if not f or not max(f.values()) <= BAR / 10:      # no verdict where OpenFOAM does not reproduce itself
-                r["grade"] = "OPENFOAM-DIFFERS from itself"
-            else:
-                r["grade"] = "PASS" if all(v <= BAR for v in e.values()) else "FAIL"      # a NaN fails
+            r["grade"] = verdict(e, f)
         print(f"{r['grade'][:50]:<50} {rel}  " + " ".join(f"{k} {v:.1e} ({r['self'].get(k, float('nan')):.0e})"
                                                           for k, v in r.get("vs_openfoam", {}).items()), flush=True)
         save(res)
@@ -465,11 +480,11 @@ def main(argv=None):
     if a.command == "solve":
         return solve(a.work, a.npz)
     if a.command == "readme":
-        return readme(json.loads(Path(a.json).read_text()), a.work)
+        return readme(records(a.json), a.work)
     if a.command in ("refusals", "shares", "table"):
-        return print({"refusals": refusals, "shares": shares, "table": table}[a.command](json.loads(Path(a.json).read_text())), end="")
+        return print({"refusals": refusals, "shares": shares, "table": table}[a.command](records(a.json)), end="")
     if a.command == "chip":
-        res = json.loads(Path(a.json).read_text())
+        res = records(a.json)
         r = chip(a.work, a.tutorial, res[a.tutorial], a.chips, nodes=a.sysfs_nodes)
         Path(a.json).write_text(json.dumps(res, indent=1, sort_keys=True))
         print(r.get("chip_grade", "prepared"), " ".join(f"{k} {v:.1e}" for k, v in r.get("chip", {}).items()), r.get("chip_run", ""))
@@ -481,7 +496,7 @@ def main(argv=None):
     def save(res):
         if a.json:
             Path(a.json).write_text(json.dumps(res, indent=1, sort_keys=True))
-    res = load(a.work) if a.command == "load" else grade(a.work, json.loads(Path(a.json).read_text()), save=save)
+    res = load(a.work) if a.command == "load" else grade(a.work, records(a.json), save=save)
     save(res)
     if a.md:
         Path(a.md).write_text(table(res))
