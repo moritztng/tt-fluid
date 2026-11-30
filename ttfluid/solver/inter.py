@@ -23,9 +23,11 @@ SMALL, ROOTVSMALL = 1e-15, 1e-150
 
 def _calculated(mesh, name, internal, patches):
     """A cell field with given patch values (OpenFOAM's calculated patches)."""
-    f = VolField(name, mesh, internal, {p.name: {"type": "calculated"} for p in mesh.patches if p.type not in NO_BC})
+    f = VolField(name, mesh, np.zeros(mesh.nCells), {p.name: {"type": "calculated"} for p in mesh.patches
+                                                     if p.type not in NO_BC})
+    f.internal = internal            # assigned, not converted: on the device program these are traced arrays
     for k, b in f.bc.items():
-        b.value = np.asarray(patches[k], float)
+        b.value = patches[k]
     return f
 
 
@@ -94,7 +96,7 @@ def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0
     sum_p, msum_m = ops.rowsum(np.where(pos, c, 0.0)), ops.rowsum(np.where(pos, 0.0, -c))
     room_up = ops.V * (rDeltaT * mx - x * rDeltaT)        # what a cell may still gain, and lose
     room_down = ops.V * (x * rDeltaT - rDeltaT * mn)
-    out = e.internal | (e.boundary & ((phi_s + c) > SMALL * SMALL))     # a patch face is limited only where the flux leaves
+    leaves = (phi_s + c) > SMALL * SMALL          # a patch face is limited only where the flux leaves
     unit = lambda v: np.minimum(np.maximum(v, 0.0), 1.0)
     lam = c * 0 + 1.0
     for _ in range(n_iter):
@@ -104,7 +106,8 @@ def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0
         lam_p = unit((mslm + room_down) / (sum_p + tiny))        # limits a cell's outflows
         mine = np.where(pos, lam_p[:, None], lam_m[:, None])                      # my outflow, or my inflow
         theirs = np.where(pos, ops.nb(lam_m), ops.nb(lam_p))                      # is the other cell's inflow, outflow
-        lam = np.where(out, np.minimum(lam, np.where(e.internal, np.minimum(mine, theirs), mine)), lam)
+        lam = np.where(e.internal, np.minimum(lam, np.minimum(mine, theirs)),
+                       np.where(e.boundary, np.where(leaves, np.minimum(lam, mine), lam), lam))
     return lam
 
 
@@ -181,7 +184,7 @@ class InterFoam:
         """(rho, mu) as calculated fields of the current alpha."""
         a, ab = self.alpha.internal, self._alpha_b()
         rho = lambda x: x * self.rho1 + (1.0 - x) * self.rho2
-        lim = lambda x: np.clip(x, 0.0, 1.0)
+        lim = lambda x: np.minimum(np.maximum(x, 0.0), 1.0)
         mu = lambda x: (lim(x) * self.rho1 * self.nu1 + (1.0 - lim(x)) * self.rho2 * self.nu2) / rho(lim(x)) * rho(x)
         return (_calculated(self.mesh, "rho", rho(a), {k: rho(v) for k, v in ab.items()}),
                 _calculated(self.mesh, "mu", mu(a), {k: mu(v) for k, v in ab.items()}))

@@ -393,7 +393,8 @@ class EllOps:
         n, inv = self._rec
         if per is not None:
             s = s / np.where(e.mask, per, 1)
-        return np.einsum("nij,nj->ni", inv, self.rowsum(n * np.where(e.mask, s, 0)[..., None]))
+        b = self.rowsum(n * np.where(e.mask, s, 0)[..., None])
+        return np.stack([inv[:, i, 0] * b[:, 0] + inv[:, i, 1] * b[:, 1] + inv[:, i, 2] * b[:, 2] for i in range(3)], 1)
 
     _rec = None
 
