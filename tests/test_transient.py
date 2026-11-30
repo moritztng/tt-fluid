@@ -249,13 +249,15 @@ def pitz_les(pitz_transient):
     return case
 
 
-LES_REF = {"Smagorinsky": "step2_v2412.npz", "WALE": "step2_wale_v2412.npz", "kEqn": "step2_keqn_v2412.npz"}
+LES_REF = {"Smagorinsky": "step2_v2412.npz", "WALE": "step2_wale_v2412.npz", "kEqn": "step2_keqn_v2412.npz",
+           "dynamicKEqn": "step2_dkeqn_v2412.npz"}
+DYNAMIC = "dynamicKEqnCoeffs { filter simple; }"
 
 
 def _set_les(case, model, coeffs=""):
     f = case / "constant" / "turbulenceProperties"
     f.write_text(f.read_text().replace("LESModel        Smagorinsky;", f"LESModel {model}; {coeffs}"))
-    if model == "kEqn":       # its transported field, from the tutorial's 0/k
+    if model.endswith("Eqn"):       # the transported k, from the tutorial's 0/k
         shutil.copy(ROOT / "cases" / "pitzDaily" / "0" / "k", case / "0" / "k")
 
 
@@ -286,7 +288,7 @@ def test_les_with_another_model_coefficient_fails(pitz_les):
 
 
 @pytest.mark.parametrize("old,new,error,says", [
-    ("LESModel        Smagorinsky;", "LESModel dynamicKEqn;", ValueError, "dynamicKEqn"),
+    ("LESModel        Smagorinsky;", "LESModel dynamicLagrangian;", ValueError, "dynamicLagrangian"),
     ("delta           cubeRootVol;", "delta vanDriest;", NotImplementedError, "vanDriest")])
 def test_les_model_or_delta_not_implemented_is_refused(pitz_les, old, new, error, says):
     f = pitz_les / "constant" / "turbulenceProperties"
@@ -318,6 +320,25 @@ def test_les_wale_against_openfoam(pitz_les):
 def test_les_keqn_against_openfoam(pitz_les):
     """The one-equation model: k is transported (ddt, convection, diffusion by nut + nu, production, dissipation)."""
     assert max(_les_error(pitz_les, "kEqn").values()) < 1e-9
+
+
+def test_les_dynamic_keqn_against_openfoam(pitz_les):
+    """dynamicKEqn with the simple filter, the model of OpenFOAM's pitzDaily LES tutorial. Its coefficients are
+    differences S(a b) - S(a) S(b) that cancel where the flow is smooth: a 1e-15 relative change of U moves Ck by
+    3e-6 of its maximum, so k and nut agree with OpenFOAM to that and U and p to rounding."""
+    err = _les_error(pitz_les, "dynamicKEqn", DYNAMIC)
+    print(err)
+    assert max(err["U"], err["p"]) < 1e-8 and err["nut"] < 1e-5
+
+
+def test_les_keqn_is_not_dynamic_keqn(pitz_les):
+    assert _les_error(pitz_les, "kEqn", ref=LES_REF["dynamicKEqn"])["nut"] > 1e-2
+
+
+def test_les_dynamic_keqn_refuses_another_filter(pitz_les):
+    _set_les(pitz_les, "dynamicKEqn", "dynamicKEqnCoeffs { filter laplace; }")
+    with pytest.raises(NotImplementedError, match="filter laplace"):
+        PimpleFoam(pitz_les, backend="ell", **QUIET)
 
 
 def test_les_keqn_with_another_dissipation_coefficient_fails(pitz_les):

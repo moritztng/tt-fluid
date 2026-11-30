@@ -494,7 +494,8 @@ class EllOps:
 
     def face_average(self, s):
         e = self.e
-        return self.rowsum(s * e.magSf) / self.rowsum(e.magSf)
+        num = self.rowsum(s * _b(e.magSf, s))
+        return num / _b(self.rowsum(e.magSf), num)
 
     # ---- matrices ------------------------------------------------------------------------------------------------------
     def _scale_bc(self, s, ic, bc):
