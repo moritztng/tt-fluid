@@ -3279,6 +3279,12 @@ class Machine:
         self.phys, self.hphys = phys, hphys
         self.adj = adj
         self.live_entry = live0
+        # one-tile registers alive beside the multigrid setup at its widest. A pressure program's one-tile peak is
+        # there, so each of them is a tile of every core's L1 at the point where L1 is fullest
+        one = lambda r: isinstance(r, int) and r in slot and not pool(r) and self.space[r] is not SCRATCH
+        coarse = lambda r: self.space[r].name.startswith("amg")
+        wide = max(live_in, key=lambda L: sum(1 for r in L if one(r) and coarse(r)), default=())
+        self.beside_setup = sum(1 for r in wide if one(r) and not coarse(r))
 
     @staticmethod
     def _loop_regions(mir):
@@ -4615,12 +4621,17 @@ class Machine:
     def summary(self):
         c = Counter(i[0] for i in self.mir)
         nb = [len(i[1]) for i in self.mir if i[0] == "blk"]
+        # one-tile registers that hold a tile from the program's first instruction to its last: carried state and
+        # preloaded constants. Each is 4096 B of every core's L1 that nothing else can use
+        held = sum(1 for r in set(self.pre) | set(self.live_entry) if isinstance(r, int) and r in self.phys
+                   and not (self.T > 1 and self.is_vec(r)))
         return (f"MIR {len(self.mir)}: {dict(c)}; uops/block {np.mean(nb):.1f}; tiles {self.ntiles} ({self.nsmall} "
                 f"one-tile + {self.nvec} vectors, {self.ntiles - self.nsmall} tiles), DRAM vectors {self.ndram} + {len(self.alias)} in-place consts, "
                 f"ldr {sum(u[0] == 'ldr' for i in self.mir if i[0] == 'blk' for u in i[1])}, halo slots "
                 f"{self.nhalo} x {self.maps.hmax} ({self.hwords} words, {self.hwords_plan} unaliased; plan hmax {self.maps.hmax_q}); maps {len(self.maps.maps)}; peak fine halos live {self.halo_peak[0]} at MIR {self.halo_peak[1]} (defined at {self.halo_peak[2]}, phase index {self.halo_peak[3]}); P {self.P}, cells/core "
                 f"{self.lay.count[self.prog.cells.name].max()}; peak halo readers (sent at, source, gathers at, allocation-time MIR) "
-                f"{[(d, self.space[s].name, rd) for d, s, rd in getattr(self, 'halo_peak_readers', [])]}")
+                f"{[(d, self.space[s].name, rd) for d, s, rd in getattr(self, 'halo_peak_readers', [])]}; "
+                f"held from entry {held} one-tile, {self.beside_setup} beside the multigrid setup")
 
 
 # ---- MIR helpers

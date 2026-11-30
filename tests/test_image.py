@@ -39,6 +39,27 @@ def test_put_state_is_the_inverse_of_state():
     assert np.count_nonzero(A) + np.count_nonzero(H) == 4 * n
 
 
+def test_put_state_zeroes_an_inflow_fraction_an_older_state_lacks():
+    """A state saved before inletOutlet's inflow fraction was carried (no "k.outlet.w") still loads: the fraction
+    starts at zero, as OpenFOAM's restart and of_state.py start it, over whatever the image held."""
+    P, n, m = 2, 300, 40
+    sp = {"cells": n, "outlet": m}
+    maps = {f"ids/{s}": np.arange(c) for s, c in sp.items()}
+    maps.update({f"core/{s}": np.arange(c, dtype=np.int32) % P for s, c in sp.items()})
+    maps.update({f"lane/{s}": np.arange(c, dtype=np.int32) // P for s, c in sp.items()})
+    shared = dict(scalars=dict(K=1, P=P), spaces=sp, const_state={},
+                  state=[["k", [], [["cells", 0, 2]]], ["k.outlet", [], [["outlet", 2, 1]]],
+                         ["k.outlet.w", [], [["outlet", 3, 1]]]])
+    img = Image(shared, {0: maps})
+    rng = np.random.default_rng(3)
+    old = {"k": rng.random(n).astype(np.float32), "k.outlet": rng.random(m).astype(np.float32)}
+    A = np.full((P, 4, LANES), 7.0, np.float32)
+    img.put_state(0, A, None, old)
+    back = img.state(lambda k: A, lambda k: None)
+    assert np.array_equal(back["k"], old["k"]) and np.array_equal(back["k.outlet"], old["k.outlet"])
+    assert np.array_equal(back["k.outlet.w"], np.zeros(m, np.float32))
+
+
 def lay(sg, k, W):
     """upload_placed on the host: what W workers per part (kernels/place.cpp) leave in a chip's array, from the staged
     pages, the maps and the arguments they get."""

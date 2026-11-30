@@ -243,7 +243,7 @@ class Encoded:
         phys, hphys = m.phys, m.hphys
         c, b, n = Stream(page), Stream(), Stream()
         S = {"c": c, "b": b, "n": n}
-        self.out_names = []
+        self.out_names = list(getattr(m.prog, "outs", ()))   # the history row's layout, wherever the outs sit
         halo_slot = lambda h: hphys[("H", h)]
         def desc(r):
             if r is None:
