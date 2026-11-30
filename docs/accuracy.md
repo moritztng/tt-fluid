@@ -585,4 +585,18 @@ solve ever had (3.3 times at 1/64). Of 330 solves started from perturbed fields,
 the zero denominator, at its best iterate. A tolerance the arithmetic can reach is met exactly as before. In fp64 the
 exit sits near 1e-18 and no case reaches it.
 
+On a Blackhole chip (anx-glx chip 8, 1350 MHz), both cases run with their shipped solver entries:
+
+| case as shipped | rel. L2 against OpenFOAM v2412 | without the exit |
+|---|---|---|
+| HPC cavity3D 1M, PCG `tolerance 0; maxIter 67`, 15 steps | U 2.4e-6, p 2.1e-5 (bars 1.24e-3, 9.1e-3) | same state: 67 iterations end before the floor |
+| simpleFoam bump2D, PBiCGStab `tolerance 1e-8; relTol 0`, 2000 iterations | U 7.2e-4, p 1.1e-3, omega 4.0e-5 (fp64 of this solver: 6.6e-4, 7.6e-4, 6.3e-6) | NaN at iteration 1356 |
+
+The cavity reference has p solved to 1e-10. bump2D is compared at a fixed 2000 iterations with `residualControl`
+removed; it is not settled there, and k (1.05e-2) and nut (4.1e-2) read what fp64 reads.
+
+A solve that never gets to the floor is unchanged. occDrivAer Small on two chips, 100 iterations with and without the
+exit, ends in the same state bit for bit, and the time on the chips is 36.507 s against 36.499 s (1.0002x, two runs
+each, 1343 MHz).
+
 `--floor 0` on `ttfluid run` gives the solvers without the exit; an image lowered before this change is that program.
