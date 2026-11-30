@@ -148,6 +148,10 @@ class PimpleFoam(SimpleFoam):
     def before_momentum(self, rDeltaT):
         """What an outer corrector transports before its momentum equation: nothing here, interFoam's alpha."""
 
+    def model_flux(self):
+        """The flux the turbulence model is transported by."""
+        return self.phi
+
     def step(self):
         ops, U, turb = self.ops, self.U, self.turb
         res = {}
@@ -192,7 +196,7 @@ class PimpleFoam(SimpleFoam):
                 self.correct_pressure(UEqn, res, ddt_corr, self.p.name + "Final" if last else self.p.name)
             if turb is not None and final:
                 self._phase("turb_asm")
-                res.update(turb.correct(self.phi, self._solve_turb))
+                res.update(turb.correct(self.model_flux(), self._solve_turb))
                 self.hold_grad()
         if self.step_hook is not None:      # sums of the step's final state for the history (forces on a patch)
             res.update(self.step_hook())
