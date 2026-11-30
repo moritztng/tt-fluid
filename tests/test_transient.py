@@ -141,6 +141,47 @@ def test_a_dropped_old_time_k_and_omega_fails(pitz_transient):
     assert _pitz_error(pitz_transient, "pimpleFoam", drop_turbulence_old=True) > 1e-4
 
 
+@pytest.fixture
+def pitz_les(pitz_transient):
+    """pitzDaily from the tutorial's initial fields as an LES: Smagorinsky, delta cubeRootVol, nut zeroGradient on
+    the walls, the schemes and tolerances of the fixture above."""
+    case = pitz_transient
+    for f in ("U", "p"):
+        shutil.copy(ROOT / "cases" / "pitzDaily" / "0" / f, case / "0" / f)
+    for f in ("k", "omega", "phi"):
+        (case / "0" / f).unlink()
+    for f in ("0/nut", "constant/turbulenceProperties"):
+        shutil.copy(DATA / "pitz_les" / f, case / f)
+    return case
+
+
+def _les_error(case):
+    s = PimpleFoam(case, backend="ell", **QUIET)
+    s.ops.krylov = _direct
+    ref = np.load(DATA / "pitz_les" / "step2_v2412.npz")
+    for _ in range(2):
+        s.step()
+    return {n: maxrel(x.internal, ref[n]) for n, x in (("U", s.U), ("p", s.p), ("nut", s.turb.nut))}
+
+
+def test_les_smagorinsky_against_openfoam(pitz_les):
+    """Two pimpleFoam steps of OpenFOAM v2412 with LESModel Smagorinsky. The case has one empty direction, where
+    OpenFOAM's cubeRootVol delta is sqrt(V / thickness)."""
+    assert max(_les_error(pitz_les).values()) < 1e-9
+
+
+def test_les_with_the_delta_of_a_3d_case_fails(pitz_les, monkeypatch):
+    from ttfluid.solver import turbulence
+    monkeypatch.setattr(turbulence, "cube_root_vol_delta", lambda mesh, les: np.cbrt(mesh.V))
+    assert _les_error(pitz_les)["nut"] > 1e-2
+
+
+def test_les_with_another_model_coefficient_fails(pitz_les):
+    f = pitz_les / "constant" / "turbulenceProperties"
+    f.write_text(f.read_text().replace("delta           cubeRootVol;", "delta cubeRootVol; SmagorinskyCoeffs { Ck 0.1; }"))
+    assert _les_error(pitz_les)["nut"] > 1e-2
+
+
 def _fixed_iter_history(cavity, n=3):
     """icoFoam on the emulator of the device program (fp32) with p at tolerance 0 and a fixed maxIter, the HPC
     benchmark's setting, on a mesh small enough to converge long before the count is up."""

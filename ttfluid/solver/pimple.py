@@ -48,7 +48,7 @@ class PimpleFoam(SimpleFoam):
     def old_old(self):
         """The level before the old one. Before the first step it is a copy of the fields, weighted by w00 = 0."""
         if self.old is None:
-            fields = [self.U] + ([self.turb.k, self.turb.omega] if self.turb is not None else [])
+            fields = [self.U, *(self.turb.transported if self.turb is not None else ())]
             self.old = [{f.name: f.internal.copy() for f in fields}, {k: b.value.copy() for k, b in self.U.bc.items()},
                         self.phi]
         return self.old
@@ -59,7 +59,7 @@ class PimpleFoam(SimpleFoam):
         rDeltaT = 1.0 / self.deltaT
         c, c0, c00 = self._ddt_coeffs()
         # the old-time level: every transported field, U's patch values and the flux
-        fields = [U] + ([turb.k, turb.omega] if turb is not None else [])
+        fields = [U, *(turb.transported if turb is not None else ())]
         x0 = {f.name: f.internal.copy() for f in fields}
         U0b, phi0 = {k: b.value.copy() for k, b in U.bc.items()}, self.phi
         # fvc::ddtCorr(U, phi): the part of the old flux that the interpolated old velocity does not carry
@@ -91,7 +91,9 @@ class PimpleFoam(SimpleFoam):
                 self.correct_pressure(UEqn, res, ddt_corr, "pFinal" if last else "p")
             if turb is not None and final:
                 self._phase("turb_asm")
-                res["omega"], res["k"] = turb.correct(self.phi, self._solve_turb)
+                r = turb.correct(self.phi, self._solve_turb)
+                if r is not None:
+                    res["omega"], res["k"] = r
         self.old, self.w00 = [x0, U0b, phi0], 1.0
         self.deltaT0 = self.deltaT
         self.t += self.deltaT
