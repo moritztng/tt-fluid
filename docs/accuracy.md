@@ -607,8 +607,9 @@ most 1.2e-11 over three steps.
 
 Arms that fail the bar after one step: the flux correction of the time derivative kept on the freestream patches
 (p 2.6e-4), alphat with the density of the new step instead of the one it was stored with (e 2.3e-8), and the outlet
-as a freestreamPressure patch instead of waveTransmissive (p 1.8e-4). This case is graded in the host solver only;
-its device program has not been run.
+as a freestreamPressure patch instead of waveTransmissive (p 1.8e-4). The device program of this case follows the host solver on the emulator in single precision (initial residuals
+of U, e, p, k and omega over two steps to 1e-3, `tests/test_emulator.py`); the temperature moves by 32 K here, so
+the energy is resolved. It has not run on a chip.
 
 The device program in single precision follows the host solver on the emulator: over three steps of the same case the
 initial residuals of U, p, k and omega agree to 1e-3, and a program with ddt(U) in place of ddt(rho, U) does not
