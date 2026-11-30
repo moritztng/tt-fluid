@@ -254,3 +254,37 @@ def test_emulator_rho_pimple_aerofoil_follows_the_host_solver(tmp_path, monkeypa
     history, _ = pickle.load(open(tmp_path / "ref.pkl", "rb"))
     off = max(abs(history[i][k] / want[i][k] - 1) for i in range(2) for k in ("U", "e", "p", "omega", "k"))
     assert off > 0.1 if arm else off < 1e-3, off
+
+
+@pytest.mark.parametrize("arm", [None, "euler"])
+def test_emulator_rho_pimple_les_backward_follows_the_host_solver(tmp_path, monkeypatch, arm):
+    """rhoPimpleFoam LES/pitzDaily (kEqn, three outer correctors, eConst, LUST on e) with ddtSchemes backward as a
+    device program: the density, pressure, kinetic energy and the outlet's patch pressure before the old level are
+    program state. Three steps, initial residuals of p and k equal to the host's to 5e-4 (measured 2e-4). U and e
+    are left out: their residuals, 3e-7 and 1e-5, are below what single precision resolves of them. With Euler's
+    weights in the device program (the arm) k's residual is more than 2e-3 off. The inlet is a fixed
+    value: turbulentInlet draws other numbers on the device."""
+    import shutil
+    import numpy as np
+    from ttfluid.solver import rho_pimple
+    from ttfluid.solver.pimple import open_case
+    case = tmp_path / "les"
+    shutil.copytree(Path(__file__).parent / "data" / "rhoPimpleLes", case)
+    for f, pairs in (("system/fvSchemes", (("default Euler;", "default backward;"),
+                                           ("div(phi,e) Gauss limitedLinear 1;", "div(phi,e) Gauss LUST grad(e);"))),
+                     ("constant/thermophysicalProperties", (("hConst", "eConst"), ("Cp 999.7;", "Cv 712;")))):
+        t = (case / f).read_text()
+        for old, new in pairs:
+            assert old in t
+            t = t.replace(old, new)
+        (case / f).write_text(t)
+    host = open_case(case, backend="ell", log=lambda *a, **k: None)
+    want = [{k: float(np.max(v)) for k, v in host.step().items()} for _ in range(3)]
+    if arm:
+        monkeypatch.setattr(rho_pimple.RhoPimpleFoam, "_ddt_coeffs", lambda self: (1.0, 1.0, 0.0))
+    monkeypatch.setattr(sys, "argv", sys.argv[:1])
+    with pytest.raises(SystemExit):
+        cli.main(["check", str(case), "-n", "3", "--out", str(tmp_path / "r.jsonl"), "--", "--ref", str(tmp_path / "ref.pkl")])
+    history, _ = pickle.load(open(tmp_path / "ref.pkl", "rb"))
+    off = max(abs(history[i][k] / want[i][k] - 1) for i in range(3) for k in ("p", "k"))
+    assert off > 2e-3 if arm else off < 5e-4, off

@@ -260,11 +260,11 @@ def test_les_backward_with_a_wrong_term_fails_the_bar(arm, field, tmp_path):
     assert err[field] > 100 * NACA_BAR, err
 
 
-def test_backward_is_not_a_device_program_yet_and_refuses_old_old_files(tmp_path):
-    """The device program has no holders for the density, pressure and kinetic energy before the old level."""
+def test_backward_refuses_old_old_files(tmp_path):
+    """OpenFOAM takes backward in the first step when the start state has U_0, rho_0, ...; the solver's first step
+    is Euler, so it refuses them. The device program holds the levels before the old ones by name."""
     s = _les("holders", shipped=SHIPPED, tmp=tmp_path)
-    with pytest.raises(NotImplementedError, match="backward"):
-        s.state_holders()
+    assert {"rho_00", "p_00", "K_00", "p_00.outlet", "rho_00.outlet"} <= {h[0] for h in s.state_holders()}
     (tmp_path / "case/0/U_0").write_text((tmp_path / "case/0/U").read_text())
     with pytest.raises(NotImplementedError, match="U_0"):
         open_case(tmp_path / "case", backend="ell", log=lambda *a, **k: None)
