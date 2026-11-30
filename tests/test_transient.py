@@ -249,13 +249,15 @@ def pitz_les(pitz_transient):
     return case
 
 
-LES_REF = {"Smagorinsky": "step2_v2412.npz", "WALE": "step2_wale_v2412.npz", "kEqn": "step2_keqn_v2412.npz"}
+LES_REF = {"Smagorinsky": "step2_v2412.npz", "WALE": "step2_wale_v2412.npz", "kEqn": "step2_keqn_v2412.npz",
+           "dynamicKEqn": "step2_dkeqn_v2412.npz"}
+DYNAMIC = "dynamicKEqnCoeffs { filter simple; }"
 
 
 def _set_les(case, model, coeffs=""):
     f = case / "constant" / "turbulenceProperties"
     f.write_text(f.read_text().replace("LESModel        Smagorinsky;", f"LESModel {model}; {coeffs}"))
-    if model == "kEqn":       # its transported field, from the tutorial's 0/k
+    if model.endswith("Eqn"):       # the transported k, from the tutorial's 0/k
         shutil.copy(ROOT / "cases" / "pitzDaily" / "0" / "k", case / "0" / "k")
 
 
@@ -286,7 +288,7 @@ def test_les_with_another_model_coefficient_fails(pitz_les):
 
 
 @pytest.mark.parametrize("old,new,error,says", [
-    ("LESModel        Smagorinsky;", "LESModel dynamicKEqn;", ValueError, "dynamicKEqn"),
+    ("LESModel        Smagorinsky;", "LESModel dynamicLagrangian;", ValueError, "dynamicLagrangian"),
     ("delta           cubeRootVol;", "delta vanDriest;", NotImplementedError, "vanDriest")])
 def test_les_model_or_delta_not_implemented_is_refused(pitz_les, old, new, error, says):
     f = pitz_les / "constant" / "turbulenceProperties"
@@ -318,6 +320,139 @@ def test_les_wale_against_openfoam(pitz_les):
 def test_les_keqn_against_openfoam(pitz_les):
     """The one-equation model: k is transported (ddt, convection, diffusion by nut + nu, production, dissipation)."""
     assert max(_les_error(pitz_les, "kEqn").values()) < 1e-9
+
+
+def test_les_dynamic_keqn_against_openfoam(pitz_les):
+    """dynamicKEqn with the simple filter, the model of OpenFOAM's pitzDaily LES tutorial. Its coefficients are
+    differences S(a b) - S(a) S(b) that cancel where the flow is smooth: a 1e-15 relative change of U moves Ck by
+    3e-6 of its maximum, so k and nut agree with OpenFOAM to that and U and p to rounding."""
+    err = _les_error(pitz_les, "dynamicKEqn", DYNAMIC)
+    print(err)
+    assert max(err["U"], err["p"]) < 1e-8 and err["nut"] < 1e-5
+
+
+@pytest.fixture
+def pitz_les_stock(tmp_path):
+    """OpenFOAM's pisoFoam/LES/pitzDaily tutorial as shipped (turbulentInlet, inletOutlet at the outlet, dynamicKEqn,
+    k from zero), with solver tolerances 1e-14."""
+    case = tmp_path / "pitzDaily"
+    shutil.copytree(ROOT / "cases" / "pitzDaily", case, ignore=shutil.ignore_patterns("0"))
+    shutil.copytree(DATA / "pitz_les_stock", case, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.npz"))
+    return case
+
+
+def _les_stock_error(case):
+    s = PimpleFoam(case, backend="ell", **QUIET)
+    s.ops.krylov = _direct
+    ref = np.load(DATA / "pitz_les_stock" / "step2_v2412.npz")
+    for _ in range(2):
+        s.step()
+    err = {n: maxrel(x.internal, ref[n]) for n, x in (("U", s.U), ("p", s.p), ("k", s.turb.k), ("nut", s.turb.nut))}
+    err["inlet"] = float(np.abs(s.U.bc["inlet"].value - ref["inlet"]).max())
+    print(err)
+    return err
+
+
+def test_les_stock_tutorial_against_openfoam(pitz_les_stock):
+    """Two steps of the tutorial as shipped. The inlet's random numbers are OpenFOAM's own (three updates by the
+    end of step 2: one at time index 0, after createPhi and before the first nut), and k starts from bound()'s
+    face average of the inlet value. nut carries the dynamic coefficients' conditioning, as in the test above."""
+    err = _les_stock_error(pitz_les_stock)
+    assert err["inlet"] < 1e-14 and max(err["U"], err["p"]) < 1e-9 and err["k"] < 1e-6 and err["nut"] < 1e-4
+
+
+@pytest.mark.parametrize("old, new", [("referenceField", "seed 1; referenceField"),
+                                      ("fluctuationScale (0.02 0.01 0.01)", "fluctuationScale (0.01 0.01 0.01)"),
+                                      ("referenceField", "alpha 0.2; referenceField")])
+def test_les_stock_tutorial_with_another_inlet_fails(pitz_les_stock, old, new):
+    f = pitz_les_stock / "0" / "U"
+    assert old in f.read_text()
+    f.write_text(f.read_text().replace(old, new, 1))
+    err = _les_stock_error(pitz_les_stock)
+    assert err["inlet"] > 1e-3 and err["U"] > 1e-5
+
+
+@pytest.mark.parametrize("seed, ok", [(0, True), (1, False)])
+def test_turbulent_inlet_on_the_device_program(pitz_les_stock, seed, ok):
+    """The tutorial as shipped, two steps on the emulator of the device program against the fp32 CPU solver. Both draw
+    the inlet from fields.small_random, whose integers single precision holds exactly: the generator's state is equal
+    bit for bit, the inlet values to rounding, U to what fp32 does to the impulsive start. A CPU run with another
+    seed fails."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+
+    f = pitz_les_stock / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    args = dict(backend="ell", dtype=np.float32, **QUIET)
+    host = PimpleFoam(str(pitz_les_stock), **args)
+    b = host.U.bc["inlet"]
+    if seed:       # redo the start with other numbers
+        b.use_small_random(seed)
+        b.value, b.index = b.ref.copy(), -1
+        b.start()
+        host.turb.validate(np.float32)
+    for _ in range(2):
+        host.step()
+    s = PimpleFoam(str(pitz_les_stock), **args)
+    me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    st = me.state()
+    same = all(np.array_equal(np.asarray(st[f"U.inlet.rng{j}"], float), np.asarray(b.small[j], float)) for j in range(3))
+    inlet = float(np.abs(np.asarray(st["U.inlet"], float) - b.value).max())
+    u = maxrel(np.asarray(st["U"], float), host.U.internal)
+    print(seed, same, inlet, u)
+    assert (same and inlet < 1e-5 and u < 2e-3) == ok and (ok or inlet > 1e-2)
+
+
+def test_the_tutorial_from_a_saved_state(pitz_les_stock):
+    """The tutorial as shipped (turbulentInlet, backward, fieldAverage, kEqn) on the emulator of the device program:
+    one step, save, one step against two steps. The generator's integers, the old level, the means and the count of
+    steps all come along. A second run that starts its random numbers again is the control."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+
+    f = pitz_les_stock / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+
+    def run(n, start=None):
+        s = PimpleFoam(str(pitz_les_stock), backend="ell", dtype=np.float32, **QUIET)
+        me = MachineEmu(Machine(build(s, n, start=start), s.mesh, 16, log=lambda *a: None))
+        me.run()
+        return me.state()
+
+    whole, half = run(2), run(1)
+    again = run(1, half)
+    names = [n for n in whole if n != "phi" and np.asarray(whole[n]).dtype.kind == "f"]
+    assert any(n.startswith("U.inlet.rng") for n in names) and "steps" in names and "UMean" in names
+    err = {n: maxrel(np.asarray(again[n], float), np.asarray(whole[n], float)) for n in names}
+    worst = max(err, key=err.get)
+    lost = run(1, {n: v for n, v in half.items() if ".rng" not in n})
+    bad = float(np.abs(np.asarray(lost["U.inlet"], float) - np.asarray(whole["U.inlet"], float)).max())
+    print(worst, err[worst], bad)
+    assert err[worst] < 1e-5 and bad > 1e-2
+
+
+def test_turbulent_inlet_with_a_ras_model_is_refused(pitz_transient):
+    f = pitz_transient / "0" / "U"
+    text = f.read_text()
+    i = text.index("inlet")
+    j = text.index("}", i)
+    f.write_text(text[:i] + "inlet\n    {\n        type turbulentInlet;\n        referenceField uniform (10 0 0);\n"
+                 "        fluctuationScale (0.02 0.01 0.01);\n        value uniform (10 0 0);\n    " + text[j:])
+    with pytest.raises(NotImplementedError, match="turbulentInlet with a RAS model"):
+        PimpleFoam(pitz_transient, backend="ell", **QUIET)
+
+
+def test_les_keqn_is_not_dynamic_keqn(pitz_les):
+    assert _les_error(pitz_les, "kEqn", ref=LES_REF["dynamicKEqn"])["nut"] > 1e-2
+
+
+def test_les_dynamic_keqn_refuses_another_filter(pitz_les):
+    _set_les(pitz_les, "dynamicKEqn", "dynamicKEqnCoeffs { filter laplace; }")
+    with pytest.raises(NotImplementedError, match="filter laplace"):
+        PimpleFoam(pitz_les, backend="ell", **QUIET)
 
 
 def test_les_keqn_with_another_dissipation_coefficient_fails(pitz_les):
@@ -363,6 +498,37 @@ def test_field_average_on_the_device_program(pitz_les):
     err = {n: maxrel(np.asarray(st[n], float).reshape(ref[n].shape), ref[n]) for n in ("UMean", "UPrime2Mean", "pMean")}
     print(err)
     assert err["UMean"] < 5e-4 and maxrel(np.asarray(st["U"], float).reshape(ref["UMean"].shape), ref["UMean"]) > 1e-2
+
+
+def test_a_run_from_a_saved_state_goes_on_averaging(pitz_les):
+    """Two steps in one run against one step, its state saved, and one more from that state (fp32, emulator): the
+    means agree, because the count of steps done is part of the state. Without the count the second run starts its
+    mean again, and that is the control."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+
+    f = pitz_les / "system" / "controlDict"
+    f.write_text(f.read_text() + AVERAGE % "")
+    f = pitz_les / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+
+    def run(n, state=None):
+        s = PimpleFoam(str(pitz_les), backend="ell", dtype=np.float32, **QUIET)
+        me = MachineEmu(Machine(build(s, n, start=state), s.mesh, 16, log=lambda *a: None))
+        me.run()
+        return me.state()
+
+    whole, half = run(2), run(1)
+    assert float(np.max(half["steps"])) == 1.0 and float(np.max(whole["steps"])) == 2.0
+    again = run(1, half)
+    err = {n: maxrel(np.asarray(again[n], float), np.asarray(whole[n], float)) for n in ("U", "p", "UMean", "UPrime2Mean", "steps")}
+    print(err)
+    assert max(err.values()) < 1e-4
+    lost = run(1, {n: v for n, v in half.items() if n != "steps"})
+    bad = maxrel(np.asarray(lost["UMean"], float), np.asarray(whole["UMean"], float))
+    print(bad)
+    assert bad > 1e-3
 
 
 def test_field_average_with_a_window_is_refused(pitz_les):
@@ -412,7 +578,7 @@ def test_fixed_iteration_pressure_solve_without_the_rho_exit_fails(cavity, monke
     assert not all(np.isfinite(v) for r in h for v in r.values())
 
 
-def _emulated(cavity, n, scheme):
+def _emulated(cavity, n, scheme, start=None):
     """n steps of the cavity on the emulator of the device program (fp32), linear solves to 1e-7."""
     from ttfluid.resident.machine import Machine
     from ttfluid.resident.memu import MachineEmu
@@ -423,7 +589,7 @@ def _emulated(cavity, n, scheme):
     f = cavity / "system" / "fvSolution"
     f.write_text(f.read_text().replace("1e-14", "1e-7"))
     s = PimpleFoam(str(cavity), backend="ell", dtype=np.float32, **QUIET)
-    me = MachineEmu(Machine(build(s, n), s.mesh, 16, log=lambda *a: None))
+    me = MachineEmu(Machine(build(s, n, start=start), s.mesh, 16, log=lambda *a: None))
     me.run()
     return me.state()
 
@@ -441,6 +607,19 @@ def test_backward_on_the_device_program(cavity, scheme, ok):
     assert (err < 5e-6) == ok and (ok or err > 1e-3)
 
 
+def test_a_run_from_a_saved_state_stays_second_order(cavity):
+    """backward across a saved state (fp32, emulator): two steps, save, two steps against four steps. The level
+    before the old one and the count of steps done come along, so the first step of the second run is second order.
+    Without the count that step is Euler, and that is the control."""
+    whole, half = _emulated(cavity, 4, "backward"), _emulated(cavity, 2, "backward")
+    again = _emulated(cavity, 2, "backward", half)
+    err = max(maxrel(np.asarray(again[f], float), np.asarray(whole[f], float)) for f in ("U", "p", "U_00", "phi"))
+    lost = _emulated(cavity, 2, "backward", {n: v for n, v in half.items() if n != "steps"})
+    bad = maxrel(np.asarray(lost["U"], float), np.asarray(whole["U"], float))
+    print(err, bad)
+    assert err < 1e-5 and bad > 1e-4
+
+
 @pytest.mark.parametrize("model,ck,ok", [("Smagorinsky", None, True), ("Smagorinsky", "Ck 0.1", False),
                                          ("WALE", None, True), ("WALE", "Cw 0.3", False),
                                          ("kEqn", None, True), ("kEqn", "Ck 0.1", False)])
@@ -453,15 +632,30 @@ def test_les_on_the_device_program(pitz_les, model, ck, ok):
     assert (err < 5e-4) == ok and (ok or err > 1e-2)
 
 
-def _les_emulated_error(case, ref):
-    """Two steps of the LES case on the emulator of the device program (fp32, solves to 1e-7) against OpenFOAM."""
+@pytest.mark.parametrize("model,ok", [("dynamicKEqn", True), ("kEqn", False)])
+def test_les_dynamic_keqn_traced_in_fp64(pitz_les, model, ok):
+    """The traced dynamicKEqn program is the model: traced and emulated in float64 it follows OpenFOAM's nut after 2
+    steps in every cell as the CPU solver does. kEqn's constant coefficients are the control. In fp32 the worst
+    cell is not a grade two steps after the impulsive start: most of the domain is uniform below fp32's resolution
+    of U and the coefficient is a ratio of variances there (the fp32 CPU solver is 0.2 of max nut off in 5 % of
+    the cells, with a median of 7.5e-8)."""
+    _set_les(pitz_les, model, DYNAMIC if ok else "")
+    err = _les_emulated_error(pitz_les, LES_REF["dynamicKEqn"], dtype=np.float64)["nut"]
+    print(model, "fp64 trace", err)
+    assert (err < 1e-5) == ok and (ok or err > 1e-2)
+
+
+def _les_emulated_error(case, ref, dtype=np.float32):
+    """Two steps of the LES case on the emulator of the device program (fp32, solves to 1e-7) against OpenFOAM.
+    With dtype float64 the trace itself is checked: the case's 1e-14 tolerances stay."""
     from ttfluid.resident.machine import Machine
     from ttfluid.resident.memu import MachineEmu
     from ttfluid.resident.program import build
 
     f = case / "system" / "fvSolution"
-    f.write_text(f.read_text().replace("1e-14", "1e-7"))
-    s = PimpleFoam(str(case), backend="ell", dtype=np.float32, **QUIET)
+    if dtype == np.float32:
+        f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    s = PimpleFoam(str(case), backend="ell", dtype=dtype, **QUIET)
     me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
     me.run()
     ref, st = np.load(DATA / "pitz_les" / ref), me.state()
