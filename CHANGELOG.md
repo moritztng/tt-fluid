@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- interFoam with k-omega SST on the mixture and with local time stepping (`localEuler`: `maxCo`, `maxAlphaCo`,
+  `rDeltaTSmoothingCoeff`, `rDeltaTDampingCoeff`), `alphaApplyPrevCorr`, `hRef`, the flux correction before the first
+  step, and the boundary conditions of a hull in a stream (`outletPhaseMeanVelocity`, `variableHeightFlowRate`,
+  `totalPressure` with the mixture's density, rough-wall functions). The `forces` function object reads the two-phase
+  pressure and stress. OpenFOAM's DTCHull tutorial opens as shipped (845,539 cells); its first time step reads
+  OpenFOAM v2412 to 1e-12 in every field in fp64 (docs/accuracy.md section 6). Still refused with interFoam: other
+  turbulence models, `nAlphaSpreadIter` and `nAlphaSweepIter` above 0, moving meshes.
 - HPC_motorbike Small measured on a QuietBox 2 with the current program: one case on one board in 334.9 s (mean of
   two runs, AICLK 1343 MHz or more), $0.0590 per case with the whole box charged, 1.58x cheaper than the packed
   H100 server. Both drag histories are byte-equal to the Galaxy's from the same starts. The second board was idle

@@ -105,25 +105,27 @@ def axes(dragDir, liftDir):
 
 # ---- forces ---------------------------------------------------------------------------------------------------
 
-def forces(mesh, p, U, nut_b, nu, patches, CofR, rhoInf=1.0, pRef=0.0, grad_limit=None, faces=None):
+def forces(mesh, p, U, nut_b, nu, patches, CofR, rhoInf=1.0, pRef=0.0, grad_limit=None, faces=None, rho=None):
     """Pressure / viscous force and moment sums over `patches` (global frame), as forces::calcForcesMoments.
 
     p, U: VolFields (p kinematic); nut_b: {patch: nut patch values}; nu: laminar viscosity, one number or patch values
     by patch name; grad_limit: the k of
     'cellLimited Gauss linear k' for grad(U) (None for plain Gauss linear); faces: {patch: face indices} to sum
-    over part of a patch (a merged run of which only some parts are force patches)."""
+    over part of a patch (a merged run of which only some parts are force patches); rho: {patch: density} of a solver
+    whose p is a pressure and whose density is a field (interFoam): the stress takes it and rhoInf is not used."""
     _, gUb = grad_with_bc(U, grad_limit)
     origin = np.asarray(CofR, float)
-    pRef_k = pRef / rhoInf
+    pRef_k = pRef / rhoInf if rho is None else pRef
     Fp, Fv, Mp, Mv = (np.zeros(3) for _ in range(4))
     for name in patches:
         pa = mesh.patch[name]
         f = slice(None) if faces is None or name not in faces else faces[name]
         Sf = pa.Sf[f]
         Md = pa.Cf[f] - origin
-        fP = rhoInf * Sf * (p.bc[name].value[f] - pRef_k)[:, None]
+        r = rhoInf if rho is None else rho[name][f]
+        fP = (rhoInf if rho is None else 1.0) * Sf * (p.bc[name].value[f] - pRef_k)[:, None]
         nuEff = nut_b[name][f] + (nu[name][f] if isinstance(nu, dict) else nu)
-        R = (-rhoInf * nuEff)[:, None, None] * dev_two_symm(gUb[name][f])
+        R = (-r * nuEff)[:, None, None] * dev_two_symm(gUb[name][f])
         fV = np.einsum("fi,fij->fj", Sf, R)
         Fp += fP.sum(0); Fv += fV.sum(0)
         Mp += np.cross(Md, fP).sum(0); Mv += np.cross(Md, fV).sum(0)
