@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Fixed
+- `ttfluid.tools.tutorial_census` counted a tutorial with a `setups.orig` directory (bump2D, turbulentFlatPlate) as
+  one case read from `common` alone, which has no turbulence model. It now counts one case per setup, each read as
+  the tutorial's Allrun assembles it.
 - k-omega SST beside a `slip`, `symmetry` or `zeroGradient` patch of `nut`: the patch value of nut is the cell's
   value, as OpenFOAM's `correctBoundaryConditions` leaves it. tt-fluid computed it from the SST formula with the
   patch's own strain rate, as on a calculated patch. On pitzDaily with its upper wall turned into a slip patch the
