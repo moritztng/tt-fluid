@@ -29,6 +29,15 @@ TRANSPORTED = {"kOmegaSST": ("k", "omega"), "kEpsilon": ("k", "epsilon"), "reali
 FVOPTIONS = ("velocityDampingConstraint", "explicitPorositySource")
 FVOPTION_SELECTION = {"velocityDampingConstraint": ("all",), "explicitPorositySource": ("cellZone",)}
 FVOPTION_FILES = ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints")
+# controlDict function objects by what they do to a run. The solver computes the first kinds itself; the second kinds
+# change the solution or end the run, so a case with one is refused; any other kind only writes output and is skipped
+FUNCTIONS = {False: ("forces", "forceCoeffs"), True: ("forces", "forceCoeffs", "fieldAverage")}     # by transient
+FUNCTIONS_REFUSED = ("setTimeStep", "setTimeStepFaRegion", "abort", "timeActivatedFileUpdate",
+                     "runTimeControl", "setFlow", "limitFields")
+# `coded` is compiled C++. The registry and the time hand a function object const references, so code can change the
+# solution or the run only through one of these; without them it reads and writes output (occDrivAer times its steps)
+CODED_WRITES = re.compile(r"lookupObjectRef|getObjectRef|getObjectPtr|const_cast|constCast|\bstopAt\b|writeAndEnd|"
+                          r"setDeltaT|setEndTime")
 # SIMPLE switches solutionControl reads that change the algorithm, with the only value implemented
 SIMPLE = {"momentumPredictor": True, "frozenFlow": False, "transonic": False}
 _TRUE, _FALSE = ("yes", "true", "on", "y", "t"), ("no", "false", "off", "n", "f", "none")
@@ -124,6 +133,50 @@ def _corrected(words, lap):
         return False
 
 
+def control(case):
+    """system/controlDict. An include or a variable that does not resolve is tolerated inside a function object
+    (foamio._tolerate): most of them only write output, and `function_objects` decides which may be skipped."""
+    return read_dict(Path(case) / "system/controlDict", tolerant=("functions",))
+
+
+def _unresolved(d):
+    """Everything foamio recorded as unresolved in a dictionary and the dictionaries inside it."""
+    return d.get("#unresolved", []) + [u for v in d.values() if isinstance(v, dict) for u in _unresolved(v)]
+
+
+def _code(d):
+    """The verbatim #{ .. #} blocks of a dictionary and the dictionaries inside it, as one text."""
+    return " ".join(_code(v) if isinstance(v, dict) else " ".join(t for t in v if str(t).startswith("#{"))
+                    for v in d.values())
+
+
+def function_objects(control):
+    """controlDict's enabled function objects as (run, skipped, refused): `run` {name: entry} of the kinds the solver
+    computes for this application, `skipped` [(name, type)] it leaves out, `refused` [(key, value, implemented)]:
+    the kinds that change the solve, and a kind it computes with an entry that did not resolve."""
+    run, skipped, refused = {}, [], []
+    kinds = FUNCTIONS[_words(control.get("application", "simpleFoam")) in TRANSIENT]
+    for name, d in (control.get("functions") or {}).items():
+        if not isinstance(d, dict) or _words(d.get("enabled", "yes")) in _FALSE:
+            continue
+        typ = _words(d.get("type", "(no type)"))
+        writes = CODED_WRITES.search(_code(d)) if typ == "coded" else None
+        if typ in FUNCTIONS_REFUSED or writes:
+            refused.append((f"functions {name} type", f"{typ} ({writes.group(0)})" if writes else typ,
+                            "function objects that leave the solution alone"))
+        elif "type" not in d and any(u.startswith("#include ") for u in _unresolved(d)):
+            # the type would be in the missing file. One that comes from an OpenFOAM etc file is skipped below: none
+            # of v2412's etc/caseDicts sets a kind of FUNCTIONS_REFUSED
+            refused.append((f"functions {name}", "; ".join(_unresolved(d)), "an entry with its type"))
+        elif typ not in kinds:
+            skipped.append((name, typ))
+        elif _unresolved(d):
+            refused.append((f"functions {name}", "; ".join(_unresolved(d)), "an entry that resolves"))
+        else:
+            run[name] = d
+    return run, skipped, refused
+
+
 def _div(tokens, field, rank, grads):
     """None when `[bounded] Gauss <scheme> [argument]` is implemented for a field of this rank, else what is.
     linearUpwind names a gradSchemes entry by one word (`Gauss linear` names `Gauss`, which is `default`); the solver
@@ -143,7 +196,7 @@ def _div(tokens, field, rank, grads):
 def application(case):
     """controlDict's application; simpleFoam when the case names none."""
     f = Path(case) / "system/controlDict"
-    return _words(read_dict(f).get("application", "simpleFoam")) if f.exists() else "simpleFoam"
+    return _words(control(case).get("application", "simpleFoam")) if f.exists() else "simpleFoam"
 
 
 def sn_grad(case):
@@ -247,6 +300,9 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
             out.append((f, f"{name} type", typ, " | ".join(FVOPTIONS)))
         elif mode not in FVOPTION_SELECTION[typ]:
             out.append((f, f"{name} selectionMode", mode, " | ".join(FVOPTION_SELECTION[typ])))
+
+    if (case / "system/controlDict").exists():
+        out += [("system/controlDict", *r) for r in function_objects(control(case))[2]]
 
     tp = case / "constant/transportProperties"
     model = _words(read_dict(tp).get("transportModel", "Newtonian")) if tp.exists() else "Newtonian"
