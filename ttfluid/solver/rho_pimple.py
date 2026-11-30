@@ -22,8 +22,12 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
     def __init__(self, case, **kw):
         super().__init__(case, **kw)
         th = self.thermo
+        on = lambda d, key: d.get(key, ["no"])[0] in ("yes", "true", "on")
+        alg = self.case.solution["PIMPLE"]
         for what, bad in (("ddtSchemes " + self.ddt, self.ddt != "Euler"), ("transonic", self.transonic),
-                          ("consistent", self.consistent), ("heRhoThermo", th.stores_rho)):
+                          ("consistent", self.consistent), ("heRhoThermo", th.stores_rho),
+                          ("adjustTimeStep", on(self.case.control, "adjustTimeStep")), ("SIMPLErho", on(alg, "SIMPLErho")),
+                          ("PIMPLE residualControl", "residualControl" in alg or "outerCorrectorResidualControl" in alg)):
             if bad:
                 raise NotImplementedError(f"rhoPimpleFoam with {what}")
         self.dpdt = np.zeros(self.mesh.nCells, self.ops.dtype)      # fvc::ddt(p) of the last pressure corrector
