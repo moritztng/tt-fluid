@@ -77,6 +77,7 @@ class RhoSimpleFoam(SimpleFoam):
                     b.ref = b.ref - self.p_offset
                 if hasattr(b, "inf"):      # waveTransmissive: the far field and the old patch value
                     b.inf, b.old = b.inf - self.p_offset, b.old - self.p_offset
+                    b.old00 = b.old
         for f in (self.p, th.p, th.T):
             f.internal = f.internal.astype(dtype)
         th.init()

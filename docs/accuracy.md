@@ -622,8 +622,26 @@ the part of it the solver has: Euler for backward, `div(phi,e) Gauss limitedLine
 and a fixedValue inlet for turbulentInlet. Two steps from OpenFOAM's state at 0.002 s, linear solves at 1e-14:
 U 5.3e-12, p 1.6e-12, e 3.7e-13, k 1.3e-12, nut 1.9e-12, where OpenFOAM against itself reads at most 1.1e-12; bar
 1e-10. Arms that fail: the k equation without the density (k 2.9e-2), alphat's zeroGradient walls read as wall
-functions (e 2.6e-5), and the first step's old kinetic energy taken anew in every outer corrector (e 4.8e-7). The
-tutorial as shipped does not load yet (backward, LUST on the energy, eConst).
+functions (e 2.6e-5), and the first step's old kinetic energy taken anew in every outer corrector (e 4.8e-7). 
+
+The same state with the tutorial's own dictionaries (backward, `div(phi,e) Gauss LUST grad(e)`, eConst with Cv 712,
+turbulentInlet; only the linear tolerances differ), three steps so that backward takes its level before the old one
+twice: U 3.6e-12, p 1.5e-12, e 2.6e-11, rho 3.3e-13, k 1.5e-12, nut 2.2e-12, bar 1e-10. e is Cv (T - Tref) with
+eConst, 160 times smaller than under hConst's level, hence its larger relative reading. Arms that fail: the
+outlet's waveTransmissive with Euler's weights (p 6.5e-4), the fields before the old level without their density
+(U 7.3e-5), the second step's kinetic energy before the old one taken as the run's first K instead of the first
+step's first outer corrector's (e 1.0e-4), the inlet drawn once before the first step as pimpleFoam does
+(U 3.5e-3), limitedLinear for LUST (e 3.8e-3) and hConst for eConst (e off by its level). Two limits: the first
+step of a run is Euler, as OpenFOAM's is without old-time files; a start from a state that carries them (`U_0`,
+`rho_0`, ...), where OpenFOAM takes backward at once, is refused.
+
+As a device program in single precision on the emulator (the same state with backward, eConst and LUST, a fixed
+inlet since turbulentInlet draws other numbers on a device), three steps against the float64 host solver: U 1.4e-6
+and k 4.3e-7 of their largest value (bar 5e-6), p 1.5e-5, T 4.2e-5 and rho 2.8e-5 of their range (bar 1e-4; the
+host itself is 4e-11 from OpenFOAM here). The initial residuals of p and k follow the host's to 1.5e-4 (bar 5e-4);
+U's and e's residuals (3e-7, 1e-5) are below what single precision resolves of them and are not in the check, the
+fields are. With Euler's weights in the program the fields are off by up to 2.0e-3 (p) and k's residual by 4.6e-3,
+which fails. Not on a chip yet.
 
 The device program in single precision follows the host solver on the emulator: over three steps of the same case the
 initial residuals of U, p, k and omega agree to 1e-3, and a program with ddt(U) in place of ddt(rho, U) does not

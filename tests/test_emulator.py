@@ -299,3 +299,47 @@ def test_emulator_buoyant_pimple_hot_room_follows_the_host_solver(tmp_path, monk
     else:
         assert off["U"] < 5e-3 and off["h"] < 1e-3 and off["rho"] < 1e-3 and off["T.ceiling"] < 1e-4, off
 
+
+
+@pytest.mark.parametrize("arm", [None, "euler"])
+def test_emulator_rho_pimple_les_backward_follows_the_host_solver(tmp_path, monkeypatch, arm):
+    """rhoPimpleFoam LES/pitzDaily (kEqn, three outer correctors, eConst, LUST on e) with ddtSchemes backward as a
+    device program: the density, pressure, kinetic energy and the outlet's patch pressure before the old level are
+    program state. Three steps. The fields against the float64 host: U 1.4e-6 and k 4.3e-7 of their largest value
+    (bar 5e-6), p 1.5e-5, T 4.2e-5 and rho 2.8e-5 of their range (bar 1e-4). The initial residuals of p and k equal
+    the host's to 5e-4 (measured 2e-4); those of U and e, 3e-7 and 1e-5, are below what single precision resolves
+    of them and are left out. With Euler's
+    weights in the device program (the arm) k's residual is 4.6e-3 off and the fields up to 2.0e-3 (p). The inlet is a fixed
+    value: turbulentInlet draws other numbers on the device."""
+    import shutil
+    import numpy as np
+    from ttfluid.solver import rho_pimple
+    from ttfluid.solver.pimple import open_case
+    case = tmp_path / "les"
+    shutil.copytree(Path(__file__).parent / "data" / "rhoPimpleLes", case)
+    for f, pairs in (("system/fvSchemes", (("default Euler;", "default backward;"),
+                                           ("div(phi,e) Gauss limitedLinear 1;", "div(phi,e) Gauss LUST grad(e);"))),
+                     ("constant/thermophysicalProperties", (("hConst", "eConst"), ("Cp 999.7;", "Cv 712;")))):
+        t = (case / f).read_text()
+        for old, new in pairs:
+            assert old in t
+            t = t.replace(old, new)
+        (case / f).write_text(t)
+    host = open_case(case, backend="ell", log=lambda *a, **k: None)
+    want = [{k: float(np.max(v)) for k, v in host.step().items()} for _ in range(3)]
+    if arm:
+        monkeypatch.setattr(rho_pimple.RhoPimpleFoam, "_ddt_coeffs", lambda self: (1.0, 1.0, 0.0))
+    monkeypatch.setattr(sys, "argv", sys.argv[:1])
+    with pytest.raises(SystemExit):
+        cli.main(["check", str(case), "-n", "3", "--out", str(tmp_path / "r.jsonl"), "--", "--ref", str(tmp_path / "ref.pkl")])
+    history, state = pickle.load(open(tmp_path / "ref.pkl", "rb"))
+    off = max(abs(history[i][k] / want[i][k] - 1) for i in range(3) for k in ("p", "k"))
+    level = type(host).device_level(case)      # the device holds p less the case's level
+    fields = {"U": host.U.internal, "k": host.turb.k.internal, "p": host.p.internal - level,
+              "T": host.thermo.T.internal, "rho": host.rho}
+    err = {n: float(np.abs(np.asarray(state[n], float).reshape(h.shape) - h).max() / (np.abs(h).max() if n in "Uk" else np.ptp(h)))
+           for n, h in fields.items()}
+    if arm:
+        assert off > 2e-3 and max(err.values()) > 3e-4, (off, err)
+    else:
+        assert off < 5e-4 and max(err.values()) < 1e-4 and max(err["U"], err["k"]) < 5e-6, (off, err)

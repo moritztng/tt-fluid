@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows
   OpenFOAM to 2.8e-7 in U and 4.2e-9 in h, where OpenFOAM with another pressure preconditioner differs from itself by
   2.9e-7 and 3.5e-9. Run to 2000 s with every solve at 1e-10 it gives OpenFOAM's heat through floor and ceiling
   (26.420 W, -26.363 W) to 1e-5 %. Without dpdt in the energy equation the floor reads 9.7 % high.
+- rhoPimpleFoam with `ddtSchemes backward`, thermo `eConst` and `Gauss LUST` on the energy (host solver): the
+  tutorial LES/pitzDaily runs with its own dictionaries and reads 2.6e-11 against OpenFOAM v2412 over three steps
+  (bar 1e-10). Its device program holds the levels before the old ones and follows the host on the emulator
+  (p and k residuals to 2e-4 over three steps); a start from old-time files (`U_0`, ...) is refused.
 - The LES model kEqn under the compressible solvers (density in every term), graded with rhoPimpleFoam on
   LES/pitzDaily's mesh over two steps of three outer correctors (2e-12 against OpenFOAM v2412, bar 1e-10).
   A zeroGradient patch of alphat is read as one (it was taken for a wall function).
@@ -68,6 +72,8 @@ All notable changes to this project are documented here. The format follows
   read 65 % under OpenFOAM's. Both floors are now 1e-15 in either precision, as in OpenFOAM's double-precision build,
   and the same run reads the ceiling to -0.23 % and the floor to -0.17 %. `kMin` and `epsilonMin` in the RAS
   dictionary still override them. pitzDaily with k-epsilon and squareBend give the same bytes as before.
+- rhoPimpleFoam drew turbulentInlet's noise once before the first step, as pimpleFoam does; OpenFOAM's
+  rhoPimpleFoam draws first in the first step (inlet values 0.16 m/s off on LES/pitzDaily).
 - `ttfluid.tools.tutorial_census` counted a tutorial with a `setups.orig` directory (bump2D, turbulentFlatPlate) as
   one case read from `common` alone, which has no turbulence model. It now counts one case per setup, each read as
   the tutorial's Allrun assembles it.

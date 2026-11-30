@@ -3,6 +3,7 @@ PISO correctors) from OpenFOAM's own state at 0.5 s, both sides at 1e-14 linear 
 the tutorial with those tolerances and that state as 0/). OpenFOAM against itself with another preconditioner in the
 pressure solve differs after two steps by U 9.4e-10, k 2.0e-9, rho 1.5e-11 and 3.3e-5 of the pressure's 0.06 Pa range,
 so the bar is five to ten times that. Broken arms show the gate can fail."""
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -160,12 +161,31 @@ def test_the_support_check_names_what_the_solver_refuses(tmp_path):
         open_case(case, backend="ell", log=lambda *a, **k: None)
 
 
-def _les(arm=None):
+def _les(arm=None, shipped=None, tmp=None):
     """The tutorial LES/pitzDaily of rhoPimpleFoam (12,225 cells, kEqn, three outer correctors, fixed-temperature
     walls with a zeroGradient alphat, waveTransmissive outlet) in the part of it the solver has: Euler for backward,
     div(phi,e) limitedLinear for LUST, hConst for eConst and a fixedValue inlet for turbulentInlet. Two steps from
     OpenFOAM's own state at 0.002 s (tests/data/rhoPimpleLes), every linear solve at 1e-14 on both sides."""
-    s = open_case(DATA / "rhoPimpleLes", backend="ell", log=lambda *a, **k: None)
+    case, npz = DATA / "rhoPimpleLes", "rhoPimpleLes_v2412.npz"
+    steps = 3 if shipped and "backward" in shipped else 2
+    if shipped is not None:      # the tutorial's own eConst, LUST on e and backward put back (references: the first two, all three)
+        case, npz = tmp / "case", "rhoPimpleLesB_v2412.npz" if steps == 3 else "rhoPimpleLesS_v2412.npz"
+        shutil.copytree(DATA / "rhoPimpleLes", case, symlinks=True)
+        for f, old, new, on in (("system/fvSchemes", "div(phi,e) Gauss limitedLinear 1;", "div(phi,e) Gauss LUST grad(e);", "LUST"),
+                                ("constant/thermophysicalProperties", "hConst", "eConst", "eConst"),
+                                ("constant/thermophysicalProperties", "Cp 999.7;", "Cv 712;", "eConst"),
+                                ("system/fvSchemes", "default Euler;", "default backward;", "backward"),
+                                ("0/U", "type            fixedValue;\n        value           uniform (10 0 0);",
+                                 "type turbulentInlet; fluctuationScale (0.02 0.01 0.01); referenceField uniform (10 0 0);"
+                                 " alpha 0.1;\n        value uniform (10 0 0);", "turbulentInlet")):
+            t = (case / f).read_text()
+            assert old in t or on not in shipped, (f, old)
+            (case / f).write_text(t.replace(old, new) if on in shipped else t)
+    rho_pimple.RhoPimpleFoam.draws_at_start = arm == "draw"      # the inlet drawn before the first step, as pimpleFoam does
+    try:
+        s = open_case(case, backend="ell", log=lambda *a, **k: None)
+    finally:
+        rho_pimple.RhoPimpleFoam.draws_at_start = False
     if arm == "rho":        # the k equation per unit mass, as the incompressible solver has it
         s.turb.rhow = lambda x: x
     if arm == "alphat":     # alphat's zeroGradient walls read as wall functions
@@ -173,12 +193,27 @@ def _les(arm=None):
     if arm == "K":          # the first step's old kinetic energy taken anew in every outer corrector
         source = s._energy_source
         s._energy_source = lambda K: (setattr(s, "_Kfirst", None), source(K))[1]
-    for _ in range(2):
+    K_start, before = s._K.copy(), s.before_momentum
+
+    def wrong(rDeltaT):
+        before(rDeltaT)
+        if arm == "wave":       # the outlet's waveTransmissive with Euler's weights
+            for b in s.p.bc.values():
+                b.backward = False
+        if arm == "K00" and s.time == 1:      # the second step's K before the old one as the K the run began with
+            s._K00 = K_start
+    if arm in ("wave", "K00"):
+        s.before_momentum = wrong
+    if arm == "level":      # the fields before the old level without their density
+        s._level00 = lambda x: x
+    for _ in range(steps):
         s.step()
-    ref = np.load(DATA / "rhoPimpleLes_v2412.npz")
+    if arm == "holders":
+        return s
+    ref = {k[:-2]: v for k, v in np.load(DATA / npz).items() if k.endswith(f"_{steps}")}
     got = {"U": s.U.internal, "p": s.p.internal + s.p_offset, "e": s.thermo.he.internal, "rho": s.rho,
            "k": s.turb.k.internal, "nut": s.turb.nut.internal}
-    return {name: np.abs(v - ref[f"{name}_2"]).max() / (np.ptp(ref["p_2"]) if name == "p" else np.abs(ref[f"{name}_2"]).max())
+    return {name: np.abs(v - ref[name]).max() / (np.ptp(ref["p"]) if name == "p" else np.abs(ref[name]).max())
             for name, v in got.items()}
 
 
@@ -192,3 +227,44 @@ def test_les_steps_match_openfoam():
 def test_les_with_a_wrong_term_fails_the_bar(arm, field):
     err = _les(arm)
     assert err[field] > 100 * NACA_BAR, err
+
+
+def test_les_with_econst_and_lust_on_e_matches_openfoam(tmp_path):
+    """The same two steps with the tutorial's thermo eConst (Cv 712) and its div(phi,e) Gauss LUST grad(e). e is
+    Cv (T - Tref) here, 160 times smaller than with hConst's level, so its relative reading is 2.9e-11."""
+    err = _les(shipped=("eConst", "LUST"), tmp=tmp_path)
+    assert all(v < NACA_BAR for v in err.values()), err
+
+
+@pytest.mark.parametrize("shipped", [("eConst",), ("LUST",)])
+def test_les_without_econst_or_lust_fails_the_bar(shipped, tmp_path):
+    err = _les(shipped=shipped, tmp=tmp_path)
+    assert err["e"] > 100 * NACA_BAR, err
+
+
+SHIPPED = ("eConst", "LUST", "backward", "turbulentInlet")
+
+
+def test_les_with_the_tutorials_own_dictionaries_matches_openfoam(tmp_path):
+    """Three steps with ddtSchemes backward and the turbulentInlet beside eConst and LUST: every dictionary is then
+    the tutorial's but the linear tolerances. The first step of a run is Euler, the second and third take the level
+    before the old one of rho, U, e, k, p, K and the flux. OpenFOAM itself, started from a state that carries those
+    levels as files (U_0, rho_0, ...), takes backward in the first step too: that start is refused."""
+    err = _les(shipped=SHIPPED, tmp=tmp_path)
+    assert all(v < NACA_BAR for v in err.values()), err
+
+
+@pytest.mark.parametrize("arm,field", [("wave", "p"), ("K00", "e"), ("level", "U"), ("draw", "U")])
+def test_les_backward_with_a_wrong_term_fails_the_bar(arm, field, tmp_path):
+    err = _les(arm, shipped=SHIPPED, tmp=tmp_path)
+    assert err[field] > 100 * NACA_BAR, err
+
+
+def test_backward_refuses_old_old_files(tmp_path):
+    """OpenFOAM takes backward in the first step when the start state has U_0, rho_0, ...; the solver's first step
+    is Euler, so it refuses them. The device program holds the levels before the old ones by name."""
+    s = _les("holders", shipped=SHIPPED, tmp=tmp_path)
+    assert {"rho_00", "p_00", "K_00", "p_00.outlet", "rho_00.outlet"} <= {h[0] for h in s.state_holders()}
+    (tmp_path / "case/0/U_0").write_text((tmp_path / "case/0/U").read_text())
+    with pytest.raises(NotImplementedError, match="U_0"):
+        open_case(tmp_path / "case", backend="ell", log=lambda *a, **k: None)

@@ -388,7 +388,8 @@ class WaveTransmissive(InletOutlet):
         super().__init__(field, patch, entry)
         self.gamma, self.lInf = float(entry["gamma"]), float(entry.get("lInf", -1.0))
         self.inf = float(entry["fieldInf"]) if self.lInf > 0 else 0.0
-        self.old = self.value.copy()
+        self.old = self.old00 = self.value.copy()
+        self.backward = False      # the solver's: p's time scheme is backward (old00: the level before the old one)
         self.w = np.zeros(patch.size)
 
     def update_coeffs(self):
@@ -401,11 +402,10 @@ class WaveTransmissive(InletOutlet):
         rho, psi, deltaT = wave(self.patch.name)
         w = self.field.flux(self.patch.name) / (rho * self.patch.magSf) + np.sqrt(self.gamma / psi)
         alpha = w * deltaT * self._dc()
-        if self.lInf > 0:
-            k = w * deltaT / self.lInf
-            self.ref, self.w = (self.old + k * self.inf) / (1.0 + k), (1.0 + k) / (1.0 + alpha + k)
-        else:
-            self.ref, self.w = self.old.copy(), 1.0 / (1.0 + alpha)
+        # advectiveFvPatchField: backward has its fixed-step weights from the first step on
+        c, old = (1.5, 2.0 * self.old - 0.5 * self.old00) if self.backward else (1.0, self.old)
+        k = w * deltaT / self.lInf if self.lInf > 0 else 0.0
+        self.ref, self.w = (old + k * self.inf) / (c + k), (c + k) / (c + alpha + k)
         self.updated = True
 
 
