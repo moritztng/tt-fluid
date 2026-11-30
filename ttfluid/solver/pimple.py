@@ -44,7 +44,7 @@ class PimpleFoam(SimpleFoam):
     """The solver controlDict's `application` names (icoFoam, pisoFoam or pimpleFoam), one `step()` per time step."""
 
     def hold_grad(self):
-        """After the turbulence model's correct(): interFoam keeps grad(U) here when fvSolution caches it."""
+        """At the start of a step: interFoam takes the grad(U) its momentum matrix reads here when fvSolution caches it."""
 
     def __init__(self, case, application=None, **kw):
         from .simple import Case
@@ -159,6 +159,7 @@ class PimpleFoam(SimpleFoam):
         fields = [U, *(turb.fields()[:-1] if turb is not None else ())]
         x0 = {f.name: f.internal.copy() for f in fields}
         U0b, phi0 = {k: b.value.copy() for k, b in U.bc.items()}, self.phi
+        self.hold_grad()
         U.time_index = self.time + 1     # turbulentInlet draws once per time index
         # fvc::ddtCorr(U, phi): the part of the old flux that the interpolated old velocity does not carry
         phiCorr0 = phi0 - ops.flux(x0["U"], U0b)
@@ -193,7 +194,6 @@ class PimpleFoam(SimpleFoam):
             if turb is not None and final:
                 self._phase("turb_asm")
                 res.update(turb.correct(self.phi, self._solve_turb))
-                self.hold_grad()
         if self.step_hook is not None:      # sums of the step's final state for the history (forces on a patch)
             res.update(self.step_hook())
         self.old, self.w00 = [x0, U0b, phi0], 1.0
