@@ -61,7 +61,7 @@ ENTRIES = [
     ("system/fvOptions", None, OPTION % "momentumSource { type meanVelocityForce; selectionMode all; fields (U); Ubar (10 0 0); }",
      "momentumSource type meanVelocityForce"),
     ("constant/fvOptions", None, OPTION % "porosity1 { type explicitPorositySource; explicitPorositySourceCoeffs { selectionMode all; } }",
-     "porosity1 type explicitPorositySource"),
+     "porosity1 selectionMode all"),
     ("system/fvOptions", None, OPTION % "limitU { type velocityDampingConstraint; selectionMode cellZone; cellZone z; UMax 100; }",
      "limitU selectionMode cellZone"),
     (TRANSPORT, "transportModel  Newtonian;", "transportModel CrossPowerLaw;", "transportModel CrossPowerLaw"),
