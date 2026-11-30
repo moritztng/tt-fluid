@@ -468,6 +468,13 @@ OpenFOAM's state 100 steps earlier the same chip field is 0.78 off in alpha and 
 difference is fp32 or the solve tolerance is not separated, as above. With Jacobi-preconditioned PCG instead of the
 multigrid the same 15 steps take 5,931 ms (395 ms a step).
 
+**32 cases on a Blackhole Galaxy.** The same 600 steps as 32 one-chip cases at once, one process a chip, three
+batches of two runs each (192 runs, aiclk 1350 on all 32 chips during batches 2 and 3, one chip at 1343 in a sample of
+batch 1): the slowest run took 38.62 s of wall time (38,584.9 ms on the device), 64.4 ms a step, and the runs differ
+by 0.16 %. A chip in a full box is as fast as a chip alone. All 32 alpha fields are bitwise the single-chip run's.
+One simulated second of this case (50,000 steps) is 0.89 h of the box for 32 cases, 0.224 $ a case at the box's
+8.04 $/h (`bench/per_dollar.py`). There is no GPU number to set against it yet.
+
 Not graded: any other interFoam case, turbulence with interFoam, the adjustable time step on the device.
 
 ## 7. Compressible flow against OpenFOAM v2412 (rhoSimpleFoam, aerofoilNACA0012)
@@ -529,7 +536,10 @@ is small (k spans four decades in this case): k is bounded from iteration 5 and 
 `relTol 0.01` fails the same way. With `relTol 1e-6`, `tolerance 1e-12` and `maxIter 20000` in `system/fvSolution`
 the run converges as OpenFOAM's does: at iteration 100, where both are still converging (residual of e 3e-3), the
 fields differ from OpenFOAM's shipped run by 0.1 % to 0.5 % rms of their scale (U 9.8e-4, p 3.1e-3, T 9.0e-4,
-k 4.6e-3). The case does not run on the device yet.
+k 4.6e-3). At iteration 156, where OpenFOAM meets the case's residualControl, they differ by 0.01 % to 0.05 % rms
+(U 1.7e-4, p 5.4e-4, T 8.9e-5, rho 2.9e-4, k 3.6e-4, epsilon 3.2e-4; largest anywhere 2.0e-3, in epsilon), and the
+host's residuals (U 6.8e-5, e 2.7e-4, p 4.5e-5) are at OpenFOAM's (Uz 9.8e-5, e 3.3e-4, p 4.6e-5). The case does not
+run on the device yet.
 
 ## 8. Buoyant flow against OpenFOAM v2412 (buoyantSimpleFoam, buoyantCavity)
 
