@@ -81,15 +81,17 @@ class OmegaWallFunction(FixedValue):
 
 
 class EpsilonWallFunction(OmegaWallFunction):
-    """epsilonWallFunction: the same machinery; its blending is stepwise without lowReCorrection (the defaults)."""
+    """epsilonWallFunction: the same machinery; its blending is stepwise (the default). With lowReCorrection a face
+    under yPlusLam gives its cell the viscous value 2 k nu / y^2 and no G (RAS.wall_update)."""
 
     def check_blending(self, patch, entry):
         blend, low = entry.get("blending"), str(entry.get("lowReCorrection", "false"))
+        self.low = low in ("true", "on", "yes", "1")
         bad = [(k, v) for k, v, ok in (("blending", blend, blend in (None, "stepwise")),
-                                       ("lowReCorrection", low, low in ("false", "off", "no", "0"))) if not ok]
+                                       ("lowReCorrection", low, self.low or low in ("false", "off", "no", "0"))) if not ok]
         if bad:
             from .supported import Refused
-            raise Refused(patch.name, [("0/epsilon", f"{patch.name} {k}", v, "stepwise blending without lowReCorrection")
+            raise Refused(patch.name, [("0/epsilon", f"{patch.name} {k}", v, "stepwise blending, lowReCorrection a switch")
                                        for k, v in bad])
 
 
@@ -843,9 +845,15 @@ class RAS:
             nutw = self.nut.bc[n].value
             nuw = self.nuw = self.nub(n)      # read by value()
             sk = np.sqrt(k[fc])
-            np.add.at(f0, fc, value(w, y, k[fc], sk))
+            share = value(w, y, k[fc], sk)
             magGradUw = np.linalg.norm(self.U.bc[n].snGrad(), axis=1)
-            np.add.at(G0, fc, w * (nutw + nuw) * magGradUw * self.Cmu25 * sk / (self.kappa * y))
+            Gw = w * (nutw + nuw) * magGradUw * self.Cmu25 * sk / (self.kappa * y)
+            if getattr(f.bc[n], "low", False):       # epsilonWallFunction lowReCorrection
+                yPlus = self.Cmu25 * y * sk / nuw
+                share = np.where(yPlus < self.yPlusLam, w * 2.0 * k[fc] * nuw / (y * y), share)
+                Gw = np.where(yPlus < self.yPlusLam, 0.0, Gw)
+            np.add.at(f0, fc, share)
+            np.add.at(G0, fc, Gw)
         for n in names:
             fc = m.patch[n].faceCells
             f.bc[n].value = f0[fc].copy()
