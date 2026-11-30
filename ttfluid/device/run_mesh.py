@@ -77,10 +77,13 @@ ap.add_argument("--red2", type=int, default=-1, help="two-stage reductions: -1 a
 ap.add_argument("--emuonly", action="store_true", help="CPU only: lower and emulate, print the last row")
 ap.add_argument("--devsim", action="store_true", help="with --emuonly: run the encoded streams through the protocol simulator "
                 "(ttfluid/resident/devsim.py, token depth 64) to catch a deadlock or a token count mismatch before the device does")
-ap.add_argument("--broken-arm", choices=["ddt-old", "no-compression", "no-limiter"],
+ap.add_argument("--h-ref", default="", help="interFoam: hold p_rgh against a reference height (OpenFOAM's hRef), `auto` (fitted to the "
+                "start state) or a height in metres; single precision needs it under a deep water column. Written fields are OpenFOAM's p_rgh")
+ap.add_argument("--broken-arm", choices=["ddt-old", "no-compression", "no-limiter", "no-sst", "no-smoothing"],
                 help="accuracy control, never a result: the program is traced with the old-time value dropped from every time "
                 "derivative (ddt-old), or interFoam without its interface-compression flux or without the MULES limiter, and "
-                "its fields must then FAIL the comparison with OpenFOAM")
+                "its fields must then FAIL the comparison with OpenFOAM; no-sst: a turbulent interFoam case traced laminar; "
+                "no-smoothing: a localEuler case without the smoothing of its local time step")
 ap.add_argument("--emu-check", action="store_true", help="memu checks every read against the register its tile holds (and wplace 2 overlaps)")
 ap.add_argument("--ref", help="emulator reference file: --emuonly writes it, a device run reads it instead of emulating, so the "
                 "emulator (minutes at 576+ cores) runs outside the chip locks and their bound")
@@ -286,6 +289,7 @@ ST = Stages(a.stages)
 with ST("imports"):
     import ttfluid.solver.simple, ttfluid.resident.machine, ttfluid.resident.memu, ttfluid.resident.program  # noqa: E401,E402
 from ttfluid.solver.pimple import open_case as SimpleFoam  # noqa: E402
+H_REF = {"h_ref": a.h_ref if a.h_ref == "auto" else float(a.h_ref)} if a.h_ref else {}
 from ttfluid.solver.ell import slot_order  # noqa: E402
 from ttfluid.device.clock import clock_suspect  # noqa: E402
 from ttfluid.resident.machine import Machine  # noqa: E402
@@ -449,12 +453,22 @@ else:
                 from ttfluid.solver.inter import InterFoam
                 setattr(InterFoam, {"no-compression": "compress", "no-limiter": "limit"}[a.broken_arm], False)
                 print(f"BROKEN ARM {a.broken_arm}: this run is a control and must fail its accuracy gate", flush=True)
+            if a.broken_arm == "no-smoothing":
+                from ttfluid.solver.inter import InterFoam
+                InterFoam.smoothing = False
+                print("BROKEN ARM no-smoothing: this run is a control and must fail its accuracy gate", flush=True)
+            if a.broken_arm == "no-sst":
+                import ttfluid.solver.inter as inter
+                inter.turbulence_model = lambda path: "laminar"
+                print("BROKEN ARM no-sst: this run is a control and must fail its accuracy gate", flush=True)
             with ST("case"):
                 s = SimpleFoam(a.case, backend="ell", dtype=np.float32, log=lambda *x: None,
-                               ell_order=ELL_ORDER)
+                               ell_order=ELL_ORDER, **H_REF)
             if a.layout == "rcb" and K > 1:
                 placed(s.mesh)   # before the trace: an unplaceable partition used to surface at plan(), an hour in
-            if a.forces:
+            if a.forces and hasattr(s, "alpha"):   # interFoam: the forces function's own sums after each step (Fpx .. Fvz)
+                s.step_hook = s.force_hook(a.forces)
+            elif a.forces:
                 from ttfluid.solver.forces import coeff_hook
                 s.force_hook = coeff_hook(s, a.forces)
             with ST("trace"):
@@ -1541,7 +1555,8 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
             for d in ("0", "constant", "system"):
                 shutil.copytree(Path(a.case) / d, out / d)
         if not _WRITER:   # one host solver writes every copy of --pack: apply_state replaces all it writes
-            _WRITER.append(SimpleFoam(a.case, backend="ell", dtype=np.float64, log=lambda *x: None, ell_order=ELL_ORDER))
+            # with a reference height the writer fits the same one: apply_state turns the device's p_rgh back by it
+            _WRITER.append(SimpleFoam(a.case, backend="ell", dtype=np.float64, log=lambda *x: None, ell_order=ELL_ORDER, **H_REF))
         s2 = _WRITER[0]
         apply_state(s2, {kk: np.asarray(v, np.float64) for kk, v in dev_state.items()}, nrow)
         s2.write(out)

@@ -310,6 +310,50 @@ class InletOutlet(BC):
         self.value = prev + alpha * (self.value - prev)
 
 
+class OutletPhaseMeanVelocity(InletOutlet):
+    """outletPhaseMeanVelocity (mixed, refGradient 0): the patch velocity is the cell velocity scaled, or pushed along
+    the normal, so that its mean over the phase `alpha` is Umean. One sum over the patch decides both the reference
+    value and the fraction. The solver gives the field its phase (VolField.phase)."""
+    assignable = False    # mixedFvPatchField's, which inletOutlet overrides and this condition does not
+
+    def __init__(self, field, patch, entry):
+        BC.__init__(self, field, patch, entry)
+        self.Umean = float(entry["Umean"])
+        self.ref, self.w, self.updated = np.zeros_like(self.value), np.zeros(patch.size), False
+
+    def _fraction(self):
+        # sums over the patch and selects, no branch: the device program traces this as it stands
+        a = np.minimum(np.maximum(self.field.phase.bc[self.patch.name].value, 0.0), 1.0)
+        Sf, mag, Uc = self.patch.Sf, self.patch.magSf, self.internal()
+        mean = (a * (Sf[:, 0] * Uc[:, 0] + Sf[:, 1] * Uc[:, 1] + Sf[:, 2] * Uc[:, 2])).sum() / (a * mag).sum()
+        over = mean >= self.Umean
+        with np.errstate(divide="ignore", invalid="ignore"):
+            w = np.where(over, 1.0 - self.Umean / mean, 1.0 - mean / self.Umean)
+        push = 0.0 * a + np.where(over, 0.0, self.Umean + mean)
+        self.ref = push[:, None] * (Sf / mag[:, None])
+        return 0.0 * a + w
+
+
+class VariableHeightFlowRate(InletOutlet):
+    """variableHeightFlowRate (mixed, refGradient 0): zeroGradient where the flux leaves; where it enters, the cell
+    value held as a fixed value, 0 below lowerBound and 1 above upperBound."""
+    assignable = False    # mixedFvPatchField's operator= does nothing: the 0.5 relaxation of MULES leaves the patch
+
+    def __init__(self, field, patch, entry):
+        BC.__init__(self, field, patch, entry)
+        self.lower, self.upper = float(entry["lowerBound"]), float(entry["upperBound"])
+        self.ref, self.w, self.updated = np.zeros_like(self.value), np.zeros(patch.size), False
+
+    def _fraction(self):
+        flux = getattr(self.field, "flux", None)
+        if flux is None:
+            return None
+        a = self.internal()
+        w = np.where(flux(self.patch.name) < -1e-15, 1.0, 0.0)
+        self.ref = w * np.where(a < self.lower, 0.0, np.where(a > self.upper, 1.0, a))
+        return w
+
+
 class Freestream(InletOutlet):
     """freestream: inletOutlet whose inflow value is freestreamValue. A freestreamBC entry is refused."""
     ref_key = "freestreamValue"
@@ -505,15 +549,21 @@ class TurbulentInlet(FixedValue):
 
 
 class TotalPressure(FixedValue):
-    """totalPressure, incompressible (psi none, rho the kinematic default): p = p0 where the flux leaves and
-    p0 - |U|^2 / 2 where it enters, U the velocity's patch value. A fixed value that OpenFOAM recomputes in
-    updateCoeffs, so when the pressure matrix is built (update_coeffs below) or at an evaluate no update preceded;
-    p.relax() relaxes the patch value with the cells (relax here)."""
+    """totalPressure, incompressible (psi none): p = p0 where the flux leaves and p0 - rho |U|^2 / 2 where it enters,
+    U the velocity's patch value. The flux is the one the entry names (`phi`, default phi): interFoam's wave
+    tutorials name rhoPhi, which the alpha equation writes once per outer corrector, so the inflow faces of such a
+    patch stand through the pressure correctors while phi's move with each. rho is the density's patch value where
+    the pressure is a dynamic one (the solver gives `density`), 1 for a kinematic pressure. A fixed value that
+    OpenFOAM recomputes in updateCoeffs, so when the pressure matrix is built (update_coeffs below) or at an evaluate
+    no update preceded; p.relax() relaxes the patch value with the cells (relax here)."""
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
         if entry.get("psi", "none") != "none":
             raise NotImplementedError(f"totalPressure patch {patch.name}: psi {entry['psi']} (compressible form)")
+        self.phi = entry.get("phi", "phi")
+        if self.phi not in ("phi", "rhoPhi"):
+            raise NotImplementedError(f"totalPressure patch {patch.name}: phi {self.phi} (phi or rhoPhi)")
         self.p0 = np.broadcast_to(np.asarray(entry["p0"], float), self.value.shape).copy()
         self.updated = False
 
@@ -521,8 +571,14 @@ class TotalPressure(FixedValue):
         U = getattr(self.field, "velocity", None)
         if self.updated or U is None or getattr(self.field, "flux", None) is None:
             return
+        named = getattr(self.field, "named_flux", {}).get(self.phi)
+        w = _inflow(self) if named is None else np.where(named(self.patch.name) < 0, 1.0, 0.0)
+        rho = getattr(self.field, "density", None)
+        if rho is not None:
+            w = w * rho(self.patch.name)
         Ub = U.bc[self.patch.name].value
-        self.value = self.p0 - 0.5 * _inflow(self) * (Ub[:, 0] ** 2 + Ub[:, 1] ** 2 + Ub[:, 2] ** 2)
+        level = getattr(self.field, "patch_level", None)       # a solver holding the pressure less a level (interFoam's hRef)
+        self.value = self.p0 + (0.0 if level is None else level(self.patch.name)) - 0.5 * w * (Ub[:, 0] ** 2 + Ub[:, 1] ** 2 + Ub[:, 2] ** 2)
         self.updated = True
 
     def evaluate(self):
@@ -545,7 +601,10 @@ class PressureInletOutletVelocity(BC):
     """pressureInletOutletVelocity (directionMixedFvPatchField through transformFvPatchField, refValue 0, refGradient 0,
     valueFraction = neg(phi) (I - n n)): zeroGradient where the flux leaves; where it enters the tangential part is
     fixed to zero and the normal part is zeroGradient. The matrix takes the fixed part implicitly through
-    snGradTransformDiag = sqrt(1 - n_i^2) per component. A tangentialVelocity entry is refused."""
+    snGradTransformDiag = sqrt(1 - n_i^2) per component. Its updateCoeffs ends in evaluate(), so the patch value is
+    current from the first term of the momentum matrix on; before that (createPhi, turbulence->validate()) the value
+    of the file stands, which a tutorial's 0/U gives as zero under a moving stream. A tangentialVelocity entry is
+    refused."""
     fixes_value = True    # directionMixedFvPatchField::fixesValue(), though assignable: ddtCorr's coupling is zero here
 
     def __init__(self, field, patch, entry):
@@ -566,6 +625,9 @@ class PressureInletOutletVelocity(BC):
     def evaluate(self):
         w = self._w()
         self.value = self.internal() if w is None else self.internal() - w * self._tangential()
+
+    def update_coeffs(self):
+        self.evaluate()
 
     def snGrad(self):
         w = self._w()
@@ -616,6 +678,8 @@ REGISTRY = {
     "symmetry": slip,          # symmetryFvPatchField and slipFvPatchField are both basicSymmetryFvPatchField
     "symmetryPlane": slip,     # the same with the one normal of the plane (symmetry_normal)
     "inletOutlet": InletOutlet,
+    "outletPhaseMeanVelocity": OutletPhaseMeanVelocity,
+    "variableHeightFlowRate": VariableHeightFlowRate,
     "outletInlet": OutletInlet,
     "fixedFluxPressure": FixedFluxPressure,
     "freestream": Freestream,
@@ -630,6 +694,7 @@ REGISTRY = {
     "fixedValue": FixedValue,
     "uniformFixedValue": UniformFixedValue,
     "noSlip": NoSlip,
+    "movingWallVelocity": FixedValue,   # on a mesh that does not move: the value of the file
     "zeroGradient": ZeroGradient,
     "fixedGradient": FixedGradient,
     "calculated": Calculated,
@@ -714,6 +779,8 @@ def group_runs(mesh, entries):
 
 
 class VolField:
+    grad_held = None   # (gradient, patch gradients) that stands in for grad(field) while set: fvSolution's `cache`
+
     def __init__(self, name, mesh, internal, entries, dims=None, cls=None, registry=None):
         self.name, self.mesh = name, mesh
         self.internal = np.asarray(internal, float)
@@ -725,7 +792,7 @@ class VolField:
             if p.type in NO_BC:
                 continue
             e = _entry(entries, p, self.width)
-            if e["type"] not in reg:
+            if e["type"] not in reg:        # a condition tt-fluid does not have: refused by file, patch and type
                 from .supported import Refused
                 raise Refused(name, [(f"0/{name}", f"{p.name} type", e["type"], "the patch field types of fields.REGISTRY")])
             self.bc[p.name] = reg[e["type"]](self, p, e)

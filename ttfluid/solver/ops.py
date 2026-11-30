@@ -498,6 +498,8 @@ class EllOps:
         limited: the k of cellLimited, 0 for none; by default as gradSchemes says for the field."""
         e = self.e
         x = field.internal
+        if limited is None and getattr(field, "grad_held", None) is not None and not hasattr(x, "space"):
+            return field.grad_held
         xb = {k: b.value for k, b in field.bc.items()}
         if hasattr(x, "space"):
             xf = self.interp(x, xb)
@@ -769,6 +771,9 @@ class EllOps:
         elif isinstance(scheme, tuple) and scheme[0] in ("limitedLinear", "limitedLinearV"):
             assert scheme[0] == "limitedLinear" or x.ndim == 2, (scheme, x.shape)
             wO = self._limited_linear_wown(field, phiO, scheme[1], v=scheme[0] == "limitedLinearV")
+        elif scheme == "vanLeerV":
+            assert x.ndim == 2, x.shape
+            wO = self._limited_wown(field, phiO, fvm.van_leer)
         else:
             raise ValueError(scheme)
         wS = np.where(own, wO, 1 - wO)               # weight of this row's own value
@@ -854,9 +859,12 @@ class EllOps:
             for n, b in field.bc.items():
                 b.value = sq(vec.bc[n].value)
             x = field.internal
-        g, _ = self.grad(field)
         xo = self.nb(x)
         own = e.side > 0
+        if getattr(limiter, "of_values", False):    # a limiter of the two cell values (interfaceCompression)
+            lim = limiter(np.where(own, x[:, None], xo), np.where(own, xo, x[:, None]))
+            return (lim * e.wown + (1 - lim) * (phiO >= 0)).astype(self.dtype)
+        g, _ = self.grad(field)
         d = np.where(own[..., None], e.dCC, -e.dCC)  # C_nei - C_own
         if x.ndim == 2:
             jump = np.where(own[..., None], xo - x[:, None], x[:, None] - xo)          # phiN - phiP
@@ -884,7 +892,7 @@ class EllOps:
     def ddt(self, field, rDeltaT, old, c=1.0):
         M = EllMatrix(self, field)
         M.diag = M.diag + (c * rDeltaT) * self.V
-        M.source = M.source + _b(self.V, old) * (rDeltaT * old)
+        M.source = M.source + _b(self.V, old) * ((_b(rDeltaT, old) if np.ndim(rDeltaT) else rDeltaT) * old)
         return M
 
     def ddt_coupling(self, phiCorr, phi, U):

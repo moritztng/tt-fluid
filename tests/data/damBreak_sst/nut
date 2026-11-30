@@ -1,0 +1,17 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      nut;
+}
+dimensions      [0 2 -1 0 0 0 0];
+internalField   uniform 1e-4;
+boundaryField
+{
+    leftWall { type nutkRoughWallFunction; Ks uniform 1e-3; Cs uniform 0.5; value uniform 1e-4; }
+    rightWall { type nutkRoughWallFunction; Ks uniform 100e-6; Cs uniform 0.5; value uniform 1e-4; }
+    lowerWall { type nutkRoughWallFunction; Ks uniform 1e-2; Cs uniform 0.5; value uniform 1e-4; }
+    atmosphere { type zeroGradient; }
+    defaultFaces { type empty; }
+}
