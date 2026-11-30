@@ -151,12 +151,14 @@ class InterFoam(PimpleFoam):
         for f in (self.U, self.p_rgh, self.alpha):
             f.flux = lambda name: self.ops.patch_flux(self.phi, name)
         self.p_rgh.velocity = self.U
+        for name in ("U", "p_rgh", self.alpha.name, "rho"):       # the non-orthogonal correction of each laplacian and snGrad
+            ops.lap_limit[name], ops.sn_limit[name] = supported.correction(c.schemes, name)
         a = _lookup(c.solution["solvers"], self.alpha.name)
         self.nAlphaCorr, self.nLimiterIter = int(_scalar(a["nAlphaCorr"])), int(_scalar(a.get("nLimiterIter"), 3))
         self.cAlpha, self.nAlphaSubCycles = _scalar(a["cAlpha"]), int(_scalar(a["nAlphaSubCycles"]))
         self.MULESCorr = a.get("MULESCorr", ["no"])[0] in ("yes", "true", "on")
         alg = c.solution["PIMPLE"]
-        self.nCorr = int(_scalar(alg.get("nCorrectors"), 1))
+        self.nCorr, self.nNonOrth = (int(_scalar(alg.get(k), d)) for k, d in (("nCorrectors", 1), ("nNonOrthogonalCorrectors", 0)))
         self.momentumPredictor = alg.get("momentumPredictor", ["yes"])[0] in ("yes", "true", "on")
         self.deltaT = _scalar(c.control["deltaT"])
         ctl = c.control
@@ -354,10 +356,11 @@ class InterFoam(PimpleFoam):
                 q = m.patch[k]
                 b.gradient = ((ops.patch_flux(phiHbyA, k) - fvm._dot(q.Sf, U.bc[k].value))
                               / (q.magSf * ops.patch_flux(rAUf, k)))
-        pEqn = ops.laplacian(rAUf, p)
-        pEqn.source += m.V * ops.surface_integrate(phiHbyA)
-        self._phase("p_solve")
-        res.setdefault("p_rgh", pEqn.solve(self.case.solver_controls(name), symmetric=True))
+        for n in range(self.nNonOrth, -1, -1):       # correctNonOrthogonal(): again with the correction of the p just solved
+            pEqn = ops.laplacian(rAUf, p)
+            pEqn.source += m.V * ops.surface_integrate(phiHbyA)
+            self._phase("p_solve")
+            res.setdefault("p_rgh", pEqn.solve(self.case.solver_controls(name if n == 0 else p.name), symmetric=True))
         self._phase("flux")
         flux = pEqn.flux()
         self.phi = phiHbyA - flux

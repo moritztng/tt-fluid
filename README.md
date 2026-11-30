@@ -189,7 +189,7 @@ with `ruff` and a full-history `gitleaks` scan.
 - Free surface: interFoam with two incompressible phases, laminar, on a fixed mesh and with a fixed time step on the
   device (`MULESCorr yes` or `no`, any `nAlphaSubCycles`, the momentum predictor on or off, one outer corrector; alpha by
   `Gauss vanLeer` with the `Gauss linear` compression flux, momentum by upwind, linear or `linearUpwind grad(U)`,
-  `Gauss linear` gradients, `corrected` laplacians; anything else is refused by name). Graded on the damBreak tutorial against OpenFOAM v2412 ([docs/accuracy.md](docs/accuracy.md) section 6). Not
+  `Gauss linear` gradients, laplacians and surface-normal gradients `corrected`, `uncorrected`, `orthogonal` or `limited`, any `nNonOrthogonalCorrectors`; anything else is refused by name). Graded on the damBreak tutorial against OpenFOAM v2412 ([docs/accuracy.md](docs/accuracy.md) section 6). Not
   supported: moving or refining meshes (DTCHullMoving), local time stepping (`localEuler`: the DTCHull tutorial, which
   is also k-omega SST), interIsoFoam (isoAdvector),
   more than two phases (multiphaseInterFoam), phase change and cavitation (interPhaseChangeFoam), compressible phases,

@@ -156,6 +156,50 @@ def test_alpha_entries(tmp_path, alpha_ref, what, ops):
         assert max(e.values()) > 1e3 * BAR, (arm, e)
 
 
+# damBreak with its points sheared (x + 0.3 y: every face 16.7 degrees non-orthogonal), run by OpenFOAM from its own
+# t = 0.2 s state on that mesh: (reference, the correction of every laplacian and snGrad, nNonOrthogonalCorrectors)
+SKEW = {"corrected": ("nc", "corrected", 0), "orthogonal": ("no", "orthogonal", 0), "uncorrected": ("nu", "uncorrected", 0),
+        "limited": ("nl", "limited corrected 0.33", 0), "one non-orthogonal corrector": ("nc1", "corrected", 1),
+        "limited, two non-orthogonal correctors": ("nl2", "limited corrected 0.33", 2)}
+
+
+def _skew_case(tmp_path, sn, n):
+    case = _case(tmp_path, 0.0005, DATA / "damBreakSkew_t0.2")
+    f = case / "constant" / "polyMesh" / "points"
+    head, body = f.read_text().split("\n(\n", 1)
+    shear = lambda m: "({!r} {!r} {!r})".format(float(m[1]) + 0.3 * float(m[2]), float(m[2]), float(m[3]))
+    f.write_text(head + "\n(\n" + re.sub(r"\((\S+) (\S+) (\S+)\)", shear, body))
+    f = case / "system" / "fvSchemes"
+    text, k = re.subn(r"default(\s+)(Gauss linear )?corrected;", rf"default\1\g<2>{sn};", f.read_text())
+    assert k == 2
+    f.write_text(text)
+    f = case / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("nNonOrthogonalCorrectors 0", f"nNonOrthogonalCorrectors {n}"))
+    return case
+
+
+@BACKENDS
+@pytest.mark.parametrize("what", SKEW)
+def test_non_orthogonal_entries(tmp_path, what, ops):
+    """orthogonal, uncorrected and limited laplacians and snGrads and nNonOrthogonalCorrectors on a non-orthogonal
+    mesh against OpenFOAM run with the same entries; read as corrected, or without the correctors, the step is off."""
+    ref = np.load(DATA / "damBreakSkew_v2412.npz")
+    name, sn, n = SKEW[what]
+    s = InterFoam(_skew_case(tmp_path, sn, n), log=lambda *a: None, backend=ops)
+    assert s.nNonOrth == n
+    times = [k.split("/")[1] for k in ref if k.startswith(name + "/") and k.endswith("/U")]
+    for e in _errors(s, ref, [f"{name}/{t}" for t in times]):
+        assert max(e.values()) < BAR, e
+    if what != "corrected":
+        s = InterFoam(s.case.path, log=lambda *a: None, backend=ops)
+        if n:
+            s.nNonOrth = 0
+        else:
+            s.ops.lap_limit.clear(), s.ops.sn_limit.clear()
+        e = next(_errors(s, ref, (f"{name}/0.2005",)))
+        assert max(e.values()) > 1e3 * BAR, e
+
+
 def test_adjustable_run_to_openfoam_state(tmp_path):
     """The tutorial's own time stepping (maxCo 1, maxAlphaCo 1, steps fitted to the write time) from rest to
     t = 0.2 s lands on OpenFOAM's state: the front has reached the obstacle."""
@@ -269,14 +313,12 @@ REFUSED = {     # one edit to the shipped case -> the entry InterFoam must refus
     "compression scheme": (SCHEMES, r"div\(phirb,alpha\) Gauss linear", "div(phirb,alpha) Gauss upwind",
                            "divSchemes div(phirb,alpha)", "Gauss upwind"),
     "momentum scheme": (SCHEMES, r"linearUpwind grad\(U\)", "limitedLinearV 1", "divSchemes div(rhoPhi,U)", "Gauss limitedLinearV 1"),
-    "laplacian": (SCHEMES, r"Gauss linear corrected", "Gauss linear uncorrected", "laplacianSchemes default", "Gauss linear uncorrected"),
-    "snGrad": (SCHEMES, r"default(\s+)corrected", r"default\1uncorrected", "snGradSchemes default", "uncorrected"),
+    "laplacian": (SCHEMES, r"Gauss linear corrected", "Gauss linear faceCorrected", "laplacianSchemes default", "Gauss linear faceCorrected"),
+    "snGrad": (SCHEMES, r"default(\s+)corrected", r"default\1faceCorrected", "snGradSchemes default", "faceCorrected"),
     "grad": (SCHEMES, r"default(\s+)Gauss linear;", r"default\1cellLimited Gauss linear 1;", "gradSchemes default", "cellLimited Gauss linear 1"),
     "interpolation": (SCHEMES, r"default(\s+)linear;", r"default\1cubic;", "interpolationSchemes default", "cubic"),
     "ddt": (SCHEMES, r"default(\s+)Euler", r"default\1localEuler", "ddtSchemes default", "localEuler"),
     "outer correctors": (SOLUTION, r"nOuterCorrectors\s+1", "nOuterCorrectors 2", "PIMPLE nOuterCorrectors", "2"),
-    "non-orthogonal correctors": (SOLUTION, r"nNonOrthogonalCorrectors\s+0", "nNonOrthogonalCorrectors 1",
-                                  "PIMPLE nNonOrthogonalCorrectors", "1"),
     "phase model": ("constant/transportProperties", r"transportModel(\s+)Newtonian", r"transportModel\1CrossPowerLaw",
                     "water transportModel", "CrossPowerLaw"),
 }

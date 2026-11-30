@@ -32,13 +32,12 @@ DDT = {False: ("steadyState", "Euler"), True: ("Euler", "backward")}
 # interFoam (two phases, MULES): the schemes of each fvSchemes section and of its three convection terms, then the
 # fvSolution switches under PIMPLE and under the alpha solver entry
 VOF = ("interFoam",)
-VOF_SCHEMES = {"ddtSchemes": ("Euler",), "gradSchemes": ("Gauss linear",), "laplacianSchemes": ("Gauss linear corrected",),
-               "snGradSchemes": ("corrected",), "interpolationSchemes": ("linear",)}
+VOF_SCHEMES = {"ddtSchemes": ("Euler",), "gradSchemes": ("Gauss linear",), "interpolationSchemes": ("linear",)}
 VOF_DIV = {"div(rhoPhi,U)": ("Gauss upwind", "Gauss linear", "Gauss linearUpwind grad(U)"),
            "div(phi,alpha)": ("Gauss vanLeer",), "div(phirb,alpha)": ("Gauss linear",),
            "div(((rho*nuEff)*dev2(T(grad(U)))))": ("Gauss linear",)}
 # key: (the value implemented, what OpenFOAM takes when the key is missing)
-VOF_PIMPLE = {"nOuterCorrectors": ("1", "1"), "nNonOrthogonalCorrectors": ("0", "0")}
+VOF_PIMPLE = {"nOuterCorrectors": ("1", "1")}
 VOF_ALPHA = {"alphaApplyPrevCorr": ("no", "no")}
 INTERPOLATION = ("linear",)
 # the fields each turbulence model convects, beside U (laminar: none)
@@ -268,6 +267,9 @@ def vof_refusals(case):
     for sec, ok in VOF_SCHEMES.items():
         out += [("system/fvSchemes", f"{sec} {k}", _words(v), " | ".join(ok)) for k, v in S.get(sec, {}).items()
                 if _words(v) not in ok]
+    for sec, ok in (("laplacianSchemes", LAPLACIAN), ("snGradSchemes", SNGRAD)):       # each per field, as simpleFoam
+        out += [("system/fvSchemes", f"{sec} {k}", _words(v), " | ".join(ok)) for k, v in S.get(sec, {}).items()
+                if not _corrected(_words(v), sec == "laplacianSchemes")]
     for key, ok in VOF_DIV.items():
         v = _words(lookup(S.get("divSchemes", {}), key) or "(no entry)")
         if v not in ok:
