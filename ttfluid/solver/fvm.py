@@ -229,12 +229,14 @@ def SuSp(coeff, psi):
     return M
 
 
-def laplacian(gamma_f, gamma_b, psi, correct=True):
-    """Gauss linear corrected laplacian(gamma, psi); gamma_f on internal faces, gamma_b per patch."""
+def laplacian(gamma_f, gamma_b, psi, correct=True, limit=None):
+    """Gauss linear corrected laplacian(gamma, psi); gamma_f on internal faces, gamma_b per patch. `limit`: the
+    coefficient of `limited corrected <limit>` (None: corrected), or "orthogonal": 1 / |d| coefficients and no correction."""
     mesh = psi.mesh
     M = FvMatrix(psi)
     gms = gamma_f * mesh.magSf
-    M.upper = mesh.nonOrthDeltaCoeffs * gms
+    orthogonal = limit == "orthogonal"
+    M.upper = (mesh.deltaCoeffs if orthogonal else mesh.nonOrthDeltaCoeffs) * gms
     M.lower = M.upper.copy()
     M.negSumDiag()
     for k, b in psi.bc.items():
@@ -242,23 +244,37 @@ def laplacian(gamma_f, gamma_b, psi, correct=True):
         pg = pg if psi.width == 1 else pg[:, None]
         M.internalCoeffs[k] = pg * b.gradientInternalCoeffs()
         M.boundaryCoeffs[k] = -pg * b.gradientBoundaryCoeffs()
-    if correct:
-        corr = nonorth_correction(psi)
+    if correct and not orthogonal:
+        corr = nonorth_correction(psi, limit=limit)
         cf = (gms[:, None] * corr) if corr.ndim > 1 else gms * corr
         M.faceFluxCorrection = cf
         M.source -= fvc.scatter_faces(mesh, cf)
     return M
 
 
-def nonorth_correction(psi, g=None):
-    """nonOrthCorrectionVectors . interpolate(grad(psi)) on internal faces (correctedSnGrad::correction)."""
+def nonorth_correction(psi, g=None, limit=None):
+    """nonOrthCorrectionVectors . interpolate(grad(psi)) on internal faces (correctedSnGrad::correction), times the
+    limiter of `limited corrected <limit>` when one is given (limit_correction)."""
     mesh = psi.mesh
     if g is None:
         g, _ = fvc.grad(psi)
     gf = fvc.interpolate(mesh, g)
-    if psi.width == 1:
-        return _dot(mesh.nonOrthCorrectionVectors, gf)
-    return _vdot(mesh.nonOrthCorrectionVectors, gf)
+    dot = _dot if psi.width == 1 else _vdot
+    corr = dot(mesh.nonOrthCorrectionVectors, gf)
+    if limit is None:
+        return corr
+    x, o, n = psi.internal, mesh.owner[:mesh.nInternalFaces], mesh.neighbour
+    dc = mesh.nonOrthDeltaCoeffs if psi.width == 1 else mesh.nonOrthDeltaCoeffs[:, None]
+    return limit_correction(dc * (x[n] - x[o]), corr, limit, vector=psi.width > 1)
+
+
+def limit_correction(orth, corr, limit, vector):
+    """limitedSnGrad: the correction times min(limit |orth| / ((1 - limit) |corr| + SMALL), 1), orth the uncorrected
+    snGrad. One limiter per face: | | is the vector magnitude for a vector field. limit 0 is uncorrected; limit 1
+    is corrected wherever orth is not zero."""
+    mag = (lambda v: np.sqrt((v * v).sum(axis=-1))) if vector else np.abs
+    lim = np.minimum(limit * mag(orth) / ((1.0 - limit) * mag(corr) + 1e-15), 1.0)
+    return corr * (lim[..., None] if vector else lim)
 
 
 def upwind_weights(phi):
