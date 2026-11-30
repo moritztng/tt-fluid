@@ -1,0 +1,2 @@
+CELL 2026-11-30T10:51:34Z case=small100 cases=1 ranks=32 rep=1 load1_before=26.69 busy_before=0.5 load1_after=32.58 rc=0 app=simpleFoam ended=1/1 loop_makespan_s=287.11 process_makespan_s=290.01 steps=[1 cases x 100 steps ] loops_s=[287.11 ]
+CELL 2026-11-30T10:56:12Z case=smallG100 cases=1 ranks=32 rep=1 load1_before=27.95 busy_before=0.4 load1_after=32.57 rc=0 app=simpleFoam ended=1/1 loop_makespan_s=207.65 process_makespan_s=210.61 steps=[1 cases x 100 steps ] loops_s=[207.65 ]
