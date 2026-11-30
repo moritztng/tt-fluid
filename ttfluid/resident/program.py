@@ -313,7 +313,8 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     solver.ops = tops
     if solver.turb is not None:
         solver.turb.ops = tops
-        solver.turb.bound = solver.turb._bound_apply
+        if hasattr(solver.turb, "_bound_apply"):
+            solver.turb.bound = solver.turb._bound_apply
 
     OUTER, END = tr.new_label(), tr.new_label()
     one = T(tr, SCALAR, np.array(tr.imm(1.0), object))
