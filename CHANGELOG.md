@@ -26,6 +26,8 @@ All notable changes to this project are documented here. The format follows
   boundary condition and now is, with the one normal of the plane.
 
 ### Added
+- `limitedLinearV` convection of velocity (`div(phi,U) bounded Gauss limitedLinearV <k>`), on the ELL backend. Three
+  iterations on the sheared channel agree with OpenFOAM v2412 to 6e-13. Not yet run on the device.
 - The coefficient of a limited gradient: `cellLimited Gauss linear <k>` with 0 < k <= 1 on a named field (only 1 was
   taken before). With `grad(U)` limited at 0.5 on the sheared channel, three iterations agree with OpenFOAM v2412 to
   5e-13; solved with coefficient 1 the same run is off by 6e-2.

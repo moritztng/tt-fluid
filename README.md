@@ -162,7 +162,7 @@ with `ruff` and a full-history `gitleaks` scan.
   symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions. Cyclic and wedge
   patches are not supported yet.
 - Schemes: `Gauss linear` gradients (`cellLimited Gauss linear <k>` on a named field), `upwind`, `linear`,
-  `linearUpwind`, `linearUpwindV` and `limitedLinear` convection, `Gauss linear` laplacians and snGrad with the
+  `linearUpwind`, `linearUpwindV`, `limitedLinear` and `limitedLinearV` convection, `Gauss linear` laplacians and snGrad with the
   `corrected`, `uncorrected`, `orthogonal` and `limited corrected <psi>` treatment of non-orthogonality and
   `nNonOrthogonalCorrectors`. On a card so far: `corrected` and `limited corrected`; the others are checked against
   OpenFOAM on the CPU reference solver. The only fvOption is `velocityDampingConstraint`. A case that asks for
