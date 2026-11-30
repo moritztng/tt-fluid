@@ -189,6 +189,9 @@ with `ruff` and a full-history `gitleaks` scan.
   solver's is a Jacobi-preconditioned PCG. buoyantPimpleFoam, the transient solver, runs in the float64 host solver: Euler, energy
   in h, a fixed time step, `momentumPredictor` yes or no, and the wall condition lumpedMassWallTemperature. It is graded
   on the tutorial hotRoom, see [docs/accuracy.md](docs/accuracy.md) section 8, and does not run on the device yet.
+  In single precision k-epsilon floors k and epsilon at 1e-6. A slow flow such as hotRoom falls below that (its
+  epsilon reaches 2e-7) and its turbulence then dies: give `kMin 1e-10;` and `epsilonMin 1e-10;` in the `RAS`
+  dictionary of `constant/turbulenceProperties`.
 - Otherwise incompressible flow. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
 - Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme, PIMPLE with any number of
