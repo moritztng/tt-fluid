@@ -31,6 +31,8 @@ class TracedOps(EllOps):
         self.perfs, self._bsl = [], {}     # _bsl: each patch's (cells, slots, positions) for bslots
 
     def ddt(self, field, rDeltaT, old, c=1.0):
+        if isinstance(rDeltaT, T):
+            return self._ddt_traced_step(field, rDeltaT, old, c)
         if not isinstance(c, T):
             return super().ddt(field, rDeltaT, old, c)
         # backward's coefficient is a traced scalar (it changes after the first step), and a scalar cannot give a
@@ -42,6 +44,17 @@ class TracedOps(EllOps):
             V = T(self.tr, sp, np.array(self.tr.const(np.asarray(rDeltaT * self.V, self.tr.dtype), sp), object))
         M = super().ddt(field, rDeltaT, old, 0.0)
         M.diag = M.diag + c * V
+        return M
+
+    def _ddt_traced_step(self, field, rDeltaT, old, c):
+        """adjustTimeStep: 1 / deltaT is a traced scalar too, so the volumes are a constant over the cells and both
+        the diagonal and the source are built from it."""
+        from ttfluid.solver.ops import EllMatrix, _b
+        sp = field.internal.space
+        rV = rDeltaT * T(self.tr, sp, np.array(self.tr.const(np.asarray(self.V, self.tr.dtype), sp), object))
+        M = EllMatrix(self, field)
+        M.diag = M.diag + c * rV
+        M.source = M.source + _b(rV, old) * old
         return M
 
     # slot folds: the k-th step of a fold over ELL slots is tagged slotfold[result] = k, so the Machine can run slot k
@@ -262,6 +275,9 @@ class SALevels(list):
 def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoothed=99, amg_stack=False, amg_lag=1, amg_lag_warm=0,
           amg_chip_cores=None, amg_depth=None, amg_min_core=0, phase=False, amg_vshape=None, start=None):
     """start: a saved state (name -> array, as a run leaves it) to start from in place of the solver's own."""
+    if start is not None and getattr(solver, "adjust", False):
+        # the time step and the averaged time are scalars of the program, not state yet
+        raise NotImplementedError("adjustTimeStep: a run cannot start from a saved state on the device yet")
     tr = Tracer(solver.ops.dtype)
     if phase:   # a label (a block boundary every pass keeps) opens each phase; the encoder puts a marker on it
         tr.phase_at = {}
@@ -378,11 +394,6 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     for name, get, put, sp in holders:
         put(wrap(name, get(), sp))
 
-    if getattr(solver, "adjust", False):
-        # the Courant number is a maximum over all cells, and the Machine's cross-core reduction is a sum
-        # (machine._lower, "reduce"); the time step would then be carried like the step counter (krylov.Var)
-        raise NotImplementedError(f"{solver.case.path}: system/controlDict adjustTimeStep yes runs on the CPU solver "
-                                  "only; the device program takes a fixed time step (set adjustTimeStep no)")
     # PIMPLE with several outer correctors: a history row has 15 values, so it carries the final corrector's solves
     tops.reported = lambda: getattr(solver, "final", True)
     solver.ops = tops
@@ -404,9 +415,18 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
             store.append((krylov.Var(z(L.space)), [krylov.Var(o) for o in offs]))
         # the counter starts at -warm: the first warm + 1 solves all recompute (the transient), then one in amg_lag
         tops.amg_levels.lag = (amg_lag, krylov.Var(one * float(-amg_lag_warm)), store)
+    adjust = getattr(solver, "adjust", False)
+    if adjust:
+        # adjustTimeStep: the time step is carried like the step counter. The Courant number is a maximum over all
+        # cells (Machine._expand_extrema). The step before the old one equals the step the last iteration took.
+        DT, AT = krylov.Var(one * float(solver.deltaT)), krylov.Var(one * float(getattr(solver, "averaged_time", 0.0)))
     tr.label(OUTER)
     steps = solver.steps if counted else None
-    if getattr(solver, "averages", None):
+    if adjust:
+        solver.deltaT = solver.deltaT0 = DT.t
+        solver.first = 1.0 - np.minimum(IT.t, 1.0)       # setInitialDeltaT.H: before the first step of a run only
+        solver.averaged_time = AT.t                      # fieldAverage weights by time, not by steps
+    elif getattr(solver, "averages", None):
         solver.average_weight = 1.0 / (steps + 1.0)
     if getattr(solver, "ddt", None) == "backward":
         # the very first step is Euler: the second-order part is weighted by min(steps done, 1)
@@ -451,6 +471,13 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     for i, (kind, perf) in enumerate(tops.perfs):
         tr.out(f"its{i}", perf.iterations.c[()])
         outs.append(f"its{i}")
+    if adjust:
+        dt, at = solver.deltaT, solver.averaged_time
+        DT.set(dt)
+        if isinstance(at, T):
+            AT.set(at)
+        tr.out("deltaT", DT.c[()])
+        outs.append("deltaT")
     it = IT.t + 1.0
     IT.set(it)
     tr.out("outer", IT.c[()])
