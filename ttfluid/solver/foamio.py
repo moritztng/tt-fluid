@@ -368,9 +368,14 @@ def _parse_dict(tokens, i, scope=None, ctx=None):
                 except FileNotFoundError as e:
                     _tolerate(ctx, out, e)
                     continue
-            else:   # includeEntry::resolveFile: relative to the including file's directory
-                cur = ctx["files"][-1] if ctx["files"] else None
-                p = Path(name) if Path(name).is_absolute() or cur is None else Path(cur).parent / name
+            else:   # includeEntry::resolveFile: <case>/<constant>/<system>, else relative to the including file
+                base = ctx.get("case")
+                m = re.match(r"^<(case|constant|system)>/", name) if base else None
+                if m:
+                    p = (Path(base) if m.group(1) == "case" else Path(base) / m.group(1)) / name[m.end():]
+                else:
+                    cur = ctx["files"][-1] if ctx["files"] else None
+                    p = Path(name) if Path(name).is_absolute() or cur is None else Path(cur).parent / name
                 if not p.is_file():
                     if t != "#include":
                         continue
@@ -378,8 +383,15 @@ def _parse_dict(tokens, i, scope=None, ctx=None):
                     continue
             tokens[i:i] = _include_tokens(p)
             continue
-        if t in ("#inputMode", "#remove"):
+        if t == "#inputMode":
             i += 2
+            continue
+        if t == "#remove":
+            i += 1
+            if tokens[i] == "(":
+                while tokens[i] != ")":
+                    i += 1
+            i += 1
             continue
         quoted = t.startswith('"')
         key = t.strip('"')

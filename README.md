@@ -5,7 +5,7 @@
 
 **tt-fluid runs OpenFOAM's incompressible solvers entirely on Tenstorrent chips: simpleFoam for steady flow and
 icoFoam, pisoFoam and pimpleFoam for transient flow, laminar or with a turbulence model (k-omega SST, k-epsilon or
-Spalart-Allmaras; LES for the transient solvers), and interFoam for two phases with a free surface (laminar or
+Spalart-Allmaras; LES and DDES for the transient solvers), and interFoam for two phases with a free surface (laminar or
 k-omega SST).** It
 reads an ordinary OpenFOAM case directory and runs every iteration or time step on the device: momentum assembly, the
 turbulence model, all linear solves and the flux correction. The solver is the one `application` names in
@@ -173,9 +173,21 @@ with `ruff` and a full-history `gitleaks` scan.
 Every OpenFOAM v2412 tutorial of the solvers below, from its unmodified directory with the tutorial's own mesh step.
 A tutorial that does not load is refused with the file, key and value it asks for. `agree with OpenFOAM` is the
 float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same ten steps on a Blackhole chip
-([how they are compared](docs/accuracy.md#10-the-openfoam-tutorials-one-procedure-for-all)).
+([how they are compared](docs/accuracy.md#11-the-openfoam-tutorials-one-procedure-for-all)).
 
 <!-- tutorials: written by bench/tutorials.py readme -->
+| solver | tutorials | load | agree with OpenFOAM | pass on a chip | refused | no mesh | crash |
+|---|---|---|---|---|---|---|---|
+| simpleFoam | 47 | 17 | 16 | 12 | 27 | 3 | 0 |
+| icoFoam | 11 | 7 | 7 | 6 | 2 | 2 | 0 |
+| pisoFoam | 11 | 2 | 2 | 1 | 9 | 0 | 0 |
+| pimpleFoam | 40 | 2 | 2 | 2 | 31 | 7 | 0 |
+| interFoam | 43 | 15 | 2 | 0 | 27 | 1 | 0 |
+| rhoSimpleFoam | 7 | 2 | 2 | 2 | 4 | 1 | 0 |
+| rhoPimpleFoam | 13 | 4 | 4 | 1 | 8 | 1 | 0 |
+| buoyantSimpleFoam | 7 | 2 | 1 | 1 | 5 | 0 | 0 |
+| buoyantPimpleFoam | 3 | 2 | 1 | 0 | 1 | 0 | 0 |
+| all | 182 | 53 | 37 | 25 | 114 | 15 | 0 |
 <!-- tutorials end -->
 
 ## Limitations
@@ -216,8 +228,8 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
 - Otherwise incompressible flow. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
 - Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme, PIMPLE with any number of
-  outer correctors and equation relaxation, and in pimpleFoam a fixed time step or `adjustTimeStep yes` with `maxCo`. Graded against OpenFOAM with laminar flow, k-omega SST
-  and LES with the Smagorinsky, WALE, kEqn or dynamicKEqn (filter `simple`) model (delta `cubeRootVol`). Not yet on the device: other LES models and deltas,
+  outer correctors and equation relaxation, and in pimpleFoam a fixed time step or `adjustTimeStep yes` with `maxCo`. Graded against OpenFOAM with laminar flow, k-omega SST,
+  LES with Smagorinsky, WALE, kEqn or dynamicKEqn (filter `simple`), and DDES with SpalartAllmarasDDES or kOmegaSSTDDES (deltas `cubeRootVol`, `maxDeltaxyz`, `maxDeltaxyzCubeRoot`). Not yet on the device: other LES/DES models and deltas,
   and starting an adjustable-step run from a saved state. The transient solvers refuse field
   relaxation of p, MRF zones and porous zones. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
 - Free surface: interFoam with two incompressible phases on a fixed mesh, laminar, with k-omega SST on the mixture
@@ -230,11 +242,11 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
   by upwind, linear, `linearUpwind grad(U)`, `vanLeerV` or `limitedLinear`; `Gauss linear` gradients, laplacians and
   surface-normal gradients `corrected`, `uncorrected`, `orthogonal` or `limited`, any `nNonOrthogonalCorrectors`;
   `constantAlphaContactAngle` walls. Anything else is refused by name. Graded against OpenFOAM v2412 on the damBreak
-  tutorial and on the DTCHull tutorial as shipped (a ship hull in a stream, 845,539 cells, k-omega SST, `localEuler`;
-  [docs/accuracy.md](docs/accuracy.md) section 6). The wave patches of the nine laminar/waves tutorials are read
+  tutorial and on the DTCHull tutorial as shipped (a ship hull in a stream, 845,539 cells, k-omega SST, `localEuler`,
+  run on the device with `--tsolve jacobi`; [docs/accuracy.md](docs/accuracy.md) section 6). The wave patches of the nine laminar/waves tutorials are read
   (`waveVelocity`, `waveAlpha` for StokesI, StokesII, StokesV, Boussinesq, Grimshaw, McCowan, cnoidal, streamFunction
   and irregularMultiDirectional, with `shallowWaterAbsorption`); in single precision a deep column of still water
-  needs `--h-ref auto` (OpenFOAM's hRef). Not supported: moving or refining meshes (DTCHullMoving), interIsoFoam
+  needs `--h-ref auto` (OpenFOAM's hRef). Not supported: moving or refining meshes (DTCHullMoving, DTCHullWave), interIsoFoam
   (isoAdvector), more than two phases (multiphaseInterFoam), phase change and cavitation (interPhaseChangeFoam),
   compressible phases, other turbulence models or `density` settings with interFoam, and `nAlphaSpreadIter` or
   `nAlphaSweepIter` above 0 under `localEuler`.
