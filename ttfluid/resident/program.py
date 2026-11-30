@@ -86,12 +86,14 @@ class TracedOps(EllOps):
     def rowmin(self, s, init):
         return self._fold(np.minimum, init, s, 0) if isinstance(s, T) else super().rowmin(s, init)
 
-    def krylov(self, symmetric):
+    def krylov(self, symmetric, elliptic=False):
+        levels = getattr(self, "amg_levels", None)              # an empty SALevels (--amg-depth 0) is falsy
         if symmetric:
             kind, f = "pcg", krylov.pcg
-            if getattr(self, "amg_levels", None) is not None:   # an empty SALevels (--amg-depth 0) is falsy
-                levels = self.amg_levels
+            if levels is not None:
                 f = lambda A, x, b, c: krylov.amg_pcg(A, x, b, c, levels)
+        elif elliptic and levels is not None:                   # a transonic pressure equation
+            kind, f = "pbicgstab", lambda A, x, b, c: krylov.pbicgstab(A, x, b, c, krylov.cycle(A, levels).vcycle)
         elif krylov.TSOLVE == "jacobi":
             kind, f = "jacobi", lambda A, x, b, c: krylov.smooth_jacobi_multi([A], [x], [b], c)[0]
         elif krylov.TSOLVE == "mr":
@@ -506,7 +508,7 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
 
 def apply_state(solver, state, iterations):
     """Load a program's state (name -> array) into a host solver, e.g. to write the fields in OpenFOAM format."""
-    level = getattr(solver, "state_levels", lambda: {})()      # a pressure the device holds less its level
+    level = getattr(solver, "state_levels", lambda s: {})(state)      # a pressure the device holds less its level
     for f in solver.fields():
         f.internal = np.asarray(state[f.name], np.float64) + level.get(f.name, 0.0)
         for k, b in f.bc.items():

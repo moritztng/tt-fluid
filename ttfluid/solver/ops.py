@@ -229,7 +229,7 @@ class FaceMatrix:
     def setValues(self, cells, values=None):
         self.M.setValues(cells, values)
 
-    def solve(self, controls, symmetric=False):
+    def solve(self, controls, symmetric=False, elliptic=False):
         r, _ = linsolve.solve(self.M, controls, "pcg" if symmetric else "pbicgstab")
         return r
 
@@ -283,7 +283,9 @@ class EllOps:
         self.sn_limit = {}        # the same for its snGrad (snGradSchemes)
 
     @staticmethod
-    def krylov(symmetric):
+    def krylov(symmetric, elliptic=False):
+        """The Krylov method of a solve; elliptic marks a pressure equation (a device program preconditions those
+        with its multigrid, symmetric or not)."""
         return linsolve.pcg if symmetric else linsolve.pbicgstab
 
     # ---- ghost plumbing -------------------------------------------------------------------------------------------
@@ -1038,7 +1040,7 @@ class EllMatrix:
         self.bsrc[cells] = 0
         self.source[cells] = self.diag[cells] * values
 
-    def solve(self, controls, symmetric=False):
+    def solve(self, controls, symmetric=False, elliptic=False):
         psi = self.psi
         x = psi.internal
         bsrc = self.source + self._rs(self.bsrc)
@@ -1074,7 +1076,8 @@ class EllMatrix:
                 if self.ops.device is not None and (symmetric or self.ops.device_all):   # SpMV on the chip
                     A = _DeviceOp(A, self.ops.device)
                 xc = (x if c is None else x[:, c]).copy()
-                perf = self.ops.krylov(symmetric)(A, xc, b, controls)
+                krylov = self.ops.krylov(symmetric, True) if elliptic and not symmetric else self.ops.krylov(symmetric)
+                perf = krylov(A, xc, b, controls)
                 if c is None:
                     x[:] = xc
                 else:
