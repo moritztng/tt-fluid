@@ -244,10 +244,10 @@ class SimpleFoam:
         # --- momentum predictor (UEqn.H): div(phi,U) + turbulence->divDevSigma(U), relaxed, == -grad(p)
         bounded, scheme = self.case.div_scheme("div(phi,U)")
         nuf, nuc, nub = self._nuEff()
+        UEqn = ops.div(self.phi, U, scheme, bounded=bounded)       # first: building it updates the patches of U
         gU, gUb = ops.grad(U)
         if self.force_hook is not None:
             res.update(self.force_hook(p, gUb, nub))
-        UEqn = ops.div(self.phi, U, scheme, bounded=bounded)
         if hasattr(ops, "sub_laplacian"):
             ops.sub_laplacian(UEqn, nuf, U)                                 # UEqn -= laplacian, never whole
         else:
