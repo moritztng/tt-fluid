@@ -55,7 +55,7 @@ def bar_path(x0, y, w, h, r=4):
 def svg(rows, cd):
     # left: $/case, one bar per system named here (per_dollar.py prices more rows than the figure shows)
     names = {"Tenstorrent Blackhole Galaxy (32 Blackhole chips)": "Blackhole Galaxy (32 chips)",
-             "Tenstorrent QuietBox 2 (2x p300c, 4 Blackhole chips)": "QuietBox 2, v0.1.0 program",
+             "Tenstorrent QuietBox 2 (2x p300c, 4 Blackhole chips)": "QuietBox 2 (1 of 2 boards used)",
              "8x H100 SXM (HGX)": "8x H100 SXM, 1 case per GPU",
              "8x H100 SXM (HGX), 8 cases per GPU, Richardson smoother": "8x H100, 8 cases/GPU (derived)",
              "8x B200 (HGX)": "8x B200 (derived)"}
@@ -77,7 +77,7 @@ def svg(rows, cd):
         y = top + i * 56
         w = (x1 - x0) * s["usd_case"] / vmax
         o.append(f'<text class="l" x="{x0 - 10}" y="{y + 15}" text-anchor="end">{n}</text>')
-        o.append(f'<path d="{bar_path(x0, y, w, 22)}" fill="var(--{"c1" if i == 0 else "c2"})"/>')
+        o.append(f'<path d="{bar_path(x0, y, w, 22)}" fill="var(--{"c1" if s["name"].startswith("Tenstorrent") else "c2"})"/>')
         lab = f'${s["usd_case"]:.3f}' + ("" if i == 0 else f'  ({s["usd_case"] / bars[0][0]["usd_case"]:.2f}x the cost)')
         o.append(f'<text class="v" x="{x0 + w + 8:.1f}" y="{y + 15}">{lab}</text>')
     o.append(f'<text class="ax" x="24" y="{H - 40}">bench/per_dollar.py on results/: batch wall x $/h / cases per batch.</text>')
