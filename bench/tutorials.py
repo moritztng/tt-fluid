@@ -326,7 +326,7 @@ def arm(work, rel, edit):
     return distance(d / "arm.npz", last_time(d), list(np.load(d / "arm.npz")))
 
 
-def chip(work, rel, r, chips=1, arch="bh12", timeout=3600):
+def chip(work, rel, r, chips=1, arch="bh12", timeout=3600, nodes=None):
     """Bar b for one tutorial: STEPS steps as shipped on `chips` chips against the float64 solver. Adds `chip`
     {field: distance}, `chip_grade` and `chip_run` (chips, the clock read during the run, a digest of the fields)."""
     import numpy as np
@@ -334,11 +334,14 @@ def chip(work, rel, r, chips=1, arch="bh12", timeout=3600):
     if not (d / "ours.npz").exists():
         shipped(built_dir(Path(work).resolve() / "tutorials", rel), d / "case", cap=STEPS)
         solve(d / "case", d / "ours.npz")
+    if not chips:        # the float64 side only, so that no chip is held for it
+        return r
     out, rows = d / f"k{chips}", d / f"k{chips}.jsonl"
     shutil.rmtree(out, ignore_errors=True)
     rows.unlink(missing_ok=True)
     p = subprocess.run([sys.executable, "-m", "ttfluid", "run", str(d / "case"), "-n", str(STEPS), "--arch", arch, "--chips",
-                        str(chips), "--no-check", "--out", str(rows), "--write", str(out)], capture_output=True, text=True,
+                        str(chips), "--no-check", "--out", str(rows), "--write", str(out)]
+                       + (["--sysfs-nodes", nodes] if nodes else []), capture_output=True, text=True,
                        timeout=timeout, cwd=Path(__file__).resolve().parents[1])
     (d / f"k{chips}.log").write_text(p.stdout + p.stderr)
     row = json.loads(rows.read_text().splitlines()[-1]) if rows.exists() else {}
@@ -399,7 +402,8 @@ def main(argv=None):
     ap.add_argument("--md", help="write the table here")
     ap.add_argument("--npz", help="solve: where the fields go")
     ap.add_argument("--tutorial", help="arm, chip: the tutorial, as the table names it")
-    ap.add_argument("--chips", type=int, default=1, help="chip: how many chips the case runs on")
+    ap.add_argument("--chips", type=int, default=1, help="chip: how many chips the case runs on; 0 prepares the float64 side only")
+    ap.add_argument("--sysfs-nodes", help="chip: the /sys/class/tenstorrent node of each visible chip, comma list")
     ap.add_argument("--edit", nargs=3, metavar=("FILE", "OLD", "NEW"), help="arm: the one text the solver reads changed")
     a = ap.parse_args(argv)
     if a.command == "build":
@@ -412,9 +416,9 @@ def main(argv=None):
         return readme(json.loads(Path(a.json).read_text()), a.work)
     if a.command == "chip":
         res = json.loads(Path(a.json).read_text())
-        r = chip(a.work, a.tutorial, res[a.tutorial], a.chips)
+        r = chip(a.work, a.tutorial, res[a.tutorial], a.chips, nodes=a.sysfs_nodes)
         Path(a.json).write_text(json.dumps(res, indent=1, sort_keys=True))
-        print(r["chip_grade"], " ".join(f"{k} {v:.1e}" for k, v in r.get("chip", {}).items()), r.get("chip_run", ""))
+        print(r.get("chip_grade", "prepared"), " ".join(f"{k} {v:.1e}" for k, v in r.get("chip", {}).items()), r.get("chip_run", ""))
         return
     if a.command == "arm":
         e = arm(a.work, a.tutorial, a.edit)
