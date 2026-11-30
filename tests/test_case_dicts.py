@@ -203,3 +203,10 @@ def test_field_files_as_three_tutorials_write_them(tmp_path):
     with pytest.raises(supported.Refused) as e:
         SimpleFoam(case)
     assert e.value.entries[0][0] == "0/epsilon" and e.value.entries[0][1].endswith(" lowReCorrection")
+
+
+def test_a_coupled_solve_states_one_tolerance_per_component():
+    from ttfluid.solver.simple import _scalar
+    assert _scalar(["(", "1e-05", "1e-05", "1e-05", ")"]) == 1e-5 and _scalar(["0.1"]) == 0.1 and _scalar(None, 2.0) == 2.0
+    with pytest.raises(NotImplementedError, match="per component"):
+        _scalar(["(", "1e-05", "1e-06", "1e-05", ")"])

@@ -4,6 +4,8 @@ A time step is the momentum equation with the time derivative, then PISO pressur
 PIMPLE repeats the pair nOuterCorrectors times. The momentum assembly and the pressure corrector are SimpleFoam's.
 """
 
+import time
+
 import numpy as np
 
 from .simple import SimpleFoam, _scalar
@@ -213,6 +215,18 @@ class PimpleFoam(SimpleFoam):
             self.means[name + "Mean"] = new
 
     iterate = step
+
+    def run(self, max_iter=None, write=True, out=None):
+        """Steps to endTime (Time::run: while the time is more than half a step short of it), or max_iter steps."""
+        end = _scalar(self.case.control["endTime"])
+        t0, history = time.perf_counter(), []
+        while len(history) < max_iter if max_iter is not None else self.t < end - 0.5 * self.deltaT:
+            history.append(self.step())
+            self.log(f"Time = {self.t:.6g} " + " ".join(f"{k}={v:.3e}" for k, v in history[-1].items()))
+        wall = time.perf_counter() - t0
+        if write:
+            self.write(out or self.case.path)
+        return history, wall
 
 
 def open_case(case, **kw):

@@ -273,21 +273,36 @@ def tighten(src, state, dst, ranks=1):
             f"numberOfSubdomains {ranks};\nmethod scotch;\n")
 
 
-def solve(case, out, edit=None):
-    """The float64 reference solver to the case's own endTime; its solved fields to out (.npz). edit = (file, old,
-    new): the solver reads a copy of the case with that one text changed, the wrong entry a gate must catch."""
+def _run(s, steps=None):
+    """A solver to its case's endTime, or for `steps` steps as a device run counts them: a run that adjusts its time
+    step does not reach a given time in a given count."""
+    from ttfluid.solver.inter import InterFoam
+    from ttfluid.solver.pimple import PimpleFoam
+    if steps is not None and isinstance(s, PimpleFoam):
+        for _ in range(steps):
+            s.step()
+    elif isinstance(s, InterFoam):
+        s.run()
+    else:
+        s.run(max_iter=steps, write=False)
+
+
+def solve(case, out, edit=None, steps=None):
+    """The float64 reference solver to the case's own endTime (or for `steps` steps); its solved fields to out
+    (.npz). edit = (file, old, new): the solver reads a copy of the case with that one text changed, the wrong entry
+    a gate must catch."""
     import numpy as np
 
-    from ttfluid.solver.pimple import PimpleFoam, open_case
+    from ttfluid.solver.pimple import open_case
     if edit:
         with tempfile.TemporaryDirectory() as tmp:
             _copy(case, Path(tmp) / "case")
             f = Path(tmp) / "case" / edit[0]
             assert f.read_text().count(edit[1]) == 1, f"{edit[0]} does not hold {edit[1]!r} once"
             _rewrite(f, lambda t: t.replace(edit[1], edit[2]))
-            return solve(Path(tmp) / "case", out)
+            return solve(Path(tmp) / "case", out, steps=steps)
     s = open_case(case, backend="ell", dtype=np.float64, log=lambda *a, **k: None)
-    s.run() if isinstance(s, PimpleFoam) else s.run(write=False)
+    _run(s, steps)
     np.savez(out, **{f.name: np.asarray(f.internal) for f in s.fields()})
 
 
@@ -486,7 +501,7 @@ def chip(work, rel, r, chips=1, arch="bh12", timeout=3600, nodes=None):
     d = Path(work).resolve() / "chip" / rel
     if not (d / "ours.npz").exists():
         shipped(built_dir(Path(work).resolve() / "tutorials", rel), d / "case", cap=STEPS)
-        solve(d / "case", d / "ours.npz")
+        solve(d / "case", d / "ours.npz", steps=STEPS)
     if not chips:        # the float64 side only, so that no chip is held for it
         return r
     row, why = _device(d, STEPS, chips, arch, timeout, nodes)
@@ -523,9 +538,8 @@ def quantity(work, rel, r, chips=0, arch="bh12", timeout=7200, nodes=None):
         ours = quantities(d / "case", row["written"])
         r[key + "_run"] = dict(_clock(row), chips=chips, steps=row.get("iterations"))
     else:
-        from ttfluid.solver.pimple import PimpleFoam
         s = _open(d / "case")
-        s.run() if isinstance(s, PimpleFoam) else s.run(write=False)
+        _run(s)
         ours = quantities(s)
     r[key] = e = apart(ours, ref)
     r[key + "_grade"] = "PASS" if all(v <= BAR_QUANTITY for v in e.values()) else "FAIL"
