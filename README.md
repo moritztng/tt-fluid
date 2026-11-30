@@ -219,7 +219,7 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
   freestreamPressure (subsonic form), outletInlet, fixedFluxPressure (not together with MRF),
   noSlip, slip, symmetry, symmetryPlane, empty, calculated, fixedMean (mean 0), turbulentIntensityKineticEnergyInlet
   and turbulentMixingLengthFrequencyInlet (on an inlet with a fixed velocity), and the kqR, kLowRe, omega (binomial
-  blending, n 2), nutk, nutLowRe and nutUSpalding wall functions. inletOutlet and pressureInletOutletVelocity take
+  blending, n 2), nutk, nutLowRe, nutUSpalding and nutUBlended wall functions. inletOutlet and pressureInletOutletVelocity take
   flow both ways (no tangentialVelocity entry).
 - Cyclic patches, translational and rotational, with matching faces on the two sides. cyclicAMI and wedge patches are
   not supported yet. Both kinds run on the device. A small 3D case, such as the 1950-cell pipe sector, does not fit
