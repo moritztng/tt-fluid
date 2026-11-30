@@ -23,13 +23,13 @@ PLAIN = {"fixedMean": (fields.REGISTRY, fields.FixedValue),
          "nutLowReWallFunction": (turbulence.REGISTRY, turbulence.NutkWallFunction)}
 
 
-def prepare(case, blending="blending binomial; n 2;"):
+def prepare(case, blending="blending binomial; n 2;", start="pitzDiff_t1.tgz"):
     b = case / "constant/polyMesh/boundary"
     b.write_text(re.sub(r"(upperWall\s*\{\s*type\s+)wall;\s*inGroups\s+1\(wall\);", r"\1symmetry;", b.read_text()))
     s = case / "system/fvSchemes"
     s.write_text(s.read_text().replace("default         Gauss linear corrected;", "default Gauss linear limited corrected 0.33;")
                  .replace("default         corrected;", "default limited corrected 0.33;"))
-    with tarfile.open(DATA / "pitzDiff_t1.tgz") as t:
+    with tarfile.open(DATA / start) as t:
         t.extractall(case / "0", filter="data")
     for name in ("k", "omega"):
         f = case / "0" / name
@@ -42,8 +42,8 @@ def prepare(case, blending="blending binomial; n 2;"):
         f.write_text(head + "boundaryField" + tail)
 
 
-def run(case):
-    ref = np.load(DATA / "pitzDiff_v2412.npz")
+def run(case, ref="pitzDiff_v2412.npz"):
+    ref = np.load(DATA / ref)
     s = SimpleFoam(case, backend="ell", log=lambda *a, **k: None)
     worst = 0.0
     for it in (2, 3):
@@ -88,3 +88,24 @@ def test_fixed_mean_other_than_zero_is_refused(pitz):
     f.write_text(f.read_text().replace("meanValue       uniform 0;", "meanValue       uniform 2;"))
     with pytest.raises(NotImplementedError, match="fixedMean on patch outlet"):
         SimpleFoam(pitz, backend="ell", log=lambda *a, **k: None)
+
+
+def relaxed(case):
+    """OpenFOAM's run of the same case with `relaxationFactors { fields { p 0.3; } }`, from its own iteration 1."""
+    prepare(case, start="pitzDiffRelax_t1.tgz")
+    f = case / "system/fvSolution"
+    text, n = re.subn(r"(relaxationFactors\s*\{)", r"\1 fields { p 0.3; }", f.read_text())
+    assert n == 1
+    f.write_text(text)
+    return run(case, ref="pitzDiffRelax_v2412.npz")
+
+
+def test_field_relaxation_with_fixed_mean_vs_openfoam(pitz):
+    """p.relax() relaxes the fixedMean patch value with the cells."""
+    assert relaxed(pitz) < 1e-8
+
+
+def test_fixed_mean_left_out_of_the_relaxation_fails(pitz, monkeypatch):
+    """The arm: the cells relaxed, the fixedMean patch value left at its new value."""
+    monkeypatch.setattr(fields.FixedMean, "relax", lambda self, prev, alpha: None)
+    assert relaxed(pitz) > 1e-4

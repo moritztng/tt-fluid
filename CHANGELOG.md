@@ -27,6 +27,9 @@ All notable changes to this project are documented here. The format follows
   boundary condition and now is, with the one normal of the plane.
 
 ### Added
+- `fixedMean` under `relaxationFactors { fields { p } }`: the patch value is relaxed with the cells, as OpenFOAM's
+  `p.relax()` does. With p relaxed at 0.3 two iterations agree with OpenFOAM v2412 to 2e-10; with the patch left out
+  of the relaxation the run is off by 7e-3. A field factor on any name but p is refused by name.
 - The limited and uncorrected laplacians, the symmetry patch, `ddtSchemes default Euler`, `kLowReWallFunction` and
   the two turbulence inlets now sit in what the RAS models share, so k-epsilon, realizable k-epsilon and
   Spalart-Allmaras take them as k-omega SST does. k-epsilon beside a symmetry patch with `limited corrected 0.33`
