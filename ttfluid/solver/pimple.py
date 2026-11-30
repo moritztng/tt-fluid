@@ -11,6 +11,34 @@ from .simple import SimpleFoam, _scalar
 GREAT, SMALL = 1e15, 1e-15
 
 
+def field_averages(control, known=("U", "p")):
+    """The fields of controlDict's fieldAverage function objects: {name: (mean, prime2Mean)}. Averaging is over time
+    from the first step on, without a window, as OpenFOAM's defaults."""
+    out = {}
+    for fo, d in (control.get("functions") or {}).items():
+        if not isinstance(d, dict) or d.get("type", [""])[0] != "fieldAverage":
+            continue
+        tok = [t for t in d.get("fields", []) if t not in ("(", ")")]
+        i = 0
+        while i < len(tok):
+            name, j = tok[i], tok.index("}", i)
+            e = dict(zip(*[iter(t for t in tok[i + 2:j] if t != ";")] * 2))
+            on = lambda k: e.get(k, "off") in ("on", "yes", "true")
+            if name not in known or e.get("base", "time") != "time" or "window" in e:
+                raise NotImplementedError(f"system/controlDict functions {fo}: fieldAverage of {name} with "
+                                          f"{' '.join(tok[i + 2:j])} (implemented: U and p, base time, no window)")
+            out[name] = (on("mean"), on("prime2Mean"))
+            i = j + 1
+    return out
+
+
+def _sqr(x):
+    """x x: the square of a scalar field, the symmTensor (xx xy xz yy yz zz) of a vector field."""
+    if x.ndim == 1:
+        return x * x
+    return np.stack([x[:, i] * x[:, j] for i in range(3) for j in range(i, 3)], axis=1)
+
+
 class PimpleFoam(SimpleFoam):
     """The solver controlDict's `application` names (icoFoam, pisoFoam or pimpleFoam), one `step()` per time step."""
 
@@ -34,6 +62,8 @@ class PimpleFoam(SimpleFoam):
         self.deltaT = _scalar(self.case.control["deltaT"])
         self.deltaT0 = GREAT             # backward's first step is Euler (backwardDdtScheme::deltaT0_)
         self.t = _scalar(self.case.control.get("startTime"), 0.0)
+        self.averages = field_averages(self.case.control)
+        self.means, self.averaged_time = {}, 0.0   # <field>Mean, <field>Prime2Mean over the cells
         # pimpleFoam alone adjusts the time step (setInitialDeltaT.H, setDeltaT.H); icoFoam and pisoFoam ignore the key
         ctl = self.case.control
         self.adjust = (self.application == "pimpleFoam"
@@ -122,7 +152,24 @@ class PimpleFoam(SimpleFoam):
         self.deltaT0 = self.deltaT
         self.t += self.deltaT
         self.time += 1
+        if self.averages:
+            self.average()
         return res
+
+    def average(self):
+        """fieldAverage after a step: mean = a mean + b x with b = deltaT / (time averaged so far), a = 1 - b, and
+        prime2Mean = a (prime2Mean + mean mean) + b x x - (new mean) (new mean)."""
+        self.averaged_time += self.deltaT
+        b = self.deltaT / self.averaged_time
+        a = 1.0 - b
+        for name, (mean, prime2) in self.averages.items():
+            x = getattr(self, name).internal
+            m = self.means.get(name + "Mean", 0.0 * x)
+            new = a * m + b * x
+            if prime2:
+                q = self.means.get(name + "Prime2Mean", 0.0 * _sqr(x))
+                self.means[name + "Prime2Mean"] = a * (q + _sqr(m)) + b * _sqr(x) - _sqr(new)
+            self.means[name + "Mean"] = new
 
     iterate = step
 
