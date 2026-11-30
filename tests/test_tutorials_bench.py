@@ -219,3 +219,14 @@ def test_a_field_openfoam_does_not_write_is_named_not_compared(tmp_path):
     (tmp_path / "empty").mkdir()
     with pytest.raises(FileNotFoundError):
         t.written(tmp_path / "empty", ["U", "p"])
+
+
+def test_a_tight_solve_ends_on_its_tolerance_not_on_an_iteration_count(tmp_path, monkeypatch):
+    """`converge` lifts the reference solver's cap on linear iterations and nothing else; without it the case's own
+    maxIter (OpenFOAM's default 1000) stands."""
+    seen = []
+    monkeypatch.setattr(tutorials, "_run", lambda s, steps: seen.append(s.case.solver_controls("p")))
+    for converge in (False, True):
+        tutorials.solve(ROOT / "cases" / "pitzDaily", tmp_path / "o.npz", converge=converge)
+    assert [c.maxIter for c in seen] == [1000, tutorials.MAXITER]
+    assert seen[0].tolerance == seen[1].tolerance and seen[0].relTol == seen[1].relTol
