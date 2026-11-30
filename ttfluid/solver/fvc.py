@@ -51,6 +51,8 @@ def grad(field, cell_vals=None, bvals=None):
     """Gauss linear gradient. Returns (cell gradient (n,3[,3]), patch gradient {patch: ...}).
 
     For a vector field the gradient is the tensor grad(U)_ij = d U_j / d x_i, shape (n, 3, 3)."""
+    if cell_vals is None and bvals is None and getattr(field, "grad_held", None) is not None:
+        return field.grad_held
     mesh = field.mesh
     x = field.internal if cell_vals is None else cell_vals
     bv = boundary_values(field) if bvals is None else bvals

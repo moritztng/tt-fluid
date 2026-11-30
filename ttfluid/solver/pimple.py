@@ -75,6 +75,9 @@ class PimpleFoam(SimpleFoam):
 
     outer_control = ()      # PIMPLE's residualControl entries, read by the solvers that take it (rhoPimpleFoam)
 
+    def hold_grad(self):
+        """After the turbulence model's correct(): interFoam keeps grad(U) here when fvSolution caches it."""
+
     def __init__(self, case, application=None, **kw):
         from .simple import Case
         c = Case(case)
@@ -193,6 +196,10 @@ class PimpleFoam(SimpleFoam):
     def after_momentum(self, res):
         """What an outer corrector solves between the momentum equation and the pressure: the compressible energy."""
 
+    def time_scale(self):
+        """1 / deltaT of the coming step: one number here, a cell field under interFoam's localEuler."""
+        return 1.0 / self.deltaT
+
     def before_momentum(self, rDeltaT):
         """What an outer corrector transports before its momentum equation: nothing here, interFoam's alpha."""
 
@@ -209,7 +216,7 @@ class PimpleFoam(SimpleFoam):
         res = {}
         if self.adjust:
             self.set_deltaT()
-        rDeltaT = 1.0 / self.deltaT
+        rDeltaT = self.time_scale()
         self.case.now = self.t + self.deltaT
         c, c0, c00 = self._c = self._ddt_coeffs()
         # the old-time level: every transported field, U's patch values and the flux
@@ -224,7 +231,7 @@ class PimpleFoam(SimpleFoam):
             x00, U00b, phi00 = self.old_old()
             old = {n: x - c00 * self._level00(x00[n]) for n, x in old.items()}
             phiCorr = phiCorr - c00 * (phi00 - self._old_flux(x00["U"], U00b, 1))
-        ddt_corr = coupling * rDeltaT * phiCorr
+        ddt_corr = coupling * (rDeltaT if np.ndim(rDeltaT) == 0 else ops.interp(rDeltaT)) * phiCorr
         ddt = lambda f: self._ddt(f, rDeltaT, old[f.name], c)
         self.time_derivative = ddt
         if turb is not None:
@@ -245,6 +252,7 @@ class PimpleFoam(SimpleFoam):
             self._phase("mom")
             self.before_momentum(rDeltaT)
             UEqn = self.momentum(res, stress=not ico)
+            self.U.grad_held = None   # the pressure corrector assigns U: the cached gradient is made anew after it
             UEqn += ddt(U)
             if not ico:
                 UEqn.relax(self.case.relax(Uname))
@@ -259,6 +267,9 @@ class PimpleFoam(SimpleFoam):
                 self._phase("turb_asm")
                 res.update(turb.correct(self.phi, self._solve_turb))
                 self.after_turbulence()
+                self.hold_grad()
+        if self.step_hook is not None:      # sums of the step's final state for the history (forces on a patch)
+            res.update(self.step_hook())
         self.old, self.w00 = [x0, U0b, phi0], 1.0
         self.deltaT0 = self.deltaT
         self.t += self.deltaT
@@ -298,6 +309,7 @@ class PimpleFoam(SimpleFoam):
         return checked and achieved
 
     average_weight = None
+    step_hook = None
 
     def average(self):
         """fieldAverage after a step: mean = a mean + b x with b = deltaT / (time averaged so far), a = 1 - b, and
