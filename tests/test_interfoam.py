@@ -453,7 +453,7 @@ def test_phase_mean_outlet_and_variable_height_inflow(tmp_path, arm):
 
 @pytest.mark.parametrize("arm", [None, "two smoothing sweeps"])
 def test_device_program_of_the_hull_stand_in_on_the_emulator(tmp_path, arm):
-    """Everything DTCHull asks of the program at once (localEuler with its smoothing as fixed sweeps, k-omega SST on
+    """Everything DTCHull asks of the program at once (localEuler with its smoothing as a loop, k-omega SST on
     the mixture, rough walls, the phase-mean outlet): two steps in fp32 on the emulator of the chip against the fp64
     host solver at the same 1e-7 solves. With two sweeps instead of enough the time-scale field is another one."""
     from ttfluid.resident.machine import Machine
@@ -465,12 +465,18 @@ def test_device_program_of_the_hull_stand_in_on_the_emulator(tmp_path, arm):
     s = InterFoam(case, log=lambda *a: None, backend="ell", dtype=np.float32)
     if arm:
         s.n_smooth = 2
+    s.case.control["functions"] = {"forces": {"patches": ["(", "lowerWall", ")"]}}
+    s.step_hook = s.force_hook()
     me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
-    me.run()
+    hist = me.run()
     st = me.state()
     d = InterFoam(case, log=lambda *a: None, backend="ell")
     d.step(), d.step()
-    assert arm or 2 < d.smooth_sweeps < s.n_smooth < 400, (d.smooth_sweeps, s.n_smooth)   # the builder's own bound
+    if arm is None:      # the wall force of the last step rides in the history
+        F = d.forces(["lowerWall"])
+        last = hist[-1]
+        assert abs(last["Fpx"] / F["Fp"][0] - 1) < 5e-4 and abs(last["Fvx"] / F["Fv"][0] - 1) < 5e-3, (last, F)
+    assert d.smooth_sweeps > 2      # the program's own loop ran them all; the arm stops at two
     err = {x.name: maxrel(np.asarray(st[x.name], float).reshape(x.internal.shape), x.internal) for x in d.fields()}
     print(arm, err)
     assert (max(err.values()) < 5e-4) if arm is None else (max(err.values()) > 5e-3), err
@@ -498,6 +504,8 @@ def test_forces_on_a_wall_of_the_two_phase_flow(tmp_path, arm):
     ref = np.load(DATA / "damBreak_lts_outlet_v2412.npz")
     s = InterFoam(_outlet_case(tmp_path), log=lambda *a: None, backend="ell")
     worst = 0.0
+    s.case.control["functions"] = {"forces": {"patches": ["(", "lowerWall", ")"]}}
+    s.step_hook = s.force_hook()
     for i, t in enumerate(("1.2", "2.2", "3.2")):
         s.time_scale = lambda t=t: (setattr(s, "rDeltaT", ref[f"{t}/rDeltaT"]), s.rDeltaT)[1]
         s.step()
@@ -506,6 +514,10 @@ def test_forces_on_a_wall_of_the_two_phase_flow(tmp_path, arm):
         elif arm == "laminar stress":
             s.turb.nut.bc["lowerWall"].value[:] = 0.0
         F = s.forces(["lowerWall"], (0.1, 0.0, 0.2))
+        if arm is None:      # the per-step sums the device program carries are the same forces
+            h = s.step_hook()
+            assert maxrel(np.array([h["Fpx"], h["Fpy"], h["Fpz"]]), F["Fp"]) < 1e-12
+            assert maxrel(np.array([h["Fvx"], h["Fvy"], h["Fvz"]]), F["Fv"]) < 1e-12
         want = ref["force"][i]
         worst = max(worst, maxrel(F["Fp"], want[3:6]), maxrel(F["Fv"], want[6:9]), maxrel(F["Fp"] + F["Fv"], want[:3]))
     assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
