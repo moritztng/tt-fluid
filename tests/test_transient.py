@@ -304,6 +304,43 @@ def test_les_keqn_with_another_dissipation_coefficient_fails(pitz_les):
     assert _les_error(pitz_les, "kEqn", "kEqnCoeffs { Ce 2; }")["nut"] > 1e-4
 
 
+AVERAGE = """
+functions { fieldAverage1 { type fieldAverage; libs (fieldFunctionObjects); writeControl writeTime;
+    fields ( U { mean on; prime2Mean on; base time; %s } p { mean on; prime2Mean on; base time; } ); } }
+"""
+
+
+def test_field_average_against_openfoam(pitz_les):
+    """controlDict's fieldAverage of U and p over three steps of the Smagorinsky case: UMean, UPrime2Mean, pMean,
+    pPrime2Mean against the fields OpenFOAM v2412 writes. The instantaneous U is the control."""
+    f = pitz_les / "system" / "controlDict"
+    f.write_text(f.read_text() + AVERAGE % "")
+    s = PimpleFoam(pitz_les, backend="ell", **QUIET)
+    s.ops.krylov = _direct
+    for _ in range(3):
+        s.step()
+    ref = np.load(DATA / "pitz_les" / "step3_means_v2412.npz")
+    assert sorted(s.means) == ["UMean", "UPrime2Mean", "pMean", "pPrime2Mean"]
+    assert max(maxrel(x, ref[n].reshape(x.shape)) for n, x in s.means.items()) < 1e-9
+    assert maxrel(s.U.internal, ref["UMean"]) > 1e-2
+
+
+def test_field_average_is_refused_by_the_device_program(pitz_les):
+    from ttfluid.resident.program import build
+
+    f = pitz_les / "system" / "controlDict"
+    f.write_text(f.read_text() + AVERAGE % "")
+    with pytest.raises(NotImplementedError, match="fieldAverage"):
+        build(PimpleFoam(str(pitz_les), backend="ell", dtype=np.float32, **QUIET), 1)
+
+
+def test_field_average_with_a_window_is_refused(pitz_les):
+    f = pitz_les / "system" / "controlDict"
+    f.write_text(f.read_text() + AVERAGE % "window 1e-5;")
+    with pytest.raises(NotImplementedError, match="fieldAverage of U"):
+        PimpleFoam(pitz_les, backend="ell", **QUIET)
+
+
 def test_les_wale_with_another_coefficient_fails(pitz_les):
     assert _les_error(pitz_les, "WALE", "WALECoeffs { Cw 0.3; }")["nut"] > 1e-2
 

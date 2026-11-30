@@ -27,6 +27,9 @@ All notable changes to this project are documented here. The format follows
 - `adjustTimeStep yes` in the CPU solver for pimpleFoam, Euler and backward (icoFoam and pisoFoam ignore the key, as
   in OpenFOAM): twelve steps on pitzDaily follow OpenFOAM's time to 2e-12 and its fields to 1.3e-10. The device
   program refuses it by name: the Courant number is a maximum over the cells and the device reduces by sums.
+- controlDict's `fieldAverage` of U and p (mean and prime2Mean, base time, no window) in the CPU solver's transient
+  runs, as `solver.means`: three steps against the UMean, UPrime2Mean, pMean and pPrime2Mean OpenFOAM v2412 writes,
+  1e-9. Not written to the time directory yet, and the device program refuses a case that asks for it.
 - `orthogonal` laplacian and snGrad schemes are solved as stated (1 / |d|, no non-orthogonal correction) when every
   laplacianSchemes and snGradSchemes entry of the case names them; a mix is refused. The refusal list follows the
   application: icoFoam, pisoFoam and pimpleFoam take Euler or backward and refuse steadyState, `adjustTimeStep yes`

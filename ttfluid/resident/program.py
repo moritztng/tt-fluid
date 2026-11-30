@@ -315,6 +315,9 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         # (machine._lower, "reduce"); the time step would then be carried like the step counter (krylov.Var)
         raise NotImplementedError(f"{solver.case.path}: system/controlDict adjustTimeStep yes runs on the CPU solver "
                                   "only; the device program takes a fixed time step (set adjustTimeStep no)")
+    if getattr(solver, "averages", None):
+        raise NotImplementedError(f"{solver.case.path}: system/controlDict functions fieldAverage runs on the CPU "
+                                  "solver only; the device program does not carry the means yet")
     solver.ops = tops
     if solver.turb is not None:
         solver.turb.ops = tops
