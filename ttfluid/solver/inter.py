@@ -9,7 +9,7 @@ the momentum equation, the mixture's momentum matrix, the p_rgh corrector).
 
 import numpy as np
 
-from . import fvc, fvm, supported
+from . import fvc, fvm, linsolve, supported
 from .fields import FixedGradient, VolField
 from .mesh import NO_BC, Mesh
 from .ops import EllOps, FaceOps, Surf
@@ -197,6 +197,9 @@ class InterFoam(PimpleFoam):
         supported.check(c.path)
         self.mesh = m = Mesh(case)
         self.ops = ops = EllOps(m, dtype, ell_order, chunk=chunk) if backend == "ell" else FaceOps(m, dtype)
+        if host_solver is not None:      # as SimpleFoam: pyamg CG for the symmetric solves, CSR BiCGStab otherwise
+            assert host_solver == "amg" and backend == "ell", (host_solver, backend)
+            ops.krylov = linsolve.host_krylov
         self.log = log
         t0 = c.path / start
         self.U = VolField.read(m, t0 / "U")
