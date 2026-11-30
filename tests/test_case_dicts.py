@@ -217,12 +217,12 @@ def test_a_coupled_solve_states_one_tolerance_per_component():
 
 
 def test_include_case_tags(tmp_path):
-    """#include "<constant>/..." and "<system>/..." (rhoPimpleFoam/RAS/annularThermalMixer) resolve under the case."""
+    """#include "<constant>/..." and `#remove ( a b )` (rhoPimpleFoam/RAS/annularThermalMixer)."""
     (tmp_path / "constant").mkdir()
     (tmp_path / "0").mkdir()
     (tmp_path / "constant" / "caseSettings").write_text("val 42;\n")
     f = tmp_path / "0" / "p"
-    f.write_text('#include "<constant>/caseSettings"\nx $val;\n')
+    f.write_text('#include "<constant>/caseSettings"\nx $val;\n#remove ( val )\n')
     d = foamio.read_dict(f, case=tmp_path)
     assert d["x"] == ["42"]
 
