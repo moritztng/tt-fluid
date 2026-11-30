@@ -9,7 +9,7 @@ from . import fvc, linsolve, supported
 from .fields import InletOutlet, VolField
 from .foamio import read_dict
 from .mesh import Mesh
-from .ops import EllOps, FaceOps
+from .ops import EllOps, FaceOps, add_source
 
 
 # ---- case dictionaries -----------------------------------------------------------------------------------------
@@ -253,7 +253,7 @@ class SimpleFoam:
             if corr:
                 self._phase("p_asm")
             pEqn = ops.laplacian(rAtUf, p)
-            pEqn.source = pEqn.source + divHbyA      # not in place: without a correction the source is a constant
+            add_source(pEqn, divHbyA)
             if self.matrix_hook is not None:  # e.g. drivaer/grade_pmatrix.py: the p system as handed to the solver
                 self.matrix_hook("p", pEqn)
             self._phase("p_solve")

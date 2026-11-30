@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .ops import FaceOps
+from .ops import FaceOps, add_source
 from .fields import VolField, FixedValue
 
 SMALL = 1e-15
@@ -796,7 +796,7 @@ class KOmegaSST:
             ops.sub_laplacian(eq, ops.interp(D, D_b), omega)                 # eq -= laplacian, never whole
         else:
             eq -= ops.laplacian(ops.interp(D, D_b), omega)
-        eq.source += ops.V * (gamma * GbyNu)
+        add_source(eq, ops.V * (gamma * GbyNu))
         eq += ops.SuSp((2.0 / 3.0) * gamma * divU, omega)
         eq += ops.Sp(beta * om, omega)
         eq += ops.SuSp((F1 - 1.0) * CD / om, omega)
@@ -819,7 +819,7 @@ class KOmegaSST:
             ops.sub_laplacian(eq, ops.interp(D, D_b), k)                 # eq -= laplacian, never whole
         else:
             eq -= ops.laplacian(ops.interp(D, D_b), k)
-        eq.source += ops.V * np.minimum(G, (self.c1 * self.betaStar) * k.internal * om)
+        add_source(eq, ops.V * np.minimum(G, (self.c1 * self.betaStar) * k.internal * om))
         eq += ops.SuSp((2.0 / 3.0) * divU, k)
         eq += ops.Sp(self.betaStar * om, k)
         eq.relax(self.relax["k"])
