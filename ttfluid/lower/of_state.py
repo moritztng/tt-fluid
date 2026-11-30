@@ -77,6 +77,8 @@ def solver_state(case):
         st[f.name] = np.asarray(f.internal, np.float32)
         for k, b in f.bc.items():
             st[f"{f.name}.{k}"] = np.asarray(b.value, np.float32)
+            if hasattr(b, "w"):       # the stored inflow fraction of inletOutlet (resident/program.py carries it)
+                st[f"{f.name}.{k}.w"] = np.asarray(b.w, np.float32)
     st["phi"] = np.asarray(s.phi, np.float32)
     return st
 
@@ -111,8 +113,9 @@ def chip_state(k):
     sg = sub["space_g"]
     out = {}
     for name, v in st.items():
-        sp = "cells" if "." not in name else "patch:" + name.split(".", 1)[1]
-        mine = own if sp == "cells" else own[s.patch[name.split(".", 1)[1]].faceCells]
+        patch = None if "." not in name else name.split(".")[1]
+        sp = "cells" if patch is None else "patch:" + patch
+        mine = own if patch is None else own[s.patch[patch].faceCells]
         out[name] = (sg[sp][mine], v[mine])
     log("chip %d: %d owned cells" % (k, int(own.sum())))
     return out

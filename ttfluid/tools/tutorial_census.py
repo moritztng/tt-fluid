@@ -29,12 +29,15 @@ from ttfluid.solver import fields, foamio, supported, turbulence
 
 CHECKS = ("solver", "model", "patch", "bc", "fvOption", "scheme")
 SOLVERS = {"simpleFoam", *supported.TRANSIENT}
-PATCHES = {"patch", "wall", "empty", "symmetry", "cyclic"}
+PATCHES = {"patch", "wall", "empty", "symmetry", "symmetryPlane", "cyclic"}
 # the schemes and fvOptions are the solver's own lists, so the pattern check cannot drift from what the load accepts
 DIV = {d for rank in supported.DIV.values() for d in rank}
-GRAD = set(supported.GRAD)
-SNGRAD = set(supported.SNGRAD)
-LAPLACIAN = {f"Gauss linear {x}" for x in SNGRAD}
+# `<psi>` and `<k>` in the solver's lists stand for a number
+_pattern = lambda names: re.compile("|".join(re.sub(r"<\w+>", lambda m: r"[-+.\dEe]+", re.escape(n)) for n in names))
+GRAD = _pattern(supported.GRAD)
+SNGRAD = {False: _pattern(supported.SNGRAD), True: _pattern(supported.TRANSIENT_SNGRAD)}
+LAPLACIAN = {t: _pattern(f"Gauss linear {x}" for x in names)
+             for t, names in ((False, supported.SNGRAD), (True, supported.TRANSIENT_SNGRAD))}
 FVOPTIONS = {*supported.FVOPTIONS, "MRF"}
 # fields SimpleFoam reads, by model; a boundary condition on any other file in 0/ is never constructed
 FIELDS = {"laminar": ("U", "p")} | {f"{'LES' if n in turbulence.LES else 'RAS'} {n}": ("U", "p") + m.names()
@@ -138,10 +141,17 @@ def _fvoptions(case):
     return out
 
 
+def _boundary(case):
+    """constant/polyMesh/boundary as text (plain or .gz), "" when the case ships no mesh."""
+    try:
+        return _COMMENT.sub("", foamio.raw_bytes(case / "constant/polyMesh/boundary").decode(errors="replace"))
+    except FileNotFoundError:
+        return ""
+
+
 def _patches(case):
-    b = case / "constant/polyMesh/boundary"
-    if b.exists():
-        return set(_TYPE.findall(_text(b)))
+    if _boundary(case):
+        return set(_TYPE.findall(_boundary(case)))
     out = set()
     for f in ("system/blockMeshDict", "constant/polyMesh/blockMeshDict", "system/blockMeshDict.m4",
               "system/createPatchDict", "system/createBafflesDict", "system/snappyHexMeshDict", "system/extrudeMeshDict"):
@@ -190,13 +200,14 @@ def unsupported(f):
     out += [("fvOption", o) for o in f["fvOptions"] if o not in FVOPTIONS]
     s = f["schemes"]
     ddt = s["ddt"].get("default", "steadyState")
-    if ddt not in supported.DDT[f["solver"] in supported.TRANSIENT]:
+    transient = f["solver"] in supported.TRANSIENT
+    if ddt not in supported.DDT[transient]:
         out.append(("scheme", "ddt " + ddt))
     div = {_div_name(v) for k, v in s["div"].items() if re.fullmatch(r"div\(phi,(U|k|omega)\)", k) or k == "default"}
     out += [("scheme", "div " + d) for d in sorted(div - DIV - {"none"})]
-    for sec, ok in (("grad", GRAD), ("laplacian", LAPLACIAN), ("snGrad", SNGRAD)):
-        out += [("scheme", f"{sec} {v}") for v in sorted(set(s[sec].values()) - ok - {"none"})]     # default none;
-    if f["nNonOrthogonalCorrectors"]:
+    for sec, ok in (("grad", GRAD), ("laplacian", LAPLACIAN[transient]), ("snGrad", SNGRAD[transient])):
+        out += [("scheme", f"{sec} {v}") for v in sorted(set(s[sec].values()) - {"none"}) if not ok.fullmatch(v)]
+    if f["nNonOrthogonalCorrectors"] and transient:
         out.append(("scheme", "nNonOrthogonalCorrectors"))
     return out
 
@@ -209,7 +220,7 @@ def census(case):
     r = dict(f, unsupported=[f"{k}: {n}" for k, n in bad])
     if bad:
         r["verdict"] = r["unsupported"][0]
-    elif not (case / "constant/polyMesh/boundary").exists() or not (case / "0").is_dir():
+    elif not _boundary(case) or not (case / "0").is_dir():
         r["verdict"] = "mesh: " + "+".join(f["mesh_tools"] or ["?"])
     else:
         from ttfluid.solver.pimple import open_case
