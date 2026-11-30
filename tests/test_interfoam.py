@@ -508,21 +508,27 @@ def test_wave_patches(tmp_path, what, ops):
         assert max(e.values()) > 1e3 * BAR, (frozen, e)
 
 
+# (tutorial, start, the next three steps, its inlet model, the model the failing arm reads it as)
+WAVE_MODELS = [("stokesII", "11.97", ("11.98", "11.99", "12"), "StokesII", "StokesI"),
+               ("stokesV", "11.97", ("11.98", "11.99", "12"), "StokesV", "StokesII"),
+               ("solitary", "0.97", ("0.98", "0.99", "1"), "Boussinesq", "Grimshaw")]
+
+
 @BACKENDS
-@pytest.mark.parametrize("name, model, lower", [("stokesII", "StokesII", "StokesI"), ("stokesV", "StokesV", "StokesII")])
-def test_wave_higher_orders(tmp_path, monkeypatch, name, model, lower, ops):
-    """laminar/waves/stokesII (100 x 11 cells) and stokesV (150 x 14), the wave at full height: StokesII is StokesI plus
-    a second harmonic in the level and the velocity, StokesV five harmonics with the fifth-order coefficients. Read as
-    the next lower model, the first step is off by orders more than the bar."""
+@pytest.mark.parametrize("name, start, times, model, other", WAVE_MODELS, ids=[w[0] for w in WAVE_MODELS])
+def test_wave_models(tmp_path, monkeypatch, name, start, times, model, other, ops):
+    """The other generation models on coarse meshes of their tutorials, three steps from OpenFOAM's state: StokesII
+    (StokesI plus a second harmonic) and StokesV (five harmonics) at full height, the Boussinesq solitary wave as its
+    crest enters. Read as a neighbouring model, the first step is off by orders more than the bar."""
     from ttfluid.solver import waves
-    ref, times = np.load(DATA / f"{name}_coarse_v2412.npz"), ("11.98", "11.99", "12")
-    case = _wave_case(tmp_path, "11.97", name)
-    s = InterFoam(case, start="11.97", log=lambda *a: None, backend=ops)
-    assert type(s.U.bc["inlet"].model) is getattr(waves, model)
+    ref = np.load(DATA / f"{name}_coarse_v2412.npz")
+    case = _wave_case(tmp_path, start, name)
+    s = InterFoam(case, start=start, log=lambda *a: None, backend=ops)
+    assert type(next(b.model for b in s.U.bc.values() if type(getattr(b, "model", None)).__name__ == model)) is getattr(waves, model)
     for e in _errors(s, ref, times):
         assert max(e.values()) < BAR, e
-    monkeypatch.setitem(waves.MODELS, model, getattr(waves, lower))
-    e = next(_errors(InterFoam(case, start="11.97", log=lambda *a: None, backend=ops), ref, times[:1]))
+    monkeypatch.setitem(waves.MODELS, model, getattr(waves, other))
+    e = next(_errors(InterFoam(case, start=start, log=lambda *a: None, backend=ops), ref, times[:1]))
     assert max(e.values()) > 1e3 * BAR, e
 
 

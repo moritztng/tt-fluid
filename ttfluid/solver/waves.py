@@ -199,6 +199,80 @@ class StokesV(StokesI):
         return np.where((frac > 0)[:, None], frac[:, None] * Uf * tc, 0.0)
 
 
+class Solitary(WaveModel):
+    """One crest, no ramp: it starts 3.5 h / sqrt(H / h) upstream of the patch and passes at celerity C."""
+    ramp = None
+
+    def __init__(self, solver, patch, d, start):
+        super().__init__(solver, patch, d, start)
+        self.H, self.angle = _scalar(d["waveHeight"]), np.deg2rad(_scalar(d.get("waveAngle"), 0.0))
+        self.active = _word(d["activeAbsorption"]) in ("yes", "true", "on")
+        self.x0 = patch.Cf[:, 0].min()
+
+    def _xa(self, t):
+        return (-self.celerity() * t + 3.5 * self.h / np.sqrt(self.H / self.h) - self.x0
+                + self.xP * np.cos(self.angle) + self.yP * np.sin(self.angle))
+
+    def level(self, t, tc):
+        return self.h + tc * self.eta(t)
+
+    def velocity(self, t, tc, level):
+        frac, z = self.paddle(level)
+        u, w = self.uw(t, z)
+        Uf = np.stack([u * np.cos(self.angle), u * np.sin(self.angle), w], axis=1)
+        return np.where((frac > 0)[:, None], frac[:, None] * Uf * tc, 0.0)
+
+
+class Boussinesq(Solitary):
+    def celerity(self):
+        return np.sqrt(self.g * (self.H + self.h))
+
+    def eta(self, t):
+        return self.H / np.cosh(np.sqrt(3 * self.H / (4 * self.h)) / self.h * self._xa(t)) ** 2
+
+    def uw(self, t, z):
+        H, h, eta = self.H, self.h, self.eta(t)
+        a = np.sqrt(3 * H / (4 * h)) / h
+        e = np.exp(2 * a * self._xa(t))
+        b = 8 * a * h * e
+        d1 = b * (1 - e) / (1 + e) ** 3                 # the level's first three derivatives along the wave
+        d2 = 2 * a * b * (e ** 2 - 4 * e + 1) / (1 + e) ** 4
+        d3 = -4 * a ** 2 * b * (e ** 3 - 11 * e ** 2 + 11 * e - 1) / (1 + e) ** 5
+        C = self.celerity()
+        u = C * eta / h * (1 - eta / (4 * h) + h ** 2 / (3 * eta) * (1 - 1.5 * (z / h) ** 2) * d2)
+        w = -C * z / h * ((1 - eta / (2 * h)) * d1 + h ** 2 / 3 * (1 - 0.5 * (z / h) ** 2) * d3)
+        return u, w
+
+
+class Grimshaw(Solitary):
+    """Third order in H / h; the vertical velocity is the series OpenFOAM writes."""
+
+    def celerity(self):
+        e = self.H / self.h
+        return np.sqrt(self.g * self.h) * np.sqrt(1 + e - 0.05 * e ** 2 - 3 / 70 * e ** 3)
+
+    def _s2(self, t):
+        e = self.H / self.h
+        arg = np.sqrt(0.75 * e) * (1 - 0.625 * e + 71 / 128 * e ** 2) * self._xa(t) / self.h
+        return 1 / np.cosh(arg) ** 2, np.tanh(arg) ** 2
+
+    def eta(self, t):
+        e, (s2, q2) = self.H / self.h, self._s2(t)
+        return self.h * (e * s2 - 0.75 * e ** 2 * s2 * q2 + e ** 3 * (0.625 * s2 * q2 - 1.2625 * s2 ** 2 * q2))
+
+    def uw(self, t, z):
+        e, (s2, _) = self.H / self.h, self._s2(t)
+        s4, s6, z2 = s2 ** 2, s2 ** 3, (z / self.h) ** 2
+        z4, c = z2 ** 2, np.sqrt(self.g * self.h)
+        u = c * (e * s2 - e ** 2 * (-0.25 * s2 + s4 + z2 * (1.5 * s2 - 2.25 * s4))
+                 - e ** 3 * (0.475 * s2 + 0.2 * s4 - 1.2 * s6 + z2 * (-1.5 * s2 - 3.75 * s4 + 7.5 * s6)
+                             + z4 * (-0.375 * s2 + 45 / 16 * s4 - 45 / 16 * s6)))
+        w = c * (e * s2 - e ** 2 * (0.375 * s2 + 2 * s4 + z2 * (0.5 * s2 - 1.5 * s4))
+                 - e ** 3 * (49 / 640 * s2 - 0.85 * s4 - 3.6 * s6 + z2 * (-13 / 16 * s2 - 25 / 16 * s4 + 7.5 * s6)
+                             + z4 * (-0.075 * s2 - 1.125 * s4 - 27 / 16 * s6)))
+        return u, w
+
+
 class ShallowWaterAbsorption(WaveModel):
     active = True
 
@@ -214,7 +288,7 @@ class ShallowWaterAbsorption(WaveModel):
         return self.s.alpha.internal[self.patch.faceCells].copy()
 
 
-MODELS = {"StokesI": StokesI, "StokesII": StokesII, "StokesV": StokesV, "shallowWaterAbsorption": ShallowWaterAbsorption}
+MODELS = {"StokesI": StokesI, "StokesII": StokesII, "StokesV": StokesV, "Boussinesq": Boussinesq, "Grimshaw": Grimshaw, "shallowWaterAbsorption": ShallowWaterAbsorption}
 
 
 class WaveVelocity(FixedValue):
