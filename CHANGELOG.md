@@ -23,6 +23,7 @@ All notable changes to this project are documented here. The format follows
 - Boundary condition flowRateInletVelocity for a constant volumetric flow rate with the uniform profile.
 - Boundary conditions freestream, freestreamVelocity and freestreamPressure (subsonic form): the airFoil2D
   tutorial's patches.
+- Boundary conditions outletInlet and fixedFluxPressure (fixedFluxPressure not together with MRF).
 - `relaxationFactors { fields { p } }` is applied. It was ignored before, so a SIMPLE case without `consistent yes`
   ran with unrelaxed pressure.
 - A case with a cyclicAMI, cyclicACMI, cyclicSlip, mixingPlane or wedge patch, or with an fvOption the solver does not

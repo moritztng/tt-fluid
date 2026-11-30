@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from . import fvc, linsolve, supported
-from .fields import PressureInletOutletVelocity, VolField
+from .fields import FixedFluxPressure, PressureInletOutletVelocity, VolField
 from .foamio import read_dict
 from .mesh import Mesh
 from .ops import EllOps, FaceOps
@@ -193,6 +193,8 @@ class SimpleFoam:
             r = MRF(self.case.path, m)
             if r.active:
                 self.mrf = r
+                if any(isinstance(b, FixedFluxPressure) for b in self.p.bc.values()):
+                    raise NotImplementedError("fixedFluxPressure with MRFProperties (the relative patch flux)")
                 r.correct_boundary_velocity(self.U)
                 k, self.mrf_flux = self.ops.surface(r.keep_i, r.keep_b), self.ops.surface(r.flux_i, r.flux_b)
                 self.mrf_keep = k * k        # surface() signs a face value by side; a mask has none
@@ -295,6 +297,9 @@ class SimpleFoam:
             gp, _ = ops.grad(p)
             phiHbyA = phiHbyA + ops.interp(rAtU - rAU) * ops.snGrad(p, gp) * ops.magSf
             HbyA = HbyA - (rAU - rAtU)[:, None] * gp
+        for n, b in p.bc.items():                                          # constrainPressure
+            if isinstance(b, FixedFluxPressure):
+                b.set_flux_gradient(ops.patch_flux(phiHbyA, n), U, rAtU)
         alpha = self.case.relax("p", "fields")
         p0 = p.internal.copy() if 0 < alpha < 1 else None
         pb0 = {n: b.value.copy() for n, b in p.bc.items() if hasattr(b, "relax")} if p0 is not None else {}

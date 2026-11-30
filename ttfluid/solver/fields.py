@@ -112,6 +112,34 @@ class FixedGradient(BC):
         return self.gradient.copy()
 
 
+class FixedFluxPressure(FixedGradient):
+    """fixedFluxPressure: a fixed gradient that the pressure equation sets so the patch flux equals the velocity
+    condition's (constrainPressure -> set_flux_gradient). Until the first one the file's value and gradient stand;
+    without both in the file the cell value and a zero gradient do."""
+
+    def __init__(self, field, patch, entry):
+        BC.__init__(self, field, patch, entry)
+        g = entry.get("gradient")
+        if g is None or entry.get("value") is None:
+            g, self.value = 0.0, self.internal().copy()
+        self.gradient = np.broadcast_to(np.asarray(g, float), self.value.shape).copy()
+        self.constrained = False
+
+    def evaluate(self):
+        if self.constrained:        # the file's value is not re-evaluated before the first pressure equation
+            super().evaluate()
+
+    def set_flux_gradient(self, phiHbyA, U, rAU):
+        """(phiHbyA - Sf . U) / (|Sf| rAU) on the patch: zero wherever the velocity condition fixes HbyA's value."""
+        self.constrained = True
+        phiU = (self.patch.Sf * U.bc[self.patch.name].value).sum(axis=1)
+        self.gradient = (phiHbyA - phiU) / (self.patch.magSf * rAU[self.patch.faceCells])
+
+    def relax(self, prev, alpha):
+        """GeometricField::relax assigns the patch value too: the file's value fades over the iterations."""
+        self.value = prev + alpha * (self.value - prev)
+
+
 class NormalFixedValue(FixedValue):
     """surfaceNormalFixedValue (`refValue`) and uniformNormalFixedValue (`uniformValue`, a constant): the value times
     the outward face normal. A `ramp` or a time-varying uniformValue changes the value every iteration and is refused."""
@@ -300,6 +328,22 @@ class FreestreamPressure(InletOutlet):
         return None if U is None else 0.5 + 0.5 * _toward(U.bc[self.patch.name].value, self.patch.nf)
 
 
+class OutletInlet(InletOutlet):
+    """outletInlet: fixedValue outletValue where the flux leaves, zeroGradient where it enters. A plain mixed
+    condition otherwise: not assignable, and without a value in the file it starts from the cell value."""
+    ref_key = "outletValue"
+    assignable = False
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        if entry.get("value") is None:
+            self.value = self.internal().copy()
+
+    def _fraction(self):
+        w = _inflow(self)
+        return None if w is None else 1.0 - w
+
+
 class FlowRateInletVelocity(FixedValue):
     """flowRateInletVelocity with a constant volumetricFlowRate and the uniform profile: U = -n Q / sum(|Sf|). The
     value of the file stands until OpenFOAM's first updateCoeffs (createPhi reads the file's value), so it is set
@@ -414,6 +458,8 @@ REGISTRY = {
     "slip": slip,
     "symmetry": slip,          # symmetryFvPatchField and slipFvPatchField are both basicSymmetryFvPatchField
     "inletOutlet": InletOutlet,
+    "outletInlet": OutletInlet,
+    "fixedFluxPressure": FixedFluxPressure,
     "freestream": Freestream,
     "freestreamVelocity": FreestreamVelocity,
     "freestreamPressure": FreestreamPressure,
