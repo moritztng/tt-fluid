@@ -107,10 +107,10 @@ def mules_limit_ell(e, rDeltaT, x, xg, fixes, phi_s, corr, n_iter, V, psi_max=1.
 class InterFoam:
     """interFoam on the face backend (fp64), fixed time step, laminar, static mesh."""
 
-    def __init__(self, case, start="0", log=print):
+    def __init__(self, case, start="0", log=print, ops=FaceOps):
         self.case = c = Case(case)
         self.mesh = m = Mesh(case)
-        self.ops = ops = FaceOps(m)
+        self.ops = ops = ops(m)
         self.log = log
         t0 = c.path / start
         self.U = VolField.read(m, t0 / "U")
@@ -166,14 +166,11 @@ class InterFoam:
         return {k: b.value for k, b in self.alpha.bc.items()}
 
     def mixture(self):
-        """rho and mu of the current alpha (mu from alpha clipped to [0, 1], as OpenFOAM's calcNu), and the
-        interface: nHatf = Sf . interpolate(grad alpha) / (|.| + deltaN), curvature K = -div(nHatf)."""
-        ops, m, a = self.ops, self.mesh, self.alpha
-        g, gb = ops.grad(a)
-        gf = ops.interp(g, gb)
-        unit = lambda v, Sf: fvm._dot(v / (np.sqrt(fvm._dot(v, v)) + self.deltaN)[:, None], Sf)
-        self.nHatf = Surf(unit(gf.i, m.Sf), {k: unit(v, m.patch[k].Sf) for k, v in gf.b.items()})
-        self.K = -ops.surface_integrate(self.nHatf)
+        """The interface of the current alpha: nHatf = Sf . interpolate(grad alpha) / (|.| + deltaN), curvature
+        K = -div(nHatf)."""
+        g, gb = self.ops.grad(self.alpha)
+        self.nHatf = self.ops.unit_flux(g, gb, self.deltaN)
+        self.K = -self.ops.surface_integrate(self.nHatf)
 
     def _props(self):
         """(rho, mu) as calculated fields of the current alpha."""
@@ -185,32 +182,33 @@ class InterFoam:
                 _calculated(self.mesh, "mu", mu(a), {k: mu(v) for k, v in ab.items()}))
 
     # ---- alpha -------------------------------------------------------------------------------------------------
-    def _scheme_flux(self, phi, x, weights):
-        """phi times x on the faces with the given owner weights (fvc::flux(phi, x, scheme)); patch value on patches."""
-        return Surf(phi.i * fvc.interpolate(self.mesh, x.internal, weights),
-                    {k: v * x.bc[k].value for k, v in phi.b.items()})
+    def _limit(self, rDeltaT, un, corr):
+        """The MULES lambda of a flux correction, in the backend's own form (face loop, or cell-centric slots)."""
+        ops, a = self.ops, self.alpha
+        if ops.name == "face":
+            return mules_limit(self.mesh, rDeltaT, a, un.b, corr, self.nLimiterIter)
+        xg = ops.ghosts({k: b.value for k, b in a.bc.items()}, a.internal)
+        fixes = ops.ghosts({k: np.full(b.patch.size, float(b.fixes_value)) for k, b in a.bc.items()}, a.internal) > 0
+        return mules_limit_ell(ops.e, rDeltaT, a.internal, xg, fixes, un, corr, self.nLimiterIter, self.mesh.V)
 
     def alpha_step(self, rDeltaT):
-        """alphaEqn.H with MULESCorr: returns the alpha flux of the step."""
-        ops, m, a, phi = self.ops, self.mesh, self.alpha, self.phi
-        mag = Surf(m.magSf, {k: m.patch[k].magSf for k in phi.b})
-        phic = Surf(self.cAlpha * np.abs(phi.i / mag.i), {k: 0.0 * v for k, v in phi.b.items()})
+        """alphaEqn.H with MULESCorr: returns the alpha flux of the step. Runs on either backend."""
+        ops, a, phi = self.ops, self.alpha, self.phi
+        phic = ops.interior(self.cAlpha * abs(phi / ops.magSf))
         # implicit upwind predictor: ddt(alpha) + div(phi, alpha) = 0
         M = ops.ddt(a, rDeltaT, a.internal.copy())
         M += ops.div(phi, a, "upwind", bounded=False)
         M.solve(self.case.solver_controls(a.name))
-        aphi = M.flux()
+        aphi = ops.scheme_flux(phi, a, None)       # the matrix's flux: phi times the upwind value of the new alpha
         self.mixture()
         for corr in range(self.nAlphaCorr):
-            w = fvm.limited_weights(a, phi.i, van_leer)
-            un = self._scheme_flux(phi, a, w)
+            un = ops.scheme_flux(phi, a, van_leer)
             if self.compress:       # phir alpha (1 - alpha) on the faces, phir = phic nHatf
-                lin = fvc.interpolate(m, a.internal)
-                un = un + Surf(phic.i * self.nHatf.i * (1.0 - lin) * lin, {k: 0.0 * v for k, v in phi.b.items()})
+                lin = ops.interp(a.internal)
+                un = un + ops.interior(phic * self.nHatf * (lin * -1.0 + 1.0) * lin)
             dphi = un - aphi
             a10 = a.internal.copy()
-            lam = mules_limit(m, rDeltaT, a, un.b, dphi, self.nLimiterIter) if self.limit else 1.0
-            dphi = dphi * lam
+            dphi = dphi * (self._limit(rDeltaT, un, dphi) if self.limit else 1.0)
             a.internal = (a.internal * rDeltaT - ops.surface_integrate(dphi)) / rDeltaT
             a.correct_bc()
             if corr == 0:
@@ -271,6 +269,8 @@ class InterFoam:
     # ---- the step ---------------------------------------------------------------------------------------------
     def step(self):
         ops, m, U, p = self.ops, self.mesh, self.U, self.p_rgh
+        if ops.name != "face":
+            raise NotImplementedError("the momentum and pressure half of interFoam on the cell-centric backend")
         if self.adjust:
             self.set_deltaT()
         rDeltaT = 1.0 / self.deltaT

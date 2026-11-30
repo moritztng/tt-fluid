@@ -124,3 +124,17 @@ def test_cell_centric_limiter_is_the_face_limiter(tmp_path, monkeypatch):
         s.step()
     assert seen["calls"] == 6 and seen["cut"] > 20, seen
     assert seen["worst"] < 1e-12, seen
+
+
+def test_alpha_equation_on_the_cell_centric_backend(tmp_path):
+    """One alpha equation (predictor, two MULES correctors, curvature) on the ell backend against the face backend,
+    from OpenFOAM's state at t = 0.2 s; with the compression flux off on one side the two must part."""
+    from ttfluid.solver.ops import EllOps
+    case = _case(tmp_path, 0.0005, DATA / "damBreak_t0.2")
+    f, e, broken = (InterFoam(case, log=lambda *a: None, ops=o) for o in (inter.FaceOps, EllOps, EllOps))
+    broken.compress = False
+    fa, ea, _ = (s.alpha_step(1.0 / s.deltaT) for s in (f, e, broken))
+    assert maxrel(e.alpha.internal, f.alpha.internal) < 1e-12 and maxrel(e.K, f.K) < 1e-6
+    m = f.mesh
+    assert all(np.abs(e.ops.patch_flux(ea, p.name) - fa.b[p.name]).max() < 1e-14 for p in m.patches if p.name in fa.b)
+    assert maxrel(broken.alpha.internal, f.alpha.internal) > 1e-4
