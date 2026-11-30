@@ -1642,6 +1642,7 @@ class Machine:
         for r in self.fold:
             self.pre[r] = None
         self.nred = 0
+        self._expand_extrema()
         self._lower()
         if fusepart:
             self._fuse_partials()
@@ -1998,6 +1999,37 @@ class Machine:
             self.masks[sp.name] = r
             self.pre[r] = np.ones(sp.n, self.F)      # preloaded; padding lanes are 0 by the scatter
         return self.masks[sp.name]
+
+    def _expand_extrema(self):
+        """A max or min reduction becomes gathers, elementwise max / min and one sum, so the device needs no op of its
+        own for it. The elements are ranked by (core, lane); in round k every rank that is a multiple of 2^(k+1) takes
+        the extremum of itself and the rank 2^k above it (or of itself alone at the end of the vector), so after
+        log2(n) rounds rank 0 holds the result. Lanes a round does not name are not read again. A one-hot constant
+        times that vector, summed, is the scalar on every core: a sum of zeros and one value, so nothing is rounded.
+        Low rounds stay inside a core; a round that crosses cores reads one halo value per pair."""
+        out, consts = [], []
+        for ins in self.code:
+            if ins[0] != "reduce" or ins[2] == "sum":
+                out.append(ins)
+                continue
+            _, r, kind, x = ins
+            sp = self.space[x]
+            assert kind in ("max", "min") and sp is not SCALAR, ins
+            assert not self.is_vec(x) or self.size(x) == self.Ts[sp.name], "a reduction over a narrowed register"
+            order = np.lexsort((self.lay.lane[sp.name], self.lay.owner[sp.name]))
+            s = 1
+            while s < sp.n:
+                dst = np.arange(0, sp.n, 2 * s)
+                g, y = self._tmp(sp), self._tmp(sp)
+                out.append(("gather", g, [(x, order[dst], order[np.where(dst + s < sp.n, dst + s, dst)])]))
+                out.append(("ew", y, kind, x, g))
+                x, s = y, 2 * s
+            w, y = self._tmp(sp), self._tmp(sp)
+            self.pre[w] = self.prog_pre[w] = (np.arange(sp.n) == order[0]).astype(self.F)
+            self.const_regs.add(w)
+            consts.append(("const", w, self.pre[w]))
+            out += [("ew", y, "mul", x, w), ("reduce", r, "sum", y)]
+        self.code = consts + out
 
     # ---- IR -> MIR
     def _lower(self):
