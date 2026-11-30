@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import set_model
 from ttfluid.solver.simple import SimpleFoam
 
 REPO = Path(__file__).parents[1]
@@ -60,7 +61,7 @@ ENTRIES = [
     ("system/fvOptions", None, OPTION % "momentumSource { type meanVelocityForce; selectionMode all; fields (U); Ubar (10 0 0); }",
      "momentumSource type meanVelocityForce"),
     ("constant/fvOptions", None, OPTION % "porosity1 { type explicitPorositySource; explicitPorositySourceCoeffs { selectionMode all; } }",
-     "porosity1 type explicitPorositySource"),
+     "porosity1 selectionMode all"),
     ("system/fvOptions", None, OPTION % "limitU { type velocityDampingConstraint; selectionMode cellZone; cellZone z; UMax 100; }",
      "limitU selectionMode cellZone"),
     (TRANSPORT, "transportModel  Newtonian;", "transportModel CrossPowerLaw;", "transportModel CrossPowerLaw"),
@@ -167,3 +168,28 @@ def test_orthogonal_schemes_drop_the_correction_and_use_the_cell_distance(tmp_pa
     assert np.array_equal(m.nonOrthDeltaCoeffs, 1.0 / np.linalg.norm(m.delta, axis=1))
     assert not m.nonOrthCorrectionVectors.any() and ref.nonOrthCorrectionVectors.any()
     assert np.abs(ref.nonOrthDeltaCoeffs / m.nonOrthDeltaCoeffs - 1).max() > 1e-3
+
+
+@pytest.mark.parametrize("model", ["kEpsilon", "realizableKE", "SpalartAllmaras", "laminar"])
+def test_each_model_refuses_by_its_own_fields(tmp_path, model):
+    """A model's own transported fields are checked and no other's: vanLeer on each is refused by name, and with it
+    on k and omega instead only the models that convect k refuse."""
+    from ttfluid.solver.supported import TRANSPORTED, refusals
+    from ttfluid.solver.turbulence import MODELS
+    assert {m: set(M.solves) for m, M in MODELS.items()} == {m: set(v) for m, v in TRANSPORTED.items()}
+    case = _case(tmp_path)
+    set_model(case, model)
+    own = TRANSPORTED.get(model, ())
+    assert refusals(case, transported=("U",) + own) == []
+    f = case / SCHEMES
+    stock = f.read_text()
+    f.write_text(stock.replace("turbulence      bounded Gauss limitedLinear 1;", "turbulence bounded Gauss vanLeer;"))
+    assert stock != f.read_text()
+    if own:
+        with pytest.raises(NotImplementedError, match=re.escape(f"divSchemes div(phi,{own[-1]}) bounded Gauss vanLeer")):
+            SimpleFoam(case, backend="ell")
+    else:
+        SimpleFoam(case, backend="ell")
+    f.write_text(stock.replace("div(phi,k)      $turbulence;", "div(phi,k) bounded Gauss vanLeer;")
+                 .replace("div(phi,omega)  $turbulence;", "div(phi,omega) bounded Gauss vanLeer;"))
+    assert [r[1] for r in refusals(case, transported=("U",) + own)] == ["divSchemes div(phi,k)"] * ("k" in own)

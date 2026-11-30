@@ -8,6 +8,8 @@ import re
 
 import numpy as np
 
+from .mesh import NO_BC
+
 
 class BC:
     """Base: a patch field. `value` holds the current patch values, shape (nFaces,) or (nFaces, 3)."""
@@ -110,6 +112,23 @@ class FixedGradient(BC):
         return self.gradient.copy()
 
 
+class NormalFixedValue(FixedValue):
+    """surfaceNormalFixedValue (`refValue`) and uniformNormalFixedValue (`uniformValue`, a constant): the value times
+    the outward face normal. A `ramp` or a time-varying uniformValue changes the value every iteration and is refused."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        if "ramp" in entry:
+            raise NotImplementedError(f"{entry['type']} with a ramp on {patch.name}")
+        u = entry["refValue"] if "refValue" in entry else entry["uniformValue"]
+        t = [x for x in (u if isinstance(u, (list, tuple)) else np.ravel(u))]
+        if isinstance(t[0], str) and not _isnum(t[0]):
+            if t[0] != "constant":
+                raise NotImplementedError(f"{entry['type']} {t[0]} on {patch.name}")
+            t = t[1:]
+        self.value = np.asarray(t, float).reshape(-1, 1) * patch.nf
+
+
 class ZeroGradient(FixedGradient):
     pass
 
@@ -164,20 +183,185 @@ def slip(field, patch, entry):
     return ZeroGradient(field, patch, entry) if field.width == 1 else SlipVector(field, patch, entry)
 
 
-class InletOutlet(ZeroGradient):
-    """inletOutlet where every face flows out: zeroGradient, which is what OpenFOAM's mixed condition reduces to at
-    valueFraction = 1 - pos0(phi) = 0. The solver checks the outflow on its host path (SimpleFoam.check_outflow);
-    a face with inflow would need the fixed inletValue, which this class does not model."""
+def _inflow(bc):
+    """1 on the faces of bc's patch where the flux enters, 0 elsewhere (OpenFOAM's 1 - pos0(phi) = neg(phi)); the
+    solver gives the field its flux (VolField.flux). Before there is one every face counts as outflow."""
+    flux = getattr(bc.field, "flux", None)
+    if flux is None:
+        return None
+    phip = flux(bc.patch.name)
+    return np.where(phip < 0, 1.0, 0.0)
+
+
+class InletOutlet(BC):
+    """inletOutlet (mixedFvPatchField, refGradient 0): zeroGradient where the flux leaves, fixedValue inletValue where
+    it enters. As in OpenFOAM the inflow fraction `w` (valueFraction = 1 - pos0(phi)) is stored state: it starts at
+    zero and is refreshed from the current flux by update_coeffs() (when the field's matrix is built, see
+    update_coeffs below, or where the solver asks, as kOmegaSST does for omega) and by an evaluate() that no update
+    preceded. Anything between (grad(k) in the next iteration) sees the fraction of the last refresh."""
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
-        self.inletValue = entry.get("inletValue")
+        v = entry.get("inletValue")
+        if v is None:
+            raise ValueError(f"inletOutlet patch {patch.name} of {field.name} has no inletValue")
+        self.ref = np.broadcast_to(np.asarray(v, float), self.value.shape).copy()
+        self.w = np.zeros(patch.size)
+        self.updated = False
+
+    def update_coeffs(self):
+        if not self.updated:
+            w = _inflow(self)
+            if w is not None:
+                self.w = w
+            self.updated = True
+
+    def _w(self):
+        return self.w if self.field.width == 1 else self.w[:, None]
+
+    def evaluate(self):
+        if getattr(self.field, "flux", None) is None:
+            return                      # construction: the value read from the file stands, as in OpenFOAM
+        self.update_coeffs()
+        w = self._w()
+        self.value = w * self.ref + (1.0 - w) * self.internal()
+        self.updated = False
+
+    def snGrad(self):
+        return self._w() * (self.ref - self.internal()) * self._dc()
+
+    def valueInternalCoeffs(self, _):
+        return 1.0 - self._w() + self._ones(0.0)
+
+    def valueBoundaryCoeffs(self, _):
+        return self._w() * self.ref
+
+    def gradientInternalCoeffs(self):
+        return -self._w() * self._dc() + self._ones(0.0)
+
+    def gradientBoundaryCoeffs(self):
+        return self._w() * self._dc() * self.ref
+
+
+class FlowRateInletVelocity(FixedValue):
+    """flowRateInletVelocity with a constant volumetricFlowRate and the uniform profile: U = -n Q / sum(|Sf|). The
+    value of the file stands until OpenFOAM's first updateCoeffs (createPhi reads the file's value), so it is set
+    when the momentum matrix is first built. massFlowRate, a time-varying rate and extrapolateProfile are refused."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        q = entry.get("volumetricFlowRate")
+        q = [] if q is None else [str(x) for x in q] if isinstance(q, (list, tuple)) else str(q).split()
+        if q[:1] == ["constant"]:
+            q = q[1:]
+        extrapolate = entry.get("extrapolateProfile", "false")
+        extrapolate = str(extrapolate[0] if isinstance(extrapolate, (list, tuple)) else extrapolate)
+        if len(q) != 1 or not _isnum(q[0]) or extrapolate in ("true", "yes", "on"):
+            raise NotImplementedError(f"flowRateInletVelocity patch {patch.name}: only a constant volumetricFlowRate "
+                                      "with the uniform profile")
+        self.target = -patch.nf * (float(q[0]) / patch.magSf.sum())
+        self.updated = False
+
+    def update_coeffs(self):
+        if not self.updated:
+            self.value = self.target.copy()
+            self.updated = True
+
+
+class TotalPressure(FixedValue):
+    """totalPressure, incompressible (psi none, rho the kinematic default): p = p0 where the flux leaves and
+    p0 - |U|^2 / 2 where it enters, U the velocity's patch value. A fixed value that OpenFOAM recomputes in
+    updateCoeffs, so when the pressure matrix is built (update_coeffs below) or at an evaluate no update preceded;
+    p.relax() relaxes the patch value with the cells (relax here)."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        if entry.get("psi", "none") != "none":
+            raise NotImplementedError(f"totalPressure patch {patch.name}: psi {entry['psi']} (compressible form)")
+        self.p0 = np.broadcast_to(np.asarray(entry["p0"], float), self.value.shape).copy()
+        self.updated = False
+
+    def update_coeffs(self):
+        U = getattr(self.field, "velocity", None)
+        if self.updated or U is None or getattr(self.field, "flux", None) is None:
+            return
+        Ub = U.bc[self.patch.name].value
+        self.value = self.p0 - 0.5 * _inflow(self) * (Ub[:, 0] ** 2 + Ub[:, 1] ** 2 + Ub[:, 2] ** 2)
+        self.updated = True
+
+    def evaluate(self):
+        self.update_coeffs()
+        self.updated = False
+
+    def relax(self, prev, alpha):
+        self.value = prev + alpha * (self.value - prev)
+
+
+def update_coeffs(field):
+    """fvMatrix's constructor: psi.boundaryFieldRef().updateCoeffs(). Called where an equation's first term is built."""
+    for b in field.bc.values():
+        u = getattr(b, "update_coeffs", None)
+        if u is not None:
+            u()
+
+
+class PressureInletOutletVelocity(BC):
+    """pressureInletOutletVelocity (directionMixedFvPatchField through transformFvPatchField, refValue 0, refGradient 0,
+    valueFraction = neg(phi) (I - n n)): zeroGradient where the flux leaves; where it enters the tangential part is
+    fixed to zero and the normal part is zeroGradient. The matrix takes the fixed part implicitly through
+    snGradTransformDiag = sqrt(1 - n_i^2) per component. A tangentialVelocity entry is refused."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        if "tangentialVelocity" in entry:
+            raise NotImplementedError(f"pressureInletOutletVelocity patch {patch.name}: tangentialVelocity")
+        self.n = patch.nf
+        self.sq = np.sqrt(np.abs(1.0 - patch.nf ** 2))
+
+    def _w(self):
+        w = _inflow(self)
+        return None if w is None else w[:, None]
+
+    def _tangential(self):
+        iF = self.internal()
+        return iF - self.n * (iF * self.n).sum(axis=1)[:, None]
+
+    def evaluate(self):
+        w = self._w()
+        self.value = self.internal() if w is None else self.internal() - w * self._tangential()
+
+    def snGrad(self):
+        w = self._w()
+        return self._ones(0.0) if w is None else -w * self._tangential() * self._dc()
+
+    def valueInternalCoeffs(self, _):
+        w = self._w()
+        return self._ones(1.0) if w is None else 1.0 - w * self.sq
+
+    def valueBoundaryCoeffs(self, _):
+        w = self._w()
+        if w is None:
+            return self.value - self.internal()
+        return self.value - (1.0 - w * self.sq) * self.internal()
+
+    def gradientInternalCoeffs(self):
+        w = self._w()
+        return self._ones(0.0) if w is None else -self._dc() * (w * self.sq)
+
+    def gradientBoundaryCoeffs(self):
+        w = self._w()
+        return self._ones(0.0) if w is None else self.snGrad() + self._dc() * (w * self.sq) * self.internal()
 
 
 REGISTRY = {
     "slip": slip,
     "symmetry": slip,          # symmetryFvPatchField and slipFvPatchField are both basicSymmetryFvPatchField
     "inletOutlet": InletOutlet,
+    "pressureInletOutletVelocity": PressureInletOutletVelocity,
+    "totalPressure": TotalPressure,
+    "flowRateInletVelocity": FlowRateInletVelocity,
+    "surfaceNormalFixedValue": NormalFixedValue,
+    "uniformNormalFixedValue": NormalFixedValue,
     "fixedValue": FixedValue,
     "uniformFixedValue": UniformFixedValue,
     "noSlip": NoSlip,
@@ -272,7 +456,7 @@ class VolField:
         reg = dict(REGISTRY, **(registry or {}))
         self.bc = {}
         for p in mesh.patches:
-            if p.type == "empty":
+            if p.type in NO_BC:
                 continue
             e = _entry(entries, p, self.width)
             self.bc[p.name] = reg[e["type"]](self, p, e)
@@ -308,8 +492,8 @@ class VolField:
         from . import foamio
         boundary = {}
         for p in self.mesh.patches:
-            if p.type == "empty":
-                boundary[p.name] = {"type": "empty"}
+            if p.type in NO_BC:
+                boundary[p.name] = {"type": p.type}
                 continue
             b = self.bc[p.name]
             e = {"type": _entry(self.entries, p, self.width)["type"]}
