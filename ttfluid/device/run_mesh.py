@@ -79,11 +79,12 @@ ap.add_argument("--devsim", action="store_true", help="with --emuonly: run the e
                 "(ttfluid/resident/devsim.py, token depth 64) to catch a deadlock or a token count mismatch before the device does")
 ap.add_argument("--h-ref", default="", help="interFoam: hold p_rgh against a reference height (OpenFOAM's hRef), `auto` (fitted to the "
                 "start state) or a height in metres; single precision needs it under a deep water column. Written fields are OpenFOAM's p_rgh")
-ap.add_argument("--broken-arm", choices=["ddt-old", "no-compression", "no-limiter", "no-sst", "no-smoothing"],
+ap.add_argument("--broken-arm", choices=["ddt-old", "no-compression", "no-limiter", "no-sst", "no-smoothing", "no-ddes"],
                 help="accuracy control, never a result: the program is traced with the old-time value dropped from every time "
                 "derivative (ddt-old), or interFoam without its interface-compression flux or without the MULES limiter, and "
                 "its fields must then FAIL the comparison with OpenFOAM; no-sst: a turbulent interFoam case traced laminar; "
-                "no-smoothing: a localEuler case without the smoothing of its local time step")
+                "no-smoothing: a localEuler case without the smoothing of its local time step; "
+                "no-ddes: DDES with fd forced to 0 (pure RANS length scale)")
 ap.add_argument("--emu-check", action="store_true", help="memu checks every read against the register its tile holds (and wplace 2 overlaps)")
 ap.add_argument("--ref", help="emulator reference file: --emuonly writes it, a device run reads it instead of emulating, so the "
                 "emulator (minutes at 576+ cores) runs outside the chip locks and their bound")
@@ -462,6 +463,11 @@ else:
                 import ttfluid.solver.inter as inter
                 inter.turbulence_model = lambda path: "laminar"
                 print("BROKEN ARM no-sst: this run is a control and must fail its accuracy gate", flush=True)
+            if a.broken_arm == "no-ddes":
+                from ttfluid.solver.turbulence import KOmegaSSTDDES, SpalartAllmarasDDES
+                SpalartAllmarasDDES.ddes_fd_scale = 0.0
+                KOmegaSSTDDES.ddes_fd_scale = 0.0
+                print("BROKEN ARM no-ddes: this run is a control and must fail its accuracy gate", flush=True)
             with ST("case"):
                 s = SimpleFoam(a.case, backend="ell", dtype=np.float32, log=lambda *x: None,
                                ell_order=ELL_ORDER, **H_REF)
