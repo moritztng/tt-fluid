@@ -10,7 +10,8 @@ import pytest
 
 from ttfluid.solver import inter
 from ttfluid.solver.inter import InterFoam
-from ttfluid.solver.ops import EllOps, FaceOps
+from ttfluid.solver.ops import EllOps
+from ttfluid.solver.pimple import open_case
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(__file__).parent / "data"
@@ -56,12 +57,12 @@ def _errors(s, ref, times):
                "p_rgh": maxrel(s.p_rgh.internal, ref[f"{t}/p_rgh"]), "phi": maxrel(_phi(s), ref[f"{t}/phi"])}
 
 
-BACKENDS = pytest.mark.parametrize("ops", [FaceOps, EllOps], ids=["face", "ell"])
+BACKENDS = pytest.mark.parametrize("ops", ["face", "ell"])
 
 
 @BACKENDS
 def test_steps_from_rest(tmp_path, ref, ops):
-    s = InterFoam(_case(tmp_path, 0.001), log=lambda *a: None, ops=ops)
+    s = InterFoam(_case(tmp_path, 0.001), log=lambda *a: None, backend=ops)
     for e in _errors(s, ref, ("0.001", "0.002", "0.003")):
         assert max(e.values()) < BAR, e
 
@@ -70,7 +71,7 @@ def test_steps_from_rest(tmp_path, ref, ops):
 def test_steps_from_openfoam_state(tmp_path, ref, ops):
     """From t = 0.2 s the front is moving along the floor: the limiter, the compression flux, surface tension and the
     open top are all active."""
-    s = InterFoam(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), log=lambda *a: None, ops=ops)
+    s = InterFoam(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), log=lambda *a: None, backend=ops)
     for e in _errors(s, ref, ("0.2005", "0.201", "0.2015")):
         assert max(e.values()) < BAR, e
         assert -1e-6 <= s.alpha.internal.min() and s.alpha.internal.max() <= 1 + 1e-6
@@ -84,7 +85,7 @@ def test_arms_fail(tmp_path, ref, arm, monkeypatch, ops):
     if arm == "top":
         from ttfluid.solver.fields import PressureInletOutletVelocity
         monkeypatch.setattr(PressureInletOutletVelocity, "fixes_value", False)
-    s = InterFoam(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), log=lambda *a: None, ops=ops)
+    s = InterFoam(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), log=lambda *a: None, backend=ops)
     if arm == "sigma":
         s.sigma = 0.0
     elif arm != "top":
@@ -148,7 +149,7 @@ def test_alpha_equation_on_the_cell_centric_backend(tmp_path):
     """One alpha equation (predictor, two MULES correctors, curvature) on the ell backend against the face backend,
     from OpenFOAM's state at t = 0.2 s; with the compression flux off on one side the two must part."""
     case = _case(tmp_path, 0.0005, DATA / "damBreak_t0.2")
-    f, e, broken = (InterFoam(case, log=lambda *a: None, ops=o) for o in (FaceOps, EllOps, EllOps))
+    f, e, broken = (InterFoam(case, log=lambda *a: None, backend=o) for o in ("face", "ell", "ell"))
     broken.compress = False
     fa, ea, _ = (s.alpha_step(1.0 / s.deltaT) for s in (f, e, broken))
     assert maxrel(e.alpha.internal, f.alpha.internal) < 1e-12 and maxrel(e.K, f.K) < 1e-6
@@ -167,7 +168,7 @@ def test_device_program_on_the_emulator(tmp_path, ref, arm):
     case = _case(tmp_path, 0.0005, DATA / "damBreak_t0.2")
     f = case / "system" / "fvSolution"
     f.write_text(f.read_text().replace("1e-14", "1e-7"))
-    s = InterFoam(case, log=lambda *a: None, ops=lambda m: EllOps(m, np.float32))
+    s = open_case(case, log=lambda *a: None, backend="ell", dtype=np.float32)
     if arm:
         setattr(s, arm, False)
     me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
@@ -181,7 +182,7 @@ def test_device_program_on_the_emulator(tmp_path, ref, arm):
         assert err["alpha.water"] < 5e-5 and err["U"] < 2e-3 and err["p_rgh"] < 1e-3, err
         assert -1e-6 <= a.min() and a.max() <= 1 + 1e-6
         # those errors are the 1e-7 solves: the fp64 solver at the same tolerance sits much closer to the fp32 program
-        d = InterFoam(case, log=lambda *a: None, ops=EllOps)
+        d = InterFoam(case, log=lambda *a: None, backend="ell")
         d.step(), d.step()
         fp32 = {x.name: maxrel(np.asarray(st[x.name], float).reshape(x.internal.shape), x.internal)
                 for x in (d.alpha, d.U, d.p_rgh)}
@@ -189,3 +190,11 @@ def test_device_program_on_the_emulator(tmp_path, ref, arm):
         assert fp32["alpha.water"] < 3e-6 and fp32["U"] < 3e-5 and fp32["p_rgh"] < 3e-5, fp32
     else:
         assert err["alpha.water"] > 1e-2, err
+
+
+def test_a_turbulent_case_is_refused(tmp_path):
+    case = _case(tmp_path, 0.001)
+    f = case / "constant" / "turbulenceProperties"
+    f.write_text(re.sub(r"simulationType\s+laminar;", "simulationType RAS;\nRAS { RASModel kOmegaSST; }", f.read_text()))
+    with pytest.raises(NotImplementedError, match="kOmegaSST"):
+        open_case(case)

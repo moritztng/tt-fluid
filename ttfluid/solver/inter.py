@@ -15,8 +15,8 @@ import numpy as np
 from . import fvc, fvm
 from .fields import FixedGradient, VolField
 from .mesh import NO_BC, Mesh
-from .ops import FaceOps, Surf
-from .simple import Case, _dev2T, _lookup, _scalar
+from .ops import EllOps, FaceOps, Surf
+from .simple import Case, _dev2T, _lookup, _scalar, turbulence_model
 
 SMALL, ROOTVSMALL = 1e-15, 1e-150
 
@@ -112,12 +112,16 @@ def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0
 
 
 class InterFoam:
-    """interFoam, laminar, static mesh, on the face backend or the cell-centric one (ops=EllOps)."""
+    """interFoam, laminar, static mesh, on the face backend or the cell-centric one (backend="ell")."""
 
-    def __init__(self, case, start="0", log=print, ops=FaceOps):
+    def __init__(self, case, start="0", log=print, backend="face", dtype=np.float64, ell_order="face", chunk=1 << 16,
+                 merge_patches=True, host_solver=None):
         self.case = c = Case(case)
+        model = turbulence_model(c.path)
+        if model != "laminar":
+            raise NotImplementedError(f"{case}: interFoam with turbulence model {model} (implemented: laminar)")
         self.mesh = m = Mesh(case)
-        self.ops = ops = ops(m)
+        self.ops = ops = EllOps(m, dtype, ell_order, chunk=chunk) if backend == "ell" else FaceOps(m, dtype)
         self.log = log
         t0 = c.path / start
         self.U = VolField.read(m, t0 / "U")
