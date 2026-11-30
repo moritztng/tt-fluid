@@ -225,6 +225,21 @@ def test_transient_tutorial_and_backward_are_not_refused(tmp_path):
     assert refusals(_cavity(tmp_path, SCHEMES, "Euler;", "backward;")) == []
 
 
+def test_transient_laplacians_named_per_term(tmp_path):
+    """preProcessing/createZeroDirectory/cavity's form: `default none` and one laplacian entry per term. The case
+    opens with the scheme its terms name; a term without an entry is refused by its field."""
+    from ttfluid.solver.pimple import open_case
+    from ttfluid.solver.supported import refusals
+    per_term = "default none; laplacian(nu,U) Gauss linear orthogonal; laplacian((1|A(U)),p) Gauss linear orthogonal;"
+    case = _cavity(tmp_path, SCHEMES, "default         Gauss linear orthogonal;", per_term)
+    assert refusals(case) == []
+    s = open_case(case, backend="ell")
+    assert set(s.ops.lap_limit.values()) == {"orthogonal"}
+    f = case / SCHEMES
+    f.write_text(f.read_text().replace(" laplacian((1|A(U)),p) Gauss linear orthogonal;", ""))
+    assert [k for _, k, *_ in refusals(case)] == ["laplacianSchemes / snGradSchemes for p"]
+
+
 def test_turb_on_final_iter_only_is_refused_only_where_it_changes_the_run(tmp_path):
     """`turbOnFinalIterOnly no` corrects the turbulence model in every outer corrector. The solver corrects it once
     per time step, which is the same run with one outer corrector or a laminar model (planarPoiseuille's form)."""
