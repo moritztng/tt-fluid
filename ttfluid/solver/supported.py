@@ -33,8 +33,10 @@ DDT = {False: ("steadyState", "Euler"), True: ("Euler", "backward")}
 # fvSolution switches under PIMPLE and under the alpha solver entry
 VOF = ("interFoam",)
 VOF_SCHEMES = {"ddtSchemes": ("Euler",), "gradSchemes": ("Gauss linear",), "interpolationSchemes": ("linear",)}
-VOF_DIV = {"div(rhoPhi,U)": ("Gauss upwind", "Gauss linear", "Gauss linearUpwind grad(U)"),
-           "div(phi,alpha)": ("Gauss vanLeer",), "div(phirb,alpha)": ("Gauss linear",),
+VOF_DIV = {"div(rhoPhi,U)": ("Gauss upwind", "Gauss linear", "Gauss linearUpwind grad(U)", "Gauss vanLeerV",
+                             "Gauss limitedLinear <k>"),
+           "div(phi,alpha)": ("Gauss vanLeer",),
+           "div(phirb,alpha)": ("Gauss linear", "Gauss vanLeer", "Gauss interfaceCompression"),
            "div(((rho*nuEff)*dev2(T(grad(U)))))": ("Gauss linear",)}
 # key: (the value implemented, what OpenFOAM takes when the key is missing)
 VOF_ALPHA = {"alphaApplyPrevCorr": ("no", "no")}
@@ -259,6 +261,13 @@ def _same(value, want):
     return value in (_TRUE if want == "yes" else _FALSE if want == "no" else (want,))
 
 
+def _number(s):
+    try:
+        return float(s) == float(s)
+    except ValueError:
+        return False
+
+
 def vof_refusals(case):
     """`refusals` for interFoam: a laminar case of two Newtonian phases on a fixed mesh, with the schemes of VOF_*."""
     case, out = Path(case), []
@@ -271,7 +280,7 @@ def vof_refusals(case):
                 if not _corrected(_words(v), sec == "laplacianSchemes")]
     for key, ok in VOF_DIV.items():
         v = _words(lookup(S.get("divSchemes", {}), key) or "(no entry)")
-        if v not in ok:
+        if v not in ok and not (v.rsplit(" ", 1)[0] + " <k>" in ok and _number(v.rsplit(" ", 1)[1])):
             out.append(("system/fvSchemes", f"divSchemes {key}", v, " | ".join(ok)))
     tp = read_dict(case / "constant/transportProperties")
     phases = [x for x in tp.get("phases", []) if x not in ("(", ")")]

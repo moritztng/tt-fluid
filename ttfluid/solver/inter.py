@@ -29,8 +29,9 @@ def _calculated(mesh, name, internal, patches):
     return f
 
 
-def van_leer(r):
-    return (r + np.abs(r)) / (1.0 + np.abs(r))
+van_leer = fvm.van_leer
+# div(phirb,alpha): the limiter of the compression flux's two interpolations (None: linear)
+ALPHAR = {"linear": None, "vanLeer": fvm.van_leer, "interfaceCompression": fvm.interface_compression}
 
 
 def mules_limit(mesh, rDeltaT, psi, phi_b, corr, n_iter, psi_max=1.0, psi_min=0.0, old=None, out=0.0):
@@ -157,6 +158,7 @@ class InterFoam(PimpleFoam):
         self.nAlphaCorr, self.nLimiterIter = int(_scalar(a["nAlphaCorr"])), int(_scalar(a.get("nLimiterIter"), 3))
         self.cAlpha, self.nAlphaSubCycles = _scalar(a["cAlpha"]), int(_scalar(a["nAlphaSubCycles"]))
         self.MULESCorr = a.get("MULESCorr", ["no"])[0] in ("yes", "true", "on")
+        self.alphar = ALPHAR[c.div_scheme("div(phirb,alpha)")[1]]
         alg = c.solution["PIMPLE"]
         self.nCorr, self.nNonOrth, self.nOuter = (int(_scalar(alg.get(k), d)) for k, d in (
             ("nCorrectors", 1), ("nNonOrthogonalCorrectors", 0), ("nOuterCorrectors", 1)))
@@ -222,9 +224,13 @@ class InterFoam(PimpleFoam):
             self.mixture()
         for corr in range(self.nAlphaCorr):
             un = ops.scheme_flux(phi, a, van_leer)
-            if self.compress:       # phir alpha (1 - alpha) on the faces, phir = phic nHatf
+            if self.compress and self.alphar is None:      # phir alpha (1 - alpha) on the faces, phir = phic nHatf
                 lin = ops.interp(a.internal)
                 un = un + ops.interior(phic * self.nHatf * (lin * -1.0 + 1.0) * lin)
+            elif self.compress:     # flux(-flux(-phir, 1 - alpha), alpha), both by div(phirb,alpha)'s scheme. A limiter
+                # sees the same r and the same cell values for 1 - alpha as for alpha, so alpha's weights serve both
+                back = ops.interior(phic * self.nHatf) * -1.0
+                un = un + ops.scheme_flux((back - ops.scheme_flux(back, a, self.alphar)) * -1.0, a, self.alphar)
             if self.MULESCorr:
                 dphi = un - aphi
                 a10 = a.internal.copy()

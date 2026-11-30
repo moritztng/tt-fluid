@@ -190,7 +190,7 @@ with `ruff` and a full-history `gitleaks` scan.
   relaxation of p, MRF zones and porous zones. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
 - Free surface: interFoam with two incompressible phases, laminar, on a fixed mesh and with a fixed time step on the
   device (`MULESCorr yes` or `no`, any `nAlphaSubCycles`, the momentum predictor on or off, any number of outer correctors; alpha by
-  `Gauss vanLeer` with the `Gauss linear` compression flux, momentum by upwind, linear or `linearUpwind grad(U)`,
+  `Gauss vanLeer` with the compression flux by `Gauss linear`, `vanLeer` or `interfaceCompression`, momentum by upwind, linear, `linearUpwind grad(U)`, `vanLeerV` or `limitedLinear`,
   `Gauss linear` gradients, laplacians and surface-normal gradients `corrected`, `uncorrected`, `orthogonal` or `limited`, any `nNonOrthogonalCorrectors`; anything else is refused by name). Graded on the damBreak tutorial against OpenFOAM v2412 ([docs/accuracy.md](docs/accuracy.md) section 6). Not
   supported: moving or refining meshes (DTCHullMoving), local time stepping (`localEuler`: the DTCHull tutorial, which
   is also k-omega SST), interIsoFoam (isoAdvector),
