@@ -225,8 +225,7 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
         if _words(v) not in (DDT[transient] if transient or key == "default" else DDT[False][:1]):
             bad(f"ddtSchemes {key}", v, " | ".join(DDT[transient]) + f" for {app}" if transient else "steadyState | Euler as default")
     for key, v in S.get("gradSchemes", {}).items():
-        w, named = _words(v), re.fullmatch(r"grad\(\w+\)", key)
-        limited = (named or key == "default") and _cell_limited(w)
+        w, limited = _words(v), _cell_limited(_words(v))    # under any key: one that is no field's is only a name
         if w != GRAD[0] and not limited:
             bad(f"gradSchemes {key}", v, " | ".join(GRAD))
         elif limited and backend != "ell":
