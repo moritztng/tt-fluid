@@ -55,7 +55,8 @@ class Case:
         self.solution = _dict(self.path / "system/fvSolution")
         self.schemes = _dict(self.path / "system/fvSchemes")
         self.control = supported.control(self.path)
-        self.transport = _dict(self.path / "constant/transportProperties")
+        tp = self.path / "constant/transportProperties"       # a compressible case has thermophysicalProperties
+        self.transport = _dict(tp) if tp.exists() else {}
 
     def solver_controls(self, name):
         d = _lookup(self.solution["solvers"], name)
@@ -136,8 +137,8 @@ class SimpleFoam:
                  merge_patches=True, chunk=1 << 16, host_solver=None):
         self.case = Case(case)
         model = turbulence_model(self.case.path) if turbulence else "laminar"
-        supported.check(self.case.path, transported=("U",) + supported.TRANSPORTED.get(model, ()),
-                        turbulence=turbulence, backend=backend)
+        transported = ("U",) + self._scalars() + supported.TRANSPORTED.get(model, ())
+        supported.check(self.case.path, transported=transported, turbulence=turbulence, backend=backend)
         skipped = supported.function_objects(self.case.control)[1]
         if skipped:      # they only write output; the ones that change the solve were refused above
             log("system/controlDict function objects not run: " + ", ".join(f"{n} ({t})" for n, t in skipped))
@@ -154,13 +155,16 @@ class SimpleFoam:
             assert host_solver == "amg" and backend == "ell", (host_solver, backend)
             self.ops.krylov = linsolve.host_krylov
         for key, v in self.case.schemes.get("gradSchemes", {}).items():
-            if v[0] == "cellLimited":
+            if v[0] == "cellLimited" and re.fullmatch(r"grad\(\w+\)", key):
                 self.ops.grad_limit.add(key[5:-1])
         self.U = VolField.read(m, self.case.path / "0/U")
         self.p = VolField.read(m, self.case.path / "0/p")
         self.U.name, self.p.name = "U", "p"
-        nu = self.case.transport["nu"]
-        self.nu = float(nu[-1]) if isinstance(nu, list) else float(nu)
+        for name in transported if backend == "ell" else ():
+            limited = supported.lu_limited(self.case.schemes, name)
+            if limited is not None:
+                self.ops.lu_limit[name] = limited
+        self._properties(dtype)
         self.turb = None
         if turbulence:
             from .turbulence import MODELS
@@ -190,7 +194,7 @@ class SimpleFoam:
             pv = {k: np.full(m.patch[k].size, float(v)) if np.ndim(v) == 0 else v for k, v in pv.items() if k in m.patch}
             self.phi = self.ops.surface(d["internal"], pv)
         else:
-            self.phi = self.ops.flux(self.U.internal, fvc.boundary_values(self.U))
+            self.phi = self._create_phi()
         alg = self.case.solution[self.algorithm]
         self.consistent = alg.get("consistent", ["no"])[0] in ("yes", "true", "on")
         self.nNonOrth = int(_scalar(alg.get("nNonOrthogonalCorrectors"), 0))
@@ -301,7 +305,7 @@ class SimpleFoam:
         HbyA = rAU[:, None] * UEqn.H()
         # constrainHbyA: U's value on the non-assignable patches (fixedValue, noSlip, slip), else extrapolated
         HbyAb = {k: HbyA[b.patch.faceCells] if b.assignable else b.value.copy() for k, b in U.bc.items()}
-        phiHbyA = ops.flux(HbyA, HbyAb)
+        phiHbyA = self._flux(HbyA, HbyAb)
         if ddt_corr is not None:
             phiHbyA = phiHbyA + ops.interp(rAU) * ddt_corr
         if self.mrf is not None:                                           # MRF.makeRelative(phiHbyA)
@@ -318,7 +322,7 @@ class SimpleFoam:
         alpha = self.case.relax("p", "fields")
         p0 = p.internal.copy() if 0 < alpha < 1 else None
         pb0 = {n: b.value.copy() for n, b in p.bc.items() if hasattr(b, "relax")} if p0 is not None else {}
-        rAtUf = ops.interp(rAtU)
+        rAtUf = self._rAUf(rAtU)
         for n in range(self.nNonOrth, -1, -1):
             pEqn = ops.laplacian(rAtUf, p)
             pEqn.source += V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
@@ -345,6 +349,26 @@ class SimpleFoam:
         U.internal[:] = HbyA - rAtU[:, None] * gp
         U.internal[:, ~m.solutionD] = 0.0
         U.correct_bc()
+
+    def _scalars(self):
+        """The transported scalars beside the turbulence model's (a compressible solver's energy)."""
+        return ()
+
+    def _properties(self, dtype):
+        """The fluid's properties: the kinematic viscosity of constant/transportProperties."""
+        nu = self.case.transport["nu"]
+        self.nu = float(nu[-1]) if isinstance(nu, list) else float(nu)
+
+    def _create_phi(self):
+        return self.ops.flux(self.U.internal, fvc.boundary_values(self.U))
+
+    def _flux(self, v, vb):
+        """The flux of a velocity field (cell and patch values) through the faces."""
+        return self.ops.flux(v, vb)
+
+    def _rAUf(self, rAU):
+        """The face diffusivity of the pressure equation."""
+        return self.ops.interp(rAU)
 
     def iterate(self):
         res = {}
