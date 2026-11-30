@@ -241,3 +241,17 @@ def test_a_control_dict_that_cannot_be_read_is_a_refusal_not_a_crash(tmp_path, c
     tutorials.one(case)
     r = json.loads(capsys.readouterr().out)
     assert r["status"] == "REFUSED" and r["entries"][0][:2] == ["system/controlDict", "variable"]
+
+
+def test_a_chip_leg_hands_the_sysfs_nodes_to_the_device_runner(tmp_path, monkeypatch):
+    """`ttfluid run` knows no --sysfs-nodes: it belongs to the device runner and goes behind `--`. Every chip leg of
+    the first chain ended in argparse's usage error because the harness passed it in front."""
+    import subprocess
+    import types
+    seen = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **k: seen.append(argv) or types.SimpleNamespace(
+        returncode=2, stdout="", stderr="usage"))
+    row, why = tutorials._device(tmp_path, 10, 2, "bh12", 5, "8,9")
+    argv = seen[0]
+    assert row == {} and why.startswith("RUN-FAILS rc 2")
+    assert argv[argv.index("--") + 1:] == ["--sysfs-nodes", "8,9"] and "--sysfs-nodes" not in argv[:argv.index("--")]
