@@ -33,7 +33,7 @@ PATCHES = {"patch", "wall", "empty", "symmetry", "symmetryPlane", "cyclic"}
 # the schemes and fvOptions are the solver's own lists, so the pattern check cannot drift from what the load accepts
 DIV = {d for rank in supported.DIV.values() for d in rank}
 # `<psi>` and `<k>` in the solver's lists stand for a number
-_pattern = lambda names: re.compile("|".join(re.sub(r"<\\w+>", r"[-+.\\dEe]+", re.escape(n)) for n in names))
+_pattern = lambda names: re.compile("|".join(re.sub(r"<\w+>", lambda m: r"[-+.\dEe]+", re.escape(n)) for n in names))
 GRAD = _pattern(supported.GRAD)
 SNGRAD = {False: _pattern(supported.SNGRAD), True: _pattern(supported.TRANSIENT_SNGRAD)}
 LAPLACIAN = {t: _pattern(f"Gauss linear {x}" for x in names)
