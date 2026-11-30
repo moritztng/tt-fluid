@@ -7,8 +7,8 @@ tested against OpenFOAM v2412 results, so OpenFOAM stays your mesher and post-pr
 OpenCFD Ltd; this project is not affiliated with or endorsed by OpenCFD.
 
 **Which solvers and models are supported?**
-Steady incompressible SIMPLE/SIMPLEC (simpleFoam) with k-omega SST on the device. Laminar runs on the CPU solver only.
-See the README's limitations for boundary conditions.
+Steady incompressible SIMPLE/SIMPLEC (simpleFoam) on the device, with k-omega SST, k-epsilon, realizable k-epsilon,
+Spalart-Allmaras or laminar flow. See the README's limitations for boundary conditions.
 
 **Do I need a Tenstorrent card to try it?**
 No. `pip install -e .` and `ttfluid check` run the device program on a CPU emulator. It is slow (about a second

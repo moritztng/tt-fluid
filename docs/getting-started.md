@@ -83,11 +83,12 @@ By default `run` uses cards `0..chips-1`. Set `TT_VISIBLE_DEVICES` to choose oth
 
 ## Your own case
 
-Any steady simpleFoam case with k-omega SST and supported boundary conditions (see the README's limitations) should
-run as it is: `constant/polyMesh` from blockMesh or snappyHexMesh, `0/` with U, p, k, omega, nut, and the usual
-`system/` dictionaries. The schemes and solver tolerances come from `fvSchemes` and `fvSolution`. The SIMPLE loop,
-relaxation factors and residualControl run as in simpleFoam. An entry tt-fluid does not implement stops the run with
-an error that names the file, the key and the value; nothing is read past.
+Any steady simpleFoam case with a supported turbulence model and supported boundary conditions (see the README's
+limitations) should run as it is: `constant/polyMesh` from blockMesh or snappyHexMesh, `0/` with U, p and the model's
+fields (k, omega and nut for k-omega SST), and the usual `system/` dictionaries. The schemes and solver tolerances come
+from `fvSchemes` and `fvSolution`. The SIMPLE loop, relaxation factors and residualControl run as in simpleFoam. An
+entry tt-fluid does not implement stops the run with an error that names the file, the key and the value; nothing is
+read past.
 
 To check a case before running it:
 

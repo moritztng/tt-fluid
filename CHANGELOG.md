@@ -46,10 +46,15 @@ All notable changes to this project are documented here. The format follows
   full correction is off by 6e-2, with no corrector instead of two it fails as well. `limited corrected 0.33` has run
   on a Blackhole chip (pitzDaily with a symmetry patch); the others on the CPU reference solver and, for one
   corrector, the emulator.
+- Turbulence models beside k-omega SST: k-epsilon, realizable k-epsilon, Spalart-Allmaras and laminar flow, in the
+  reference solver and on the device. `RASModel` or `simulationType laminar` in `constant/turbulenceProperties`
+  selects one, and the stock simpleFoam pitzDaily tutorial (k-epsilon) runs as shipped. Each model matches OpenFOAM
+  v2412 to 1e-9 over single iterations; converged pitzDaily on a Blackhole chip against OpenFOAM is in
+  `docs/accuracy.md` section 2b.
 - A measured whole-Galaxy cost row: 16 HPC_motorbike Small cases at once on the 32 chips of a Blackhole Galaxy in
-  333.3 s, $0.0465 per case, 2.00x cheaper than an H100 server with eight cases per GPU ($0.0930). Raw logs, clocks,
-  power and eight graded histories (Cd -4.2 +- 4.7 counts against the 12.5 bar) are in
-  `results/tenstorrent/galaxy-blackhole/glx7c*`; `bench/per_dollar.py` prices it.
+  333.9 s (mean of three batches, 333.3 to 334.8 s), $0.0466 per case, 1.99x cheaper than an H100 server with eight
+  cases per GPU ($0.0930). Raw logs, clocks, power and eight graded histories (Cd -4.2 +- 4.7 counts against the 12.5
+  bar) are in `results/tenstorrent/galaxy-blackhole/` (`glx7c*`, `lock3*`, `lock5*`); `bench/per_dollar.py` prices it.
 - `run_mesh --cache DIR`: a lowering reads the case, the traced program and the partition back from DIR when their
   flags, input files and source did not change. Images are byte-equal to an uncached lowering's.
 - `run_mesh --cache-keep-gb N`: after a stage is stored, the least recently used cache entries that no process has

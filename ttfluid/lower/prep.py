@@ -22,8 +22,8 @@ import numpy as np
 from ttfluid.solver import foamio  # noqa: E402
 from ttfluid.solver.fields import group_runs  # noqa: E402
 from ttfluid.solver.mesh import Mesh  # noqa: E402
+from ttfluid.solver.simple import case_fields  # noqa: E402
 
-FIELDS = ("U", "p", "k", "omega", "nut", "phi")
 FACE_ARRAYS = ("Sf", "Cf", "magSf", "weights", "delta", "deltaCoeffs", "nonOrthDeltaCoeffs", "nonOrthCorrectionVectors")
 PATCH_ARRAYS = ("faceCells", "Sf", "magSf", "nf", "Cf", "delta", "deltaCoeffs")
 
@@ -125,14 +125,15 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     m = Mesh(case)
     log("mesh", m.nCells, "cells", m.nFaces, "faces")
-    raw = {f: foamio.read_field(case / "0" / f) for f in FIELDS if (case / "0" / f).exists()}
+    cell_fields = case_fields(case)
+    raw = {f: foamio.read_field(case / "0" / f) for f in cell_fields + ("phi",) if (case / "0" / f).exists()}
     log("fields", list(raw))
     patch_size = {p.name: p.size for p in m.patches}
     gm = copy.copy(m)                       # merged as SimpleFoam merges it, for the wall distance's patch keys
     gm.patches, gm.patch, gm.merged = list(m.patches), dict(m.patch), {}
-    gm.merge_patches(group_runs(gm, [raw[f]["boundary"] for f in ("U", "p", "k", "omega", "nut") if f in raw]))
+    gm.merge_patches(group_runs(gm, [raw[f]["boundary"] for f in cell_fields if f in raw]))
     wd = None
-    if a.turbulence and "k" in raw:
+    if a.turbulence and "nut" in raw:
         from ttfluid.solver.turbulence import WallDistance
         wd = WallDistance(gm)
         log("wall distance")

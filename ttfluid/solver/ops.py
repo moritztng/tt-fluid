@@ -502,7 +502,7 @@ class EllOps:
     # ---- matrices ------------------------------------------------------------------------------------------------------
     def _scale_bc(self, s, ic, bc):
         """(s ic, -s bc) per slot; in place on numpy operands (s ic == ic s and -(s bc) == (-s) bc, bit for bit)."""
-        if hasattr(s, "space") or not isinstance(s, np.ndarray) or ic.dtype != np.result_type(s, ic):
+        if not (type(s) is type(ic) is type(bc) is np.ndarray) or ic.dtype != np.result_type(s, ic):
             return _b(s, ic) * ic, -_b(s, bc) * bc
         ic *= _b(s, ic)
         bc *= _b(s, bc)

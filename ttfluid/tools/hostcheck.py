@@ -17,7 +17,7 @@ s = SimpleFoam(sys.argv[1], backend="ell", dtype=np.float32, log=lambda *x: None
 for _ in range(len(hist)):
     s.iterate()
 tol, worst = float(sys.argv[4]) if len(sys.argv) > 4 else 1e-2, 0.0
-for n, f in zip(("U", "p", "k", "omega", "nut"), s.fields()):
+for n, f in ((f.name, f) for f in s.fields()):
     x, y = np.asarray(f.internal, np.float64).ravel(), np.asarray(st[n], np.float64).ravel()
     rel = np.linalg.norm(x - y) / np.linalg.norm(x)
     worst = max(worst, rel)

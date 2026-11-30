@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import set_model
 from ttfluid.solver.simple import SimpleFoam
 
 REPO = Path(__file__).parents[1]
@@ -132,3 +133,28 @@ def test_laplacian_default_none_with_every_term_named(tmp_path):
                  "laplacian(DomegaEff,omega) Gauss linear corrected; laplacian(1,Phi) Gauss linear corrected;")
     s = SimpleFoam(case, backend="ell")
     assert (s.ops.lap_limit["U"], s.ops.lap_limit["p"], s.ops.lap_limit["k"]) == (0.33, None, 0.0)
+
+
+@pytest.mark.parametrize("model", ["kEpsilon", "realizableKE", "SpalartAllmaras", "laminar"])
+def test_each_model_refuses_by_its_own_fields(tmp_path, model):
+    """A model's own transported fields are checked and no other's: vanLeer on each is refused by name, and with it
+    on k and omega instead only the models that convect k refuse."""
+    from ttfluid.solver.supported import TRANSPORTED, refusals
+    from ttfluid.solver.turbulence import MODELS
+    assert {m: set(M.solves) for m, M in MODELS.items()} == {m: set(v) for m, v in TRANSPORTED.items()}
+    case = _case(tmp_path)
+    set_model(case, model)
+    own = TRANSPORTED.get(model, ())
+    assert refusals(case, transported=("U",) + own) == []
+    f = case / SCHEMES
+    stock = f.read_text()
+    f.write_text(stock.replace("turbulence      bounded Gauss limitedLinear 1;", "turbulence bounded Gauss vanLeer;"))
+    assert stock != f.read_text()
+    if own:
+        with pytest.raises(NotImplementedError, match=re.escape(f"divSchemes div(phi,{own[-1]}) bounded Gauss vanLeer")):
+            SimpleFoam(case, backend="ell")
+    else:
+        SimpleFoam(case, backend="ell")
+    f.write_text(stock.replace("div(phi,k)      $turbulence;", "div(phi,k) bounded Gauss vanLeer;")
+                 .replace("div(phi,omega)  $turbulence;", "div(phi,omega) bounded Gauss vanLeer;"))
+    assert [r[1] for r in refusals(case, transported=("U",) + own)] == ["divSchemes div(phi,k)"] * ("k" in own)
