@@ -771,6 +771,9 @@ class EllOps:
         elif isinstance(scheme, tuple) and scheme[0] in ("limitedLinear", "limitedLinearV"):
             assert scheme[0] == "limitedLinear" or x.ndim == 2, (scheme, x.shape)
             wO = self._limited_linear_wown(field, phiO, scheme[1], v=scheme[0] == "limitedLinearV")
+        elif scheme == "vanLeerV":
+            assert x.ndim == 2, x.shape
+            wO = self._limited_wown(field, phiO, fvm.van_leer)
         else:
             raise ValueError(scheme)
         wS = np.where(own, wO, 1 - wO)               # weight of this row's own value
@@ -856,9 +859,12 @@ class EllOps:
             for n, b in field.bc.items():
                 b.value = sq(vec.bc[n].value)
             x = field.internal
-        g, _ = self.grad(field)
         xo = self.nb(x)
         own = e.side > 0
+        if getattr(limiter, "of_values", False):    # a limiter of the two cell values (interfaceCompression)
+            lim = limiter(np.where(own, x[:, None], xo), np.where(own, xo, x[:, None]))
+            return (lim * e.wown + (1 - lim) * (phiO >= 0)).astype(self.dtype)
+        g, _ = self.grad(field)
         d = np.where(own[..., None], e.dCC, -e.dCC)  # C_nei - C_own
         if x.ndim == 2:
             jump = np.where(own[..., None], xo - x[:, None], x[:, None] - xo)          # phiN - phiP

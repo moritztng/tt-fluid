@@ -759,6 +759,14 @@ class RAS:
             return self.nu(n)
         return self.nu if self.fluid is None else self.fluid.mu_b[n] / self.fluid.rho_b[n]
 
+    def volume_flux(self, phi):
+        """The volumetric flux of the flux the model is transported by: a compressible solver's is the mass flux,
+        a mixture (interFoam) gives its own."""
+        if self.fluid is None:
+            return phi
+        v = getattr(self.fluid, "volume_flux", None)
+        return v if v is not None else self.ops.per(phi, self.ops.interp(self.fluid.rho, self.fluid.rho_b))
+
     def rhow(self, x):
         """A cell quantity times the density (itself for constant density, whose equations are per unit mass)."""
         return x if self.fluid is None else self.fluid.rho * x
@@ -1040,8 +1048,8 @@ class KOmegaSST(RAS):
         nu, rhow = self.nuc(), self.rhow
 
         ops = self.ops
-        # the volumetric flux's divergence; a compressible solver's phi is the mass flux
-        divU = ops.surface_integrate(phi if self.fluid is None else ops.per(phi, ops.interp(self.fluid.rho, self.fluid.rho_b)))
+        # the volumetric flux's divergence
+        divU = ops.surface_integrate(self.volume_flux(phi))
         gU, gUb = ops.grad(self.U)
         S2, S2_b = _symm_magsqr2(gU), {n: _symm_magsqr2(v) for n, v in gUb.items()}
         GbyNu0 = _gbynu0(gU)
@@ -1140,8 +1148,8 @@ class KEpsilon(RAS):
     def correct(self, phi, solver):
         ops, k, epsilon = self.ops, self.k, self.epsilon
         rhow = self.rhow
-        # the volumetric flux's divergence; a compressible solver's phi is the mass flux
-        divU = ops.surface_integrate(phi if self.fluid is None else ops.per(phi, ops.interp(self.fluid.rho, self.fluid.rho_b)))
+        # the volumetric flux's divergence
+        divU = ops.surface_integrate(self.volume_flux(phi))
         gU, _ = ops.grad(self.U)
         GbyNu = _gbynu0(gU)
         G = self.nut.internal * GbyNu
