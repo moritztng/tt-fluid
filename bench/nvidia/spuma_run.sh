@@ -8,8 +8,8 @@
 # pool "dummy" = SPUMA's dummyMemoryPool (one cudaMallocManaged per allocation). The run starts from the latest time.
 # Expects a SPUMA runtime bundle under /opt (SPUMA env: spumaM = fp64, spumaS = SPDP mixed; plus /opt/nvrt) and its
 # bound() fix lib (BFX env, default libspumaBoundFix.so beside this script).
-# Function objects are off by default (-noFunctionObjects). With 1 only forceCoeffsAll is kept, with <name> only that
-# one, with "all" the case's own set runs unchanged; postProcessing/ then carries the history the grade reads. On the
+# Function objects are off by default (-noFunctionObjects). With 1 only forceCoeffsAll is kept, with <name> (or a comma list) only
+# those, with "all" the case's own set runs unchanged; postProcessing/ then carries the history the grade reads. On the
 # motorbike case only forceCoeffsAll is kept (the case's coded wallClockTimeStatistics
 # needs a compiler; probes/minMax/wallShearStress are extra work the GPU is spared, which flatters NVIDIA, not us). A NaN in the log stops the solver at once (SIGTERM).
 # NP (env, default 1) > 1 runs a decomposed case with one MPI rank per GPU (MPIRUN names the launcher).
@@ -49,8 +49,11 @@ NOFO=-noFunctionObjects
 [ "$FO" != 0 ] && [ "$FO" != all ] && python3 - $FO <<'PY'
 import re, sys
 t = open("system/controlDict").read()
-i = t.index("\nfunctions"); blk = "\n" if sys.argv[1] == "-" else re.search(r"\n    %s\n    \{.*?\n    \}\n" % re.escape(sys.argv[1]), t, re.S).group(0)
-open("system/controlDict", "w").write(t[:i] + "\nfunctions\n{" + blk + "}\n")
+i = t.index("\nfunctions")
+# a block is "name\n    {...\n    }" or inline "name { ... }" without nested braces
+blk = "".join(re.search(r"\n\s*%s\s*(\n    \{.*?\n    \}|\{[^{}]*\})[^\n]*" % re.escape(n), t[i:], re.S).group(0)
+              for n in sys.argv[1].split(",") if n != "-")
+open("system/controlDict", "w").write(t[:i] + "\nfunctions\n{" + blk + "\n}\n")
 PY
 t0=$(date +%s.%N)
 POOLOPT="-pool fixedSizeMemoryPool -poolSize $POOL"; [ "$POOL" = dummy ] && POOLOPT="-pool dummyMemoryPool"

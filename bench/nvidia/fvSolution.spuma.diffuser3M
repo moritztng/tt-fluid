@@ -1,0 +1,30 @@
+/*  conicalDiffuser 3M (HPC benchmark; flx-schemes' case of record) on a GPU. The case fixes the linear work per SIMPLE
+    iteration and this keeps every count: p two PCG iterations preconditioned by one GAMG cycle with seven coarsest
+    iterations, U three sweeps, k and omega four. Only the smoothers change, to ones that run on the GPU:
+    DICGaussSeidel and symGaussSeidel are sequential sweeps, twoStageSymGaussSeidel is their symmetric counterpart
+    (PCG needs a symmetric preconditioner), aDIC replaces DIC on the coarsest level. */
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+
+solvers
+{
+    p
+    {
+        solver          PCG;
+        preconditioner
+        {
+            preconditioner  GAMG;
+            smoother        twoStageSymGaussSeidel;
+            cacheAgglomeration no;
+            coarsestLevelCorr { solver PCG; preconditioner aDIC; minIter 7; maxIter 7; }
+        }
+        minIter         2;
+        maxIter         2;
+    }
+    Phi { $p; }
+    U { solver smoothSolver; smoother twoStageSymGaussSeidel; minIter 3; maxIter 3; }
+    "k|omega" { solver smoothSolver; smoother twoStageSymGaussSeidel; minIter 4; maxIter 4; }
+}
+
+SIMPLE { nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
+potentialFlow { nNonOrthogonalCorrectors 10; }
+relaxationFactors { fields { p 0.2; } equations { U 0.6; "k|epsilon|omega" 0.7; } }
