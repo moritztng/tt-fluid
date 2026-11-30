@@ -586,3 +586,35 @@ the zero denominator, at its best iterate. A tolerance the arithmetic can reach 
 exit sits near 1e-18 and no case reaches it.
 
 `--floor 0` on `ttfluid run` gives the solvers without the exit; an image lowered before this change is that program.
+
+## 10. Rotating frames, porous zones, cyclic pairs and open patches against OpenFOAM v2412
+
+Each feature is checked twice. The float64 solver is compared with OpenFOAM field by field over single iterations
+(every linear solve at 1e-13; all agree to 1e-8 or better, see `tests/test_mrf.py`, `test_porosity.py`,
+`test_cyclic.py`, `test_cyclic_duct.py`, `test_inlet_outlet.py`, `test_freestream.py`, `test_pressure_bcs.py`). Then one
+chip runs the case to convergence in fp32 and one engineering quantity is compared with OpenFOAM in fp64, whose
+solves are run to 1e-11 for this. The bar was set before each device result was read: 1e-4, or three standard
+deviations of OpenFOAM's own value over its last 1000 iterations where that is larger.
+
+| feature | case | quantity | device against OpenFOAM | bar | |
+|---|---|---|---|---|---|
+| MRF, `pRefCell` | rotatingCylinders, k-omega SST, 6.4 k cells | inner-wall torque | 3.0e-7 | 1e-6 | pass |
+| cyclic, translational | sheared duct, laminar, 1.6 k cells | inlet pressure | 6.4e-7 | 1e-5 | pass |
+| cyclic, rotational | pipe sector, k-omega SST, 191 k cells | inlet pressure | 1.05e-4 | 1e-3 | pass |
+| freestream, freestreamVelocity, freestreamPressure | airFoil2D as shipped (Spalart-Allmaras) | lift, drag | 3.1e-5, 3.2e-5 | 2e-4, 5e-4 | pass |
+| flowRateInletVelocity | porous car, k-omega SST, 12.9 k cells | inlet pressure | 1.3e-7 | 1e-4 | pass |
+| pressureInletOutletVelocity, flow both ways | same mesh, open upper patch | inlet pressure | 1.6e-4 | 1e-3 | pass |
+| totalPressure | same | inlet pressure | 1.9e-4 | 1e-3 | pass |
+| outletInlet | same | inlet pressure | 8.9e-5 | 1.5e-4 | pass |
+| inletOutlet on k and omega, with inflow | same | inlet pressure | 1.7e-4 | 3.3e-4 | pass |
+| porous zone, DarcyForchheimer, axes turned 30 degrees | porous car | pressure drop | 2.2e-4 | 1e-4 | miss |
+| porous zone, fixedCoeff | porous car | pressure drop | 1.1e-4 | 1e-4 | miss |
+| fixedFluxPressure | porous car | pressure drop | 2.0e-4 | 1e-4 | miss |
+
+The three misses are single precision, not the features: the float64 solver is 6.3e-5, 9.8e-6 and 5.6e-5 from OpenFOAM
+on the same cases, and the CPU solver in fp32 lands between -1.5e-5 and +2.7e-4 depending on the order of its
+rounding. Expect the pressure drop over a porous zone on the device to be good to about 2e-4.
+
+Every row has an arm that fails: the device state after 20 or 200 iterations is between 0.4 % and 35 % off the same
+reference, and the tests break each feature once (a rotational pair without its rotation, MRF without the Coriolis
+term, a porous zone with its axes not turned) and require the comparison to fail.
