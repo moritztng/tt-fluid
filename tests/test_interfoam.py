@@ -98,6 +98,26 @@ def test_arms_fail(tmp_path, ref, arm, monkeypatch, ops):
         assert s.alpha.internal.min() < -1e-6 or s.alpha.internal.max() > 1 + 1e-6
 
 
+@BACKENDS
+def test_alpha_final_entry(tmp_path, ref, ops):
+    """The predictor of the final outer corrector solves by alpha.waterFinal (fvMatrix::solve reads <name>Final there).
+    With alpha.water capped at one sweep and the Final entry tight, OpenFOAM v2412 writes the same fields as the tight
+    run (checked bit for bit), so the reference is that run's; with the Final entry removed the same step must fail."""
+    case = _case(tmp_path, 0.0005, DATA / "damBreak_t0.2")
+    f = case / "system" / "fvSolution"
+    text = f.read_text()
+    block = re.search(r'"alpha\.water\.\*"\s*\{[^}]*\}', text).group(0)
+    split = (block.replace('"alpha.water.*"', "alpha.water").replace("maxIter 20000", "maxIter 1") + "\n    "
+             + block.replace('"alpha.water.*"', "alpha.waterFinal"))
+    f.write_text(text.replace(block, split))
+    s = InterFoam(case, log=lambda *a: None, backend=ops)
+    for e in _errors(s, ref, ("0.2005", "0.201", "0.2015")):
+        assert max(e.values()) < BAR, e
+    f.write_text(text.replace(block, block.replace('"alpha.water.*"', "alpha.water").replace("maxIter 20000", "maxIter 1")))
+    e = next(_errors(InterFoam(case, log=lambda *a: None, backend=ops), ref, ("0.2005",)))
+    assert max(e.values()) > 1e3 * BAR, e
+
+
 def _predictor_on(case):
     f = case / "system" / "fvSolution"
     f.write_text(re.sub(r"\n    U\n", '\n    "(U|UFinal)"\n', f.read_text().replace("momentumPredictor   no", "momentumPredictor   yes")))
