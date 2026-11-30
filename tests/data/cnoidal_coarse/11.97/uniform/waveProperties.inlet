@@ -1,0 +1,38 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       cnoidal;
+    location    "11.97/uniform";
+    object      waveProperties.inlet;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+alpha           alpha.water;
+
+waveModel       cnoidal;
+
+nPaddle         1;
+
+waveHeight      0.100000000000000006;
+
+waveAngle       0;
+
+rampTime        6;
+
+activeAbsorption yes;
+
+wavePeriod      4;
+
+waterDepthRef   0.40000000000000091;
+
+
+// ************************************************************************* //
