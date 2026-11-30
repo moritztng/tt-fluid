@@ -50,6 +50,13 @@ def test_gradient_limiter_coefficient(tmp_path):
     assert run(tmp_path / "b", "gradlim05", grad_k=1.0) > 1e-3
 
 
+def test_gradient_limiter_as_default(tmp_path):
+    """`gradSchemes default cellLimited Gauss linear 1` limits every gradient, grad(p) included; the arm is the same
+    OpenFOAM run against the solver limiting grad(U) alone."""
+    assert run(tmp_path / "a", "graddef") < 1e-9
+    assert run(tmp_path / "b", "lim033", ref_name="graddef") > 1e-6
+
+
 def test_limited_linear_v(tmp_path):
     """div(phi,U) `bounded Gauss limitedLinearV 1` on the limited 0.33 case, and the arm: the same OpenFOAM run
     against the solver with linearUpwind."""

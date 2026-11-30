@@ -12,7 +12,7 @@ from .foamio import read_dict
 # convection schemes by the rank of the transported field; limitedLinear and linearUpwind take an argument (below)
 DIV = {"vector": ("upwind", "linear", "linearUpwind", "linearUpwindV", "limitedLinearV"),
        "scalar": ("upwind", "linear", "linearUpwind", "limitedLinear")}
-GRAD = ("Gauss linear", "cellLimited Gauss linear <k>")    # the limited one (0 < k <= 1) on a named field only
+GRAD = ("Gauss linear", "cellLimited Gauss linear <k>")    # 0 < k <= 1, on a named field or as the default
 # the non-orthogonal correction of a laplacian (after `Gauss linear`) and of an snGrad; <psi> in [0, 1]. simpleFoam
 # takes each per field; a transient case names one of TRANSIENT_SNGRAD in every entry
 SNGRAD = ("corrected", "uncorrected", "orthogonal", "limited corrected <psi>", "limited <psi>")
@@ -173,9 +173,9 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
             bad(f"ddtSchemes {key}", v, " | ".join(DDT[transient]) + f" for {app}" if transient else "steadyState | Euler as default")
     for key, v in S.get("gradSchemes", {}).items():
         w, named = _words(v), re.fullmatch(r"grad\(\w+\)", key)
-        limited = named and _cell_limited(w)
+        limited = (named or key == "default") and _cell_limited(w)
         if w != GRAD[0] and not limited:
-            bad(f"gradSchemes {key}", v, " | ".join(GRAD) if named else GRAD[0])
+            bad(f"gradSchemes {key}", v, " | ".join(GRAD))
         elif limited and backend != "ell":
             bad(f"gradSchemes {key}", v, "Gauss linear on the face backend")
     divs = S.get("divSchemes", {})

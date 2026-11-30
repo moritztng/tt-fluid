@@ -148,11 +148,11 @@ class SimpleFoam:
         if host_solver is not None:      # opt-in fast host linear solves (pyamg CG for p, CSR BiCGStab otherwise)
             assert host_solver == "amg" and backend == "ell", (host_solver, backend)
             self.ops.krylov = linsolve.host_krylov
-        for key, v in self.case.schemes.get("gradSchemes", {}).items():
-            if v[0] == "cellLimited":
-                self.ops.grad_limit[key[5:-1]] = float(v[-1])
         for name in ("U", "p") + supported.TRANSPORTED.get(model, ()):
             self.ops.lap_limit[name], self.ops.sn_limit[name] = supported.correction(self.case.schemes, name)
+            v = supported.lookup(self.case.schemes.get("gradSchemes", {}), f"grad({name})") or ["Gauss"]
+            if v[0] == "cellLimited":       # named or as the default: every gradient of the field is limited
+                self.ops.grad_limit[name] = float(v[-1])
         self.U = VolField.read(m, self.case.path / "0/U")
         self.p = VolField.read(m, self.case.path / "0/p")
         self.U.name, self.p.name = "U", "p"
