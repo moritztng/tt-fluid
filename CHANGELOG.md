@@ -10,7 +10,8 @@ All notable changes to this project are documented here. The format follows
   does not implement, with one error naming every such entry by file, key and value. Before, a gradient scheme given
   as `default`, the laplacian, snGrad and interpolation schemes, `ddtSchemes`, `nNonOrthogonalCorrectors`,
   `momentumPredictor no`, a non-Newtonian `transportModel` and every fvOption other than `velocityDampingConstraint`
-  were read past and the case ran as something else. An fvOption with `active no` is now skipped, and a convection
+  were read past and the case ran as something else. A field relaxation factor (`relaxationFactors.fields`, or a
+  factor written flat) is refused too: only `equations` is applied, so such a case ran with its pressure unrelaxed. An fvOption with `active no` is now skipped, and a convection
   scheme is found through `divSchemes default` as in OpenFOAM.
 
 ### Fixed

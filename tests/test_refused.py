@@ -55,6 +55,7 @@ ENTRIES = [
     (SCHEMES, "default         linear;", "default cubic;", "interpolationSchemes default cubic"),
     (SCHEMES, "method          meshWave;", "method Poisson;", "wallDist method Poisson"),
     (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors -1;", "SIMPLE nNonOrthogonalCorrectors -1"),
+    (SOLUTION, "relaxationFactors\n{", "relaxationFactors\n{\n    fields { p 0.2; }", "relaxationFactors fields p 0.2"),
     (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 0; momentumPredictor no;", "SIMPLE momentumPredictor no"),
     (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 0; frozenFlow yes;", "SIMPLE frozenFlow yes"),
     ("system/fvOptions", None, OPTION % "momentumSource { type meanVelocityForce; selectionMode all; fields (U); Ubar (10 0 0); }",

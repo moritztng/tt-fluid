@@ -175,6 +175,14 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
         if _words(wd.get("correctWalls", "true")) not in _TRUE:
             bad("wallDist correctWalls", wd["correctWalls"], "true")
 
+    # relaxationFactors: only `equations` is read. A field factor (the `fields` block, or a factor written flat
+    # beside it, which OpenFOAM applies to both) would be skipped, and the case would run unrelaxed.
+    for key, v in read_dict(case / "system/fvSolution").get("relaxationFactors", {}).items():
+        for name, f in (v.items() if key == "fields" and isinstance(v, dict) else
+                        () if isinstance(v, dict) else ((key, v),)):
+            if _words(f) not in ("1", "1.0"):
+                where = "relaxationFactors" if key != "fields" else "relaxationFactors fields"
+                out.append(("system/fvSolution", f"{where} {name}", _words(f), "equations { ... } only"))
     simple = read_dict(case / "system/fvSolution").get("SIMPLE", {})
     for key, want in SIMPLE.items():
         if key in simple and _words(simple[key]) not in (_TRUE if want else _FALSE):
