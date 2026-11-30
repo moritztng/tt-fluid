@@ -308,6 +308,50 @@ class InletOutlet(BC):
         self.value = prev + alpha * (self.value - prev)
 
 
+class OutletPhaseMeanVelocity(InletOutlet):
+    """outletPhaseMeanVelocity (mixed, refGradient 0): the patch velocity is the cell velocity scaled, or pushed along
+    the normal, so that its mean over the phase `alpha` is Umean. One sum over the patch decides both the reference
+    value and the fraction. The solver gives the field its phase (VolField.phase)."""
+    assignable = False    # mixedFvPatchField's, which inletOutlet overrides and this condition does not
+
+    def __init__(self, field, patch, entry):
+        BC.__init__(self, field, patch, entry)
+        self.Umean = float(entry["Umean"])
+        self.ref, self.w, self.updated = np.zeros_like(self.value), np.zeros(patch.size), False
+
+    def _fraction(self):
+        # sums over the patch and selects, no branch: the device program traces this as it stands
+        a = np.minimum(np.maximum(self.field.phase.bc[self.patch.name].value, 0.0), 1.0)
+        Sf, mag, Uc = self.patch.Sf, self.patch.magSf, self.internal()
+        mean = (a * (Sf[:, 0] * Uc[:, 0] + Sf[:, 1] * Uc[:, 1] + Sf[:, 2] * Uc[:, 2])).sum() / (a * mag).sum()
+        over = mean >= self.Umean
+        with np.errstate(divide="ignore", invalid="ignore"):
+            w = np.where(over, 1.0 - self.Umean / mean, 1.0 - mean / self.Umean)
+        push = 0.0 * a + np.where(over, 0.0, self.Umean + mean)
+        self.ref = push[:, None] * (Sf / mag[:, None])
+        return 0.0 * a + w
+
+
+class VariableHeightFlowRate(InletOutlet):
+    """variableHeightFlowRate (mixed, refGradient 0): zeroGradient where the flux leaves; where it enters, the cell
+    value held as a fixed value, 0 below lowerBound and 1 above upperBound."""
+    assignable = False    # mixedFvPatchField's operator= does nothing: the 0.5 relaxation of MULES leaves the patch
+
+    def __init__(self, field, patch, entry):
+        BC.__init__(self, field, patch, entry)
+        self.lower, self.upper = float(entry["lowerBound"]), float(entry["upperBound"])
+        self.ref, self.w, self.updated = np.zeros_like(self.value), np.zeros(patch.size), False
+
+    def _fraction(self):
+        flux = getattr(self.field, "flux", None)
+        if flux is None:
+            return None
+        a = self.internal()
+        w = np.where(flux(self.patch.name) < -1e-15, 1.0, 0.0)
+        self.ref = w * np.where(a < self.lower, 0.0, np.where(a > self.upper, 1.0, a))
+        return w
+
+
 class Freestream(InletOutlet):
     """freestream: inletOutlet whose inflow value is freestreamValue. A freestreamBC entry is refused."""
     ref_key = "freestreamValue"
@@ -550,7 +594,10 @@ class PressureInletOutletVelocity(BC):
     """pressureInletOutletVelocity (directionMixedFvPatchField through transformFvPatchField, refValue 0, refGradient 0,
     valueFraction = neg(phi) (I - n n)): zeroGradient where the flux leaves; where it enters the tangential part is
     fixed to zero and the normal part is zeroGradient. The matrix takes the fixed part implicitly through
-    snGradTransformDiag = sqrt(1 - n_i^2) per component. A tangentialVelocity entry is refused."""
+    snGradTransformDiag = sqrt(1 - n_i^2) per component. Its updateCoeffs ends in evaluate(), so the patch value is
+    current from the first term of the momentum matrix on; before that (createPhi, turbulence->validate()) the value
+    of the file stands, which a tutorial's 0/U gives as zero under a moving stream. A tangentialVelocity entry is
+    refused."""
     fixes_value = True    # directionMixedFvPatchField::fixesValue(), though assignable: ddtCorr's coupling is zero here
 
     def __init__(self, field, patch, entry):
@@ -571,6 +618,9 @@ class PressureInletOutletVelocity(BC):
     def evaluate(self):
         w = self._w()
         self.value = self.internal() if w is None else self.internal() - w * self._tangential()
+
+    def update_coeffs(self):
+        self.evaluate()
 
     def snGrad(self):
         w = self._w()
@@ -621,6 +671,8 @@ REGISTRY = {
     "symmetry": slip,          # symmetryFvPatchField and slipFvPatchField are both basicSymmetryFvPatchField
     "symmetryPlane": slip,     # the same with the one normal of the plane (symmetry_normal)
     "inletOutlet": InletOutlet,
+    "outletPhaseMeanVelocity": OutletPhaseMeanVelocity,
+    "variableHeightFlowRate": VariableHeightFlowRate,
     "outletInlet": OutletInlet,
     "fixedFluxPressure": FixedFluxPressure,
     "freestream": Freestream,
@@ -635,6 +687,7 @@ REGISTRY = {
     "fixedValue": FixedValue,
     "uniformFixedValue": UniformFixedValue,
     "noSlip": NoSlip,
+    "movingWallVelocity": FixedValue,   # on a mesh that does not move: the value of the file
     "zeroGradient": ZeroGradient,
     "fixedGradient": FixedGradient,
     "calculated": Calculated,
@@ -719,6 +772,8 @@ def group_runs(mesh, entries):
 
 
 class VolField:
+    grad_held = None   # (gradient, patch gradients) that stands in for grad(field) while set: fvSolution's `cache`
+
     def __init__(self, name, mesh, internal, entries, dims=None, cls=None, registry=None):
         self.name, self.mesh = name, mesh
         self.internal = np.asarray(internal, float)
