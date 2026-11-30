@@ -24,10 +24,10 @@ from pathlib import Path
 
 import numpy as np
 
-from ttfluid.solver import fields, foamio, turbulence
+from ttfluid.solver import fields, foamio, supported, turbulence
 
 CHECKS = ("solver", "model", "patch", "bc", "fvOption", "scheme")
-SOLVERS = {"simpleFoam"}
+SOLVERS = {"simpleFoam", *supported.TRANSIENT}
 PATCHES = {"patch", "wall", "empty", "symmetry", "cyclic"}
 DIV = {"upwind", "linear", "linearUpwind", "linearUpwindV", "limitedLinear"}
 GRAD = {"Gauss linear", "cellLimited Gauss linear 1"}
@@ -35,7 +35,8 @@ LAPLACIAN = {"Gauss linear corrected", "Gauss linear limited corrected 1", "Gaus
 SNGRAD = {"corrected", "limited corrected 1", "limited 1"}
 FVOPTIONS = {"velocityDampingConstraint", "explicitPorositySource", "MRF"}
 # fields SimpleFoam reads, by model; a boundary condition on any other file in 0/ is never constructed
-FIELDS = {"laminar": ("U", "p")} | {f"RAS {n}": ("U", "p") + m.names() for n, m in turbulence.MODELS.items()}
+FIELDS = {"laminar": ("U", "p")} | {f"{'LES' if n in turbulence.LES else 'RAS'} {n}": ("U", "p") + m.names()
+                                    for n, m in turbulence.MODELS.items()}
 MODELS = set(FIELDS)
 
 PATCH_WORDS = PATCHES | {"symmetryPlane", "wedge", "cyclic", "cyclicAMI", "cyclicACMI", "cyclicSlip", "cyclicPeriodicAMI",
@@ -186,8 +187,9 @@ def unsupported(f):
     out += [("bc", t) for t in sorted(seen)]
     out += [("fvOption", o) for o in f["fvOptions"] if o not in FVOPTIONS]
     s = f["schemes"]
-    if s["ddt"].get("default", "steadyState") != "steadyState":
-        out.append(("scheme", "ddt " + s["ddt"]["default"]))
+    ddt = s["ddt"].get("default", "steadyState")
+    if ddt not in supported.DDT[f["solver"] in supported.TRANSIENT]:
+        out.append(("scheme", "ddt " + ddt))
     div = {_div_name(v) for k, v in s["div"].items() if re.fullmatch(r"div\(phi,(U|k|omega)\)", k) or k == "default"}
     out += [("scheme", "div " + d) for d in sorted(div - DIV - {"none"})]
     for sec, ok in (("grad", GRAD), ("laplacian", LAPLACIAN), ("snGrad", SNGRAD)):
