@@ -89,6 +89,28 @@ class Case:
             out.append((_scalar(c["UMax"]), _scalar(c.get("C"), 1.0)))
         return out
 
+    def mean_velocity_force(self, mesh):
+        """(flow direction, |Ubar|, relaxation, 0/1 over the cells of the zone) of the meanVelocityForce in fvOptions,
+        or None. One at most, on U."""
+        found = [(name, d.get(f"{typ}Coeffs", d)) for _, name, typ, d in supported.fv_options(self.path)
+                 if typ == "meanVelocityForce"]
+        if not found:
+            return None
+        name, c = found[0]
+        if len(found) > 1 or [str(x) for x in c.get("fields", ["U"]) if x not in "()"] != ["U"]:
+            raise NotImplementedError(f"meanVelocityForce {name}: one source, on U")
+        Ubar = np.array([float(x) for x in c["Ubar"] if x not in "()"])
+        mask = np.ones(mesh.nCells)
+        if c.get("selectionMode", ["all"])[0] == "cellZone":
+            from .mrf import cell_zones
+            zones, zone = cell_zones(self.path / "constant/polyMesh"), c["cellZone"][0]
+            if zone not in zones:
+                raise ValueError(f"{name}: cellZone {zone} is not in constant/polyMesh/cellZones")
+            mask = np.zeros(mesh.nCells)
+            mask[zones[zone]] = 1.0
+        mag = float(np.linalg.norm(Ubar))
+        return Ubar / mag, mag, _scalar(c.get("relaxation"), 1.0), mask
+
     def residual_control(self):
         rc = self.solution.get("SIMPLE", {}).get("residualControl", {})
         return {k.strip('"'): _scalar(v) for k, v in rc.items()}
@@ -250,6 +272,15 @@ class SimpleFoam:
             self.pref = (1.0 + hot, hot * value)
         # velocityDampingConstraint: diag += C V^(2/3) max(|U| - UMax, 0), after relax (UEqn.H fvOptions.constrain)
         self.damping = [(UMax, (C * np.cbrt(m.V) ** 2).astype(dtype)) for UMax, C in self.case.velocity_damping()]
+        # meanVelocityForce: a uniform force along Ubar in the zone that holds the mean velocity there at |Ubar|. Its
+        # size is carried from one iteration to the next (gradP0 + dGradP, both 0 at the start of a run; each one
+        # value held over the cells, so that a device program carries them as it carries a field)
+        self.mean_force, self.gradP0, self.dGradP = None, np.zeros(m.nCells, dtype), np.zeros(m.nCells, dtype)
+        f = self.case.mean_velocity_force(m)
+        if f is not None:
+            flow, magUbar, relaxation, mask = f
+            w = mask * m.V
+            self.mean_force = (flow.astype(dtype), magUbar, relaxation, mask.astype(dtype), (w / w.sum()).astype(dtype))
         self.time = 0
 
     def fields(self):
@@ -294,7 +325,35 @@ class SimpleFoam:
             M = getattr(UEqn, "M", UEqn)
             M.diag = M.diag + diag
             UEqn.source -= off[0] * Ui[:, 0:1] + off[1] * Ui[:, 1:2] + off[2] * Ui[:, 2:3]
+        if self.mean_force is not None:                                    # == fvOptions(U): meanVelocityForce::addSup
+            flow, _, _, mask, _ = self.mean_force
+            add_source(UEqn, ((ops.V * mask) * (self.gradP0 + self.dGradP))[:, None] * flow)
         return UEqn
+
+    def _constrain_mean_force(self, UEqn):
+        """meanVelocityForce::constrain, on the relaxed matrix: 1 / A is kept for `_correct_mean_force` and the last
+        increment joins the gradient."""
+        self.mean_rA = 1.0 / UEqn.A()
+        self.gradP0, self.dGradP = self.gradP0 + self.dGradP, 0.0 * self.gradP0
+
+    def _correct_mean_force(self):
+        """meanVelocityForce::correct, after the momentum solve and after the pressure corrector: the increment of the
+        gradient that takes the zone's mean velocity along Ubar to |Ubar|, and U moved by what it does through 1 / A."""
+        flow, magUbar, relaxation, mask, w = self.mean_force
+        U, rA = self.U, self.mean_rA
+        Ui = U.internal
+        mean = (w * (Ui[:, 0] * flow[0] + Ui[:, 1] * flow[1] + Ui[:, 2] * flow[2])).sum()
+        dGradP = relaxation * (magUbar - mean) / (w * rA).sum()
+        self.dGradP = 0.0 * self.gradP0 + dGradP
+        U.internal[:] = Ui + ((mask * rA) * dGradP)[:, None] * flow
+        U.correct_bc()
+
+    def state_holders(self):
+        """(name, get, put, patch) of what an iteration carries beside the fields and the flux."""
+        if self.mean_force is None:
+            return []
+        return [(f"meanVelocityForce.{n}", (lambda n=n: getattr(self, n)), (lambda v, n=n: setattr(self, n, v)), None)
+                for n in ("gradP0", "dGradP")]
 
     def solve_momentum(self, UEqn, res, name="U"):
         """solve(UEqn == -grad(p)); UEqn itself is left without the pressure gradient."""
@@ -426,9 +485,15 @@ class SimpleFoam:
         if self.mrf is not None:                                           # + MRF.DDt(U) = Omega x U in the zones
             c, Ui = self.mrf_cor, self.U.internal
             UEqn.source -= c[0] * Ui[:, 0:1] + c[1] * Ui[:, 1:2] + c[2] * Ui[:, 2:3]
+        if self.mean_force is not None:
+            self._constrain_mean_force(UEqn)
         self.solve_momentum(UEqn, res)
+        if self.mean_force is not None:
+            self._correct_mean_force()
         # --- pressure correction (pEqn.H), SIMPLEC when consistent
         self.correct_pressure(UEqn, res)
+        if self.mean_force is not None:
+            self._correct_mean_force()
 
         # --- turbulence
         if self.turb is not None:

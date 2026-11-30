@@ -18,16 +18,15 @@ from . import foamio
 
 
 def cell_zones(polymesh):
-    """{name: cell labels} of constant/polyMesh/cellZones (ascii)."""
+    """{name: cell labels} of constant/polyMesh/cellZones (ascii or binary)."""
     try:
         raw = foamio.raw_bytes(Path(polymesh) / "cellZones")
     except FileNotFoundError:
         return {}
-    if b"format      binary" in raw.split(b"}", 1)[0]:
-        raise NotImplementedError("binary cellZones")
+    binary = re.search(rb"format\s+binary;", raw.split(b"}", 1)[0]) is not None
     out = {}
     for m in re.finditer(rb"(\w+)\s*\{\s*type\s+cellZone;\s*cellLabels\s+List<label>\s*", raw):
-        out[m.group(1).decode()] = foamio._list_after(raw, m.end(), False, np.int32, 1)[0].astype(np.int64)
+        out[m.group(1).decode()] = foamio._list_after(raw, m.end(), binary, np.int32, 1)[0].astype(np.int64)
     return out
 
 

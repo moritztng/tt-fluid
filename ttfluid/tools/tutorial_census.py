@@ -230,7 +230,7 @@ def unsupported(f):
         ok |= {"compressible::alphatWallFunction"} if name == "alphat" else set()
         seen |= {t for t in f["bcs"].get(name, ()) if t not in ok and t not in PATCH_WORDS}
     out += [("bc", t) for t in sorted(seen)]
-    options = FVOPTIONS | (set(supported.FVOPTIONS_COMPRESSIBLE) if compressible else set())
+    options = FVOPTIONS | set(supported.FVOPTIONS_COMPRESSIBLE if compressible else supported.FVOPTIONS_SIMPLE)
     out += [("fvOption", o) for o in f["fvOptions"] if o not in options]
     s = f["schemes"]
     ddt = s["ddt"].get("default", "steadyState")

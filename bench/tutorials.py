@@ -181,8 +181,7 @@ def one(case):
     from ttfluid.solver.pimple import open_case
     case, r = Path(case), {}
     with tutorial_census._assembled(case) as d, tempfile.TemporaryDirectory() as tmp:
-        c = supported.control(d) if (d / "system/controlDict").exists() else {}
-        if supported._words(c.get("startTime", "0")) not in ("0", "0.0"):       # see start0: opened as OpenFOAM starts it
+        if supported.start_time(d):                                            # see start0: opened as OpenFOAM starts it
             _copy(d, Path(tmp) / "case")
             d = Path(tmp) / "case" if start0(Path(tmp) / "case") else d
         app = application(d)
@@ -229,18 +228,23 @@ def _time_dirs(d):
 
 def start0(d):
     """A copy of a case that starts at a time other than 0 (cavityClipped: startTime 0.5, the fields mapFields wrote
-    into 0.5/) gets that directory as its 0/ and its times shifted by the start: the solver reads 0/ and refuses
-    another startTime. True when the copy was changed."""
+    into 0.5/; or startFrom latestTime beside a later directory) gets that directory as its 0/ and its times shifted
+    by the start: the solver reads 0/ and refuses another start. Not when the start directory holds a mesh of its own
+    (mesh/parallel/cavity after redistributePar): that case stays as it is, and is refused. True when the copy was
+    changed."""
     c = supported.control(d)
+    mode = supported._words(c.get("startFrom", "startTime"))
     start, end = (float(c[k][0]) if k in c else 0.0 for k in ("startTime", "endTime"))
-    src = [x for x in _time_dirs(d) if float(x.name) == start and x.name != "0"]
-    if supported._words(c.get("startFrom", "startTime")) != "startTime" or start == 0.0 or not src:
+    times = sorted(_time_dirs(d), key=lambda x: float(x.name))
+    src = [x for x in times if float(x.name) == start] if mode == "startTime" else times[-1:] if mode == "latestTime" else []
+    if not src or float(src[0].name) == 0.0 or (src[0] / "polyMesh").exists():
         return False
-    for x in _time_dirs(d):
+    start = float(src[0].name)
+    for x in times:
         if x != src[0]:
             shutil.rmtree(x)
     src[0].rename(d / "0")
-    _rewrite(d / "system/controlDict", lambda t: t + f"\nstartTime 0;\nendTime {end - start:.12g};\n")
+    _rewrite(d / "system/controlDict", lambda t: t + f"\nstartFrom startTime;\nstartTime 0;\nendTime {end - start:.12g};\n")
     return True
 
 
