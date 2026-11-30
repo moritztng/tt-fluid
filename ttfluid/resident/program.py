@@ -331,11 +331,6 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     for name, get, put, sp in holders:
         put(wrap(name, get(), sp))
 
-    if getattr(solver, "adjust", False):
-        # the Courant number is a maximum over all cells, and the Machine's cross-core reduction is a sum
-        # (machine._lower, "reduce"); the time step would then be carried like the step counter (krylov.Var)
-        raise NotImplementedError(f"{solver.case.path}: system/controlDict adjustTimeStep yes runs on the CPU solver "
-                                  "only; the device program takes a fixed time step (set adjustTimeStep no)")
     solver.ops = tops
     if solver.turb is not None:
         solver.turb.ops = tops
@@ -355,8 +350,17 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
             store.append((krylov.Var(z(L.space)), [krylov.Var(o) for o in offs]))
         # the counter starts at -warm: the first warm + 1 solves all recompute (the transient), then one in amg_lag
         tops.amg_levels.lag = (amg_lag, krylov.Var(one * float(-amg_lag_warm)), store)
+    adjust = getattr(solver, "adjust", False)
+    if adjust:
+        # adjustTimeStep: the time step is carried like the step counter. The Courant number is a maximum over all
+        # cells (machine._lower_max). The step before the old one equals the step the last iteration took.
+        DT, AT = krylov.Var(one * float(solver.deltaT)), krylov.Var(one * float(getattr(solver, "averaged_time", 0.0)))
     tr.label(OUTER)
-    if getattr(solver, "averages", None):
+    if adjust:
+        solver.deltaT = solver.deltaT0 = DT.t
+        solver.first = 1.0 - np.minimum(IT.t, 1.0)       # setInitialDeltaT.H: before the first step of a run only
+        solver.averaged_time = AT.t                      # fieldAverage weights by time, not by steps
+    elif getattr(solver, "averages", None):
         solver.average_weight = 1.0 / (IT.t + 1.0)
     if getattr(solver, "ddt", None) == "backward":
         # the first step of a run is Euler: the second-order part is weighted by min(steps done, 1). A run started
@@ -397,6 +401,13 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     for i, (kind, perf) in enumerate(tops.perfs):
         tr.out(f"its{i}", perf.iterations.c[()])
         outs.append(f"its{i}")
+    if adjust:
+        dt, at = solver.deltaT, solver.averaged_time
+        DT.set(dt)
+        if isinstance(at, T):
+            AT.set(at)
+        tr.out("deltaT", DT.c[()])
+        outs.append("deltaT")
     it = IT.t + 1.0
     IT.set(it)
     tr.out("outer", IT.c[()])
