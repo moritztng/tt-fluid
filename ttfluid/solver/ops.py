@@ -304,6 +304,11 @@ class EllOps:
         cells, slots = np.nonzero(e.boundary & (self.gk >= lo) & (self.gk < s.stop - e.nCells))
         return cells, slots, self.gk[cells, slots] - lo
 
+    def patch_times(self, name, a, s):
+        """A constant over the faces of patch `name` times a scalar of the solution. The traced operators give the
+        constant the patch's space, which a traced scalar alone does not carry."""
+        return a * s
+
     def patch_flux(self, phi, name):
         """The flux through every face of patch `name`, out of the domain positive."""
         cells, slots, pos = self.patch_slots(name)
