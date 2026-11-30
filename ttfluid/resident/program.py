@@ -272,6 +272,26 @@ class SALevels(list):
     vshape = None
 
 
+def _outs_when_final(code):
+    """Move each output of the step up to where its value is final: behind its last definition and behind every loop
+    or branch that spans that point. A solve's iteration count is final when its loop ends, and written at the end of
+    the step it held one L1 tile on every core through everything after it (the U solves' counts through the whole
+    pressure solve). The row is the same: the encoder lays it out in the order of Program.outs."""
+    for name in [ins[1] for ins in code if ins[0] == "out" and ins[1] != "outer"]:
+        j = next(i for i, ins in enumerate(code) if ins[0] == "out" and ins[1] == name)
+        r = code[j][2]
+        pos = 1 + max((i for i in range(j) if r in uses_defs(code[i])[1]), default=j)
+        labels = {ins[1]: i for i, ins in enumerate(code) if ins[0] == "label"}
+        spans = [sorted((i, labels[ins[-1]])) for i, ins in enumerate(code) if ins[0] in ("jump", "jumpif")]
+        while True:
+            end = max((hi + 1 for lo, hi in spans if lo < pos <= hi), default=pos)
+            if end == pos:
+                break
+            pos = end
+        if pos < j:
+            code.insert(pos, code.pop(j))
+
+
 def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoothed=99, amg_stack=False, amg_lag=1, amg_lag_warm=0,
           amg_chip_cores=None, amg_depth=None, amg_min_core=0, phase=False, amg_vshape=None, start=None):
     """start: a saved state (name -> array, as a run leaves it) to start from in place of the solver's own."""
@@ -491,6 +511,7 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     IT.set(it)
     tr.out("outer", IT.c[()])
     outs.append("outer")
+    _outs_when_final(tr.code)
     # A diverged run ends here, at the first outer iteration with a residual that is not finite, and its history row
     # says which (run_mesh prints DIVERGED and exits 4). Without this exit no test of any loop is ever true again (a
     # comparison with NaN is false), so every solve of every later iteration runs to its maxIter: a run that looks
