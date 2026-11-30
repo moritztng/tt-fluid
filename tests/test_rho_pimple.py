@@ -158,3 +158,37 @@ def test_the_support_check_names_what_the_solver_refuses(tmp_path):
     assert [r[1:3] for r in supported.rho_pimple_refusals(case)] == [("PIMPLE consistent", "yes")]
     with pytest.raises(NotImplementedError, match="consistent"):
         open_case(case, backend="ell", log=lambda *a, **k: None)
+
+
+def _les(arm=None):
+    """The tutorial LES/pitzDaily of rhoPimpleFoam (12,225 cells, kEqn, three outer correctors, fixed-temperature
+    walls with a zeroGradient alphat, waveTransmissive outlet) in the part of it the solver has: Euler for backward,
+    div(phi,e) limitedLinear for LUST, hConst for eConst and a fixedValue inlet for turbulentInlet. Two steps from
+    OpenFOAM's own state at 0.002 s (tests/data/rhoPimpleLes), every linear solve at 1e-14 on both sides."""
+    s = open_case(DATA / "rhoPimpleLes", backend="ell", log=lambda *a, **k: None)
+    if arm == "rho":        # the k equation per unit mass, as the incompressible solver has it
+        s.turb.rhow = lambda x: x
+    if arm == "alphat":     # alphat's zeroGradient walls read as wall functions
+        s._alphat_zg = []
+    if arm == "K":          # the first step's old kinetic energy taken anew in every outer corrector
+        source = s._energy_source
+        s._energy_source = lambda K: (setattr(s, "_Kfirst", None), source(K))[1]
+    for _ in range(2):
+        s.step()
+    ref = np.load(DATA / "rhoPimpleLes_v2412.npz")
+    got = {"U": s.U.internal, "p": s.p.internal + s.p_offset, "e": s.thermo.he.internal, "rho": s.rho,
+           "k": s.turb.k.internal, "nut": s.turb.nut.internal}
+    return {name: np.abs(v - ref[f"{name}_2"]).max() / (np.ptp(ref["p_2"]) if name == "p" else np.abs(ref[f"{name}_2"]).max())
+            for name, v in got.items()}
+
+
+def test_les_steps_match_openfoam():
+    """OpenFOAM against itself with other linear solvers: at most 1.1e-12 (p); the host reads it to 2e-12."""
+    err = _les()
+    assert all(v < NACA_BAR for v in err.values()), err
+
+
+@pytest.mark.parametrize("arm,field", [("rho", "k"), ("alphat", "e"), ("K", "e")])
+def test_les_with_a_wrong_term_fails_the_bar(arm, field):
+    err = _les(arm)
+    assert err[field] > 100 * NACA_BAR, err

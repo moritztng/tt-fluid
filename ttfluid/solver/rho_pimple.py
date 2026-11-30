@@ -63,6 +63,7 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
             self._began, self._rD = self.time, rDeltaT
             self._rho0, self._p0, self._K0 = self.rho, self.p.internal.copy(), self._K
             self._rho0_b = self.rho_b
+            self._Kfirst = None
             for b in self.p.bc.values():      # waveTransmissive reads p.oldTime() on its patch
                 if hasattr(b, "old"):
                     b.old = b.value.copy()
@@ -71,20 +72,20 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
     def alphat(self):
         """alphat is the field correctNut stored at the end of the last step, with that step's density: rhoEqn.H has
         moved rho since."""
-        if self.turb is None or self._began is None:
+        if self._began is None:
             return super().alphat()
-        nut = self.turb.nut
-        return (self._rho0 * nut.internal / self.Prt,
-                {k: self._rho0_b[k] * b.value / self.Prt_b[k] for k, b in nut.bc.items()})
+        return self._alphat(self._rho0, self._rho0_b)
 
     def after_momentum(self, res):
         self.energy(res)
 
     def _energy_source(self, K):
         """dpdt - fvc::ddt(rho, K). OpenFOAM makes K's old level at its first use, after the first momentum predictor:
-        on the first step it is the new K."""
+        on the first step of a run it is the K of that step's first outer corrector."""
         w = float(self.time > 0) if self.steps is None else np.minimum(self.steps, 1.0)
-        dKdt = self._rD * (self.rho * K - self._rho0 * (w * self._K0 + (1.0 - w) * K))
+        if self._Kfirst is None:      # that first use: later outer correctors of the step keep it as the old level
+            self._Kfirst = K
+        dKdt = self._rD * (self.rho * K - self._rho0 * (w * self._K0 + (1.0 - w) * self._Kfirst))
         if not self._work:
             return self.dpdt - dKdt
         ops, p, pf = self.ops, self.p, self._pf

@@ -300,9 +300,11 @@ def vof_refusals(case):
 RHO_PIMPLE = {"transonic": ("no", "no"), "consistent": ("no", "no"), "SIMPLErho": ("no", "no")}
 
 
-def rho_pimple_refusals(case):
+def rho_pimple_refusals(case, full=False):
     """What rhoPimpleFoam's solver refuses at construction, read from the dictionaries: the PIMPLE switches of
-    RHO_PIMPLE, a residualControl of the outer correctors, a stored density (heRhoThermo) and adjustTimeStep."""
+    RHO_PIMPLE, a residualControl of the outer correctors, a stored density (heRhoThermo) and adjustTimeStep.
+    `full` adds what `refusals` and `check_thermo` name themselves (the time scheme, the energy's convection scheme
+    and the thermo model), for the tutorial census, which reads this list alone."""
     case = Path(case)
     alg = read_dict(case / "system/fvSolution").get("PIMPLE", {})
     out = [("system/fvSolution", f"PIMPLE {k}", v, want) for k, (want, default) in RHO_PIMPLE.items()
@@ -314,6 +316,17 @@ def rho_pimple_refusals(case):
         out.append(("constant/thermophysicalProperties", "thermoType type", _words(tt["type"]), "hePsiThermo"))
     if _words(control(case).get("adjustTimeStep", "no")) in _TRUE:
         out.append(("system/controlDict", "adjustTimeStep", "yes", "no"))
+    if full:
+        S = read_dict(case / "system/fvSchemes")
+        ddt = _words(S.get("ddtSchemes", {}).get("default", "Euler"))
+        if ddt != "Euler":
+            out.append(("system/fvSchemes", "ddtSchemes default", ddt, "Euler"))
+        he = "e" if _words(tt.get("energy", "")) == "sensibleInternalEnergy" else "h"
+        words = _words(lookup(S.get("divSchemes", {}), f"div(phi,{he})") or "").replace("bounded ", "").split()
+        if len(words) > 1 and words[1] not in ("upwind", "linear", "linearUpwind", "limitedLinear"):
+            out.append(("system/fvSchemes", f"divSchemes div(phi,{he})", words[1], "upwind | linear | linearUpwind | limitedLinear"))
+        out += [("constant/thermophysicalProperties", f"thermoType {k}", _words(tt.get(k, "")), " | ".join(ok))
+                for k, ok in THERMO.items() if k != "type" and _words(tt.get(k, "")) not in ok]
     return out
 
 

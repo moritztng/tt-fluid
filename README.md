@@ -174,8 +174,9 @@ with `ruff` and a full-history `gitleaks` scan.
   shipped. In fp32 the solver
   holds the pressure less the case's level, so its digits go to the variation: the aerofoil then meets its
   residualControl on the device (at iteration 2796). rhoPimpleFoam: Euler, energy in h or e, hePsiThermo, no
-  `transonic` or `consistent`, a fixed time step. It is graded in the host solver on the tutorials RAS/cavity and RAS/aerofoilNACA0012 (two time steps from
-  OpenFOAM's own state), see
+  `transonic` or `consistent`, a fixed time step. The LES model kEqn runs under it too. It is graded in the host solver on the tutorials RAS/cavity and
+  RAS/aerofoilNACA0012 and on LES/pitzDaily with Euler, hConst and a fixed inlet (two time steps from OpenFOAM's
+  own state; the LES tutorial as shipped needs backward, LUST on the energy and eConst, which are refused), see
   [docs/accuracy.md](docs/accuracy.md) section 7; its device program follows the host solver on the emulator and
   is not graded on a chip yet. In fp32 the enthalpy keeps about seven digits of its level, so a temperature field
   that varies by less than 1e-4 K is not resolved. Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
