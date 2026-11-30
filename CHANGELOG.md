@@ -114,6 +114,9 @@ All notable changes to this project are documented here. The format follows
   read -3.3 +- 4.9.
 - PBiCGStab's breakdown test compared against 1e-300, which is zero in fp32, so it could never stop a solve. It now
   uses the smallest magnitude of the precision.
+- `ttfluid.tools.tutorial_census` named k-epsilon, realizable k-epsilon and Spalart-Allmaras cases as unsupported
+  although the solver runs them. It now takes its list of models from the solver. When a case is refused at load, the
+  verdict shows the entry that was refused instead of the case path.
 
 ## [0.1.0] - 2026-10-19
 

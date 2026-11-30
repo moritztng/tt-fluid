@@ -97,7 +97,7 @@ python -m ttfluid.tools.tutorial_census path/to/case
 ```
 
 It prints `PASS` when the solver loads the case, or the first thing the case uses that tt-fluid does not have yet
-(for example `model: RAS kEpsilon` or `patch: cyclic`). Pointed at a directory of cases, such as OpenFOAM's
+(for example `model: RAS LRR` or `patch: cyclicAMI`). Pointed at a directory of cases, such as OpenFOAM's
 `tutorials/`, it lists every case and counts which missing features block the most of them.
 
 The defaults keep every vector in the cores' SRAM. pitzDaily needs 664 KB of each Blackhole core's 1.5 MB at 112 cells

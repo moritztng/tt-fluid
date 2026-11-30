@@ -28,7 +28,6 @@ from ttfluid.solver import fields, foamio, turbulence
 
 CHECKS = ("solver", "model", "patch", "bc", "fvOption", "scheme")
 SOLVERS = {"simpleFoam"}
-MODELS = {"laminar", "RAS kOmegaSST"}
 PATCHES = {"patch", "wall", "empty", "symmetry", "cyclic"}
 DIV = {"upwind", "linear", "linearUpwind", "linearUpwindV", "limitedLinear"}
 GRAD = {"Gauss linear", "cellLimited Gauss linear 1"}
@@ -36,7 +35,8 @@ LAPLACIAN = {"Gauss linear corrected", "Gauss linear limited corrected 1", "Gaus
 SNGRAD = {"corrected", "limited corrected 1", "limited 1"}
 FVOPTIONS = {"velocityDampingConstraint", "explicitPorositySource", "MRF"}
 # fields SimpleFoam reads, by model; a boundary condition on any other file in 0/ is never constructed
-FIELDS = {"laminar": ("U", "p"), "RAS kOmegaSST": ("U", "p", "k", "omega", "nut")}
+FIELDS = {"laminar": ("U", "p")} | {f"RAS {n}": ("U", "p") + m.names() for n, m in turbulence.MODELS.items()}
+MODELS = set(FIELDS)
 
 PATCH_WORDS = PATCHES | {"symmetryPlane", "wedge", "cyclic", "cyclicAMI", "cyclicACMI", "cyclicSlip", "cyclicPeriodicAMI",
                          "processor", "processorCyclic", "mappedPatch", "mappedWall", "overset", "nonuniformTransformCyclic"}
@@ -214,7 +214,9 @@ def census(case):
                        log=lambda *a, **k: None)
             r["verdict"] = "PASS"
         except Exception as e:  # noqa: BLE001 - whatever the solver raises is the finding
-            r["verdict"] = f"load: {type(e).__name__}: {str(e)[:120]}"
+            lines = str(e).split("\n")      # a refusal lists what it found under a line that names the case
+            why = " ".join(" ".join(lines[1:] or lines).split())
+            r["verdict"] = f"load: {type(e).__name__}: {why[:120]}"
     return r
 
 
