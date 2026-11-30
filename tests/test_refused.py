@@ -69,7 +69,6 @@ ENTRIES = [
      "limitU selectionMode cellZone"),
     (TRANSPORT, "transportModel  Newtonian;", "transportModel CrossPowerLaw;", "transportModel CrossPowerLaw"),
     (CONTROL, "application     simpleFoam;", "application rhoPimpleFoam;", "application rhoPimpleFoam"),
-    (CONTROL, FUNCS, "stop { type abort; }", "functions stop type abort"),
     (CONTROL, FUNCS, 'c { type coded; name c; codeExecute #{ mesh().lookupObjectRef<volVectorField>("U") *= 0.5; #}; }',
      "functions c type coded (lookupObjectRef)"),
     (CONTROL, FUNCS, "dt { type setTimeStep; deltaT 1; }", "functions dt type setTimeStep"),
@@ -252,6 +251,20 @@ def test_a_moving_mesh_is_refused_whatever_the_solver(tmp_path, app):
     assert named() == []
     (case / "constant/dynamicMeshDict").write_text("dynamicFvMesh dynamicMotionSolverFvMesh;\nsolver displacementLaplacian;\n")
     assert named() == [("constant/dynamicMeshDict", "dynamicFvMesh", "dynamicMotionSolverFvMesh")]
+
+
+def test_abort_is_refused_only_once_its_file_exists(tmp_path):
+    """OpenFOAM's abort object ends the run when its file appears; a case that has it and no such file loads."""
+    from ttfluid.solver import supported
+    case = _case(tmp_path, CONTROL, FUNCS, 'stop { type abort; } stop2 { type abort; file "<case>/ABORT"; }')
+    assert supported.function_objects(supported.control(case), case)[1:] == ([("stop", "abort"), ("stop2", "abort")], [])
+    assert [r[1] for r in supported.function_objects(supported.control(case))[2]] == ["abort", "abort"]
+    (case / "ABORT").touch()
+    assert [r[:3] for r in supported.refusals(case)] == [(CONTROL, "functions stop2 type", "abort")]
+    (case / "ABORT").unlink()
+    (case / "stop").touch()
+    with pytest.raises(NotImplementedError, match=re.escape(f"{CONTROL}: functions stop type abort")):
+        SimpleFoam(case, backend="ell")
 
 
 def test_field_average_is_read_in_a_transient_case_and_must_resolve(tmp_path):

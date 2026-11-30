@@ -180,10 +180,17 @@ def _code(d):
                     for v in d.values())
 
 
-def function_objects(control):
+def _abort_file(case, name, d):
+    """The file an `abort` function object watches (abort.C read: `file`, else <case>/<name>)."""
+    f = _words(d.get("file", f"<case>/{name}")).strip('"')
+    return Path(re.sub(r"<case>|\$\{?FOAM_CASE\}?", str(case), f))
+
+
+def function_objects(control, case=None):
     """controlDict's enabled function objects as (run, skipped, refused): `run` {name: entry} of the kinds the solver
     computes for this application, `skipped` [(name, type)] it leaves out, `refused` [(key, value, implemented)]:
-    the kinds that change the solve, and a kind it computes with an entry that did not resolve."""
+    the kinds that change the solve, and a kind it computes with an entry that did not resolve. `abort` ends a run
+    only once its file exists, so with the case directory given it is skipped while there is none."""
     run, skipped, refused = {}, [], []
     kinds = FUNCTIONS[_words(control.get("application", "simpleFoam")) in TRANSIENT + VOF]
     for name, d in (control.get("functions") or {}).items():
@@ -191,7 +198,9 @@ def function_objects(control):
             continue
         typ = _words(d.get("type", "(no type)"))
         writes = CODED_WRITES.search(_code(d)) if typ == "coded" else None
-        if typ in FUNCTIONS_REFUSED or writes:
+        if typ == "abort" and case is not None and not _unresolved(d) and not _abort_file(case, name, d).exists():
+            skipped.append((name, typ))
+        elif typ in FUNCTIONS_REFUSED or writes:
             refused.append((f"functions {name} type", f"{typ} ({writes.group(0)})" if writes else typ,
                             "function objects that leave the solution alone"))
         elif "type" not in d and any(u.startswith("#include ") for u in _unresolved(d)):
@@ -324,7 +333,7 @@ def vof_refusals(case):
     out += start_time(case) + moving_mesh(case) + [(f, "(the file)", what, "a case without it") for f, what in (
         ("constant/MRFProperties", "a rotating zone"), ("constant/porosityProperties", "a porous zone")) if (case / f).exists()]
     out += [(f, f"{name} type", typ, "no fvOption with interFoam") for f, name, typ, _ in fv_options(case)]
-    return out + [("system/controlDict", *r) for r in function_objects(control(case))[2]]
+    return out + [("system/controlDict", *r) for r in function_objects(control(case), case)[2]]
 
 
 def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="ell"):
@@ -460,7 +469,7 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
                 if isinstance(z, dict) and "cellZone" in z and active(z)]
 
     if (case / "system/controlDict").exists():
-        out += [("system/controlDict", *r) for r in function_objects(control(case))[2]]
+        out += [("system/controlDict", *r) for r in function_objects(control(case), case)[2]]
 
     tp = case / "constant/transportProperties"
     model = _words(read_dict(tp).get("transportModel", "Newtonian")) if tp.exists() else "Newtonian"

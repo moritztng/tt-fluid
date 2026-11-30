@@ -379,15 +379,20 @@ class FlowRateInletVelocity(FixedValue):
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
         self.mass = "massFlowRate" in entry
-        q = entry.get("massFlowRate" if self.mass else "volumetricFlowRate")
-        q = [] if q is None else [str(x) for x in q] if isinstance(q, (list, tuple)) else str(q).split()
+        rate = entry.get("massFlowRate" if self.mass else "volumetricFlowRate")
+        q = [] if rate is None or isinstance(rate, dict) else [str(x) for x in rate] if isinstance(rate, (list, tuple)) else str(rate).split()
         if q[:1] == ["constant"]:
             q = q[1:]
         extrapolate = entry.get("extrapolateProfile", "false")
         extrapolate = str(extrapolate[0] if isinstance(extrapolate, (list, tuple)) else extrapolate)
         if len(q) != 1 or not _isnum(q[0]) or extrapolate in ("true", "yes", "on") or entry.get("rho", "rho") != "rho":
-            raise NotImplementedError(f"flowRateInletVelocity patch {patch.name}: only a constant volumetricFlowRate "
-                                      "or massFlowRate (of the field rho) with the uniform profile")
+            key, v = ("extrapolateProfile", extrapolate) if extrapolate in ("true", "yes", "on") else \
+                ("rho", entry.get("rho")) if entry.get("rho", "rho") != "rho" else \
+                ("massFlowRate" if self.mass else "volumetricFlowRate",
+                 "type " + " ".join(map(str, rate.get("type", ["(none)"]))) if isinstance(rate, dict) else " ".join(q))
+            from .supported import Refused
+            raise Refused(patch.name, [("0/U", f"{patch.name} {key}", str(v), "a constant volumetricFlowRate or "
+                                        "massFlowRate (of the field rho) with the uniform profile")])
         self.target = -patch.nf * (float(q[0]) / patch.magSf.sum())
         self.rho = None           # massFlowRate: a function giving the density on this patch
         self.times = None         # and the operators' patch_times for this patch, both set by the solver
