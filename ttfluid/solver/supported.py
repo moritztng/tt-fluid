@@ -18,13 +18,20 @@ GRAD = ("Gauss linear", "cellLimited Gauss linear 1")      # the limited one on 
 SNGRAD = ("corrected", "orthogonal")
 # time schemes by application; the transient ones run a fixed time step and one outer corrector
 TRANSIENT = ("icoFoam", "pisoFoam", "pimpleFoam")
+COMPRESSIBLE = ("rhoSimpleFoam",)
+# constant/thermophysicalProperties thermoType, the values implemented per entry
+THERMO = {"type": ("hePsiThermo",), "mixture": ("pureMixture",), "transport": ("const",), "thermo": ("hConst",),
+          "equationOfState": ("perfectGas",), "specie": ("specie",),
+          "energy": ("sensibleInternalEnergy", "sensibleEnthalpy")}
 DDT = {False: ("steadyState",), True: ("Euler", "backward")}
 INTERPOLATION = ("linear",)
 # the fields each turbulence model convects, beside U (laminar: none)
 TRANSPORTED = {"kOmegaSST": ("k", "omega"), "kEpsilon": ("k", "epsilon"), "realizableKE": ("k", "epsilon"),
                "SpalartAllmaras": ("nuTilda",), "Smagorinsky": (), "WALE": (), "kEqn": ("k",)}
 FVOPTIONS = ("velocityDampingConstraint", "explicitPorositySource")
-FVOPTION_SELECTION = {"velocityDampingConstraint": ("all",), "explicitPorositySource": ("cellZone",)}
+FVOPTIONS_COMPRESSIBLE = ("limitTemperature",)
+FVOPTION_SELECTION = {"velocityDampingConstraint": ("all",), "explicitPorositySource": ("cellZone",),
+                      "limitTemperature": ("all",)}
 FVOPTION_FILES = ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints")
 # controlDict function objects by what they do to a run. The solver computes the first kinds itself; the second kinds
 # change the solution or end the run, so a case with one is refused; any other kind only writes output and is skipped
@@ -124,15 +131,15 @@ def function_objects(control, kinds=FUNCTIONS):
 
 def _div(tokens, field, rank, grads):
     """None when `[bounded] Gauss <scheme> [argument]` is implemented for a field of this rank, else what is.
-    linearUpwind names a gradSchemes entry by one word (`Gauss linear` names `Gauss`, which is `default`); the solver
-    takes the gradient of the field itself, so the two must be the same scheme."""
+    linearUpwind names a gradSchemes entry by one word (`Gauss linear` names `Gauss`, which is `default`), and the
+    convection term takes that gradient whatever grad(field) is (`lu_limited`)."""
     t = list(tokens or ["none"])
     t = t[1:] if t[0] == "bounded" else t
     ok = "[bounded] Gauss " + " | ".join(DIV[rank])
     if t[0] != "Gauss" or len(t) < 2 or t[1] not in DIV[rank]:
         return ok
-    if t[1].startswith("linearUpwind") and (len(t) < 3 or lookup(grads, t[2]) != lookup(grads, f"grad({field})")):
-        return f"{t[1]} with the gradient scheme of grad({field})"
+    if t[1].startswith("linearUpwind") and (len(t) < 3 or _words(lookup(grads, t[2]) or "") not in GRAD):
+        return f"{t[1]} <a gradSchemes entry that is {' | '.join(GRAD)}>"
     if t[1] == "limitedLinear" and not (len(t) == 3 and re.fullmatch(r"[0-9.eE+-]+", t[2])):
         return "limitedLinear <k>"
     return None
@@ -156,6 +163,25 @@ def sn_grad(case):
     return names.pop() if len(names) == 1 and names <= set(SNGRAD) else None
 
 
+def lu_limited(schemes, field):
+    """Whether div(phi,field)'s linearUpwind takes the cellLimited gradient; None when the term is not linearUpwind
+    or names the scheme grad(field) has anyway."""
+    t = [x for x in lookup(schemes.get("divSchemes", {}), f"div(phi,{field})") or [] if x != "bounded"]
+    grads = schemes.get("gradSchemes", {})
+    if len(t) < 3 or not t[1].startswith("linearUpwind") or lookup(grads, t[2]) == lookup(grads, f"grad({field})"):
+        return None
+    return _words(lookup(grads, t[2])) == GRAD[1]
+
+
+def check_thermo(case, d):
+    """Raise Refused for a thermoType entry that is not implemented."""
+    tt = d.get("thermoType", {})
+    r = [("constant/thermophysicalProperties", f"thermoType {k}", _words(tt.get(k, "(no entry)")), " | ".join(ok))
+         for k, ok in THERMO.items() if _words(tt.get(k, "")) not in ok]
+    if r:
+        raise Refused(case, r)
+
+
 def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="ell"):
     """[(file, key, value, implemented)] of every dictionary entry of `case` the solver does not implement.
     `transported`: the fields with a convection term (U first); `backend`: cellLimited gradients need 'ell'."""
@@ -170,7 +196,7 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
         if _words(v) not in DDT[transient]:
             bad(f"ddtSchemes {key}", v, " | ".join(DDT[transient]) + f" for {app}")
     for key, v in S.get("gradSchemes", {}).items():
-        w, named = _words(v), re.fullmatch(r"grad\(\w+\)", key)
+        w, named = _words(v), key != "default"      # grad(field), or a name a linearUpwind scheme refers to
         if w not in (GRAD if named else GRAD[:1]):
             bad(f"gradSchemes {key}", v, " | ".join(GRAD) if named else GRAD[0])
         elif w == GRAD[1] and backend != "ell":
@@ -181,7 +207,8 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
         ok = _div(lookup(divs, key), name, "scalar" if i else "vector", S.get("gradSchemes", {}))
         if ok:
             bad(f"divSchemes {key}", lookup(divs, key) or "(no entry)", ok)
-    key = "div((nuEff*dev2(T(grad(U)))))"
+    compressible = app in COMPRESSIBLE
+    key = "div(((rho*nuEff)*dev2(T(grad(U)))))" if compressible else "div((nuEff*dev2(T(grad(U)))))"
     if app != "icoFoam" and _words(lookup(divs, key) or "") != "Gauss linear":    # icoFoam has no stress term
         bad(f"divSchemes {key}", lookup(divs, key) or "(no entry)", "Gauss linear")
     sn = sn_grad(case)
@@ -214,12 +241,17 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
             w = _words(simple[key])
             if (w not in (_TRUE if want else _FALSE)) if isinstance(want, bool) else (float(w) != want):
                 out.append(("system/fvSolution", f"SIMPLE {key}", w, {True: "yes", False: "no"}.get(want, want)))
+    if compressible:      # pcEqn.H (SIMPLEC) and the density bounds of older cases are not written
+        for key in ("consistent", "rhoMin", "rhoMax"):
+            if key in simple and _words(simple[key]) not in _FALSE:
+                out.append(("system/fvSolution", f"SIMPLE {key}", _words(simple[key]), "no entry"))
 
     for f, name, typ, d in fv_options(case):
         c = d.get(f"{typ}Coeffs", d)
         mode = _words(c.get("selectionMode", d.get("selectionMode", "all")))
-        if typ not in FVOPTIONS:
-            out.append((f, f"{name} type", typ, " | ".join(FVOPTIONS)))
+        known = FVOPTIONS + (FVOPTIONS_COMPRESSIBLE if compressible else ())
+        if typ not in known:
+            out.append((f, f"{name} type", typ, " | ".join(known)))
         elif mode not in FVOPTION_SELECTION[typ]:
             out.append((f, f"{name} selectionMode", mode, " | ".join(FVOPTION_SELECTION[typ])))
 

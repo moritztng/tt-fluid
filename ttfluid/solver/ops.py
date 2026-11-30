@@ -200,6 +200,8 @@ class EllOps:
         self.device = None        # a device.DeviceSpmv: the pressure solve's SpMV runs on it, and with
         self.device_all = False   # device_all every linear solve's SpMV (U, k, omega BiCGStab too)
         self.grad_limit = set()   # fields whose grad is cellLimited Gauss linear 1 (fvSchemes gradSchemes)
+        self.lu_limit = {}        # field -> whether its linearUpwind gradient is the limited one, where that is
+                                  # not grad(field)'s own scheme (supported.lu_limited)
 
     @staticmethod
     def krylov(symmetric):
@@ -352,8 +354,9 @@ class EllOps:
             out[r] = _vdot(self.e.Sf[r], self._interp_host(T, Tb, r, g))
         return out
 
-    def grad(self, field):
-        """Gauss linear gradient and its patch values (normal part replaced by the patch snGrad, as gaussGrad)."""
+    def grad(self, field, limited=None):
+        """Gauss linear gradient and its patch values (normal part replaced by the patch snGrad, as gaussGrad).
+        limited: cellLimited or not; by default as gradSchemes says for the field."""
         e = self.e
         x = field.internal
         xb = {k: b.value for k, b in field.bc.items()}
@@ -374,7 +377,7 @@ class EllOps:
                 else:
                     g[r] = self.rowsum(e.Sf[r][..., :, None] * xf[..., None, :]) / e.V[r, None, None]
             del xf
-        if getattr(field, "name", None) in self.grad_limit:
+        if getattr(field, "name", None) in self.grad_limit if limited is None else limited:
             g = self._cell_limited(field, g)
         gb = {}
         for k, b in field.bc.items():
@@ -602,7 +605,7 @@ class EllOps:
         M.bdiag, M.bsrc = self._scale_bc(pf, ic, bc)
         del pf
         if scheme in ("linearUpwind", "linearUpwindV"):
-            g, _ = self.grad(field)
+            g, _ = self.grad(field, self.lu_limit.get(getattr(field, "name", None)))
             up_self = np.where(own, phiO > 0, phiO <= 0)
             if hasattr(x, "space") or hasattr(g, "space") or hasattr(phi, "space"):
                 ff = self._lu_flux(x, g, phi, phiO, own, up_self, scheme, None, e.dother, e.dself)
@@ -780,6 +783,12 @@ class EllMatrix:
 
     def A(self):
         return (self.diag + self.bdiag_av()) / self.e.V
+
+    def explicit(self):
+        """A psi - source over the cells of a scalar: the operator applied to its own field, which turns an fvm term
+        into the fvc one (times the volume)."""
+        x = self.psi.internal
+        return (self.diag + self._rs(self.bdiag)) * x + self.offx(x) - self._rs(self.bsrc) - self.source
 
     def H(self):
         x = self.psi.internal
