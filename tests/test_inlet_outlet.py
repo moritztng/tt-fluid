@@ -8,7 +8,10 @@ totalPressure: the same case with p totalPressure (p0 0) on the open patch (simp
 inletOutlet with inflow: the same open patch with k-omega SST, k and omega inletOutlet on it (inletValue 0.2 and 5),
 turned DarcyForchheimer zone. OpenFOAM restarted from its own iteration-1 fields and flux (tests/data/simpleCarOpenSST),
 two iterations (simpleCarOpenSST_v2412.npz): a restart, because the patch's valueFraction is not in the files and both
-codes then start it at zero."""
+codes then start it at zero.
+
+flowRateInletVelocity: the porous case as shipped with its inlet given as a volumetric flow rate
+(simpleCarFlow_v2412.npz)."""
 import shutil
 from pathlib import Path
 
@@ -142,3 +145,64 @@ def test_arm_inflow_fraction_always_current(tmp_path, monkeypatch):
     """The fraction taken from the current flux at every use: grad(k) must see the stored one."""
     monkeypatch.setattr(fields.InletOutlet, "_w", lambda self: fields._inflow(self))
     assert run_sst(make_sst(tmp_path))["k"] > 1e-5
+
+
+def run_flow_rate(tmp_path):
+    """The shipped porous car with the inlet as flowRateInletVelocity, 0.9 m3/s = 3 m/s, over a file value of 10 m/s:
+    iterations 1-3, simpleCarFlow_v2412.npz."""
+    c = tmp_path / "simpleCarFlow"
+    shutil.copytree(DATA / "simpleCarPorous", c)
+    shutil.copy(c / "system/fvOptions.shipped", c / "system/fvOptions")
+    u = (c / "0/U").read_text()
+    new = u.replace("type            fixedValue;", "type            flowRateInletVelocity;\n        volumetricFlowRate 0.9;", 1)
+    assert new != u
+    (c / "0/U").write_text(new)
+    ref = np.load(DATA / "simpleCarFlow_v2412.npz")
+    s = SimpleFoam(c, turbulence=False, backend="ell", log=lambda *a, **k: None)
+    assert type(s.U.bc["inlet"]) is fields.FlowRateInletVelocity
+    err = 0.0
+    for it in (1, 2, 3):
+        s.iterate()
+        for name, x in (("U", s.U.internal), ("p", s.p.internal)):
+            r = ref[f"{it}/{name}"]
+            err = max(err, np.abs(x - r).max() / np.abs(r).max())
+    return err
+
+
+def test_flow_rate_inlet(tmp_path):
+    assert run_flow_rate(tmp_path) < 1e-9
+
+
+def test_arm_flow_rate_keeps_file_value(tmp_path, monkeypatch):
+    monkeypatch.setattr(fields.FlowRateInletVelocity, "update_coeffs", lambda self: None)
+    assert run_flow_rate(tmp_path) > 1e-2
+
+
+def test_arm_flow_rate_set_before_first_flux(tmp_path, monkeypatch):
+    """OpenFOAM makes the first flux from the file's value; the rate applies from the first matrix on."""
+    init = fields.FlowRateInletVelocity.__init__
+
+    def early(self, *a):
+        init(self, *a)
+        self.value = self.target.copy()
+    monkeypatch.setattr(fields.FlowRateInletVelocity, "__init__", early)
+    assert run_flow_rate(tmp_path) > 1e-4
+
+
+def test_arm_flow_rate_set_after_first_gradient(tmp_path, monkeypatch):
+    """The momentum matrix is built before grad(U) is taken, so the first gradient already sees the rate."""
+    from ttfluid.solver import ops
+    grad, seen = ops.EllOps.grad, []
+
+    def late(self, f):
+        b = f.bc.get("inlet")
+        if isinstance(b, fields.FlowRateInletVelocity) and not seen:
+            seen.append(1)
+            now, b.value = b.value, np.broadcast_to([10.0, 0.0, 0.0], b.value.shape).astype(b.value.dtype)
+            try:
+                return grad(self, f)
+            finally:
+                b.value = now
+        return grad(self, f)
+    monkeypatch.setattr(ops.EllOps, "grad", late)
+    assert run_flow_rate(tmp_path) > 1e-7
