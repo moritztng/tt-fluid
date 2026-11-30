@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- buoyantSimpleFoam runs on the device. The tutorial buoyantCavity (78,750 cells) run to 10000 iterations on one
+  Blackhole chip gives the heat through the hot and cold wall within 0.07 % and 0.05 % of OpenFOAM v2412's, where
+  OpenFOAM itself moves 0.14 % and 0.37 % over its last 1000 iterations. A device program without the buoyancy
+  flux reads 15.2 W where OpenFOAM has 36.0 W. In fp32 the pressure rise of a closed volume is kept in p, so p_rgh
+  keeps its digits for the 1 Pa that drives the flow.
+- rhoSimpleFoam in fp32 holds the pressure less the case's level by default. The tutorial aerofoilNACA0012 then
+  meets its own residualControl on the device (iteration 2796) with Cd 4e-9 from OpenFOAM's at that iteration.
 - rhoSimpleFoam runs the tutorial squareBend in the host solver: the transonic pressure equation (`transonic yes`
   with `div(phid,p) Gauss upwind`), SIMPLEC (`consistent yes`), `flowRateInletVelocity` with a `massFlowRate`,
   k-epsilon with a variable density, `turbulentMixingLengthDissipationRateInlet`, heRhoThermo and Sutherland
@@ -85,7 +92,7 @@ All notable changes to this project are documented here. The format follows
   exactly: after two steps of the tutorial the emulator's generator state equals the fp32 CPU solver's bit for bit
   and the inlet values agree to 1.6e-6 m/s (U 4.8e-4; another seed fails), and the inlet's rms is
   fluctuationScale |ref| with either generator (0.2, 0.1, 0.1 m/s to 0.5 %). Not run on a chip yet.
-- buoyantSimpleFoam in the float64 host solver (not on the device yet, where it is refused by name): p_rgh with the
+- buoyantSimpleFoam in the float64 host solver: p_rgh with the
   buoyancy flux, fixedFluxPressure, the closed-volume pressure level from the initial mass, heRhoThermo, the work of
   gravity in the energy equation, nutUWallFunction, limitedLinear on the velocity. One iteration of the tutorial
   buoyantCavity from OpenFOAM v2412's own state reads OpenFOAM to 1.3e-7 (bar 1e-6; two converged OpenFOAM solves
