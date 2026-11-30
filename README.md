@@ -161,8 +161,8 @@ with `ruff` and a full-history `gitleaks` scan.
 
 - Incompressible flow only. Steady: simpleFoam with k-omega SST on the device (steady laminar runs on the CPU solver).
   Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme, a fixed time step and one outer
-  corrector, laminar or k-omega SST. backward has run on the emulator of the device program, not on a chip yet. Not
-  yet on the device: adjustable time steps, more than one PIMPLE outer corrector, LES. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
+  corrector, laminar or k-omega SST. Not yet on the device: adjustable time steps, more than one PIMPLE outer
+  corrector, LES. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
 - Boundary conditions: fixedValue, uniformFixedValue, zeroGradient, fixedGradient, inletOutlet, noSlip, slip,
   symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions. Cyclic and wedge
   patches are not supported yet.

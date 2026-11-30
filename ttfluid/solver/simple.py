@@ -124,6 +124,8 @@ class SimpleFoam:
         supported.check(self.case.path, transported=("U",) + supported.TRANSPORTED.get(model, ()),
                         turbulence=turbulence, backend=backend)
         self.mesh = m = case_mesh(self.case.path, merge_patches)
+        if supported.sn_grad(self.case.path) == "orthogonal":
+            m.orthogonal_schemes()
         self.log = log
         self.matrix_hook = None
         self.ops = EllOps(m, dtype, ell_order, chunk=chunk) if backend == "ell" else FaceOps(m, dtype)
