@@ -21,7 +21,7 @@ TRANSPORTED = {"kOmegaSST": ("k", "omega")}                 # the fields a turbu
 FVOPTIONS = ("velocityDampingConstraint",)
 FVOPTION_FILES = ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints")
 # SIMPLE switches solutionControl reads that change the algorithm, with the only value implemented
-SIMPLE = {"nNonOrthogonalCorrectors": 0, "momentumPredictor": True, "frozenFlow": False, "transonic": False}
+SIMPLE = {"momentumPredictor": True, "frozenFlow": False, "transonic": False}
 _TRUE, _FALSE = ("yes", "true", "on", "y", "t"), ("no", "false", "off", "n", "f", "none")
 
 
@@ -165,10 +165,11 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
 
     simple = read_dict(case / "system/fvSolution").get("SIMPLE", {})
     for key, want in SIMPLE.items():
-        if key in simple:
-            w = _words(simple[key])
-            if (w not in (_TRUE if want else _FALSE)) if isinstance(want, bool) else (float(w) != want):
-                out.append(("system/fvSolution", f"SIMPLE {key}", w, {True: "yes", False: "no"}.get(want, want)))
+        if key in simple and _words(simple[key]) not in (_TRUE if want else _FALSE):
+            out.append(("system/fvSolution", f"SIMPLE {key}", _words(simple[key]), "yes" if want else "no"))
+    n = _words(simple.get("nNonOrthogonalCorrectors", "0"))
+    if not re.fullmatch(r"\d+", n):
+        out.append(("system/fvSolution", "SIMPLE nNonOrthogonalCorrectors", n, "an integer >= 0"))
 
     for f, name, typ, d in fv_options(case):
         c = d.get(f"{typ}Coeffs", d)

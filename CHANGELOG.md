@@ -27,9 +27,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 - Laplacian and snGrad schemes `uncorrected`, `orthogonal`, `limited corrected <psi>` and its old spelling `limited
-  <psi>`, per field as `fvSchemes` states them. Against OpenFOAM v2412 on a channel sheared by 40 and by 70 degrees,
-  three iterations agree to 6e-13; the same case solved with the full correction is off by 6e-2. CPU reference solver;
-  the device program is not checked with them yet.
+  <psi>`, per field as `fvSchemes` states them, and `nNonOrthogonalCorrectors` in the pressure step. Against OpenFOAM
+  v2412 on a channel sheared by 40 and by 70 degrees, three iterations agree to 2e-12; the same case solved with the
+  full correction is off by 6e-2, with no corrector instead of two it fails as well. `limited corrected 0.33` has run
+  on a Blackhole chip (pitzDaily with a symmetry patch); the others on the CPU reference solver and, for one
+  corrector, the emulator.
 - A measured whole-Galaxy cost row: 16 HPC_motorbike Small cases at once on the 32 chips of a Blackhole Galaxy in
   333.3 s, $0.0465 per case, 2.00x cheaper than an H100 server with eight cases per GPU ($0.0930). Raw logs, clocks,
   power and eight graded histories (Cd -4.2 +- 4.7 counts against the 12.5 bar) are in

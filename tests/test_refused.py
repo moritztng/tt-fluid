@@ -54,7 +54,7 @@ ENTRIES = [
     (SCHEMES, "default         corrected;", "default faceCorrected;", "snGradSchemes default faceCorrected"),
     (SCHEMES, "default         linear;", "default cubic;", "interpolationSchemes default cubic"),
     (SCHEMES, "method          meshWave;", "method Poisson;", "wallDist method Poisson"),
-    (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 2;", "SIMPLE nNonOrthogonalCorrectors 2"),
+    (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors -1;", "SIMPLE nNonOrthogonalCorrectors -1"),
     (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 0; momentumPredictor no;", "SIMPLE momentumPredictor no"),
     (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 0; frozenFlow yes;", "SIMPLE frozenFlow yes"),
     ("system/fvOptions", None, OPTION % "momentumSource { type meanVelocityForce; selectionMode all; fields (U); Ubar (10 0 0); }",
@@ -94,11 +94,11 @@ def test_every_refusal_of_a_case_is_named_at_once(tmp_path):
     from ttfluid.solver.supported import Refused
     case = _case(tmp_path, SCHEMES, "default         steadyState;", "default Euler;")
     f = case / SOLUTION
-    f.write_text(f.read_text().replace("nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 1;"))
+    f.write_text(f.read_text().replace("nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 1; frozenFlow yes;"))
     with pytest.raises(Refused) as e:
         SimpleFoam(case)
     assert [x[:3] for x in e.value.entries] == [(SCHEMES, "ddtSchemes default", "Euler"),
-                                                (SOLUTION, "SIMPLE nNonOrthogonalCorrectors", "1")]
+                                                (SOLUTION, "SIMPLE frozenFlow", "yes")]
 
 
 @pytest.mark.parametrize("case", ["cases/pitzDaily", "tests/data/case_dicts/small/raw", "tests/data/case_dicts/occ/raw"])
