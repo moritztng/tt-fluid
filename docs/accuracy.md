@@ -491,6 +491,28 @@ show it.
 own blockMeshDict) runs 100 iterations in 14.1 s on one Blackhole chip at 1350 MHz, three runs within a millisecond
 of each other. This is a timing: the comparison with OpenFOAM above is on the mesh as shipped.
 
+**squareBend, one iteration.** The tutorial squareBend adds the transonic pressure equation, SIMPLEC, a mass-flow
+inlet, k-epsilon with wall functions, heRhoThermo and Sutherland transport. On a 1,775-cell mesh of its geometry,
+started from OpenFOAM's iteration-1 fields with both sides at 1e-14 linear tolerances, the fp64 host solver's next
+iteration differs from OpenFOAM's by at most 3.2e-13 of each field's scale (U 5.7e-14, p 6.3e-14, e 8.8e-15,
+rho 3.6e-15, k 1.1e-13, epsilon 7.8e-14, nut 2.5e-13, alphat 3.2e-13). The bar is 1e-9 (`tests/test_square_bend.py`).
+Four wrong pieces fail it: SIMPLE's corrector for SIMPLEC, the pressure equation without the convection of p, an
+inlet velocity from each face's density, and a Sutherland temperature of 110.4 K for 116 K. The same comparison with
+`transonic no`, with and without `consistent`, and over the first two iterations from the tutorial's uniform start,
+reads 5e-13 or less.
+
+**squareBend, the tutorial's mesh.** On its own 112,000 cells, from the shipped start and at 1e-14 linear tolerances
+on both sides, the first 12 iterations agree with OpenFOAM to 1.6e-9 of each field's scale or better (worst: nut at
+iteration 2; 4.8e-11 at iteration 12).
+
+**squareBend as shipped needs a tighter relTol on the host.** The tutorial solves every equation with GAMG to
+`relTol 0.1`. The host solver uses Krylov methods, and a Krylov solve stopped that early leaves k negative where it
+is small (k spans four decades in this case): k is bounded from iteration 5 and the run diverges at iteration 24.
+`relTol 0.01` fails the same way. With `relTol 1e-6`, `tolerance 1e-12` and `maxIter 20000` in `system/fvSolution`
+the run converges as OpenFOAM's does: at iteration 100, where both are still converging (residual of e 3e-3), the
+fields differ from OpenFOAM's shipped run by 0.1 % to 0.5 % rms of their scale (U 9.8e-4, p 3.1e-3, T 9.0e-4,
+k 4.6e-3). The case does not run on the device yet.
+
 ## 8. Buoyant flow against OpenFOAM v2412 (buoyantSimpleFoam, buoyantCavity)
 
 Host solver in float64 only; the device does not run this solver yet.
@@ -513,3 +535,26 @@ iterations with a residual of 2.9e-10.
 The gate fails when it should: without the work of gravity in the energy equation h is off by more than 1e-5,
 without the buoyancy flux U is off by more than 1e-3. A velocity corrector that takes the flux of the unrelaxed
 pressure reads 4.2e-3 in U.
+
+## 9. Solver tolerances below single precision
+
+Shipped cases often ask a linear solve for more than fp32 holds: `tolerance 1e-8; relTol 0` on PBiCGStab (the bump2D
+tutorial), or a fixed iteration count with `tolerance 0` (the HPC cavity). In fp64 that costs iterations. In fp32 the
+residual stops at the rounding error of `b - A x`, and a BiCGStab that keeps going divides by dot products that are
+noise around zero: pitzDaily with bump2D's entry went NaN at iteration 202.
+
+A Krylov solve now also ends when its normalised residual is under
+
+    eps (sum|d x| + sum|b|) / normFactor / 256
+
+with `d` the matrix diagonal, `x` the starting field and `eps` the machine epsilon of the arithmetic, and it ends on a
+BiCGStab denominator that is exactly zero. The first factor is about where the true residual stops; the 1/256 is there
+because x still improves for some ten iterations after the residual the solver tracks has passed that point.
+
+Measured on 36 systems taken from fp32 runs of pitzDaily and bump2D (U, k and omega at four stages of each run),
+against the float64 solution of the same matrix: x at the exit is within 1.3 times the error of the best iterate the
+solve ever had (3.3 times at 1/64). Of 330 solves started from perturbed fields, 329 reach the exit and one ends on
+the zero denominator, at its best iterate. A tolerance the arithmetic can reach is met exactly as before. In fp64 the
+exit sits near 1e-18 and no case reaches it.
+
+`--floor 0` on `ttfluid run` gives the solvers without the exit; an image lowered before this change is that program.

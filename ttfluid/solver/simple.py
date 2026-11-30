@@ -316,12 +316,16 @@ class SimpleFoam:
             phiHbyA = phiHbyA + ops.interp(rAU) * ddt_corr
         if self.mrf is not None:                                           # MRF.makeRelative(phiHbyA)
             phiHbyA = phiHbyA * self.mrf_keep - self.mrf_flux
+        phid = self._phid(phiHbyA)          # transonic: (the flux of p's convection, what phiHbyA gives up to it)
         rAtU = rAU
         if self.consistent:
             rAtU = 1.0 / (1.0 / rAU - UEqn.H1())
             gp, _ = ops.grad(p)
-            phiHbyA = phiHbyA + ops.interp(rAtU - rAU) * ops.snGrad(p, gp) * ops.magSf
+            phiHbyA = phiHbyA + self._rAUf(rAtU - rAU) * ops.snGrad(p, gp) * ops.magSf
             HbyA = HbyA - (rAU - rAtU)[:, None] * gp
+        if phid is not None:
+            phid, moved = phid
+            phiHbyA = phiHbyA - moved
         for n, b in p.bc.items():                                          # constrainPressure
             if isinstance(b, FixedFluxPressure):
                 b.set_flux_gradient(ops.patch_flux(phiHbyA, n), U, rAtU)
@@ -332,8 +336,11 @@ class SimpleFoam:
         for corr in range(self.nNonOrth + 1):
             if corr:
                 self._phase("p_asm")
-            pEqn = ops.laplacian(rAtUf, p)
-            add_source(pEqn, divHbyA)
+            pEqn = lap = ops.laplacian(rAtUf, p)
+            if phid is None:
+                add_source(pEqn, divHbyA)
+            else:
+                pEqn = self._transonic_p(phid, lap, divHbyA)
             if self.pref is not None:             # setReference: source += diag * value, diag += diag in the cell
                 M = getattr(pEqn, "M", pEqn)
                 add_source(pEqn, M.diag * self.pref[1])
@@ -341,10 +348,12 @@ class SimpleFoam:
             if self.matrix_hook is not None:  # e.g. drivaer/grade_pmatrix.py: the p system as handed to the solver
                 self.matrix_hook("p", pEqn)
             self._phase("p_solve")
-            r = pEqn.solve(self.case.solver_controls(name if corr == self.nNonOrth else "p"), symmetric=True)
+            r = pEqn.solve(self.case.solver_controls(name if corr == self.nNonOrth else "p"), symmetric=phid is None)
             res.setdefault("p", r)
         self._phase("flux")
-        self.phi = phiHbyA - pEqn.flux()
+        self.phi = phiHbyA - lap.flux()
+        if phid is not None:
+            self.phi = self.phi + self._phid_flux(phid)
         self._relax_p(p0, pb0, alpha)
         gp, _ = ops.grad(p)
         U.internal[:] = HbyA - rAtU[:, None] * gp
@@ -389,6 +398,10 @@ class SimpleFoam:
     def _flux(self, v, vb):
         """The flux of a velocity field (cell and patch values) through the faces."""
         return self.ops.flux(v, vb)
+
+    def _phid(self, phiHbyA):
+        """None: the pressure equation of an incompressible solver has no convection of p."""
+        return None
 
     def _rAUf(self, rAU):
         """The face diffusivity of the pressure equation."""

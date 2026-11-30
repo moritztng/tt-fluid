@@ -25,7 +25,7 @@ TRANSIENT = ("icoFoam", "pisoFoam", "pimpleFoam")
 COMPRESSIBLE = ("rhoSimpleFoam", "buoyantSimpleFoam")
 BUOYANT = ("buoyantSimpleFoam",)      # these build U from the pressure equation only: momentumPredictor no
 # constant/thermophysicalProperties thermoType, the values implemented per entry
-THERMO = {"type": ("hePsiThermo", "heRhoThermo"), "mixture": ("pureMixture",), "transport": ("const",), "thermo": ("hConst",),
+THERMO = {"type": ("hePsiThermo", "heRhoThermo"), "mixture": ("pureMixture",), "transport": ("const", "sutherland"), "thermo": ("hConst",),
           "equationOfState": ("perfectGas",), "specie": ("specie",),
           "energy": ("sensibleInternalEnergy", "sensibleEnthalpy")}
 DDT = {False: ("steadyState", "Euler"), True: ("Euler", "backward")}
@@ -43,7 +43,7 @@ VOF_ALPHA = {"nAlphaSubCycles": ("1", "1"), "MULESCorr": ("yes", "no"), "alphaAp
 INTERPOLATION = ("linear",)
 # the fields each turbulence model convects, beside U (laminar: none)
 TRANSPORTED = {"kOmegaSST": ("k", "omega"), "kEpsilon": ("k", "epsilon"), "realizableKE": ("k", "epsilon"),
-               "SpalartAllmaras": ("nuTilda",), "Smagorinsky": (), "WALE": (), "kEqn": ("k",)}
+               "SpalartAllmaras": ("nuTilda",), "Smagorinsky": (), "WALE": (), "kEqn": ("k",), "dynamicKEqn": ("k",)}
 FVOPTIONS = ("velocityDampingConstraint", "explicitPorositySource")
 FVOPTIONS_COMPRESSIBLE = ("limitTemperature",)
 FVOPTION_SELECTION = {"velocityDampingConstraint": ("all",), "explicitPorositySource": ("cellZone",),
@@ -383,13 +383,19 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     for key, want in SIMPLE.items():
         if key == "momentumPredictor":
             want = app not in BUOYANT
+        if key == "transonic" and app in COMPRESSIBLE and app not in BUOYANT:      # rhoSimpleFoam solves either form
+            if _words(simple.get(key, "no")) in _TRUE:
+                d = _words(lookup(S.get("divSchemes", {}), "div(phid,p)") or "")
+                if d != "Gauss upwind":
+                    out.append(("system/fvSchemes", "divSchemes div(phid,p)", d or "(no entry)", "Gauss upwind"))
+            continue
         if key in simple and _words(simple[key]) not in (_TRUE if want else _FALSE):
             out.append(("system/fvSolution", f"SIMPLE {key}", _words(simple[key]), "yes" if want else "no"))
     n = _words(simple.get("nNonOrthogonalCorrectors", "0"))
     if not re.fullmatch(r"\d+", n):
         out.append(("system/fvSolution", "SIMPLE nNonOrthogonalCorrectors", n, "an integer >= 0"))
-    if compressible:      # pcEqn.H (SIMPLEC) and the density bounds of older cases are not written
-        for key in ("consistent", "rhoMin", "rhoMax"):
+    if compressible:      # the density bounds of older cases are not written
+        for key in ("rhoMin", "rhoMax"):
             if key in simple and _words(simple[key]) not in _FALSE:
                 out.append(("system/fvSolution", f"SIMPLE {key}", _words(simple[key]), "no entry"))
 

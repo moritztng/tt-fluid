@@ -12,6 +12,7 @@ AICLK 1350 MHz sampled during each run (recorded in each row), three runs per ro
 | `LES100.jsonl` | pimpleFoam, same mesh, LES Smagorinsky (sha 34e275d, chip 9, AICLK 1350, 3 runs) | 100 | 21.4 ms |
 | `WALE100.jsonl` | pimpleFoam, same mesh, LES WALE (sha 5fa8c9c, chip 9, AICLK 1350, 3 runs) | 100 | 20.9 ms |
 | `KEQN100.jsonl` | pimpleFoam, same mesh, LES kEqn (sha 94b12ef, chip 9, AICLK 1350, 3 runs) | 100 | 21.5 ms |
+| `LESSTOCK100.jsonl` | pisoFoam, OpenFOAM's LES pitzDaily tutorial as shipped: dynamicKEqn, turbulentInlet, backward (sha c1cbd4a, chip 29, AICLK 1350, 3 runs). Not graded step by step: `LESSTOCK2.jsonl` is two steps against the CPU emulator (inlet and random generator equal, U 1.2e-4), the grade is on time-averaged profiles and still owed | 100 | 25.8 ms |
 | `AVG100.jsonl` | the Smagorinsky case with `fieldAverage` of U and p (sha 8ba63f6, chip 9, AICLK 1350, 3 runs) | 100 | 21.4 ms |
 | `OUT3.jsonl` | pimpleFoam, pitzDaily with k-omega SST, 3 outer correctors, U relaxed by 0.7 (sha 1dda4f7, chip 9, AICLK 1350, 3 runs) | 100 | 67.3 ms |
 | `H1M.jsonl` | icoFoam, HPC lid-driven cavity 3D, 1 M cells | 15 | 58.7 ms |

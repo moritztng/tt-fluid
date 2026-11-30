@@ -260,7 +260,8 @@ class SALevels(list):
 
 
 def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoothed=99, amg_stack=False, amg_lag=1, amg_lag_warm=0,
-          amg_chip_cores=None, amg_depth=None, amg_min_core=0, phase=False, amg_vshape=None):
+          amg_chip_cores=None, amg_depth=None, amg_min_core=0, phase=False, amg_vshape=None, start=None):
+    """start: a saved state (name -> array, as a run leaves it) to start from in place of the solver's own."""
     tr = Tracer(solver.ops.dtype)
     if phase:   # a label (a block boundary every pass keeps) opens each phase; the encoder puts a marker on it
         tr.phase_at = {}
@@ -353,6 +354,26 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     for key in getattr(solver, "means", {}):
         holders.append((key, (lambda key=key: solver.means[key]), (lambda v, key=key: solver.means.__setitem__(key, v)),
                         cells))
+    for pname, b in solver.U.bc.items():
+        if hasattr(b, "start"):
+            # turbulentInlet: the patch value is state already; its random numbers come from the generator single
+            # precision runs exactly (fields.small_random), whose three integers per value are state too
+            if getattr(b, "small", None) is None:
+                b.use_small_random()
+            b.small = [np.asarray(x, tr.dtype) for x in b.small]
+            for j in range(3):
+                holders.append((f"U.{pname}.rng{j}", (lambda b=b, j=j: b.small[j]),
+                                (lambda v, b=b, j=j: b.small.__setitem__(j, v)), pspace[pname]))
+    counted = bool(getattr(solver, "averages", None)) or getattr(solver, "ddt", None) == "backward"
+    if counted:
+        # the steps done over all runs: the weight of the means and backward's second-order part hang on it, and a
+        # run started from a saved state goes on counting
+        solver.steps = np.full(len(solver.p.internal), float(getattr(solver, "time", 0)))
+        holders.append(("steps", (lambda: solver.steps), (lambda v: setattr(solver, "steps", v)), cells))
+    for name, get, put, sp in holders if start is not None else ():
+        if name in start:
+            now = np.asarray(get())
+            put(np.asarray(start[name], now.dtype).reshape(now.shape))
     for name, get, put, sp in holders:
         put(wrap(name, get(), sp))
 
@@ -383,17 +404,19 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         # cells (Machine._expand_extrema). The step before the old one equals the step the last iteration took.
         DT, AT = krylov.Var(one * float(solver.deltaT)), krylov.Var(one * float(getattr(solver, "averaged_time", 0.0)))
     tr.label(OUTER)
+    steps = solver.steps if counted else None
     if adjust:
         solver.deltaT = solver.deltaT0 = DT.t
         solver.first = 1.0 - np.minimum(IT.t, 1.0)       # setInitialDeltaT.H: before the first step of a run only
         solver.averaged_time = AT.t                      # fieldAverage weights by time, not by steps
     elif getattr(solver, "averages", None):
-        solver.average_weight = 1.0 / (IT.t + 1.0)
+        solver.average_weight = 1.0 / (steps + 1.0)
     if getattr(solver, "ddt", None) == "backward":
-        # the first step of a run is Euler: the second-order part is weighted by min(steps done, 1). A run started
-        # from a saved state takes one Euler step too.
-        solver.w00 = np.minimum(IT.t, 1.0)
+        # the very first step is Euler: the second-order part is weighted by min(steps done, 1)
+        solver.w00 = np.minimum(steps, 1.0)
     res = solver.iterate()
+    if counted:
+        solver.steps = steps + 1.0
     if phase:
         solver.phase_hook("tail")
         solver.phase_hook = None
