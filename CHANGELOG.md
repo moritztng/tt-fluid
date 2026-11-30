@@ -18,8 +18,9 @@ All notable changes to this project are documented here. The format follows
 - k-omega SST beside a `slip`, `symmetry` or `zeroGradient` patch of `nut`: the patch value of nut is the cell's
   value, as OpenFOAM's `correctBoundaryConditions` leaves it. tt-fluid computed it from the SST formula with the
   patch's own strain rate, as on a calculated patch. On pitzDaily with its upper wall turned into a slip patch the
-  third iteration was off by 6e-2 in velocity and now agrees with OpenFOAM v2412 to 4e-11. This changes every SST case
-  with such a patch, HPC_motorbike's slip sides included; its published numbers have not been rerun with it.
+  third iteration was off by 6e-2 in velocity and now agrees with OpenFOAM v2412 to 4e-11. HPC_motorbike is not affected: its
+  velocity slips on the sides and the roof, but its `nut` there is `calculated`, and the lowered Small image is
+  byte-identical with and without the change.
 - A `symmetry` patch gave a velocity gradient that differed from OpenFOAM's: on a symmetry patch OpenFOAM's `grad(U)`
   carries a symmetry patch field, the tensor (T + R T R)/2 with R = I - 2nn, and tt-fluid used the cell's tensor as on
   a plain patch. Velocity was off by 2.4e-3 from the second iteration on a 500-cell sheared channel; it now agrees to
