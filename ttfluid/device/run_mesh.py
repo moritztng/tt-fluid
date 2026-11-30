@@ -1414,6 +1414,9 @@ def mesh_np(h, dt):   # a multi-device HOST tensor back in block order (from_dev
     return x.reshape(K, -1, *x.shape[1:])[list(place)].reshape(x.shape)
 
 
+_WRITER = []
+
+
 def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, home=None):
     hdr = o[:, :1024]
     hist_all = from_dev(t_hist, np.uint32) if hist is None else hist
@@ -1503,7 +1506,9 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
             out.mkdir(parents=True)
             for d in ("0", "constant", "system"):
                 shutil.copytree(Path(a.case) / d, out / d)
-        s2 = SimpleFoam(a.case, backend="ell", dtype=np.float64, log=lambda *x: None, ell_order=ELL_ORDER)
+        if not _WRITER:   # one host solver writes every copy of --pack: apply_state replaces all it writes
+            _WRITER.append(SimpleFoam(a.case, backend="ell", dtype=np.float64, log=lambda *x: None, ell_order=ELL_ORDER))
+        s2 = _WRITER[0]
         apply_state(s2, {kk: np.asarray(v, np.float64) for kk, v in dev_state.items()}, nrow)
         s2.write(out)
         res["written"] = f"{out}/{nrow}"
