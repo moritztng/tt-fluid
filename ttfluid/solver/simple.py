@@ -278,7 +278,7 @@ class SimpleFoam:
         if stress:
             T = nuc[:, None, None] * _dev2T(gU)
             Tb = {k: nub[k][:, None, None] * _dev2T(v) for k, v in gUb.items()}
-            UEqn.source += ops.V[:, None] * ops.surface_integrate(ops.flux_tensor(T, Tb))   # - fvc::div(nuEff dev2(T(grad U)))
+            add_source(UEqn, ops.V[:, None] * ops.surface_integrate(ops.flux_tensor(T, Tb)))   # - fvc::div(nuEff dev2(T(grad U)))
         if self.porous is not None:                                        # == fvOptions(U): Cd . U in the zones
             diag, off, speed = self.porous
             Ui = U.internal
@@ -299,7 +299,7 @@ class SimpleFoam:
         self._phase("U_solve")
         res["U"] = UEqn.solve(self.case.solver_controls(name))
         self._phase("p_asm")
-        UEqn.source += V * gp
+        add_source(UEqn, V * gp)
 
     def correct_pressure(self, UEqn, res, ddt_corr=None, name="p"):
         """One pressure corrector (pEqn.H): p from the continuity of HbyA's flux, then the conservative flux and U.

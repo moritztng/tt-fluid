@@ -10,6 +10,7 @@ import numpy as np
 from . import fvc, supported
 from .fields import REGISTRY, FixedFluxPressure, VolField
 from .foamio import read_dict, read_field
+from .ops import add_source
 from .simple import SimpleFoam, _scalar
 from .thermo import Thermo
 
@@ -301,10 +302,10 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         alpha, p0, pb0 = self._before_relax_p()
         for n in range(self.nNonOrth, -1, -1):
             pEqn = ops.laplacian(rhorAUf, p)
-            pEqn.source += ops.V * ops.surface_integrate(phiHbyA)
+            add_source(pEqn, ops.V * ops.surface_integrate(phiHbyA))
             if self.pref is not None:
                 M = getattr(pEqn, "M", pEqn)
-                pEqn.source += M.diag * self._hot * p.internal
+                add_source(pEqn, M.diag * self._hot * p.internal)
                 M.diag = M.diag * self.pref[0]
             r = pEqn.solve(self.case.solver_controls(self.pressure), symmetric=True)
             res.setdefault(self.pressure, r)
