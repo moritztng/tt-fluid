@@ -380,6 +380,8 @@ in double precision. Error is the largest difference over the internal field div
 reproduces OpenFOAM's time steps to below 1e-9 in alpha.water, U and p_rgh, with face loops and with the cell-centric
 operators the device program is traced from (`tests/test_interfoam.py`). The controls fail the same test: without
 interface compression alpha is 3.4e-2 off, without the MULES limiter 4.1e-2, with sigma = 0 the velocity 2.4e-3.
+With `momentumPredictor yes` in both codes the steps agree to 1e-10 (U), and skipping the predictor then is 2.5e-4 off.
+The chip rows below ran the tutorial's setting, predictor off; predictor on is checked on the emulator only.
 
 **The device program.** Two steps from OpenFOAM's t = 0.2 s state (dt 0.0005 s, solves to 1e-7), one Blackhole chip
 of a Galaxy, fp32:
