@@ -169,7 +169,8 @@ with `ruff` and a full-history `gitleaks` scan.
   relaxation of p, MRF zones and porous zones. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
 - Boundary conditions: fixedValue, uniformFixedValue, surfaceNormalFixedValue, uniformNormalFixedValue (both without a
   ramp), zeroGradient, fixedGradient, totalPressure (incompressible form), inletOutlet, pressureInletOutletVelocity,
-  flowRateInletVelocity (constant volumetric rate, uniform profile),
+  flowRateInletVelocity (constant volumetric rate, uniform profile), freestream, freestreamVelocity,
+  freestreamPressure (subsonic form), outletInlet, fixedFluxPressure (not together with MRF),
   noSlip, slip, symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions.
   inletOutlet and pressureInletOutletVelocity take flow both ways (no tangentialVelocity entry).
 - Cyclic patches, translational and rotational, with matching faces on the two sides. cyclicAMI and wedge patches are
@@ -182,6 +183,10 @@ with `ruff` and a full-history `gitleaks` scan.
   correctors. The fvOptions read are `velocityDampingConstraint` and `explicitPorositySource`. A case that asks for
   anything else is refused with the file, the key and the value, so a case that loads solves what its dictionaries
   state.
+- `controlDict` function objects that only write output (sampling, probes, images, `coded` that reads) are skipped
+  and named in one line at start. `forces` and `forceCoeffs` are read by `--forces`. Those that change the solution or
+  end the run (`runTimeControl`, `abort`, `setTimeStep`, `timeActivatedFileUpdate`, `setFlow`, `limitFields`, `coded`
+  that writes to the solver's fields or time) are refused.
 - The device works in fp32. Results differ from OpenFOAM's fp64 at the level shown in the accuracy table, and a
   one-chip run differs from a two-chip run by about 1 % in residuals after 3 iterations because the partition changes
   the order of fp32 sums. Each partition is deterministic.
