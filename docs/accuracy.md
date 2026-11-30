@@ -562,8 +562,39 @@ equation writes rhoPhi, so the faces that count as inflow stand through the pres
 changes under them; the patch reads the flux its entry names and multiplies the dynamic term by the density's patch value. McCowan's
 level and constants come from Newton iterations OpenFOAM stops at a residual of 1e-5, repeated here loop for loop. The cnoidal model's elliptic parameter is the best of
 OpenFOAM's scan in steps of 1e-4, its elliptic functions the same arithmetic-geometric mean loops. The irregular sea adds its components in the
-dictionary's order. All nine laminar/waves tutorials of OpenFOAM v2412 now open on the host, and the device program refuses wave patches (the model's time and the measured water level are not
-traced yet): these rows are host fp64 only.
+dictionary's order. All nine laminar/waves tutorials of OpenFOAM v2412 now open on the host.
+
+Wave patches in the device program (`test_wave_program` and one run per model). A wave patch has a part that depends on time
+alone (the model's level, its velocity per face and its alpha) and a part that depends on the state (the water level the
+absorption measures at the patch). The time part is built on the host as a table with one row per step and per alpha sub-cycle
+and travels as state of the program; the absorption is traced, so it reads the level of the device's own fields. Two steps of the
+program in single precision (emulator, linear solves at 1e-7) against the fp64 host from OpenFOAM's state, relative to each
+field's maximum, bars 3e-6 (alpha), 3e-5 (U), 3e-5 (p_rgh):
+
+| model | alpha | U | p_rgh |
+|---|---|---|---|
+| StokesI | 2.2e-7 | 1.4e-5 | 1.8e-6 |
+| StokesII | 1.7e-7 | 8.3e-6 | 1.7e-7 |
+| StokesV | 2.7e-7 | 6.2e-6 | 1.9e-6 |
+| Boussinesq | 1.2e-6 | 1.4e-5 | 8.6e-7 |
+| Grimshaw | 3.6e-7 | 7.5e-6 | 2.3e-7 |
+| McCowan | 3.6e-7 | 5.7e-6 | 2.9e-7 |
+| cnoidal | 2.0e-7 | 7.6e-6 | 1.1e-6 |
+| streamFunction | 3.3e-7 | 4.7e-6 | 5.3e-7 |
+| irregularMultiDirectional | 2.6e-7 | 2.8e-6 | 2.9e-6 |
+
+Failing arms (StokesI): the table held at its first row for both steps, 2.2e-2; no reference height, U 1.96e-4.
+
+The second arm is why these runs set a reference height. A wave flume starts from a deep column of still water, so p_rgh
+jumps by rho g h across the surface (5886 Pa in the StokesI tutorial) while the wave moves it by a few pascal, and single
+precision loses the wave under the jump. OpenFOAM's hRef removes it: p_rgh = p - rho (gh - ghRef). `InterFoam(h_ref="auto")`
+(`--h-ref auto` on the mesh runner) fits the height to the start's p_rgh, weighted by cell volume, or takes a height in
+metres; written fields are shifted back, so a written case holds OpenFOAM's p_rgh. It is off unless asked for, and the
+damBreak rows above were graded without it.
+
+Limits of the device wave path: a fixed time step only (an adjustable step changes the table's times, and the program refuses
+it); one program carries the rows of its own steps, so a run longer than one program's window needs the next table loaded;
+the patch level is a plain single-precision sum over the patch.
 
 None of these has run on a chip yet.
 
