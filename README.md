@@ -164,7 +164,7 @@ with `ruff` and a full-history `gitleaks` scan.
 
 ## Limitations
 
-- Compressible flow: rhoSimpleFoam only, for one gas with hePsiThermo or heRhoThermo, pureMixture, perfectGas, hConst
+- Compressible flow: rhoSimpleFoam, for one gas with hePsiThermo or heRhoThermo, pureMixture, perfectGas, hConst
   and constant or Sutherland transport, energy in e or h, laminar, k-omega SST or k-epsilon, with or without the
   `transonic` and `consistent` switches. Graded on the tutorials aerofoilNACA0012 (Mach 0.72) and squareBend, see
   [docs/accuracy.md](docs/accuracy.md) section 7. squareBend's pieces (the transonic pressure equation, SIMPLEC, a
@@ -173,7 +173,9 @@ with `ruff` and a full-history `gitleaks` scan.
   entry with `relTol 1e-6`, `tolerance 1e-12` and `maxIter 20000` in its `system/fvSolution`; U, e and p can stay as
   shipped. In fp32 the solver
   holds the pressure less the case's level, so its digits go to the variation: the aerofoil then meets its
-  residualControl on the device (at iteration 2796). Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
+  residualControl on the device (at iteration 2796). rhoPimpleFoam runs in the host solver only (`ttfluid.solver`),
+  not on the device: Euler, energy in h, hePsiThermo, no `transonic` or `consistent`, a fixed time step. It is graded
+  on the tutorial RAS/cavity, see [docs/accuracy.md](docs/accuracy.md) section 7. Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
   transfer, radiation. Each is refused by name.
 - Buoyant flow: buoyantSimpleFoam, on the device and in the host solver. heRhoThermo with the same gas model,
   gravity through p_rgh with fixedFluxPressure walls, `momentumPredictor no`, no `hRef`. Graded on the tutorial

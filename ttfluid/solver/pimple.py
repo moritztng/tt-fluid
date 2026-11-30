@@ -47,9 +47,9 @@ class PimpleFoam(SimpleFoam):
         from .simple import Case
         c = Case(case)
         self.application = application or c.control["application"][0]
-        if self.application not in ("icoFoam", "pisoFoam", "pimpleFoam"):
-            raise ValueError(f"{case}: application {self.application} is not a transient incompressible solver")
-        self.algorithm = "PIMPLE" if self.application == "pimpleFoam" else "PISO"
+        if self.application not in ("icoFoam", "pisoFoam", "pimpleFoam", "rhoPimpleFoam"):
+            raise ValueError(f"{case}: application {self.application} is not a transient solver")
+        self.algorithm = "PISO" if self.application in ("icoFoam", "pisoFoam") else "PIMPLE"
         if self.application == "icoFoam":     # laminar by definition: no turbulence model, no stress term
             kw["turbulence"] = False
         # turbulentInlet's random numbers: OpenFOAM's own in double precision (the reference), the generator a
@@ -106,8 +106,7 @@ class PimpleFoam(SimpleFoam):
     def old_old(self):
         """The level before the old one. Before the first step it is a copy of the fields, weighted by w00 = 0."""
         if self.old is None:
-            fields = [self.U, *(self.turb.fields()[:-1] if self.turb is not None else ())]
-            self.old = [{f.name: f.internal.copy() for f in fields}, {k: b.value.copy() for k, b in self.U.bc.items()},
+            self.old = [{f.name: f.internal.copy() for f in self.transported()}, {k: b.value.copy() for k, b in self.U.bc.items()},
                         self.phi]
         return self.old
 
@@ -138,6 +137,20 @@ class PimpleFoam(SimpleFoam):
         """fvm::ddt(f): c f / deltaT against `old`, the old levels with their coefficients folded in."""
         return self.ops.ddt(f, rDeltaT, old, c)
 
+    def transported(self):
+        """The fields a step keeps the old level of."""
+        return [self.U, *(self.turb.fields()[:-1] if self.turb is not None else ())]
+
+    def _old_flux(self, U0, U0b):
+        """The flux of the interpolated old velocity, which fvc::ddtCorr takes from the old flux."""
+        return self.ops.flux(U0, U0b)
+
+    def _ddt_coupling(self, phiCorr0, phi0):
+        return self.ops.ddt_coupling(phiCorr0, phi0, self.U)
+
+    def after_momentum(self, res):
+        """What an outer corrector solves between the momentum equation and the pressure: the compressible energy."""
+
     def before_momentum(self, rDeltaT):
         """What an outer corrector transports before its momentum equation: nothing here, interFoam's alpha."""
 
@@ -149,13 +162,12 @@ class PimpleFoam(SimpleFoam):
         rDeltaT = 1.0 / self.deltaT
         c, c0, c00 = self._ddt_coeffs()
         # the old-time level: every transported field, U's patch values and the flux
-        fields = [U, *(turb.fields()[:-1] if turb is not None else ())]
-        x0 = {f.name: f.internal.copy() for f in fields}
+        x0 = {f.name: f.internal.copy() for f in self.transported()}
         U0b, phi0 = {k: b.value.copy() for k, b in U.bc.items()}, self.phi
         U.time_index = self.time + 1     # turbulentInlet draws once per time index
         # fvc::ddtCorr(U, phi): the part of the old flux that the interpolated old velocity does not carry
-        phiCorr0 = phi0 - ops.flux(x0["U"], U0b)
-        coupling = ops.ddt_coupling(phiCorr0, phi0, U)
+        phiCorr0 = phi0 - self._old_flux(x0["U"], U0b)
+        coupling = self._ddt_coupling(phiCorr0, phi0)
         old, phiCorr = {n: c0 * x for n, x in x0.items()}, c0 * phiCorr0
         if self.ddt == "backward":
             x00, U00b, phi00 = self.old_old()
@@ -163,6 +175,7 @@ class PimpleFoam(SimpleFoam):
             phiCorr = phiCorr - c00 * (phi00 - ops.flux(x00["U"], U00b))
         ddt_corr = coupling * rDeltaT * phiCorr
         ddt = lambda f: self._ddt(f, rDeltaT, old[f.name], c)
+        self.time_derivative = ddt
         if turb is not None:
             turb.ddt = ddt
         ico = self.application == "icoFoam"
@@ -179,6 +192,7 @@ class PimpleFoam(SimpleFoam):
                 UEqn.relax(self.case.relax(Uname))
             if self.momentumPredictor:
                 self.solve_momentum(UEqn, res, Uname)
+            self.after_momentum(res)
             for corr in range(self.nCorr):
                 last = final and corr == self.nCorr - 1
                 self.correct_pressure(UEqn, res, ddt_corr, self.p.name + "Final" if last else self.p.name)
@@ -223,6 +237,9 @@ def open_case(case, **kw):
     if app == "interFoam":
         from .inter import InterFoam
         return InterFoam(case, **kw)
+    if app == "rhoPimpleFoam":
+        from .rho_pimple import RhoPimpleFoam
+        return RhoPimpleFoam(case, **kw)
     from . import supported
     if app in supported.COMPRESSIBLE:
         from .rho_simple import BuoyantSimpleFoam, RhoSimpleFoam

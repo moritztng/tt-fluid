@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- rhoPimpleFoam, the transient compressible solver, in the host solver (not on the device yet): Euler in time,
+  energy in h with the time derivatives of the kinetic energy and of the pressure, hePsiThermo, PISO correctors with
+  psi ddt(p) in the pressure equation. Two time steps of the tutorial RAS/cavity from OpenFOAM v2412's own state
+  read OpenFOAM to 1.4e-9 in U and 1.1e-9 in k, where OpenFOAM with another pressure preconditioner differs from
+  itself by 9.4e-10 and 2.0e-9. An enthalpy equation without dpdt, a pressure equation without psi ddt(p) and a
+  wrong old kinetic energy each fail the bar.
 - buoyantSimpleFoam runs on the device. The tutorial buoyantCavity (78,750 cells) run to 10000 iterations on one
   Blackhole chip gives the heat through the hot and cold wall within 0.07 % and 0.05 % of OpenFOAM v2412's, where
   OpenFOAM itself moves 0.14 % and 0.37 % over its last 1000 iterations. A device program without the buoyancy

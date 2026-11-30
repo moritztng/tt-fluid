@@ -42,7 +42,7 @@ class RhoSimpleFoam(SimpleFoam):
         # the explicit convection of K (or K + p / rho) goes through a field with fixedValue patches
         self._Kf = VolField("Ekp" if self.thermo.energy == "e" else "K", self.mesh, np.zeros(self.mesh.nCells, self.ops.dtype),
                             {".*": {"type": "fixedValue", "value": 0.0}})
-        alg = self.case.solution["SIMPLE"]
+        alg = self.case.solution[self.algorithm]
         self.transonic = alg.get("transonic", ["no"])[0] in ("yes", "true", "on")
         # pressureControl: pMin and pMax, or factors of the smallest and largest value on the patches that fix p
         pb = [b.value + self.p_offset for b in self.p.bc.values() if b.fixes_value and b.value.size]
@@ -110,8 +110,10 @@ class RhoSimpleFoam(SimpleFoam):
         density heRhoThermo stored at its last correct(), before the pressure changed."""
         return self._rho_th if self.thermo.stores_rho else self.thermo.rho()
 
-    def _energy_source(self):
-        """The energy equation's explicit sources per unit volume, or None."""
+    time_derivative = None      # a transient solver's fvm::ddt of a field
+
+    def _energy_source(self, K):
+        """The energy equation's explicit sources per unit volume, or None. K: the cells' kinetic energy."""
 
     def fields(self):
         return super().fields() + [self.thermo.he, self.thermo.T]
@@ -206,11 +208,15 @@ class RhoSimpleFoam(SimpleFoam):
         EEqn.source = EEqn.source - ops.div(self.phi, Kf, scheme, bounded=bounded).explicit()
         a, ab = th.alphaEff(*self.alphat())
         EEqn -= ops.laplacian(ops.interp(a, ab), he)
-        src = self._energy_source()
+        src = self._energy_source(K)
         if src is not None:
             EEqn.source = EEqn.source + ops.V * src
-        EEqn.relax(self.case.relax(he.name))
-        res[he.name] = EEqn.solve(self.case.solver_controls(he.name))
+        name = he.name
+        if self.time_derivative is not None:      # the final outer corrector solves with the <field>Final controls
+            EEqn += self.time_derivative(he)
+            name += "Final" * self.final
+        EEqn.relax(self.case.relax(name))
+        res[he.name] = EEqn.solve(self.case.solver_controls(name))
         for lo, hi in self.he_limits:
             he.internal = np.minimum(np.maximum(he.internal, lo), hi)
             for b in he.bc.values():
@@ -219,6 +225,16 @@ class RhoSimpleFoam(SimpleFoam):
         th.correct()
         if th.stores_rho:
             self._rho_th = th.rho()
+
+    def _limit_p(self):
+        """pressureControl.limit, then the patches."""
+        p = self.p
+        if self.pMin is not None or self.pMax is not None:
+            if self.pMax is not None:
+                p.internal = np.minimum(p.internal, self.pMax)
+            if self.pMin is not None:
+                p.internal = np.maximum(p.internal, self.pMin)
+            p.correct_bc()
 
     def iterate(self):
         res = {}
@@ -230,13 +246,7 @@ class RhoSimpleFoam(SimpleFoam):
         if self.consistent:     # pcEqn.H opens with rho = thermo.rho(), pEqn.H keeps the iteration's density
             self.rho, self.rho_b = self._thermo_rho()
         self.correct_pressure(UEqn, res)
-        p = self.p
-        if self.pMin is not None or self.pMax is not None:      # pressureControl.limit, then the patches
-            if self.pMax is not None:
-                p.internal = np.minimum(p.internal, self.pMax)
-            if self.pMin is not None:
-                p.internal = np.maximum(p.internal, self.pMin)
-            p.correct_bc()
+        self._limit_p()
         a = 1.0 if self.transonic else self.case.relax("rho", "fields") or 1.0      # if (!transonic) rho.relax()
         rho, rho_b = self._thermo_rho()
         self.rho = rho0 + a * (rho - rho0)
@@ -309,7 +319,7 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
     def _thermo_rho(self):      # heRhoThermo keeps the density of its last correct(), before the pressure changed
         return self._rho_th
 
-    def _energy_source(self):
+    def _energy_source(self, K):
         U, g = self.U.internal, self.g
         return self.rho * (U[:, 0] * g[0] + U[:, 1] * g[1] + U[:, 2] * g[2])
 

@@ -1,0 +1,79 @@
+"""Transient compressible flow: OpenFOAM's rhoPimpleFoam, the time step of pimple.py on the equations of rho_simple.py.
+
+A step solves the continuity equation for the density its momentum and energy equations see, then per outer corrector
+the momentum equation, the energy equation with the time derivative of the kinetic energy and of the pressure, and
+PISO correctors whose pressure equation carries psi ddt(p).
+"""
+import numpy as np
+
+from .fvm import SMALL
+from .ops import add_source
+from .pimple import PimpleFoam
+from .rho_simple import RhoSimpleFoam, _sqr
+
+
+class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
+    iterate = PimpleFoam.step
+    needs_reference = False
+    on_device = False      # the host solver only: the device program does not carry its old levels yet
+
+    def __init__(self, case, **kw):
+        super().__init__(case, **kw)
+        th = self.thermo
+        for what, bad in (("ddtSchemes " + self.ddt, self.ddt != "Euler"), ("transonic", self.transonic),
+                          ("consistent", self.consistent), ("energy " + th.energy, th.energy != "h"),
+                          ("heRhoThermo", th.stores_rho)):
+            if bad:
+                raise NotImplementedError(f"rhoPimpleFoam with {what}")
+        self.dpdt = 0.0          # fvc::ddt(p) of the last pressure corrector
+        self._K = None           # the kinetic energy that corrector left: the next step's old level
+        self._began = None
+
+    def transported(self):
+        return super().transported() + [self.thermo.he]
+
+    def _old_flux(self, U0, U0b):      # ddtCorr(rho, U, phi): of interpolate(rho0 U0)
+        return self.ops.flux(self.rho[:, None] * U0, {k: self.rho_b[k][:, None] * v for k, v in U0b.items()})
+
+    def _ddt_coupling(self, phiCorr0, phi0):
+        # rho0 U0 is a product, whose patches fix no value: fvcDdtPhiCoeff zeroes none of them
+        return 1.0 - np.minimum(np.abs(phiCorr0) / (np.abs(phi0) + SMALL), 1.0)
+
+    def _ddt(self, f, rDeltaT, old, c):
+        """fvm::ddt(rho, f)."""
+        M = self.ops.Sp(rDeltaT * self.rho, f)
+        w = self.ops.V * rDeltaT * self._rho0
+        add_source(M, (w[:, None] if old.ndim == 2 else w) * old)
+        return M
+
+    def before_momentum(self, rDeltaT):
+        if self._began != self.time:      # the first outer corrector: the old levels, then rhoEqn.H
+            self._began, self._rD = self.time, rDeltaT
+            self._rho0, self._p0, self._K0 = self.rho, self.p.internal.copy(), self._K
+            self.rho = self.rho - self.deltaT * self.ops.surface_integrate(self.phi)
+
+    def after_momentum(self, res):
+        self.energy(res)
+
+    def _energy_source(self, K):
+        """dpdt - fvc::ddt(rho, K). K's old level is made at its first use, after the first momentum predictor of a
+        run: there it is the new K."""
+        K0 = K if self._K0 is None else self._K0
+        return self.dpdt - self._rD * (self.rho * K - self._rho0 * K0)
+
+    def correct_pressure(self, UEqn, res, ddt_corr=None, name=None):
+        """pEqn.H: fvc::ddt(rho) + psi correction(fvm::ddt(p)) joins the pressure equation of simple.py."""
+        p, th = self.p, self.thermo
+        self.rho, self.rho_b = th.rho()
+        w = self.ops.V * self._rD
+        self._pddt = w * th.psi, w * (self.rho - self._rho0 - th.psi * p.internal)
+        super().correct_pressure(UEqn, res, ddt_corr, name)
+        self._K = 0.5 * _sqr(self.U.internal)
+        self._limit_p()
+        self.rho, self.rho_b = th.rho()
+        self.dpdt = self._rD * (p.internal - self._p0)
+
+    def _p_ddt(self, pEqn):
+        M = getattr(pEqn, "M", pEqn)
+        M.diag = M.diag - self._pddt[0]
+        add_source(pEqn, self._pddt[1])
