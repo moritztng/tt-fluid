@@ -411,5 +411,23 @@ the retained volume still agrees to 0.005 %. The fp64 numpy solver with the same
 in mean alpha at 1 s, so that separation is precision in a chaotic flow, not the algorithm. alpha stays within 1.2e-5
 of [0, 1] over all 2,000 steps.
 
+**One million cells on one chip.** damBreak with the blockMesh counts times 21 (1,000,188 cells, deltaT 2e-5 s fixed,
+the tutorial's solver tolerances, from rest), pressure by PCG with the matched multigrid, against OpenFOAM v2412 fp64
+on the same mesh and step:
+
+| steps | alpha.water | U | p_rgh | device time, one Blackhole chip (n=3, aiclk 1350) |
+|---|---|---|---|---|
+| 5 | 2.2e-4 | 5.5e-2 | 2.4e-4 | 411.9 ms |
+| 15 | 5.8e-5 | 8.5e-3 | 1.2e-4 | 1003.2 ms, 66.9 ms a step |
+| 600 | not compared yet | | | 38,579.9 ms, 64.3 ms a step |
+
+U is relative to OpenFOAM's largest velocity, which is 0.064 m/s after 5 steps and 0.083 m/s after 15: the flow is
+starting from rest, so the velocity is small against the pressure (2,900 Pa) it is corrected from. No bar was set for
+this table before it was measured, and the share of the solve tolerance in the U column (the first two pressure
+correctors stop at a relative 0.05 in both codes, with different preconditioners) has not been separated from fp32.
+As a control, the chip's field after 5 steps is 0.37 from OpenFOAM's after 15. After 600 steps alpha is within 4.2e-6
+of [0, 1] and the water volume within 2.8e-6 of the initial one. With Jacobi-preconditioned PCG instead of the
+multigrid the same 15 steps take 5,931 ms (395 ms a step).
+
 Not graded: any other interFoam case, turbulence with interFoam, the adjustable time step on the device.
 
