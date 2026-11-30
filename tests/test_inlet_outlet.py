@@ -3,6 +3,8 @@ simpleCar case of test_porosity.py (shipped coefficients, laminar, every solve t
 an open patch (pressureInletOutletVelocity, p fixed 0). OpenFOAM's flux enters through 131, 128 and 128 of that patch's
 225 faces after iterations 1, 2 and 3 (tests/data/simpleCarOpen_v2412.npz).
 
+totalPressure: the same case with p totalPressure (p0 0) on the open patch (simpleCarOpenTP_v2412.npz).
+
 inletOutlet with inflow: the same open patch with k-omega SST, k and omega inletOutlet on it (inletValue 0.2 and 5),
 turned DarcyForchheimer zone. OpenFOAM restarted from its own iteration-1 fields and flux (tests/data/simpleCarOpenSST),
 two iterations (simpleCarOpenSST_v2412.npz): a restart, because the patch's valueFraction is not in the files and both
@@ -73,6 +75,37 @@ def test_tangential_velocity_refused(tmp_path):
     (c / "0/U").write_text(u)
     with pytest.raises(NotImplementedError, match="tangentialVelocity"):
         SimpleFoam(c, turbulence=False, backend="ell", log=lambda *a, **k: None)
+
+
+def run_total_pressure(tmp_path):
+    """The open patch with p totalPressure (p0 0) instead of a fixed 0: iterations 1-3, simpleCarOpenTP_v2412.npz."""
+    c = make(tmp_path)
+    shutil.copy(c / "0/p.opentp", c / "0/p")
+    ref = np.load(DATA / "simpleCarOpenTP_v2412.npz")
+    s = SimpleFoam(c, turbulence=False, backend="ell", log=lambda *a, **k: None)
+    err = 0.0
+    for it in (1, 2, 3):
+        s.iterate()
+        for name, x in (("U", s.U.internal), ("p", s.p.internal)):
+            r = ref[f"{it}/{name}"]
+            err = max(err, np.abs(x - r).max() / np.abs(r).max())
+    return err
+
+
+def test_total_pressure(tmp_path):
+    assert run_total_pressure(tmp_path) < 1e-9
+
+
+def test_arm_total_pressure_as_static(tmp_path, monkeypatch):
+    """The dynamic head never subtracted on inflow faces: a fixed static pressure p0."""
+    monkeypatch.setattr(fields.TotalPressure, "update_coeffs", lambda self: None)
+    assert run_total_pressure(tmp_path) > 1e-4
+
+
+def test_arm_total_pressure_patch_not_relaxed(tmp_path, monkeypatch):
+    """p.relax() relaxes the patch value with the cells; leaving it out misses OpenFOAM."""
+    monkeypatch.setattr(fields.TotalPressure, "relax", lambda self, prev, alpha: None)
+    assert run_total_pressure(tmp_path) > 1e-4
 
 
 def make_sst(tmp_path):

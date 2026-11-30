@@ -243,6 +243,35 @@ class InletOutlet(BC):
         return self._w() * self._dc() * self.ref
 
 
+class TotalPressure(FixedValue):
+    """totalPressure, incompressible (psi none, rho the kinematic default): p = p0 where the flux leaves and
+    p0 - |U|^2 / 2 where it enters, U the velocity's patch value. A fixed value that OpenFOAM recomputes in
+    updateCoeffs, so when the pressure matrix is built (update_coeffs below) or at an evaluate no update preceded;
+    p.relax() relaxes the patch value with the cells (relax here)."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        if entry.get("psi", "none") != "none":
+            raise NotImplementedError(f"totalPressure patch {patch.name}: psi {entry['psi']} (compressible form)")
+        self.p0 = np.broadcast_to(np.asarray(entry["p0"], float), self.value.shape).copy()
+        self.updated = False
+
+    def update_coeffs(self):
+        U = getattr(self.field, "velocity", None)
+        if self.updated or U is None or getattr(self.field, "flux", None) is None:
+            return
+        Ub = U.bc[self.patch.name].value
+        self.value = self.p0 - 0.5 * _inflow(self) * (Ub[:, 0] ** 2 + Ub[:, 1] ** 2 + Ub[:, 2] ** 2)
+        self.updated = True
+
+    def evaluate(self):
+        self.update_coeffs()
+        self.updated = False
+
+    def relax(self, prev, alpha):
+        self.value = prev + alpha * (self.value - prev)
+
+
 def update_coeffs(field):
     """fvMatrix's constructor: psi.boundaryFieldRef().updateCoeffs(). Called where an equation's first term is built."""
     for b in field.bc.values():
@@ -304,6 +333,7 @@ REGISTRY = {
     "symmetry": slip,          # symmetryFvPatchField and slipFvPatchField are both basicSymmetryFvPatchField
     "inletOutlet": InletOutlet,
     "pressureInletOutletVelocity": PressureInletOutletVelocity,
+    "totalPressure": TotalPressure,
     "surfaceNormalFixedValue": NormalFixedValue,
     "uniformNormalFixedValue": NormalFixedValue,
     "fixedValue": FixedValue,

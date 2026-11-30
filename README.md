@@ -158,10 +158,10 @@ with `ruff` and a full-history `gitleaks` scan.
 ## Limitations
 
 - Steady incompressible flow only: simpleFoam with k-omega SST on the device. The laminar path runs on the CPU solver.
-- Boundary conditions: fixedValue, uniformFixedValue, surfaceNormalFixedValue, uniformNormalFixedValue (both without
-  a ramp), zeroGradient, fixedGradient, inletOutlet, pressureInletOutletVelocity, noSlip, slip, symmetry,
-  symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions. inletOutlet and
-  pressureInletOutletVelocity take flow both ways (no tangentialVelocity entry).
+- Boundary conditions: fixedValue, uniformFixedValue, surfaceNormalFixedValue, uniformNormalFixedValue (both without a
+  ramp), zeroGradient, fixedGradient, totalPressure (incompressible form), inletOutlet, pressureInletOutletVelocity,
+  noSlip, slip, symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions.
+  inletOutlet and pressureInletOutletVelocity take flow both ways (no tangentialVelocity entry).
 - Cyclic patches, translational and rotational, with matching faces on the two sides. cyclicAMI and wedge patches are
   not supported yet.
 - `constant/MRFProperties` zones (constant omega) and a pressure pinned by `pRefCell` run on the CPU solver.
