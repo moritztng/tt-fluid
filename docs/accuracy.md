@@ -385,12 +385,17 @@ OpenFOAM's own movement over iterations 2000 to 3000 as the band (Cd 2.2e-7, Cl 
 | host fp64, residualControl | 671 (OpenFOAM 668) | 4.9515e-4 | -5e-11 | 4.9572e-4, -1.0e-8 | 0.12 % |
 | host fp32 | 1500 | 3.7107e-4 | -1.57e-4 | 3.7191e-4, +1.76e-4 | 0.23 % |
 | one Blackhole chip | 1000 | 3.9234e-4 | +1.72e-4 | 3.9137e-4, +1.04e-4 | 0.25 % |
+| host fp64 | 3000 | 3.703456e-4 | -4.15e-4 | 3.70349e-4, +4.18e-4 | 0.001 % |
 | one Blackhole chip | 3000 | 3.70376e-4 | -4.08e-4 | 3.70349e-4, +4.18e-4 | 0.007 % |
 
 The sign of Cl is not set by the case (a symmetric section at zero incidence): the asymmetry grows from round-off, and
-the fp32 runs end on the other sign with the same magnitude.
+the fp64 host run and the device end on the other sign with the same magnitude.
 
 **fp32 and the pressure equation.** The pressure is about 1e5 Pa, where fp32 values are 0.008 Pa apart. The initial
 residual of the pressure equation stops near 1.5e-3 on the device while U, e, k and omega fall below 1e-4, so the
 case's residualControl is never met in fp32 and a device run ends on its iteration count. The drag above does not
 show it.
+
+**Speed.** The same tutorial meshed at eight times its cell counts in both directions (1,024,000 hexahedra, from its
+own blockMeshDict) runs 100 iterations in 14.1 s on one Blackhole chip at 1350 MHz, three runs within a millisecond
+of each other. This is a timing: the comparison with OpenFOAM above is on the mesh as shipped.
