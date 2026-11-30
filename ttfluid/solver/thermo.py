@@ -41,6 +41,7 @@ class Thermo:
         self.Cpv = self.Cv if self.energy == "e" else self.Cp
         self.work = self.energy == "e"      # the e equation carries the pressure work: div(phi, K + p / rho)
         self.p = p
+        self.p_offset = 0.0      # the solver's: p holds the pressure less this
         self.T = VolField.read(mesh, Path(case) / "0/T")
         self.T.name = "T"
 
@@ -91,7 +92,8 @@ class Thermo:
 
     def rho(self):
         """psi p in the cells and on the patches."""
-        return self.psi * self.p.internal, {k: v * self.p.bc[k].value for k, v in self.psi_b.items()}
+        p0 = self.p_offset
+        return self.psi * (self.p.internal + p0), {k: v * (self.p.bc[k].value + p0) for k, v in self.psi_b.items()}
 
     def alphaEff(self, alphat=None, alphat_b=None):
         """CpByCpv (alpha + alphat), alpha = mu / Pr: the diffusivity of he (cells, patches)."""

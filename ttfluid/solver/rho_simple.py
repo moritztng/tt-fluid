@@ -20,6 +20,9 @@ class RhoSimpleFoam(SimpleFoam):
     def __init__(self, case, **kw):
         if kw.get("backend", "face") != "ell":      # the case families here limit a gradient, which FaceOps cannot
             raise NotImplementedError("rhoSimpleFoam runs on backend='ell'")
+        # p_offset: the pressure field holds p - p_offset (a gauge pressure), which keeps single precision's digits
+        # for the variation instead of the level. The thermo and the pressure work add it back.
+        self.p_offset = float(kw.pop("p_offset", 0.0))
         super().__init__(case, **kw)
         self.thermo.he.flux = self.thermo.T.flux
         if self.turb is not None:      # EddyDiffusivity: Prt of the RAS dictionary, the wall function's own
@@ -34,11 +37,11 @@ class RhoSimpleFoam(SimpleFoam):
                             {".*": {"type": "fixedValue", "value": 0.0}})
         alg = self.case.solution["SIMPLE"]
         # pressureControl: pMin and pMax, or factors of the smallest and largest value on the patches that fix p
-        pb = [b.value for b in self.p.bc.values() if b.fixes_value and b.value.size]
+        pb = [b.value + self.p_offset for b in self.p.bc.values() if b.fixes_value and b.value.size]
         lim = lambda key, ref: (_scalar(alg[key]) if key in alg else
                                 _scalar(alg[key + "Factor"]) * ref(v_.min() if key == "pMin" else v_.max() for v_ in pb)
                                 if key + "Factor" in alg else None)
-        self.pMin, self.pMax = lim("pMin", min), lim("pMax", max)
+        self.pMin, self.pMax = (None if v is None else v - self.p_offset for v in (lim("pMin", min), lim("pMax", max)))
         # fvOptions limitTemperature: he is held between he(min) and he(max) after its solve
         self.he_limits = [(self.thermo.he_of(_scalar(d["min"])), self.thermo.he_of(_scalar(d["max"])))
                           for _, _, typ, d in supported.fv_options(self.case.path) if typ == "limitTemperature"]
@@ -50,6 +53,15 @@ class RhoSimpleFoam(SimpleFoam):
     def _properties(self, dtype):
         self.nu = None      # the viscosity is the thermo's field, mu / rho
         self.thermo = th = Thermo(self.case.path, self.mesh, self.p)
+        if self.p_offset:
+            th.p_offset = self.p_offset
+            self.p.internal = self.p.internal - self.p_offset
+            for k, b in self.p.bc.items():      # only conditions whose level is their value or reference value
+                if b.entry["type"] not in ("fixedValue", "zeroGradient", "freestreamPressure", "inletOutlet", "calculated"):
+                    raise NotImplementedError(f"p_offset with a {b.entry['type']} patch ({k})")
+                b.value = b.value - self.p_offset
+                if hasattr(b, "ref"):
+                    b.ref = b.ref - self.p_offset
         for f in (self.p, th.T):
             f.internal = f.internal.astype(dtype)
         th.init()
@@ -119,8 +131,9 @@ class RhoSimpleFoam(SimpleFoam):
         bounded, scheme = self.case.div_scheme(f"div(phi,{he.name})")
         EEqn = ops.div(self.phi, he, scheme, bounded=bounded)
         work = th.work
-        K = 0.5 * _sqr(U.internal) + (p.internal / self.rho if work else 0.0)
-        Kb = {k: 0.5 * _sqr(b.value) + (p.bc[k].value / self.rho_b[k] if work else 0.0) for k, b in U.bc.items()}
+        p0 = self.p_offset
+        K = 0.5 * _sqr(U.internal) + ((p.internal + p0) / self.rho if work else 0.0)
+        Kb = {k: 0.5 * _sqr(b.value) + ((p.bc[k].value + p0) / self.rho_b[k] if work else 0.0) for k, b in U.bc.items()}
         Kf = self._Kf
         Kf.internal = K
         for k, b in Kf.bc.items():
