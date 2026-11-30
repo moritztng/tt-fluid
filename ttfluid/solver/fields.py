@@ -308,6 +308,49 @@ class InletOutlet(BC):
         self.value = prev + alpha * (self.value - prev)
 
 
+class OutletPhaseMeanVelocity(InletOutlet):
+    """outletPhaseMeanVelocity (mixed, refGradient 0): the patch velocity is the cell velocity scaled, or pushed along
+    the normal, so that its mean over the phase `alpha` is Umean. One sum over the patch decides both the reference
+    value and the fraction. The solver gives the field its phase (VolField.phase)."""
+    assignable = False    # mixedFvPatchField's, which inletOutlet overrides and this condition does not
+
+    def __init__(self, field, patch, entry):
+        BC.__init__(self, field, patch, entry)
+        self.Umean = float(entry["Umean"])
+        self.ref, self.w, self.updated = np.zeros_like(self.value), np.zeros(patch.size), False
+
+    def _fraction(self):
+        a = np.clip(self.field.phase.bc[self.patch.name].value, 0.0, 1.0)
+        Sf = self.patch.Sf
+        mag = np.sqrt((Sf * Sf).sum(1))
+        mean = float((a * (Sf * self.internal()).sum(1)).sum() / (a * mag).sum())
+        if mean >= self.Umean:
+            self.ref = np.zeros_like(self.value)
+            return np.full(self.patch.size, 1.0 - self.Umean / mean)
+        self.ref = (self.Umean + mean) * Sf / mag[:, None]
+        return np.full(self.patch.size, 1.0 - mean / self.Umean)
+
+
+class VariableHeightFlowRate(InletOutlet):
+    """variableHeightFlowRate (mixed, refGradient 0): zeroGradient where the flux leaves; where it enters, the cell
+    value held as a fixed value, 0 below lowerBound and 1 above upperBound."""
+    assignable = False    # mixedFvPatchField's operator= does nothing: the 0.5 relaxation of MULES leaves the patch
+
+    def __init__(self, field, patch, entry):
+        BC.__init__(self, field, patch, entry)
+        self.lower, self.upper = float(entry["lowerBound"]), float(entry["upperBound"])
+        self.ref, self.w, self.updated = np.zeros_like(self.value), np.zeros(patch.size), False
+
+    def _fraction(self):
+        flux = getattr(self.field, "flux", None)
+        if flux is None:
+            return None
+        a = self.internal()
+        w = np.where(flux(self.patch.name) < -1e-15, 1.0, 0.0)
+        self.ref = w * np.where(a < self.lower, 0.0, np.where(a > self.upper, 1.0, a))
+        return w
+
+
 class Freestream(InletOutlet):
     """freestream: inletOutlet whose inflow value is freestreamValue. A freestreamBC entry is refused."""
     ref_key = "freestreamValue"
@@ -514,7 +557,9 @@ class TotalPressure(FixedValue):
         if self.updated or U is None or getattr(self.field, "flux", None) is None:
             return
         Ub = U.bc[self.patch.name].value
-        self.value = self.p0 - 0.5 * _inflow(self) * (Ub[:, 0] ** 2 + Ub[:, 1] ** 2 + Ub[:, 2] ** 2)
+        rho = getattr(self.field, "density", None)     # p_rgh of interFoam: the mixture's, on the patch
+        half = 0.5 * (1.0 if rho is None else rho(self.patch.name))
+        self.value = self.p0 - half * _inflow(self) * (Ub[:, 0] ** 2 + Ub[:, 1] ** 2 + Ub[:, 2] ** 2)
         self.updated = True
 
     def evaluate(self):
@@ -608,6 +653,8 @@ REGISTRY = {
     "symmetry": slip,          # symmetryFvPatchField and slipFvPatchField are both basicSymmetryFvPatchField
     "symmetryPlane": slip,     # the same with the one normal of the plane (symmetry_normal)
     "inletOutlet": InletOutlet,
+    "outletPhaseMeanVelocity": OutletPhaseMeanVelocity,
+    "variableHeightFlowRate": VariableHeightFlowRate,
     "outletInlet": OutletInlet,
     "fixedFluxPressure": FixedFluxPressure,
     "freestream": Freestream,
@@ -622,6 +669,7 @@ REGISTRY = {
     "fixedValue": FixedValue,
     "uniformFixedValue": UniformFixedValue,
     "noSlip": NoSlip,
+    "movingWallVelocity": FixedValue,   # on a mesh that does not move: the value of the file
     "zeroGradient": ZeroGradient,
     "fixedGradient": FixedGradient,
     "calculated": Calculated,

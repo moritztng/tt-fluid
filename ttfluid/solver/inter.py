@@ -14,7 +14,7 @@ from .fields import FixedGradient, VolField
 from .mesh import NO_BC, Mesh
 from .ops import EllOps, FaceOps, Surf
 from .pimple import PimpleFoam, field_averages
-from .simple import Case, _dev2T, _lookup, _scalar
+from .simple import Case, _dev2T, _lookup, _scalar, turbulence_model
 
 SMALL, ROOTVSMALL = 1e-15, 1e-150
 
@@ -172,6 +172,8 @@ class InterFoam(PimpleFoam):
         for f in (self.U, self.p_rgh, self.alpha):
             f.flux = lambda name: self.ops.patch_flux(self.phi, name)
         self.p_rgh.velocity = self.U
+        self.p_rgh.density = lambda name: self.rho.bc[name].value     # totalPressure
+        self.U.phase = self.alpha                                     # outletPhaseMeanVelocity
         a = _lookup(c.solution["solvers"], self.alpha.name)
         self.nAlphaCorr, self.nLimiterIter = int(_scalar(a["nAlphaCorr"])), int(_scalar(a.get("nLimiterIter"), 3))
         self.cAlpha = _scalar(a["cAlpha"])
@@ -204,12 +206,31 @@ class InterFoam(PimpleFoam):
         self.deltaN = 1e-8 / np.cbrt(m.V.mean())
         self.time, self.t = 0, _scalar(c.control.get("startTime"), 0.0)
         self.averages, self.means, self.averaged_time = field_averages(c.control, known=("U",)), {}, 0.0
+        # incompressibleInterPhaseTransportModel without twoPhaseTransport: an incompressible model on the volume
+        # flux with the mixture's nu as a field; only the momentum stress carries rho
+        model = turbulence_model(c.path)
+        if model != "laminar":
+            from .turbulence import MODELS
+            M = MODELS[model]
+            for name in M.solves:
+                v = supported.lookup(c.schemes.get("gradSchemes", {}), f"grad({name})") or ["Gauss"]
+                if v[0] == "cellLimited":
+                    ops.grad_limit[name] = float(v[-1])
+                limited = supported.lu_limited(c.schemes, name) if backend == "ell" else None
+                if limited is not None:
+                    ops.lu_limit[name] = limited
+            self.turb = M(m, self.U, self._nu, c.path, time=start, ops=ops,
+                          relax={n: c.relax(n) for n in M.solves},
+                          div={n: c.div_scheme(f"div(phi,{n})") for n in M.solves})
+            self.turb.validate(dtype)
+            for f in self.turb.fields():
+                f.flux = lambda name: self.ops.patch_flux(self.phi, name)
         self.mixture()
         self.rho, self.mu = self._props()
         self.rhoPhi = ops.interp(self.rho.internal, {k: b.value for k, b in self.rho.bc.items()}) * self.phi
 
     def fields(self):
-        return [self.U, self.p_rgh, self.alpha]
+        return [self.U, self.p_rgh, self.alpha] + (self.turb.fields() if self.turb is not None else [])
 
     # ---- the mixture -----------------------------------------------------------------------------------------
     def _alpha_b(self):
@@ -222,12 +243,20 @@ class InterFoam(PimpleFoam):
         self.nHatf = self.ops.unit_flux(g, gb, self.deltaN)
         self.K = -self.ops.surface_integrate(self.nHatf)
 
+    def _nu_of(self, x):
+        """mixture.nu() of a phase fraction: mu / rho of the fraction clipped to [0, 1]."""
+        x = np.minimum(np.maximum(x, 0.0), 1.0)
+        return (x * self.rho1 * self.nu1 + (1.0 - x) * self.rho2 * self.nu2) / (x * self.rho1 + (1.0 - x) * self.rho2)
+
+    def _nu(self, patch=None):
+        """The laminar viscosity the turbulence model reads: in the cells, or on a patch."""
+        return self._nu_of(self.alpha.internal if patch is None else self.alpha.bc[patch].value)
+
     def _props(self):
         """(rho, mu) as calculated fields of the current alpha."""
         a, ab = self.alpha.internal, self._alpha_b()
         rho = lambda x: x * self.rho1 + (1.0 - x) * self.rho2
-        lim = lambda x: np.minimum(np.maximum(x, 0.0), 1.0)
-        mu = lambda x: (lim(x) * self.rho1 * self.nu1 + (1.0 - lim(x)) * self.rho2 * self.nu2) / rho(lim(x)) * rho(x)
+        mu = lambda x: self._nu_of(x) * rho(x)
         return (_calculated(self.mesh, "rho", rho(a), {k: rho(v) for k, v in ab.items()}),
                 _calculated(self.mesh, "mu", mu(a), {k: mu(v) for k, v in ab.items()}))
 
@@ -272,7 +301,11 @@ class InterFoam(PimpleFoam):
                 aphi = aphi + dphi
             else:               # every corrector after the first is under-relaxed by a half
                 a.internal = 0.5 * a.internal + 0.5 * a10
+                # an assignment, not an evaluation: a mixed patch that is not assignable keeps its value
+                held = {k: b.value for k, b in a.bc.items() if not b.assignable}
                 a.correct_bc()
+                for k, v in held.items():
+                    a.bc[k].value = v
                 aphi = aphi + 0.5 * dphi
             self.mixture()
         if self.prev_corr:
@@ -350,18 +383,25 @@ class InterFoam(PimpleFoam):
         self.rho, self.mu = self._props()
 
     def _ddt(self, f, rDeltaT, old, c):
-        """fvm::ddt(rho, U). Euler only, so c is 1."""
+        """fvm::ddt(rho, U); the turbulence fields carry no density. Euler only, so c is 1."""
+        if f is not self.U:
+            return super()._ddt(f, rDeltaT, old, c)
         return self.ops.ddt(f, rDeltaT, self.rho0.internal[:, None] * old, self.rho.internal)
 
     def momentum(self, res, stress=True):
-        """div(rhoPhi, U) - laplacian(mu, U) - div(mu dev2(T(grad U)))."""
+        """div(rhoPhi, U) - laplacian(mu, U) - div(mu dev2(T(grad U))), mu = rho (nu + nut)."""
         ops, U, mu = self.ops, self.U, self.mu
         mub = {k: b.value for k, b in mu.bc.items()}
+        mu = mu.internal
+        if self.turb is not None:
+            nut, rho = self.turb.nut, self.rho
+            mu = mu + rho.internal * nut.internal
+            mub = {k: v + rho.bc[k].value * nut.bc[k].value for k, v in mub.items()}
         _, scheme = self.case.div_scheme("div(rhoPhi,U)")
         UEqn = ops.div(self.rhoPhi, U, scheme, bounded=False)
         gU, gUb = ops.grad(U)
-        UEqn -= ops.laplacian(ops.interp(mu.internal, mub), U)
-        T = mu.internal[:, None, None] * _dev2T(gU)
+        UEqn -= ops.laplacian(ops.interp(mu, mub), U)
+        T = mu[:, None, None] * _dev2T(gU)
         Tb = {k: mub[k][:, None, None] * _dev2T(v) for k, v in gUb.items()}
         UEqn.source += self.mesh.V[:, None] * ops.surface_integrate(ops.flux_tensor(T, Tb))
         return UEqn
@@ -398,7 +438,7 @@ class InterFoam(PimpleFoam):
         phig = self._face_force() * rAUf * ops.magSf
         phiHbyA = phiHbyA + phig
         for k, b in p.bc.items():        # constrainPressure: fixedFluxPressure takes the gradient that closes the flux
-            if isinstance(b, FixedGradient):
+            if type(b) is FixedGradient:     # not zeroGradient, a subclass: that patch keeps its gradient
                 q = m.patch[k]
                 b.gradient = ((ops.patch_flux(phiHbyA, k) - fvm._dot(q.Sf, U.bc[k].value))
                               / (q.magSf * ops.patch_flux(rAUf, k)))

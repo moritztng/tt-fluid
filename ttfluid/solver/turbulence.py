@@ -94,6 +94,15 @@ class NutkWallFunction(FixedValue):
     """nutkWallFunction: fixedValue; values computed by KOmegaSST.nutk_wall()."""
 
 
+class NutkRoughWallFunction(NutkWallFunction):
+    """nutkRoughWallFunction: sand-grain roughness Ks with the constant Cs; values computed by RAS.nutk_rough_wall()
+    from the previous ones."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        self.Ks, self.Cs = (np.broadcast_to(np.asarray(entry[key], float), (patch.size,)) for key in ("Ks", "Cs"))
+
+
 class NutUWallFunction(FixedValue):
     """nutUWallFunction: fixedValue; values computed by KOmegaSST.nutU_wall()."""
 
@@ -148,7 +157,7 @@ class TurbulentMixingLengthDissipationRateInlet(FixedValue):
 
 
 REGISTRY = {"omegaWallFunction": OmegaWallFunction, "epsilonWallFunction": EpsilonWallFunction,
-            "nutkWallFunction": NutkWallFunction, "nutUWallFunction": NutUWallFunction,
+            "nutkWallFunction": NutkWallFunction, "nutkRoughWallFunction": NutkRoughWallFunction, "nutUWallFunction": NutUWallFunction,
             "nutUSpaldingWallFunction": NutUSpaldingWallFunction, "nutLowReWallFunction": NutLowReWallFunction,
             "kLowReWallFunction": KLowReWallFunction,
             "turbulentIntensityKineticEnergyInlet": TurbulentIntensityKineticEnergyInlet,
@@ -642,8 +651,10 @@ class RAS:
     def __init__(self, mesh, U, nu, case_dir, time="0", relax=None, wall_distance=None, ops=None, div=None,
                  fluid=None):
         # `fluid`: a compressible solver, whose rho, rho_b, mu and mu_b weight the equations (nu = mu / rho); None
-        # for constant density, where nu is the one number
-        self.mesh, self.U, self.nu, self.fluid = mesh, U, None if nu is None else float(nu), fluid
+        # for constant density, where nu is the one number, or a function of a patch name (None: the cells) under
+        # interFoam, whose two phases differ in viscosity while the model's equations stay per unit mass
+        self.mesh, self.U, self.fluid = mesh, U, fluid
+        self.nu = nu if nu is None or callable(nu) else float(nu)
         if fluid is not None and not self.compressible:
             raise NotImplementedError(f"{type(self).__name__} with a variable density")
         # (bounded, scheme) of div(phi,<field>); pitzDaily's bounded Gauss limitedLinear 1 by default
@@ -711,10 +722,14 @@ class RAS:
 
     def nuc(self):
         """The laminar viscosity in the cells."""
+        if callable(self.nu):
+            return self.nu(None)
         return self.nu if self.fluid is None else self.fluid.mu / self.fluid.rho
 
     def nub(self, n):
         """The laminar viscosity on patch n."""
+        if callable(self.nu):
+            return self.nu(n)
         return self.nu if self.fluid is None else self.fluid.mu_b[n] / self.fluid.rho_b[n]
 
     def rhow(self, x):
@@ -766,6 +781,20 @@ class RAS:
         nutLog = nu * yPlus * self.kappa / np.log(np.maximum(self.E * yPlus, 1 + 1e-4))
         nutw = np.where(yPlus > self.yPlusLam, nutLog, nu)
         return nutw - nu
+
+    def nutk_rough_wall(self, name, nutw):
+        """nutkRoughWallFunction::calcNut: the log law with E divided by the roughness function above KsPlus 2.25,
+        kept between a half and twice the larger of the previous value and nu."""
+        b, nu = self.nut.bc[name], self.nub(name)
+        uStar = self.Cmu25 * np.sqrt(self.k.internal[self.mesh.patch[name].faceCells])
+        yPlus, KsPlus = uStar * self.wd.near[name] / nu, uStar * b.Ks / nu
+        Kr = np.maximum(KsPlus, 2.25)
+        fn = np.where(Kr < 90.0, np.power((Kr - 2.25) / 87.75 + b.Cs * Kr, np.sin(0.4258 * (np.log(Kr) - 0.811))),
+                      1.0 + b.Cs * Kr)
+        Edash = np.where(KsPlus > 2.25, self.E / fn, self.E)
+        lim = np.maximum(nutw, nu)
+        return np.maximum(np.minimum(nu * (yPlus * self.kappa / np.log(np.maximum(Edash * yPlus, 1 + 1e-4)) - 1.0),
+                                     2.0 * lim), 0.5 * lim)
 
     def nutU_wall(self, name):
         """nutUWallFunction::calcNut (stepwise) with calcYPlus: yPlus from the wall-parallel speed by at most ten
@@ -855,7 +884,9 @@ class RAS:
         """nut's patch values after the model assigned nut: the wall functions evaluate, fixedValue patches ignore
         the assignment, every other patch takes the model's expression calc(patch name)."""
         for n, b in self.nut.bc.items():
-            if isinstance(b, NutkWallFunction):
+            if isinstance(b, NutkRoughWallFunction):
+                b.value = self.nutk_rough_wall(n, b.value)
+            elif isinstance(b, NutkWallFunction):
                 b.value = self.nutk_wall(n)
             elif isinstance(b, NutUWallFunction):
                 b.value = self.nutU_wall(n)
