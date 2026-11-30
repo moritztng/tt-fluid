@@ -6,9 +6,9 @@ equation with rho rAU as its diffusivity, and the density from psi p.
 import numpy as np
 
 from . import fvc, supported
-from .fields import VolField
+from .fields import REGISTRY, VolField
 from .foamio import read_dict, read_field
-from .simple import SimpleFoam, _scalar, turbulence_model
+from .simple import SimpleFoam, _scalar
 from .thermo import Thermo
 
 
@@ -20,10 +20,17 @@ class RhoSimpleFoam(SimpleFoam):
     def __init__(self, case, **kw):
         if kw.get("backend", "face") != "ell":      # the case families here limit a gradient, which FaceOps cannot
             raise NotImplementedError("rhoSimpleFoam runs on backend='ell'")
-        if kw.get("turbulence", True) and turbulence_model(case) != "laminar":
-            raise NotImplementedError("rhoSimpleFoam with a turbulence model")
         super().__init__(case, **kw)
         self.thermo.he.flux = self.thermo.T.flux
+        self.alphat = self.alphat_b = None
+        if self.turb is not None:      # EddyDiffusivity: Prt of the RAS dictionary, the wall function's own
+            from .turbulence import _ras_dict
+            self.Prt = _scalar(_ras_dict(self.case.path).get("Prt", 1.0))
+            a = VolField.read(self.mesh, self.case.path / "0/alphat",
+                              registry={"compressible::alphatWallFunction": REGISTRY["calculated"]})
+            self.Prt_b = {k: _scalar(b.entry.get("Prt", 0.85)) if b.entry["type"] != "calculated" else self.Prt
+                          for k, b in a.bc.items()}
+            self.correct_alphat()
         alg = self.case.solution["SIMPLE"]
         # pressureControl: pMin and pMax, or factors of the smallest and largest value on the patches that fix p
         pb = [b.value for b in self.p.bc.values() if b.fixes_value and b.value.size]
@@ -59,6 +66,19 @@ class RhoSimpleFoam(SimpleFoam):
     def fields(self):
         return super().fields() + [self.thermo.T]
 
+    def _turb_kw(self):
+        return {"fluid": self}
+
+    mu = property(lambda self: self.thermo.mu)
+    mu_b = property(lambda self: self.thermo.mu_b)
+
+    def correct_alphat(self):
+        """alphat = rho nut / Prt after the model's correctNut; compressible::alphatWallFunction is the same
+        expression with the patch's Prt."""
+        nut = self.turb.nut
+        self.alphat = self.rho * nut.internal / self.Prt
+        self.alphat_b = {k: self.rho_b[k] * b.value / self.Prt_b[k] for k, b in nut.bc.items()}
+
     def _create_phi(self):      # compressibleCreatePhi.H: interpolate(rho U) & Sf
         return self.ops.flux(self.rho[:, None] * self.U.internal,
                              {k: self.rho_b[k][:, None] * v for k, v in fvc.boundary_values(self.U).items()})
@@ -66,8 +86,12 @@ class RhoSimpleFoam(SimpleFoam):
     def _nuEff(self):
         """rho nuEff with nu = mu / rho, as the momentum equation's diffusivity: (face, cell, patch) values."""
         th = self.thermo
-        cells = self.rho * (th.mu / self.rho)
-        patches = {k: self.rho_b[k] * (v / self.rho_b[k]) for k, v in th.mu_b.items()}
+        cells = th.mu / self.rho
+        patches = {k: v / self.rho_b[k] for k, v in th.mu_b.items()}
+        if self.turb is not None:
+            nut = self.turb.nut
+            cells, patches = nut.internal + cells, {k: nut.bc[k].value + v for k, v in patches.items()}
+        cells, patches = self.rho * cells, {k: self.rho_b[k] * v for k, v in patches.items()}
         return self.ops.interp(cells, patches), cells, patches
 
     def _flux(self, v, vb):
@@ -93,7 +117,7 @@ class RhoSimpleFoam(SimpleFoam):
             b.value = Kb[k]
         bounded, scheme = self.case.div_scheme(f"div(phi,{name})")
         EEqn.source = EEqn.source - ops.div(self.phi, Kf, scheme, bounded=bounded).explicit()
-        a, ab = th.alphaEff()
+        a, ab = th.alphaEff(self.alphat, self.alphat_b)
         EEqn -= ops.laplacian(ops.interp(a, ab), he)
         EEqn.relax(self.case.relax(he.name))
         res[he.name] = EEqn.solve(self.case.solver_controls(he.name))
@@ -123,5 +147,8 @@ class RhoSimpleFoam(SimpleFoam):
         rho, rho_b = self.thermo.rho()
         self.rho = rho0 + a * (rho - rho0)
         self.rho_b = {k: rho0_b[k] + a * (v - rho0_b[k]) for k, v in rho_b.items()}
+        if self.turb is not None:
+            res.update(self.turb.correct(self.phi, self._solve_turb))
+            self.correct_alphat()
         self.time += 1
         return res
