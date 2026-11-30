@@ -338,9 +338,9 @@ def _parse_dict(tokens, i, scope=None, ctx=None):
                     raise ValueError(f"{t}; does not name a dictionary")
                 for k, e in v.items():
                     out.set_entry(k, _copy(e), k in v.patterns)
-                while tokens[i] != ";":
+                while tokens[i] not in (";", "}"):
                     i += 1
-                i += 1
+                i += tokens[i] == ";"       # `$var` straight before the closing brace needs no semicolon
                 continue
         if tokens[i] == "{":
             sub, i = _parse_dict(tokens, i + 1, out, ctx)
