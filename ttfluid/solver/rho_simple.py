@@ -86,6 +86,7 @@ class RhoSimpleFoam(SimpleFoam):
         for k, b in self.U.bc.items():      # flowRateInletVelocity massFlowRate reads the density's patch value;
             if getattr(b, "mass", False):   # without a value in the file its constructor evaluates it
                 b.rho = lambda k=k: self.rho_b[k]
+                b.times = lambda a, s, k=k: self.ops.patch_times(k, a, s)
                 if "value" not in b.entry:
                     b.update_coeffs()
 
