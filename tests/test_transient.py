@@ -155,10 +155,12 @@ def pitz_les(pitz_transient):
     return case
 
 
-def _les_error(case):
+def _les_error(case, model="Smagorinsky", coeffs=""):
+    f = case / "constant" / "turbulenceProperties"
+    f.write_text(f.read_text().replace("LESModel        Smagorinsky;", f"LESModel {model}; {coeffs}"))
     s = PimpleFoam(case, backend="ell", **QUIET)
     s.ops.krylov = _direct
-    ref = np.load(DATA / "pitz_les" / "step2_v2412.npz")
+    ref = np.load(DATA / "pitz_les" / {"Smagorinsky": "step2_v2412.npz", "WALE": "step2_wale_v2412.npz"}[model])
     for _ in range(2):
         s.step()
     return {n: maxrel(x.internal, ref[n]) for n, x in (("U", s.U), ("p", s.p), ("nut", s.turb.nut))}
@@ -177,9 +179,15 @@ def test_les_with_the_delta_of_a_3d_case_fails(pitz_les, monkeypatch):
 
 
 def test_les_with_another_model_coefficient_fails(pitz_les):
-    f = pitz_les / "constant" / "turbulenceProperties"
-    f.write_text(f.read_text().replace("delta           cubeRootVol;", "delta cubeRootVol; SmagorinskyCoeffs { Ck 0.1; }"))
-    assert _les_error(pitz_les)["nut"] > 1e-2
+    assert _les_error(pitz_les, coeffs="SmagorinskyCoeffs { Ck 0.1; }")["nut"] > 1e-2
+
+
+def test_les_wale_against_openfoam(pitz_les):
+    assert max(_les_error(pitz_les, "WALE").values()) < 1e-9
+
+
+def test_les_wale_with_another_coefficient_fails(pitz_les):
+    assert _les_error(pitz_les, "WALE", "WALECoeffs { Cw 0.3; }")["nut"] > 1e-2
 
 
 def _fixed_iter_history(cavity, n=3):
@@ -247,23 +255,24 @@ def test_backward_on_the_device_program(cavity, scheme, ok):
     assert (err < 5e-6) == ok and (ok or err > 1e-3)
 
 
-@pytest.mark.parametrize("ck,ok", [(None, True), ("0.1", False)])
-def test_les_smagorinsky_on_the_device_program(pitz_les, ck, ok):
+@pytest.mark.parametrize("model,ck,ok", [("Smagorinsky", None, True), ("Smagorinsky", "Ck 0.1", False),
+                                         ("WALE", None, True), ("WALE", "Cw 0.3", False)])
+def test_les_on_the_device_program(pitz_les, model, ck, ok):
     """The traced program (fp32, emulator) after 2 steps against OpenFOAM's nut: the model is arithmetic on grad U,
-    no solve. The same program with another Ck is the control."""
+    no solve. The same program with another model coefficient is the control (Ck cancels in WALE's nut, so Cw)."""
     from ttfluid.resident.machine import Machine
     from ttfluid.resident.memu import MachineEmu
     from ttfluid.resident.program import build
 
     f = pitz_les / "system" / "fvSolution"
     f.write_text(f.read_text().replace("1e-14", "1e-7"))
-    if ck:
-        f = pitz_les / "constant" / "turbulenceProperties"
-        f.write_text(f.read_text().replace("delta           cubeRootVol;", "delta cubeRootVol; SmagorinskyCoeffs { Ck %s; }" % ck))
+    f = pitz_les / "constant" / "turbulenceProperties"
+    f.write_text(f.read_text().replace("LESModel        Smagorinsky;",
+                                       f"LESModel {model}; " + (f"{model}Coeffs {{ {ck}; }}" if ck else "")))
     s = PimpleFoam(str(pitz_les), backend="ell", dtype=np.float32, **QUIET)
     me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
     me.run()
-    ref = np.load(DATA / "pitz_les" / "step2_v2412.npz")["nut"]
+    ref = np.load(DATA / "pitz_les" / {"Smagorinsky": "step2_v2412.npz", "WALE": "step2_wale_v2412.npz"}[model])["nut"]
     err = maxrel(np.asarray(me.state()["nut"], float).reshape(ref.shape), ref)
-    print(ck, err)
+    print(model, ck, err)
     assert (err < 5e-4) == ok and (ok or err > 1e-2)

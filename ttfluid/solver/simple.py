@@ -144,9 +144,9 @@ class SimpleFoam:
         nu = self.case.transport["nu"]
         self.nu = float(nu[-1]) if isinstance(nu, list) else float(nu)
         self.turb = None
-        if turbulence and model == "Smagorinsky":
-            from .turbulence import Smagorinsky
-            self.turb = Smagorinsky(m, self.U, self.nu, self.case.path, ops=self.ops)
+        from .turbulence import LES_MODELS
+        if turbulence and model in LES_MODELS:
+            self.turb = LES_MODELS[model](m, self.U, self.nu, self.case.path, ops=self.ops)
         elif turbulence:
             if model != "kOmegaSST":
                 raise ValueError(f"{self.case.path}: constant/turbulenceProperties asks for {model}; tt-fluid implements "
@@ -158,7 +158,7 @@ class SimpleFoam:
         for f in self.fields():
             f.internal = f.internal.astype(dtype)
             f.correct_bc()
-        if model == "Smagorinsky" and turbulence:
+        if turbulence and model in LES_MODELS:
             self.turb.correctNut()      # turbulence->validate()
         elif self.turb is not None and dtype != np.float64:
             t = self.turb

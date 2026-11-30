@@ -573,12 +573,13 @@ def cube_root_vol_delta(mesh, les):
     return coeff * np.sqrt(mesh.V / span)
 
 
-class Smagorinsky:
-    """OpenFOAM's LES Smagorinsky model: no transport equation. k solves Ce k^1.5 / delta + (2/3) tr(D) k
-    = 2 Ck delta sqrt(k) (dev(D) && D) with D = symm(grad U), and nut = Ck delta sqrt(k)."""
+class LESEddyViscosity:
+    """An algebraic LES model: no transport equation, nut = Ck delta sqrt(k) with k a function of grad U."""
 
     transported = ()
     ddt = None
+    name = None
+    coeffs = {}
 
     def __init__(self, mesh, U, nu, case_dir, time="0", ops=None):
         self.mesh, self.U, self.nu = mesh, U, float(nu)
@@ -586,19 +587,12 @@ class Smagorinsky:
         les = _les_dict(case_dir)
         if _words(les.get("delta", "cubeRootVol")) != "cubeRootVol":
             raise NotImplementedError(f"LES delta {_words(les['delta'])} (implemented: cubeRootVol)")
-        c = les.get("SmagorinskyCoeffs", {})
-        self.Ck, self.Ce = _entry_scalar(c, "Ck", 0.094), _entry_scalar(c, "Ce", 1.048)
+        c = les.get(self.name + "Coeffs", {})
+        for key, default in self.coeffs.items():
+            setattr(self, key, _entry_scalar(c, key, default))
         self.delta = cube_root_vol_delta(mesh, les)
         self.nut = VolField.read(mesh, Path(case_dir) / str(time) / "nut", registry=REGISTRY)
         self.nut.name = "nut"
-
-    def k_sgs(self, g):
-        D = 0.5 * (g + np.swapaxes(g, -1, -2))
-        tr = D[..., 0, 0] + D[..., 1, 1] + D[..., 2, 2]
-        delta = self.delta.astype(g.dtype)
-        a, b = self.Ce / delta, (2.0 / 3.0) * tr
-        c = 2 * self.Ck * delta * ((D * D).sum(axis=(-1, -2)) - tr * tr / 3.0)
-        return ((-b + np.sqrt(b * b + 4 * a * c)) / (2 * a)) ** 2
 
     def correctNut(self):
         g, _ = self.ops.grad(self.U)
@@ -615,6 +609,49 @@ class Smagorinsky:
 
 def _words(v):
     return " ".join(str(x) for x in (v if isinstance(v, list) else [v]))
+
+
+class Smagorinsky(LESEddyViscosity):
+    """OpenFOAM's Smagorinsky: k solves Ce k^1.5 / delta + (2/3) tr(D) k = 2 Ck delta sqrt(k) (dev(D) && D) with
+    D = symm(grad U)."""
+
+    name, coeffs = "Smagorinsky", {"Ck": 0.094, "Ce": 1.048}
+
+    def k_sgs(self, g):
+        D = 0.5 * (g + np.swapaxes(g, -1, -2))
+        tr = D[..., 0, 0] + D[..., 1, 1] + D[..., 2, 2]
+        delta = self.delta.astype(g.dtype)
+        a, b = self.Ce / delta, (2.0 / 3.0) * tr
+        c = 2 * self.Ck * delta * ((D * D).sum(axis=(-1, -2)) - tr * tr / 3.0)
+        return ((-b + np.sqrt(b * b + 4 * a * c)) / (2 * a)) ** 2
+
+
+class WALE(LESEddyViscosity):
+    """OpenFOAM's WALE: with Sd = dev(symm(grad U & grad U)) and D = symm(grad U),
+    k = (Cw^2 delta / Ck)^2 |Sd|^6 / ((|D|^5 + |Sd|^2.5)^2 + SMALL)."""
+
+    name, coeffs = "WALE", {"Ck": 0.094, "Cw": 0.325}
+
+    def k_sgs(self, g):
+        D = 0.5 * (g + np.swapaxes(g, -1, -2))
+        gg = [[g[..., i, 0] * g[..., 0, j] + g[..., i, 1] * g[..., 1, j] + g[..., i, 2] * g[..., 2, j]
+               for j in range(3)] for i in range(3)]
+        tr = (gg[0][0] + gg[1][1] + gg[2][2]) / 3.0
+        sd2 = 0.0
+        for i in range(3):
+            for j in range(3):
+                e = 0.5 * (gg[i][j] + gg[j][i]) - (tr if i == j else 0.0)
+                sd2 = sd2 + e * e
+        d2 = (D * D).sum(axis=(-1, -2))
+        # n^2 / (d^2 + SMALL) with n = |Sd|^3, d = |D|^5 + |Sd|^2.5 as (n / d)^2 / (1 + SMALL / d^2): the sixth power
+        # of a velocity gradient overflows fp32. d is floored where the gradient vanishes (k is 0 there either way)
+        den = np.maximum(d2 * d2 * np.sqrt(d2) + sd2 * np.sqrt(np.sqrt(sd2)), 1e-12)
+        r, u = sd2 * np.sqrt(sd2) / den, 1e-15 ** 0.5 / den
+        delta = self.delta.astype(g.dtype)
+        return ((self.Cw * self.Cw / self.Ck) * delta * r) ** 2 / (1.0 + u * u)
+
+
+LES_MODELS = {"Smagorinsky": Smagorinsky, "WALE": WALE}
 
 
 # ---- the model --------------------------------------------------------------------------------------------------
