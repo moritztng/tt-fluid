@@ -255,7 +255,7 @@ for out in (a.images, a.save, a.mcache and not Path(a.mcache).exists() and a.mca
 R, C = map(int, a.mesh.split(","))
 assert not (a.strips and a.blocks), "--strips or --blocks"
 CHIP_LINE = (R, C) if a.blocks and min(R, C) > 1 else a.strips or min(R, C) == 1   # Machine(chip_line=): a line, a grid, or no chip-first cut
-CHIPS = None if not CHIP_LINE else CHIP_LINE if a.blocks and min(R, C) > 1 else K   # the same, as rcb's chips
+CHIPS = None if not CHIP_LINE else CHIP_LINE if a.blocks and min(R, C) > 1 else R * C   # the same, as rcb's chips
 assert min(R, C) == 1 or a.block2d or a.plan or a.emuonly, "2D mesh %dx%d needs --block2d (chips must be a physical block)" % (R, C)
 GRID, l1_default, NCB, DA = ARCH[a.arch]
 a.l1_bytes = a.l1_bytes or l1_default
