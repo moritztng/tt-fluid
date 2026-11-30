@@ -135,6 +135,53 @@ def test_laplacian_default_none_with_every_term_named(tmp_path):
     assert (s.ops.lap_limit["U"], s.ops.lap_limit["p"], s.ops.lap_limit["k"]) == (0.33, None, 0.0)
 
 
+def _cavity(tmp_path, file, old, new):
+    import shutil
+    case = tmp_path / "cavity"
+    shutil.copytree(REPO / "cases" / "cavity", case)
+    f = case / file
+    assert old in f.read_text(), (file, old)
+    f.write_text(f.read_text().replace(old, new, 1))
+    return case
+
+
+TRANSIENT_ENTRIES = [
+    (SCHEMES, "Euler;", "CrankNicolson 0.9;", "ddtSchemes default CrankNicolson 0.9"),
+    (SCHEMES, "Euler;", "steadyState;", "ddtSchemes default steadyState"),
+    (SCHEMES, "default         orthogonal;", "default         corrected;", "laplacianSchemes default Gauss linear orthogonal"),
+    (SCHEMES, "Gauss linear orthogonal;", "Gauss linear limited 0.5;", "laplacianSchemes default Gauss linear limited 0.5"),
+    ("system/fvSolution", "PISO\n", "relaxationFactors { fields { p 0.3; } }\nPISO\n", "relaxationFactors fields p 0.3"),
+    ("system/fvSolution", "PISO\n{", "PISO\n{ turbOnFinalIterOnly no;", "PISO turbOnFinalIterOnly no"),
+]
+
+
+@pytest.mark.parametrize("entry", TRANSIENT_ENTRIES, ids=[e[3] for e in TRANSIENT_ENTRIES])
+def test_transient_case_is_refused_by_name(tmp_path, entry):
+    """The supported sets follow the application: icoFoam takes Euler or backward and refuses steadyState, and a case
+    whose laplacian and snGrad schemes do not name the same implemented form is refused."""
+    from ttfluid.solver.pimple import open_case
+    file, old, new, named = entry
+    with pytest.raises(NotImplementedError, match=re.escape(f"{file}: {named}")):
+        open_case(_cavity(tmp_path, file, old, new), backend="ell")
+
+
+def test_transient_tutorial_and_backward_are_not_refused(tmp_path):
+    from ttfluid.solver.supported import refusals
+    assert refusals(REPO / "cases" / "cavity") == []
+    assert refusals(_cavity(tmp_path, SCHEMES, "Euler;", "backward;")) == []
+
+
+def test_orthogonal_schemes_are_read_per_field(tmp_path):
+    """`orthogonal` reaches every field's laplacian and snGrad (1 / |d|, no correction: tests/test_nonorth.py holds it
+    against OpenFOAM, and tests/test_transient.py the cavity that ships with it)."""
+    case = _case(tmp_path, SCHEMES, "default         Gauss linear corrected;", "default Gauss linear orthogonal;")
+    f = case / SCHEMES
+    f.write_text(f.read_text().replace("default         corrected;", "default orthogonal;"))
+    s, ref = SimpleFoam(case, backend="ell"), SimpleFoam(REPO / "cases" / "pitzDaily", backend="ell")
+    assert set(s.ops.lap_limit.values()) == set(s.ops.sn_limit.values()) == {"orthogonal"}
+    assert set(ref.ops.lap_limit.values()) == {None}
+
+
 @pytest.mark.parametrize("model", ["kEpsilon", "realizableKE", "SpalartAllmaras", "laminar"])
 def test_each_model_refuses_by_its_own_fields(tmp_path, model):
     """A model's own transported fields are checked and no other's: vanLeer on each is refused by name, and with it

@@ -659,6 +659,11 @@ class RAS:
     def fields(self):
         return [getattr(self, n) for n in self.names()]
 
+    def validate(self, dtype):
+        """Called once the solver has cast the fields to its scalar type (turbulence->validate())."""
+        self.y = self.y.astype(dtype)
+        self.y_b = {k: v.astype(dtype) for k, v in self.y_b.items()}
+
     ddt = None   # set by a transient solver: field -> its fvm::ddt matrix
 
     def transport(self, phi, f, D, D_b):
@@ -1155,4 +1160,139 @@ class SpalartAllmaras(RAS):
         return res
 
 
+# ---- LES ----------------------------------------------------------------------------------------------------------
+
+def _les_dict(case_dir):
+    from . import foamio
+    for name in ("turbulenceProperties", "momentumTransport"):
+        f = Path(case_dir) / "constant" / name
+        if f.exists():
+            return foamio.read_dict(f).get("LES", {})
+    return {}
+
+
+def cube_root_vol_delta(mesh, les):
+    """LES delta `cubeRootVol`: deltaCoeff cbrt(V); on a 2-D case (one empty direction) OpenFOAM takes
+    deltaCoeff sqrt(V / thickness) with the thickness of the bounding box in that direction."""
+    coeff = _entry_scalar(les.get("cubeRootVolCoeffs", {}), "deltaCoeff", 1.0)
+    empty = np.flatnonzero(~np.asarray(mesh.solutionD, bool))
+    if empty.size == 0:
+        return coeff * np.cbrt(mesh.V)
+    if empty.size > 1:
+        raise NotImplementedError("LES delta cubeRootVol on a case with two empty directions")
+    span = np.ptp(mesh.points[:, empty[0]])
+    return coeff * np.sqrt(mesh.V / span)
+
+
+class LESEddyViscosity(RAS):
+    """An algebraic LES model: no transport equation, nut = Ck delta sqrt(k) with k a function of grad U."""
+
+    name = None
+    coeffs = {}
+
+    def __init__(self, mesh, U, nu, case_dir, time="0", ops=None, div=None, relax=None):
+        self.mesh, self.U, self.nu = mesh, U, float(nu)
+        self.ops = ops or FaceOps(mesh)
+        self.div, self.relax = div, relax
+        les = _les_dict(case_dir)
+        if _words(les.get("delta", "cubeRootVol")) != "cubeRootVol":
+            raise NotImplementedError(f"LES delta {_words(les['delta'])} (implemented: cubeRootVol)")
+        c = les.get(self.name + "Coeffs", {})
+        for key, default in self.coeffs.items():
+            setattr(self, key, _entry_scalar(c, key, default))
+        self.delta = cube_root_vol_delta(mesh, les)
+        for n in self.names():
+            f = VolField.read(mesh, Path(case_dir) / str(time) / n, registry=REGISTRY)
+            f.name = n
+            setattr(self, n, f)
+
+    def validate(self, dtype):
+        self.correctNut()
+
+    def correctNut(self):
+        g, _ = self.ops.grad(self.U)
+        self.nut.internal = self.Ck * self.delta.astype(g.dtype) * np.sqrt(self.k_sgs(g))
+        self.nut.correct_bc()
+
+    def correct(self, phi, solver):
+        self.correctNut()
+        return {}
+
+
+def _words(v):
+    return " ".join(str(x) for x in (v if isinstance(v, list) else [v]))
+
+
+class Smagorinsky(LESEddyViscosity):
+    """OpenFOAM's Smagorinsky: k solves Ce k^1.5 / delta + (2/3) tr(D) k = 2 Ck delta sqrt(k) (dev(D) && D) with
+    D = symm(grad U)."""
+
+    name, coeffs = "Smagorinsky", {"Ck": 0.094, "Ce": 1.048}
+
+    def k_sgs(self, g):
+        D = 0.5 * (g + np.swapaxes(g, -1, -2))
+        tr = D[..., 0, 0] + D[..., 1, 1] + D[..., 2, 2]
+        delta = self.delta.astype(g.dtype)
+        a, b = self.Ce / delta, (2.0 / 3.0) * tr
+        c = 2 * self.Ck * delta * ((D * D).sum(axis=(-1, -2)) - tr * tr / 3.0)
+        return ((-b + np.sqrt(b * b + 4 * a * c)) / (2 * a)) ** 2
+
+
+class WALE(LESEddyViscosity):
+    """OpenFOAM's WALE: with Sd = dev(symm(grad U & grad U)) and D = symm(grad U),
+    k = (Cw^2 delta / Ck)^2 |Sd|^6 / ((|D|^5 + |Sd|^2.5)^2 + SMALL)."""
+
+    name, coeffs = "WALE", {"Ck": 0.094, "Cw": 0.325}
+
+    def k_sgs(self, g):
+        D = 0.5 * (g + np.swapaxes(g, -1, -2))
+        gg = [[g[..., i, 0] * g[..., 0, j] + g[..., i, 1] * g[..., 1, j] + g[..., i, 2] * g[..., 2, j]
+               for j in range(3)] for i in range(3)]
+        tr = (gg[0][0] + gg[1][1] + gg[2][2]) / 3.0
+        sd2 = 0.0
+        for i in range(3):
+            for j in range(3):
+                e = 0.5 * (gg[i][j] + gg[j][i]) - (tr if i == j else 0.0)
+                sd2 = sd2 + e * e
+        d2 = (D * D).sum(axis=(-1, -2))
+        # n^2 / (d^2 + SMALL) with n = |Sd|^3, d = |D|^5 + |Sd|^2.5 as (n / d)^2 / (1 + SMALL / d^2): the sixth power
+        # of a velocity gradient overflows fp32. d is floored where the gradient vanishes (k is 0 there either way)
+        den = np.maximum(d2 * d2 * np.sqrt(d2) + sd2 * np.sqrt(np.sqrt(sd2)), 1e-12)
+        r, u = sd2 * np.sqrt(sd2) / den, 1e-15 ** 0.5 / den
+        delta = self.delta.astype(g.dtype)
+        return ((self.Cw * self.Cw / self.Ck) * delta * r) ** 2 / (1.0 + u * u)
+
+
+class KEqn(LESEddyViscosity):
+    """OpenFOAM's one-equation model: ddt(k) + div(phi, k) - laplacian(nut + nu, k) = G - (2/3) div(U) k
+    - Ce sqrt(k) / delta k with G = nut (grad U && devTwoSymm(grad U)), and nut = Ck delta sqrt(k)."""
+
+    name, coeffs = "kEqn", {"Ck": 0.094, "Ce": 1.048}
+    solves = ("k",)
+    kMin = SMALL
+
+    def correctNut(self):
+        k = self.k.internal
+        self.nut.internal = self.Ck * self.delta.astype(k.dtype) * np.sqrt(k)
+        self.nut.correct_bc()
+
+    def correct(self, phi, solver):
+        ops, k, nut = self.ops, self.k, self.nut
+        divU = ops.surface_integrate(phi)
+        gU, _ = ops.grad(self.U)
+        G = nut.internal * _gbynu0(gU)
+        eq = self.transport(phi, k, nut.internal + self.nu, {n: b.value + self.nu for n, b in nut.bc.items()})
+        eq.source += ops.V * G
+        eq += ops.SuSp((2.0 / 3.0) * divU, k)
+        eq += ops.Sp(self.Ce * np.sqrt(k.internal) / self.delta.astype(k.internal.dtype), k)
+        eq.relax(self.relax["k"])
+        res = {"k": solver(eq, "k")}
+        k.correct_bc()
+        self.bound(k, self.kMin)
+        self.correctNut()
+        return res
+
+
+LES = {"Smagorinsky": Smagorinsky, "WALE": WALE, "kEqn": KEqn}
 MODELS = {"kOmegaSST": KOmegaSST, "kEpsilon": KEpsilon, "realizableKE": RealizableKE, "SpalartAllmaras": SpalartAllmaras}
+MODELS.update(LES)
