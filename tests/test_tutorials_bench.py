@@ -293,3 +293,30 @@ def test_a_chip_leg_runs_the_tight_copy_and_its_arm_reads_a_changed_copy(tmp_pat
     assert seen[-1] == arm and "upwind" in (arm / "system/fvSchemes").read_text() and not (arm / "10").exists()
     assert "limitedLinear" in (d / "system/fvSchemes").read_text() and r["chip_arm_grade"] == "FAIL"
     assert tutorials.chip(tmp_path, "t/b", {})["chip_grade"].startswith("NO-TIGHT-COPY")
+
+
+def test_a_one_step_leg_is_graded_against_the_float64_solver_at_one_step(tmp_path, monkeypatch):
+    """T25: a leg that saturates in STEPS steps runs one step on the chip and is graded against the float64
+    solver at one step (OpenFOAM wrote STEPS only), under its own keys; the STEPS leg's record is left alone."""
+    d = tmp_path / "tight/t/a"
+    for t, u in (("0", 1.0), ("10", 2.0)):
+        (d / t).mkdir(parents=True)
+        (d / t / "U").write_text(_vol("vector", f"({u} 0 0)"))
+        (d / t / "p").write_text(_vol("scalar", "1"))
+    np.savez(d / "ours.npz", U=np.array([[2.0, 0, 0]]), p=np.array([1.0]))
+    out = tmp_path / "dev"
+    (out / "0").mkdir(parents=True)
+    (out / "0/U").write_text(_vol("vector", "(1.2 0 0)"))
+    (out / "0/p").write_text(_vol("scalar", "1"))
+    steps = []
+    monkeypatch.setattr(tutorials, "_device", lambda case, o, n, *a: steps.append(n) or (
+        {"written": str(out / "0"), "aiclk": [{"min": 1350, "max": 1350}]}, None))
+    monkeypatch.setattr(tutorials, "solve", lambda case, npz, steps, converge: np.savez(
+        npz, U=np.array([1.2 if converge else 9.0, 0, 0]), p=np.array(1.0)))     # the shapes a uniform field reads as
+    r = {"vs_openfoam": {"U": 1e-9}, "self": {"U": 1e-9}, "chip_grade": "FAIL"}
+    tutorials.chip(tmp_path, "t/a", r, steps=1)
+    assert steps == [1] and r["chip1_grade"] == "PASS" and r["chip1"]["U"] == 0.0 and r["chip_grade"] == "FAIL"
+    assert r["chip1_run"]["steps"] == 1 and r["chip1_moved"]["U"] == pytest.approx(0.2 / 1.2)
+    (out / "0/U").write_text(_vol("vector", "(1 0 0)"))       # a chip that did nothing fails the one-step bar too
+    tutorials.chip(tmp_path, "t/a", r, steps=1)
+    assert r["chip1_grade"] == "FAIL"
