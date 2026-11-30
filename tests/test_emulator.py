@@ -86,3 +86,20 @@ def test_emulator_models(tmp_path, monkeypatch, model):
     assert {k for k in history[-1] if not k.startswith("its") and k != "outer"} == set(last)
     for k, v in last.items():
         assert history[-1][k] == pytest.approx(v, rel=1e-5)
+
+
+@pytest.mark.parametrize("cycle", [True, False])
+def test_emulator_transonic_pressure_takes_the_multigrid_cycle(tmp_path, monkeypatch, cycle):
+    """squareBend's transonic pressure equation is not symmetric, so it is solved by BiCGStab; preconditioned by the
+    program's multigrid cycle it needs a dozen iterations on the first step, with Jacobi (the arm) 73."""
+    from ttfluid.resident import krylov
+    if not cycle:
+        plain = krylov.pbicgstab
+        monkeypatch.setattr(krylov, "pbicgstab", lambda A, x, b, c, M=None: plain(A, x, b, c))
+    monkeypatch.setattr(sys, "argv", sys.argv[:1])
+    with pytest.raises(SystemExit):
+        cli.main(["check", str(Path(__file__).parent / "data" / "squareBend"), "-n", "1", "--out", str(tmp_path / "r.jsonl"),
+                  "--", "--ref", str(tmp_path / "ref.pkl")])
+    history, _ = pickle.load(open(tmp_path / "ref.pkl", "rb"))
+    its = history[-1]["its4"]      # solves in order: U x 3, e, p, epsilon, k
+    assert its <= 20 if cycle else its > 50
