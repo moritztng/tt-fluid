@@ -38,6 +38,7 @@ NARROW = 1 << 27        # desc bit: a bf16 constant page (vm_ncrisc window)
 C_LDK = 46              # C_LDR of a constant page the fold table may serve (Machine kfold): bits 12 up = the
 #                         constant's page offset; a non-zero code of page offset + tile fills the slot, no page comes
 C_TBEGM = 47            # masked tile loop (--deadpass): bits 8..15 = t0, bits 16..31 = t1; next word = dpid | body_words << 16
+C_FOLDMAX = 48          # C_FOLD with the maximum of the tile's lanes in lane [0, 0] (Machine._lower_max)
 FOLD = 1 << 26          # desc bit: the reader skips the pages of this constant that the fold table codes (vm_ncrisc)
 TILE = 0x80     # op bit: tile operand += loop counter
 # BRISC
@@ -579,7 +580,7 @@ class Encoded:
                 elif k == "un":
                     c(W(C_UN[u[1]], u[2]))
                 elif k == "fold":
-                    c(W(C_FOLD, u[1]))
+                    c(W(C_FOLDMAX if u[2:] else C_FOLD, u[1]))
                 else:
                     raise NotImplementedError(k)
             c(W(C_COMMIT))

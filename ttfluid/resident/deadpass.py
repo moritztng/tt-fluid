@@ -398,7 +398,7 @@ def _compile_mir(m, skip_mir, skip_gtile, tab_stream):
                     elif uk == "un":
                         cu.append(("un", u[1], u[2]))
                     elif uk == "fold":
-                        cu.append(("fold", u[1]))
+                        cu.append(("fold",) + u[1:])
                     elif uk == "op":
                         cu.append(("op", u[1], u[2], u[3:]))
                     else:
