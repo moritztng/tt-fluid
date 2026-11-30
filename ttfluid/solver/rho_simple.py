@@ -156,8 +156,8 @@ class RhoSimpleFoam(SimpleFoam):
 
     def _transonic_p(self, phid, lap, divHbyA):
         """fvc::div(phiHbyA) + fvm::div(phid, p) - fvm::laplacian(rhorAUf, p), relaxed as an equation (which makes it
-        diagonally dominant even at factor 1). p is stored less p_offset: the offset's convection is a source, and
-        relax() adds the diagonal's change times the whole pressure."""
+        diagonally dominant even at factor 1). p is stored less p_offset: the offset's convection is a source (relax()
+        adds the diagonal's change to both sides, so it needs none)."""
         ops, p, p0 = self.ops, self.p, self.p_offset
         bounded, scheme = self.case.div_scheme("div(phid,p)")
         pEqn = ops.div(phid, p, scheme, bounded=bounded)
@@ -165,9 +165,7 @@ class RhoSimpleFoam(SimpleFoam):
         add_source(pEqn, -divHbyA - p0 * ops.V * ops.surface_integrate(phid))
         a = self.case.relax("p")
         if a:
-            D0 = pEqn.diag.copy()
             pEqn.relax(a)
-            add_source(pEqn, (pEqn.diag - D0) * p0)
         return pEqn
 
     def _phid_flux(self, phid):

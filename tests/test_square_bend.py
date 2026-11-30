@@ -18,8 +18,8 @@ CASE = DATA / "squareBend"
 BAR = 1e-9
 
 
-def _step(arm=None):
-    s = open_case(CASE, backend="ell", log=lambda *a, **k: None)
+def _step(arm=None, **kw):
+    s = open_case(CASE, backend="ell", log=lambda *a, **k: None, **kw)
     assert isinstance(s, rho_simple.RhoSimpleFoam)
     d = read_field(CASE / "0/nut")      # a continuing run keeps nut's patch values of its last correctNut
     for name, bc in s.turb.nut.bc.items():
@@ -37,7 +37,7 @@ def _step(arm=None):
         s.transonic = False
     s.iterate()
     ref = np.load(DATA / "squareBend_v2412.npz")
-    got = {"U": s.U.internal, "p": s.p.internal, "e": s.thermo.he.internal, "T": s.thermo.T.internal, "rho": s.rho,
+    got = {"U": s.U.internal, "p": s.p.internal + s.p_offset, "e": s.thermo.he.internal, "T": s.thermo.T.internal, "rho": s.rho,
            "k": s.turb.k.internal, "epsilon": s.turb.epsilon.internal, "nut": s.turb.nut.internal,
            "alphat": s.alphat()[0]}
     return {name: np.abs(v - ref[name]).max() / (np.ptp(ref[name]) if name == "p" else np.abs(ref[name]).max())
@@ -46,6 +46,13 @@ def _step(arm=None):
 
 def test_one_iteration_matches_openfoam():
     err = _step()
+    assert max(err.values()) < BAR, err
+
+
+def test_the_pressure_held_less_a_level_gives_the_same_iteration():
+    """p_offset (what a single-precision run holds the pressure against) enters the transonic equation through the
+    convection of p: the level's part is a source."""
+    err = _step(p_offset=1.0e5)
     assert max(err.values()) < BAR, err
 
 
