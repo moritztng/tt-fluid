@@ -1,0 +1,96 @@
+"""buoyantPimpleFoam against OpenFOAM v2412: the tutorial heatTransfer/buoyantPimpleFoam/hotRoom (kEpsilon, heRhoThermo,
+energy in h, a closed room pinned in pRefCell, a ceiling with a heat capacity, a floor patch heated by setFields), two
+time steps with both sides at 1e-14 linear tolerances. `start` is the tutorial's own start (tests/data/hotRoom), `t200`
+OpenFOAM's state at 200 s as 0/ (hotRoom_t200.tgz), where the room moves. OpenFOAM against itself with another p_rgh
+preconditioner differs after two steps by U 3.8e-9, h 1.1e-10, p_rgh 2.6e-9 from the start and U 2.9e-7, h 3.5e-9,
+p_rgh 8.0e-8 from 200 s, so the bars are about ten times that. h and rho of the first step are solved before the
+pressure and read OpenFOAM to round-off. Broken arms show the gate can fail."""
+import shutil
+import tarfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from ttfluid.solver import rho_pimple, rho_simple
+from ttfluid.solver.pimple import open_case
+
+DATA = Path(__file__).parent / "data"
+BAR = {"start": {"U": 5e-8, "k": 5e-8, "epsilon": 5e-8, "p_rgh": 5e-8, "dpdt": 5e-8, "h": 2e-9, "rho": 1e-10},
+       "t200": {"U": 3e-6, "k": 5e-7, "epsilon": 5e-7, "p_rgh": 5e-7, "dpdt": 5e-7, "h": 5e-8, "rho": 1e-9}}
+ONE = 1e-11      # h and rho after one step
+
+
+def _steps(tmp_path, state, arm=None):
+    """({field: error after one step}, {field: error after two}), each max |ours - OpenFOAM| over max |OpenFOAM|
+    (p_rgh and dpdt over OpenFOAM's range); Tceiling in K."""
+    case = DATA / "hotRoom"
+    if state == "t200":
+        case = tmp_path / "hotRoom"
+        shutil.copytree(DATA / "hotRoom", case)
+        shutil.rmtree(case / "0")
+        with tarfile.open(DATA / "hotRoom_t200.tgz") as t:
+            t.extractall(case / "0", filter="data")
+    s = open_case(case, backend="ell", log=lambda *a, **k: None)
+    assert isinstance(s, rho_pimple.BuoyantPimpleFoam)
+    cls, undo = type(s), []
+
+    def patch(owner, name, value):
+        undo.append((owner, name, owner.__dict__.get(name)))
+        setattr(owner, name, value)
+    if arm == "dpdt":          # the enthalpy equation without the pressure's time derivative
+        patch(cls, "dpdt", property(lambda self: 0.0, lambda self, v: None))
+    if arm == "buoyancy":      # no g h snGrad(rho) on the faces: the flux phig and the predictor's source
+        s.ghf = 0 * s.ghf
+    if arm == "K":             # the kinetic energy's time derivative against the K of the state the run started from
+        s.steps = 1.0
+    if arm == "psi":           # the pressure equation without psi ddt(p_rgh)
+        s._p_ddt = lambda pEqn: None
+    if arm == "work":          # the enthalpy equation without rho U.g
+        s.g = 0 * s.g
+    if arm == "ceiling":       # the ceiling held at its start temperature
+        s.thermo.T.bc["ceiling"].advance = lambda kappa, deltaT: None
+    if arm == "alphat":        # alphat with the density the continuity equation has moved, not the model's stored one
+        patch(rho_pimple.RhoPimpleFoam, "alphat", rho_simple.RhoSimpleFoam.alphat)
+    ref, errs = np.load(DATA / "hotRoom_v2412.npz"), []
+    try:
+        for n in (1, 2):
+            s.step()
+            got = {"U": s.U.internal, "h": s.thermo.he.internal, "rho": s.rho, "p_rgh": s.p.internal,
+                   "k": s.turb.k.internal, "epsilon": s.turb.epsilon.internal, "dpdt": s.dpdt}
+            err = {}
+            for name, v in got.items():
+                key = f"{state}_{name}_{n}"
+                if key in ref:
+                    r = ref[key]
+                    err[name] = np.abs(v - r).max() / (np.ptp(r) if name in ("p_rgh", "dpdt") else np.abs(r).max())
+            err["Tceiling"] = abs(s.thermo.T.bc["ceiling"].value.mean() - float(ref[f"{state}_Tceiling_{n}"]))
+            errs.append(err)
+    finally:
+        for owner, name, old in undo:
+            delattr(owner, name) if old is None else setattr(owner, name, old)
+    return errs
+
+
+@pytest.mark.parametrize("state", ["start", "t200"])
+def test_time_steps_match_openfoam(tmp_path, state):
+    one, two = _steps(tmp_path, state)
+    assert one["h"] < ONE and one["rho"] < ONE and one["Tceiling"] < 1e-10, one
+    assert all(two[k] < v for k, v in BAR[state].items()) and two["Tceiling"] < 1e-10, two
+
+
+@pytest.mark.parametrize("arm,field", [("dpdt", "h"), ("buoyancy", "U"), ("psi", "p_rgh"), ("work", "h")])
+def test_a_wrong_equation_fails_the_bar(tmp_path, arm, field):
+    _, two = _steps(tmp_path, "t200", arm)
+    assert two[field] > 10 * BAR["t200"][field], two
+
+
+@pytest.mark.parametrize("arm", ["K", "ceiling", "alphat"])
+def test_a_wrong_enthalpy_equation_fails_the_first_step(tmp_path, arm):
+    """The room moves at 0.16 m/s and the ceiling warms 3e-5 K a step, so these are small terms: after two steps they
+    read 6.4e-8, 8.3e-8 and 2.8e-7 in h, one to six times the two-step bar. The first step's h, which reads OpenFOAM
+    to 5.5e-14, is the gate that sees them: 6.9e-8, 2.9e-8 and 1.9e-7."""
+    one, two = _steps(tmp_path, "t200", arm)
+    assert one["h"] > 1000 * ONE, one
+    if arm == "ceiling":
+        assert two["Tceiling"] > 1e-6, two
