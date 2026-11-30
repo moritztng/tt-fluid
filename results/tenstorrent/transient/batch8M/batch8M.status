@@ -1,0 +1,7 @@
+2026-11-30T03:10:56Z armed pid 3879168 for 2026-11-30 04:21:00 UTC..2026-11-30 04:32:00 UTC, 3 batches, sha=b4dc09a
+2026-11-30T04:21:35Z tt-smi -glx_reset rc 0
+2026-11-30T04:22:35Z chip 9 known-good leg (tree 1dda4f7, 3 steps) rc 0 | run 0 wall 0.244 s core0 ticks [302715354] aiclk {'min': 1350, 'max': 1350, 'n': 1}
+2026-11-30T04:22:58Z batch 1: 8 of 8 rc 0, wall 20.417258302 s, load 30.47 22.35 30.39, open after: 
+2026-11-30T04:23:19Z batch 2: 8 of 8 rc 0, wall 18.877064063 s, load 51.28 27.88 32.01, open after: 
+2026-11-30T04:23:41Z batch 3: 8 of 8 rc 0, wall 19.546255759 s, load 54.12 30.03 32.62, open after: 
+2026-11-30T04:23:41Z done
