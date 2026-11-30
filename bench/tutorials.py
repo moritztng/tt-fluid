@@ -14,11 +14,19 @@ every tutorial with the solver the device program is traced from and records one
     CRASHES    anything else. A crash is a bug: the case must load or be refused by name
 
 Each case is opened in its own process, so one that runs out of memory or time is a CRASHES line, not a lost table.
+
+    python3 bench/tutorials.py grade WORK --json OUT.json  # needs docker; reads and extends OUT.json
+
+`grade` takes the tutorials that load. In a copy of each (WORK/tight) every linear solve is set to tolerance 1e-10,
+relTol 0 and the run to STEPS iterations or time steps; nothing else changes. OpenFOAM runs the copy in the image, the
+float64 reference solver runs the same copy, and per solved field the number is max |ours - OpenFOAM| / max |OpenFOAM|
+over the cells (a vector by its magnitude). PASS is every field inside BAR.
 """
 import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from collections import Counter
@@ -31,6 +39,7 @@ from ttfluid.tools import tutorial_census  # noqa: E402
 IMAGE = "opencfd/openfoam-default:2412"
 SOLVERS = ("simpleFoam", "icoFoam", "pisoFoam", "pimpleFoam", "interFoam", "rhoSimpleFoam", "rhoPimpleFoam",
            "buoyantSimpleFoam", "buoyantPimpleFoam")
+CPUS = 8      # of the host, for the whole container: some Allruns start 12 ranks
 BASHRC = "source /usr/lib/openfoam/openfoam2412/etc/bashrc"
 # runs in the container, /work = WORK. One root at a time; a root's log is Allrun.log beside its Allrun
 BUILD = BASHRC + r"""
@@ -48,9 +57,19 @@ echo "ALL-DONE $(date -u +%H:%M:%S)"
 """
 
 
+STEPS, BAR = 10, 1e-6
+# runs in the container: every directory of /work/RUN.txt by its own application, CPUS at a time
+RUN = BASHRC + r"""
+cd /work
+run() { cd "$1" && timeout 7200 $(foamDictionary -entry application -value system/controlDict) > log.openfoam 2>&1; echo "$1 rc=$?"; }
+export -f run
+xargs -P %d -I{} bash -c 'run {}' < /work/RUN.txt
+"""
+
+
 def docker(work, script):
-    return subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{work}:/work",
-                           "--entrypoint", "/bin/bash", IMAGE, "-c", script], check=True)
+    return subprocess.run(["docker", "run", "--rm", "--cpus", str(CPUS), "--user", f"{os.getuid()}:{os.getgid()}",
+                           "-v", f"{work}:/work", "--entrypoint", "/bin/bash", IMAGE, "-c", script], check=True)
 
 
 def application(case):
@@ -139,6 +158,79 @@ def load(work, timeout=1800):
     return out
 
 
+def tighten(src, dst):
+    """Copy a built case to dst with every linear solve at 1e-10 and STEPS steps from its start, written in ascii."""
+    shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns("processor*", "log.*", "postProcessing"))
+    f = dst / "system/fvSolution"
+    text = re.sub(r"\brelTol\s+[^;{}]+;", "relTol 0;", re.sub(r"\btolerance\s+[^;{}]+;", "tolerance 1e-10;", f.read_text()))
+    f.unlink()      # a link into the built tree must not be written through
+    f.write_text(text)
+    c = supported.control(dst)
+    start, dt = (float(c[k][0]) if k in c else d for k, d in (("startTime", 0.0), ("deltaT", 1.0)))
+    f = dst / "system/controlDict"
+    text = f.read_text()
+    f.unlink()
+    f.write_text(text + f"\nendTime {start + STEPS * dt:.12g};\nwriteControl timeStep;\nwriteInterval {STEPS};\n"
+                 "writeFormat ascii;\nwritePrecision 16;\npurgeWrite 0;\n")
+
+
+def solve(case, out):
+    """The float64 reference solver to the case's own endTime; its solved fields to out (.npz)."""
+    import numpy as np
+
+    from ttfluid.solver.pimple import PimpleFoam, open_case
+    s = open_case(case, backend="ell", dtype=np.float64, log=lambda *a, **k: None)
+    s.run() if isinstance(s, PimpleFoam) else s.run(write=False)
+    np.savez(out, **{f.name: np.asarray(f.internal) for f in s.fields()})
+
+
+def last_time(case):
+    """The newest time directory of a case that is not its start."""
+    times = sorted((float(d.name), d) for d in Path(case).iterdir() if d.is_dir() and re.fullmatch(r"[\d.eE+-]+", d.name))
+    return times[-1][1] if len(times) > 1 else None
+
+
+def distance(npz, ref):
+    """{field: max |ours - OpenFOAM| / max |OpenFOAM|}, a vector by its magnitude."""
+    import numpy as np
+
+    from ttfluid.solver.foamio import read_field
+    out = {}
+    for name, a in np.load(npz).items():
+        a = a.reshape(len(a), -1)
+        b = np.asarray(read_field(str(Path(ref) / name))["internal"], float).reshape(-1, a.shape[1])
+        b = np.broadcast_to(b, a.shape)      # a uniform internalField is one row
+        out[name] = float(np.linalg.norm(a - b, axis=1).max() / np.linalg.norm(b, axis=1).max())
+    return out
+
+
+def grade(work, res, timeout=7200):
+    """Bar a for every tutorial of res that loads: adds `vs_openfoam` {field: distance} and `grade` to its record."""
+    work = Path(work).resolve()
+    todo = {}
+    for rel, r in sorted(res.items()):
+        if r["status"] == "LOADS":
+            todo[rel] = dst = work / "tight" / rel
+            if not dst.exists():
+                tighten(built_dir(work / "tutorials", rel), dst)
+    (work / "RUN.txt").write_text("".join(f"{d.relative_to(work)}\n" for d in todo.values() if last_time(d) is None))
+    docker(work, RUN % CPUS)
+    for rel, d in todo.items():
+        r, ref = res[rel], last_time(d)
+        if ref is None:
+            r["grade"] = "OPENFOAM-FAILS: " + " ".join((d / "log.openfoam").read_text(errors="replace").split())[-160:]
+        else:
+            p = subprocess.run([sys.executable, __file__, "solve", str(d), "--npz", str(d / "ours.npz")], capture_output=True,
+                               text=True, timeout=timeout)
+            if p.returncode:
+                r["grade"] = "CRASHES: " + " ".join(p.stderr.split())[-160:]
+            else:
+                r["vs_openfoam"] = e = distance(d / "ours.npz", ref)
+                r["grade"] = "PASS" if all(v <= BAR for v in e.values()) else "FAIL"      # a NaN fails
+        print(f"{r['grade'][:60]:<60} {rel}  " + " ".join(f"{k} {v:.1e}" for k, v in r.get("vs_openfoam", {}).items()), flush=True)
+    return res
+
+
 def table(res):
     """Markdown: the count per solver, then one line per tutorial."""
     n = Counter((r["solver"], r["status"]) for r in res.values())
@@ -147,9 +239,11 @@ def table(res):
     for s in [*(s for s in SOLVERS if any(r["solver"] == s for r in res.values())), "all"]:
         row = [sum(v for (a, k), v in n.items() if (s == "all" or a == s) and k == kind) for kind in kinds]
         lines.append(f"| {s} | {sum(row)} | " + " | ".join(map(str, row)) + " |")
-    lines += ["", "| tutorial | solver | status | cells | first entry (file, key, value) or error |", "|---|---|---|---|---|"]
+    lines += ["", f"| tutorial | solver | status | cells | first entry (file, key, value) or error; from OpenFOAM after {STEPS} steps |",
+              "|---|---|---|---|---|"]
     for rel, r in sorted(res.items()):
-        detail = re.sub(r"\|", "/", r["detail"]) if r["status"] != "LOADS" else ""
+        detail = re.sub(r"\|", "/", r["detail"]) if r["status"] != "LOADS" else r.get("grade", "")
+        detail += "".join(f" {k} {v:.1e}" for k, v in r.get("vs_openfoam", {}).items())
         more = f" (+{len(r['entries']) - 1} more)" if len(r.get("entries", ())) > 1 else ""
         lines.append(f"| {rel} | {r['solver']} | {r['status']} | {r.get('cells', '')} | {detail}{more} |")
     return "\n".join(lines) + "\n"
@@ -157,16 +251,19 @@ def table(res):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("command", choices=("build", "load", "one"))
+    ap.add_argument("command", choices=("build", "load", "grade", "one", "solve"))
     ap.add_argument("work", help="working directory (build, load) or a case (one)")
     ap.add_argument("--json", help="write every tutorial's record here")
     ap.add_argument("--md", help="write the table here")
+    ap.add_argument("--npz", help="solve: where the fields go")
     a = ap.parse_args(argv)
     if a.command == "build":
         return build(a.work)
     if a.command == "one":
         return one(a.work)
-    res = load(a.work)
+    if a.command == "solve":
+        return solve(a.work, a.npz)
+    res = load(a.work) if a.command == "load" else grade(a.work, json.loads(Path(a.json).read_text()))
     if a.json:
         Path(a.json).write_text(json.dumps(res, indent=1, sort_keys=True))
     if a.md:
