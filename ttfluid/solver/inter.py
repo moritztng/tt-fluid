@@ -282,7 +282,6 @@ class InterFoam(PimpleFoam):
                           relax={n: c.relax(n) for n in M.solves},
                           div={n: c.div_scheme(f"div(phi,{n})") for n in M.solves})
             self.turb.validate(dtype)
-            self.hold_grad()
             for f in self.turb.fields():
                 f.flux = lambda name: self.ops.patch_flux(self.phi, name)
         self.mixture()
@@ -540,8 +539,9 @@ class InterFoam(PimpleFoam):
         constructor updates U's patches without telling the cache. So the momentum matrix reads the gradient the
         turbulence model made last (validate() at a start, correct() after a step), with the patch values of that
         moment: the start value of a patch the tutorial wrote as zero, an outlet scaled by the alpha before this
-        step's. The host does the same; a device program makes the gradient anew, as OpenFOAM without the entry."""
-        if "grad(U)" in self.case.solution.get("cache", {}) and not hasattr(self.U.internal, "space"):
+        step's. Nothing assigns U or its patches between that moment and the start of the next step, so the gradient
+        taken there is the cached one, on the host and in a device program alike."""
+        if "grad(U)" in self.case.solution.get("cache", {}):
             self.U.grad_held = self.ops.grad(self.U)
 
     def momentum(self, res, stress=True):
