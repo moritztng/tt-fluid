@@ -346,14 +346,18 @@ On one Blackhole chip (fp32):
 | icoFoam, cavity tutorial, 400 cells | t = 0.5 s, 100 steps | U 3.7e-7, p 1.9e-6 | 5e-6 |
 | pimpleFoam and pisoFoam, pitzDaily with k-omega SST, 12,225 cells, from the tutorial's initial fields | t = 1e-3 s, 100 steps of 1e-5 s | U 1.5e-5, p 5.6e-5, k 1.1e-4, omega 8.8e-6, nut 2.7e-4 | 5e-4 |
 | icoFoam, HPC lid-driven cavity 3D, 1 M cells | 15 steps | U 9.1e-5, p 7.7e-4 | U 1.2e-3, p 9.1e-3 |
+| icoFoam, HPC lid-driven cavity 3D, 8 M cells, one case on four chips | 15 steps | U 1.0e-3, p 7.2e-3 | U 1.3e-3, p 9.3e-3 |
 | pimpleFoam, same case with the backward time scheme | t = 1e-3 s, 100 steps | U 2.3e-5, p 2.0e-5, k 1.3e-4, omega 2.0e-5, nut 2.5e-4 | 5e-4 |
 | pimpleFoam, same case as an LES (Smagorinsky, delta cubeRootVol, nut zeroGradient on the walls) | t = 1e-3 s, 100 steps | U 2.0e-5, p 4.0e-5, nut 1.1e-5 | 5e-4 |
+| pimpleFoam, the k-omega SST case with 3 outer correctors and U relaxed by 0.7 (1 in the final corrector) | t = 1e-3 s, 100 steps | U 9.8e-6, p 2.5e-5, k 1.0e-4, omega 9.0e-6, nut 1.1e-4 | 5e-4 |
 | same as an LES with WALE | t = 1e-3 s, 100 steps | U 2.2e-5, p 3.8e-5, nut 2.0e-5 | 5e-4 |
 | same as an LES with kEqn | t = 1e-3 s, 100 steps | U 1.2e-5, p 2.3e-5, k 1.1e-5, nut 6.2e-6 | 5e-4 |
 | the Smagorinsky case with `fieldAverage` over the 100 steps | t = 1e-3 s | UMean 2.3e-5, pMean 3.9e-6, UPrime2Mean 2.8e-5, pPrime2Mean 2.5e-4 | 5e-4 |
+| control: the 8 M cavity's start fields against the same reference | 15 steps | U 1, p 1 | fails, as it must |
 | control: the device program without the old-time value, cavity / pitzDaily | as above | U 0.41 / U 1.35 | fails, as it must |
 | control: the LES state against the k-omega SST reference | as above | U 0.45, nut 1.0 | fails, as it must |
 | control: the WALE and kEqn states against the Smagorinsky reference | as above | nut 1.0 / nut 0.30 | fails, as it must |
+| control: the 3-corrector state against the one-corrector reference | as above | U 0.040, nut 0.033 | fails, as it must |
 | control: the 100-step means against OpenFOAM's means after 5 steps | as above | UMean 0.70, pMean 0.95 | fails, as it must |
 
 The pitzDaily bar is five times what OpenFOAM itself moves between solver tolerances of 1e-13 and the case's 1e-6 to
@@ -365,3 +369,74 @@ residual falls from 0.20 to 0.029), so its fields depend on the preconditioner. 
 to the residual OpenFOAM's 67 iterations reach, and is compared with a converged OpenFOAM run of the same case. The
 bar is how far OpenFOAM's own 67-iteration run is from that converged run. `bench/fieldgrade.py RUN REF --bar U=1.24e-3 --bar p=9.1e-3`
 prints the grade for a device state or an OpenFOAM time directory.
+
+## 6. interFoam against OpenFOAM v2412 (damBreak, laminar)
+
+The case is the damBreak tutorial (`cases/damBreak`, 2,268 cells): a water
+column collapses under gravity, runs along the floor, hits an obstacle and splashes. Every reference is OpenFOAM v2412
+in double precision. Error is the largest difference over the internal field divided by the largest reference value.
+
+**Single steps.** The numpy solver in fp64, started from OpenFOAM's state at rest and at t = 0.2 s and solved tightly,
+reproduces OpenFOAM's time steps to below 1e-9 in alpha.water, U and p_rgh, with face loops and with the cell-centric
+operators the device program is traced from (`tests/test_interfoam.py`). The controls fail the same test: without
+interface compression alpha is 3.4e-2 off, without the MULES limiter 4.1e-2, with sigma = 0 the velocity 2.4e-3.
+
+**The device program.** Two steps from OpenFOAM's t = 0.2 s state (dt 0.0005 s, solves to 1e-7), one Blackhole chip
+of a Galaxy, fp32:
+
+| | alpha.water | U | p_rgh | alpha bounds |
+|---|---|---|---|---|
+| chip against OpenFOAM | 6.2e-6 | 3.2e-4 | 1.0e-4 | -5.1e-8, 1 + 2.4e-7 |
+| chip against the fp32 emulator | 1.1e-6 (worst field) | | | iteration counts equal |
+| fp32 emulator against the fp64 numpy solver, same solve tolerance | 3.3e-7 | 3.3e-6 | 3.4e-6 | |
+| chip, interface compression off | 6.0e-2 | 1.9e-1 | 4.0e-2 | fails |
+| chip, MULES limiter skipped | 8.4e-2 | 6.8e-1 | 6.6e-2 | -0.037, 1.020: unbounded, fails |
+
+The 1e-4 in U and p_rgh against OpenFOAM is the 1e-7 solve tolerance of both runs, not precision: against the fp64
+solver at the same tolerance the fp32 program is 3e-6. Bars in the test: alpha 3e-6, U and p_rgh 3e-5 against the fp64
+solver. The two failing arms are `--broken-arm no-compression` and `--broken-arm no-limiter` of `ttfluid.device.run_mesh`.
+
+**The water front.** From rest with a fixed step of 0.0005 s, the chip against OpenFOAM run with the same fixed step
+(the tutorial's adjustable step is a CPU-solver feature; OpenFOAM's own fixed-step and adjustable runs differ after
+the splash). Front: the last alpha = 0.5 crossing along the floor, in % of the tank length L = 0.584 m. Depth: the
+integral of alpha up the left wall, in % of the initial column height 0.292 m. Volume: the integral of alpha.
+
+| t [s] | steps | front chip [m] | front OpenFOAM [m] | front error [% of L] | depth error [% of H] | volume / initial | volume error vs OpenFOAM [%] | mean abs alpha error | alpha min, max - 1 |
+|---|---|---|---|---|---|---|---|---|---|
+| 0.1 | 200 | 0.25525 | 0.25525 | +0.000 | +0.000 | 1.0000049 | +0.00049 | 1.19e-06 | -4.3e-10, 3.8e-06 |
+| 0.2 | 400 | 0.30206 | 0.30206 | +0.001 | +0.001 | 1.0000108 | +0.00108 | 3.55e-06 | -6.4e-08, 6.8e-06 |
+| 0.3 | 600 | 0.30268 | 0.30268 | +0.001 | +0.001 | 1.0000126 | +0.00182 | 2.22e-05 | -4.3e-09, 9.9e-06 |
+| 0.4 | 800 | 0.30426 | 0.30426 | +0.000 | +0.001 | 0.9912124 | -0.00318 | 5.75e-04 | -2.1e-11, 1.2e-05 |
+| 0.45 | 900 | 0.30434 | 0.30434 | +0.000 | +0.000 | 0.9882510 | +0.04557 | 8.45e-04 | -5.5e-09, 1.2e-05 |
+| 1 | 2000 | (no floor crossing) | (none) | | +7.225 | 0.9857184 | +0.00529 | 2.51e-02 | -2.5e-09, 3.8e-06 |
+
+The bar is 0.5 % of L for the front and 0.1 % for the retained volume up to 0.45 s; the chip is at 0.001 % and
+0.046 %. The fp64 numpy solver with interface compression off fails both bars in the same run (front 1.06 % of L off
+at 0.2 s, volume 0.93 % at 0.45 s). The front reaches the obstacle (x = 0.292 m) at 0.2 s, so after that the floor front only tests the water
+held against it; the depth and the volume carry the comparison from there. The volume falls below 1 after 0.3 s
+because water leaves through the open top, in OpenFOAM too. After the splash (about 0.5 s) the flow is chaotic and
+fp32 and fp64 runs separate cell by cell: at 1 s the mean alpha difference is 2.5e-2 and the wall depth 7 % off, while
+the retained volume still agrees to 0.005 %. The fp64 numpy solver with the same fixed step stays on OpenFOAM to 3.3e-8
+in mean alpha at 1 s, so that separation is precision in a chaotic flow, not the algorithm. alpha stays within 1.2e-5
+of [0, 1] over all 2,000 steps.
+
+**One million cells on one chip.** damBreak with the blockMesh counts times 21 (1,000,188 cells, deltaT 2e-5 s fixed,
+the tutorial's solver tolerances, from rest), pressure by PCG with the matched multigrid, against OpenFOAM v2412 fp64
+on the same mesh and step:
+
+| steps | alpha.water | U | p_rgh | device time, one Blackhole chip (n=3, aiclk 1350) |
+|---|---|---|---|---|
+| 5 | 2.2e-4 | 5.5e-2 | 2.4e-4 | 411.9 ms |
+| 15 | 5.8e-5 | 8.5e-3 | 1.2e-4 | 1003.2 ms, 66.9 ms a step |
+| 600 | not compared yet | | | 38,579.9 ms, 64.3 ms a step |
+
+U is relative to OpenFOAM's largest velocity, which is 0.064 m/s after 5 steps and 0.083 m/s after 15: the flow is
+starting from rest, so the velocity is small against the pressure (2,900 Pa) it is corrected from. No bar was set for
+this table before it was measured, and the share of the solve tolerance in the U column (the first two pressure
+correctors stop at a relative 0.05 in both codes, with different preconditioners) has not been separated from fp32.
+As a control, the chip's field after 5 steps is 0.37 from OpenFOAM's after 15. After 600 steps alpha is within 4.2e-6
+of [0, 1] and the water volume within 2.8e-6 of the initial one. With Jacobi-preconditioned PCG instead of the
+multigrid the same 15 steps take 5,931 ms (395 ms a step).
+
+Not graded: any other interFoam case, turbulence with interFoam, the adjustable time step on the device.
+

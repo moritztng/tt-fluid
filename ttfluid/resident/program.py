@@ -23,11 +23,12 @@ def host_any(a, cells=None):
 class TracedOps(EllOps):
     """EllOps over traced arrays: same constants, traced Krylov solves, boundary slots as gathers."""
 
+    reported = staticmethod(lambda: True)  # build(): is the solve being traced one the history row reports?
+
     def __init__(self, ops, tr, pspace):
         self.__dict__.update(ops.__dict__)
         self.tr, self.pspace = tr, pspace
         self.perfs, self._bsl = [], {}     # _bsl: each patch's (cells, slots, positions) for bslots
-        self.reported = lambda: True       # build(): is the solve being traced one the history row reports?
 
     def ddt(self, field, rDeltaT, old, c=1.0):
         if isinstance(rDeltaT, T):
@@ -209,18 +210,19 @@ class Program:
         self.amg = bool(amg)
 
 
-def amg_setup(ops, owner, log=print, kind="pairwise", shape=None, chip_cores=None):
+def amg_setup(ops, owner, log=print, kind="pairwise", shape=None, chip_cores=None, depth=None):
     """Multigrid levels for the pressure PCG: pairwise aggregates on the face graph weighted by |Sf| deltaCoeffs
     (the p Laplacian at uniform rAU), never across `owner` cores. kind "matched": the handshake matching of the host
     model (amg.matched, about 8 cells per aggregate and level, down to 18 rows a core), with the cycle `shape`;
-    chip_cores: its coarse levels drop the couplings between two chips."""
+    chip_cores: its coarse levels drop the couplings between two chips; depth: at most this many coarse levels."""
     from . import amg
     e = ops.e
     w = np.where(e.internal, np.asarray(e.magSf, np.float64) * np.asarray(e.dc, np.float64), 0.0)
     if kind == "matched":
         passes = int(shape.get("agg", 3)) if shape else 3
-        aggs = amg.matched(ops.cnbr, e.internal, w, owner, passes=passes, max_coarse=18 * (int(np.max(owner)) + 1))
+        aggs = amg.matched(ops.cnbr, e.internal, w, owner, passes=passes, max_coarse=18 * (int(np.max(owner)) + 1), depth=depth)
     else:
+        assert depth is None, "--amg-depth: --amg-kind sa or matched"
         aggs = amg.pairwise(ops.cnbr, e.internal, w, owner)
     levels = amg.build(ops.cnbr, e.internal, aggs, w, shape=shape, owner=owner if kind == "matched" else None,
                        chip_cores=chip_cores if kind == "matched" else None)
@@ -291,7 +293,7 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         from . import amg
         tops.amg_levels = amg.attach(tr, amg_setup(ops, np.asarray(amg_owner), kind=amg_kind,
                                                    shape=amg_vshape if amg_kind == "matched" else None,
-                                                   chip_cores=amg_chip_cores), cells,
+                                                   chip_cores=amg_chip_cores, depth=amg_depth), cells,
                                      stack=amg_stack and amg_kind == "matched", owner=np.asarray(amg_owner))
         for L in tops.amg_levels:          # Layout places every space the Program lists
             pspace[L.space.name] = L.space

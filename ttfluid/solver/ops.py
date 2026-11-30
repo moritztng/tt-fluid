@@ -40,6 +40,8 @@ class Surf:
     def __rmul__(self, o): return self._op(o, lambda a, b: b * a)
     def __radd__(self, o): return self._op(o, lambda a, b: b + a)
     def __neg__(self): return Surf(-self.i, {k: -v for k, v in self.b.items()})
+    def __truediv__(self, o): return self._op(o, lambda a, b: a / b)
+    def __abs__(self): return Surf(np.abs(self.i), {k: np.abs(v) for k, v in self.b.items()})
 
 
 class FaceOps:
@@ -69,6 +71,54 @@ class FaceOps:
 
     def flux(self, v, vb):
         return Surf(*fvc.flux(v, vb, self.mesh))
+
+    def face_scalar(self, i, b):
+        """A face field that has no direction (ghf): the same value from both sides of a face."""
+        return Surf(np.asarray(i, float), {k: np.asarray(v, float) for k, v in b.items()})
+
+    def sum_mag(self, s):
+        """Per cell, the sum over its faces of |s| (the Courant number's sum of |phi|)."""
+        m = self.mesh
+        out = np.zeros(m.nCells)
+        np.add.at(out, m.owner[:m.nInternalFaces], np.abs(s.i)); np.add.at(out, m.neighbour, np.abs(s.i))
+        for k, v in s.b.items():
+            np.add.at(out, m.patch[k].faceCells, np.abs(v))
+        return out
+
+    def reconstruct(self, s, per=None):
+        """fvc::reconstruct of the face flux s (divided by the face field `per` first): inv(sum over a cell's faces of
+        Sf Sf / |Sf|) . sum of (Sf / |Sf|) s, both sums taking every face of the cell with the same sign. An empty
+        direction is left out, as OpenFOAM's inv does."""
+        m = self.mesh
+        if per is not None:
+            s = s / per
+        A, b = np.zeros((m.nCells, 3, 3)), np.zeros((m.nCells, 3))
+
+        def add(cells, Sf, mag, v):
+            np.add.at(A, cells, Sf[:, :, None] * Sf[:, None, :] / mag[:, None, None])
+            np.add.at(b, cells, Sf / mag[:, None] * v[:, None])
+        add(m.owner[:m.nInternalFaces], m.Sf, m.magSf, s.i); add(m.neighbour, m.Sf, m.magSf, s.i)
+        for k, v in s.b.items():
+            add(m.patch[k].faceCells, m.patch[k].Sf, m.patch[k].magSf, v)
+        off = np.diag((~m.solutionD).astype(float))
+        return np.einsum("nij,nj->ni", np.linalg.inv(A + off) - off, b)
+
+    def interior(self, s):
+        """s on the internal faces, zero on the patches."""
+        return Surf(s.i, {k: 0.0 * v for k, v in s.b.items()})
+
+    def unit_flux(self, v, vb, eps):
+        """Sf . (v_f / (|v_f| + eps)), v_f the cell vectors v interpolated to the faces (interFoam's nHatf)."""
+        f = self.interp(v, vb)
+        u = lambda a, Sf: fvm._dot(a / (np.sqrt(fvm._dot(a, a)) + eps)[:, None], Sf)
+        return Surf(u(f.i, self.mesh.Sf), {k: u(x, self.mesh.patch[k].Sf) for k, x in f.b.items()})
+
+    def scheme_flux(self, phi, field, limiter):
+        """phi times the field on the faces by a limited scheme (fvc::flux(phi, field, scheme)); patch value on patches.
+        limiter None: upwind."""
+        w = fvm.upwind_weights(phi.i) if limiter is None else fvm.limited_weights(field, phi.i, limiter)
+        return Surf(phi.i * fvc.interpolate(self.mesh, field.internal, w),
+                    {k: v * field.bc[k].value for k, v in phi.b.items()})
 
     def surface(self, i, b):
         """A face field read from disk (internal faces in face order, {patch: values})."""
@@ -326,6 +376,43 @@ class EllOps:
     def flux(self, v, vb):
         return _dot(self.e.Sf, self.interp(v, vb))
 
+    def face_scalar(self, i, b):
+        return np.where(self.e.internal, self.e.side, 1) * self.surface(i, b)
+
+    def sum_mag(self, s):
+        return self.rowsum(np.where(self.e.mask, np.abs(s), 0))
+
+    def reconstruct(self, s, per=None):
+        """Per cell: a constant 3x3 inverse (geometry only) times the row sum of (Sf / |Sf|) s. Outward Sf times the
+        outward flux has the face's own sign from both sides."""
+        e = self.e
+        if self._rec is None:
+            n = np.where(e.mask[..., None], e.Sf / np.where(e.mask, e.magSf, 1)[..., None], 0)
+            off = np.diag((~self.mesh.solutionD).astype(float))
+            self._rec = (n, np.linalg.inv((n[..., :, None] * e.Sf[..., None, :]).sum(1) + off) - off)
+        n, inv = self._rec
+        if per is not None:
+            s = s / np.where(e.mask, per, 1)
+        b = self.rowsum(n * np.where(e.mask, s, 0)[..., None])
+        return np.stack([inv[:, i, 0] * b[:, 0] + inv[:, i, 1] * b[:, 1] + inv[:, i, 2] * b[:, 2] for i in range(3)], 1)
+
+    _rec = None
+
+    def interior(self, s):
+        return np.where(self.e.internal, s, 0)
+
+    def unit_flux(self, v, vb, eps):
+        f = self.interp(v, vb)
+        return _dot(f / (np.sqrt(_dot(f, f)) + eps)[..., None], self.e.Sf)
+
+    def scheme_flux(self, phi, field, limiter):
+        e, x = self.e, field.internal
+        w = (e.side * phi >= 0) if limiter is None else self._limited_wown(field, e.side * phi, limiter)
+        xo, own = self.nb(x), e.side > 0
+        xP, xN = np.where(own, x[:, None], xo), np.where(own, xo, x[:, None])
+        bv = self.bslots({k: b.value for k, b in field.bc.items()}, x)
+        return np.where(e.internal, phi * (w * (xP - xN) + xN), np.where(e.boundary, phi * bv, 0))
+
     def surface(self, i, b):
         """A face field read from disk as per-slot values, signed outward from each row cell."""
         e, m = self.e, self.mesh
@@ -582,8 +669,10 @@ class EllOps:
         own = e.side > 0
         phiO = np.where(own, phi, -phi)              # owner-oriented flux of each slot's face
         corr = None
-        if scheme in ("upwind", "linearUpwind", "linearUpwindV"):
+        if scheme in ("upwind", *fvm.LINEAR_UPWIND):
             wO = (phiO >= 0).astype(self.dtype)
+            if scheme == "LUST":   # LUST::weights: 0.75 linear + 0.25 upwind, with 0.25 of linearUpwind's correction
+                wO = 0.75 * e.wown + 0.25 * wO
         elif scheme == "linear":
             wO = e.wown
         elif isinstance(scheme, tuple) and scheme[0] == "limitedLinear":
@@ -595,13 +684,13 @@ class EllOps:
         M.off = np.where(e.internal, phi * (1 - wS), 0)
         M.diag = self.rowsum(np.where(e.internal, wS * phi, 0))
         del wS
-        if scheme not in ("linearUpwind", "linearUpwindV"):
+        if scheme not in fvm.LINEAR_UPWIND:
             del phiO, own
         ic, bc = self._bc_coeffs(field, "value")
         pf = np.where(e.boundary, phi, 0)
         M.bdiag, M.bsrc = self._scale_bc(pf, ic, bc)
         del pf
-        if scheme in ("linearUpwind", "linearUpwindV"):
+        if scheme in fvm.LINEAR_UPWIND:
             g, _ = self.grad(field)
             up_self = np.where(own, phiO > 0, phiO <= 0)
             if hasattr(x, "space") or hasattr(g, "space") or hasattr(phi, "space"):
@@ -648,11 +737,16 @@ class EllOps:
             f = np.where(sfCorrs > 0, np.where(maxCorrs < 0, 0.0,
                          np.where(sfCorrs > maxCorrs, maxCorrs / (sfCorrs + vsmall), 1.0)), 1.0)
             corr = corr * f[..., None]
-        ff = _b(phi, corr) * corr
+        ff = _b(phi, corr) * corr * (0.25 if scheme == "LUST" else 1.0)
         return np.where(_b(e.internal[r], ff), ff, 0)
 
     def _limited_linear_wown(self, field, phiO, k):
-        """limitedLinear(k) owner weight per slot (NVDTVD r; OpenFOAM's sign(0) = +1)."""
+        """limitedLinear(k) owner weight per slot."""
+        return self._limited_wown(field, phiO, lambda r: np.maximum(np.minimum((2.0 / max(k, 1e-15)) * r, 1.0), 0.0))
+
+    def _limited_wown(self, field, phiO, limiter):
+        """Owner weight per slot of a limited scheme: limiter(r) of the way from upwind to linear (NVDTVD r;
+        OpenFOAM's sign(0) = +1)."""
         e = self.e
         x = field.internal
         g, _ = self.grad(field)
@@ -668,7 +762,7 @@ class EllOps:
         big = np.abs(gradcf) >= 1000 * np.abs(gradf)
         with np.errstate(divide="ignore", invalid="ignore"):
             r = np.where(big, 2 * 1000 * sgn(gradcf) * sgn(gradf) - 1, 2 * (gradcf / gradf) - 1)
-        lim = np.maximum(np.minimum((2.0 / max(k, 1e-15)) * r, 1.0), 0.0)
+        lim = limiter(r)
         return (lim * e.wown + (1 - lim) * (phiO >= 0)).astype(self.dtype)
 
     def ddt(self, field, rDeltaT, old, c=1.0):
