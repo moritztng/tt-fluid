@@ -431,8 +431,8 @@ class TurbulentInlet(FixedValue):
 
     def _random(self):
         if getattr(self, "small", None) is not None:
-            single = np.asarray(self.value).dtype == np.float32
-            self.small = [x.astype(np.float32) for x in self.small] if single and self.small[0].dtype != np.float32 else self.small
+            x0 = self.small[0]     # the rounding constant goes with the state's own precision, CPU or traced
+            single = np.dtype(x0.tr.dtype if hasattr(x0, "tr") else x0.dtype) == np.float32
             r, self.small = small_random(self.small, np.float32(2.0 ** 23) if single else 2.0 ** 52)
             return r
         x, out = self.state, np.empty(self.value.size)

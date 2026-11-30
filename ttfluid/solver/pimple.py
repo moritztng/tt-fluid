@@ -51,6 +51,9 @@ class PimpleFoam(SimpleFoam):
         self.algorithm = "PIMPLE" if self.application == "pimpleFoam" else "PISO"
         if self.application == "icoFoam":     # laminar by definition: no turbulence model, no stress term
             kw["turbulence"] = False
+        # turbulentInlet's random numbers: OpenFOAM's own in double precision (the reference), the generator a
+        # device can run in single precision (fields.small_random), or wherever small_random=True asks for it
+        small = kw.pop("small_random", np.dtype(kw.get("dtype", np.float64)) == np.float32)
         super().__init__(case, **kw)
         if self.mrf is not None or self.porous is not None:
             raise NotImplementedError(f"{self.application} with MRF or porous zones")
@@ -61,8 +64,11 @@ class PimpleFoam(SimpleFoam):
             from .turbulence import LESEddyViscosity
             if self.turb is not None and not isinstance(self.turb, LESEddyViscosity):
                 raise NotImplementedError("turbulentInlet with a RAS model")
-            for start in starts:
-                start()
+            for b in self.U.bc.values():
+                if hasattr(b, "start"):
+                    if small:
+                        b.use_small_random()
+                    b.start()
             if self.turb is not None:
                 self.turb.validate(self.U.internal.dtype)
         alg = self.case.solution[self.algorithm]

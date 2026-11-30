@@ -26,12 +26,16 @@ All notable changes to this project are documented here. The format follows
   U and p 1e-9 and nut 3.4e-6 in fp64, and the traced program run in fp64 reads the host solver to 3.4e-6 (kEqn in
   its place fails both). In fp32 the coefficients are ill-conditioned right after an impulsive start, so the model
   is graded on time-averaged profiles, not per cell; that grade is not done yet.
-- Boundary condition turbulentInlet for U with an LES model, CPU solver only (the device program refuses it): the
+- Boundary condition turbulentInlet for U with an LES model. In double precision the
   random numbers are OpenFOAM's own, so the tutorial as shipped (turbulentInlet, inletOutlet, dynamicKEqn, k from
   zero) reads OpenFOAM v2412 after two steps to U 2.0e-13, p 9.9e-13, k 2.8e-11 and nut 1.7e-10, with the inlet
   values equal to 3e-17. Another seed, fluctuationScale or alpha fails (U 1.5e-3 or more). kEqn and dynamicKEqn
   now bound k when the model is set up, as OpenFOAM's constructor does: a k field that starts at zero takes the
-  face average of its patch values.
+  face average of its patch values. In single precision and in the device program the inlet draws from a
+  Wichmann-Hill generator built from add, multiply and where on integers below 2^24, which single precision holds
+  exactly: after two steps of the tutorial the emulator's generator state equals the fp32 CPU solver's bit for bit
+  and the inlet values agree to 1.6e-6 m/s (U 4.8e-4; another seed fails), and the inlet's rms is
+  fluctuationScale |ref| with either generator (0.2, 0.1, 0.1 m/s to 0.5 %). Not run on a chip yet.
 - A gzip-compressed mesh (`constant/polyMesh/points.gz` and the rest, as `writeCompression on` writes them and as
   the airFoil2D tutorial ships) is read directly. It had to be unpacked by hand before.
 - `Gauss LUST grad(U)` for the convection of U (0.75 linear, 0.25 linearUpwind), the scheme of OpenFOAM's LES
