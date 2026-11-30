@@ -194,7 +194,8 @@ with `ruff` and a full-history `gitleaks` scan.
   and LES with the Smagorinsky, WALE, kEqn or dynamicKEqn (filter `simple`) model (delta `cubeRootVol`). Not yet on the device: other LES models and deltas,
   and starting an adjustable-step run from a saved state. The transient solvers refuse field
   relaxation of p, MRF zones and porous zones. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
-- Free surface: interFoam with two incompressible phases on a fixed mesh, laminar or with k-omega SST on the mixture.
+- Free surface: interFoam with two incompressible phases on a fixed mesh, laminar, with k-omega SST on the mixture
+  (`density uniform`, the default) or with k-epsilon carrying the mixture's density (`density variable`).
   Time stepping: a fixed step (`Euler`; `adjustTimeStep yes` runs on the CPU solver only) or local time stepping to a
   steady state (`localEuler` with `maxCo`, `maxAlphaCo`, `rDeltaTSmoothingCoeff` and `rDeltaTDampingCoeff`; there
   `MULESCorr yes`, one alpha sub-cycle and one outer corrector). With `Euler`: `MULESCorr yes` or `no`, any
@@ -209,7 +210,7 @@ with `ruff` and a full-history `gitleaks` scan.
   and irregularMultiDirectional, with `shallowWaterAbsorption`); in single precision a deep column of still water
   needs `--h-ref auto` (OpenFOAM's hRef). Not supported: moving or refining meshes (DTCHullMoving), interIsoFoam
   (isoAdvector), more than two phases (multiphaseInterFoam), phase change and cavitation (interPhaseChangeFoam),
-  compressible phases, turbulence models other than k-omega SST with interFoam, and `nAlphaSpreadIter` or
+  compressible phases, other turbulence models or `density` settings with interFoam, and `nAlphaSpreadIter` or
   `nAlphaSweepIter` above 0 under `localEuler`.
 - Boundary conditions: fixedValue, uniformFixedValue, surfaceNormalFixedValue, uniformNormalFixedValue (both without a
   ramp), zeroGradient, fixedGradient, totalPressure (incompressible form), inletOutlet, pressureInletOutletVelocity,
