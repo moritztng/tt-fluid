@@ -585,6 +585,10 @@ tutorial as shipped (`relTol 0.1` smoothers) is not graded yet: after 100 steps 
 by 0.25 % rms, which is two different linear solvers at loose tolerances in a start-up transient. The test is
 `tests/test_rho_pimple.py`.
 
+With the energy in e (the same case with `sensibleInternalEnergy`, `div(phi,e)` and `div(phiv,p) Gauss linear`) e
+after one step reads OpenFOAM to 1e-15, and 2e-8 without the pressure work. After two steps it is 2.1e-9 off, with
+OpenFOAM 1.5e-9 from itself: the work term multiplies a divergence good to 1e-9 by 1e5 Pa.
+
 The device program in single precision follows the host solver on the emulator: over three steps of the same case the
 initial residuals of U, p, k and omega agree to 1e-3, and a program with ddt(U) in place of ddt(rho, U) does not
 (`tests/test_emulator.py`). The enthalpy is not part of that check. The lid moves at 1 m/s, the temperature varies by

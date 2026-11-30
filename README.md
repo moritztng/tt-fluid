@@ -173,7 +173,7 @@ with `ruff` and a full-history `gitleaks` scan.
   entry with `relTol 1e-6`, `tolerance 1e-12` and `maxIter 20000` in its `system/fvSolution`; U, e and p can stay as
   shipped. In fp32 the solver
   holds the pressure less the case's level, so its digits go to the variation: the aerofoil then meets its
-  residualControl on the device (at iteration 2796). rhoPimpleFoam: Euler, energy in h, hePsiThermo, no
+  residualControl on the device (at iteration 2796). rhoPimpleFoam: Euler, energy in h or e, hePsiThermo, no
   `transonic` or `consistent`, a fixed time step. It is graded in the host solver on the tutorial RAS/cavity, see
   [docs/accuracy.md](docs/accuracy.md) section 7; its device program follows the host solver on the emulator and
   is not graded on a chip yet. In fp32 the enthalpy keeps about seven digits of its level, so a temperature field
