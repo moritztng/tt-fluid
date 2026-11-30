@@ -4,10 +4,12 @@ Both stacks fill their L1 budget at Small on two chips to within a few kilobytes
 published timings ran. A solver change that traces one more operation for every case, or reorders the pressure step,
 moves those images and can push the default stack over `--l1-bytes`; the full lowering that would show it takes
 20 minutes and 57 GB, so nobody runs it for a solver change. This lowers pitzDaily with each stack's flags instead,
-as shipped and with Small's boundary conditions, and pins three counts: cell operations, lowered instructions, and
-one-tile registers held from the first instruction on (constants and carried state; each costs every core one L1 tile
-for the whole step, and one such tile is what put Small's default stack 1,888 B over). Each is pinned with the floor
-exit of the Krylov solves (its operations are meant) and without it.
+as shipped and with Small's boundary conditions, and pins four counts: cell operations, lowered instructions,
+one-tile registers held from the first instruction on (constants and carried state), and one-tile registers alive
+beside the pressure solve's multigrid setup. The last is the one that decides: the one-tile peak of these programs is
+in that setup, so each register alive across it is 4096 B of every core's L1 there, and one such register (k's stored
+inflow fraction on an inletOutlet outlet, which grad(k) reads an iteration later) put Small's default stack 1,888 B
+over. Each count is pinned with the floor exit of the Krylov solves (its operations are meant) and without it.
 
 When this fails: a case that does not use the new capability should not pay for it, so first make the counts come
 back. If the change is meant, lower Small with both stacks (`--preflight` reports CB bytes against the budget),
@@ -29,9 +31,12 @@ BASE = ("--arch bh --mesh 1,2 --cores 2 --layout rcb --gw 1 --nsh 1 --nwin 2560 
         "--pseg 4 --span-homes 1 --tabdense 530").split()
 STACKS = {"default": "--l1 3 --lsplit 1".split(),
           "jacobi3": "--l1 2 --lsplit 2 --usolve jacobi3 --tsolve jacobi --ucad 2 --uomega 1.0 --deadpass 1 --kfold 1".split()}
-# (cell operations, lowered instructions, one-tile registers held from entry) with the floor exit, and without it
-PINS = {("pitzDaily", "default"): ((3136, 2551, 25), (3121, 2528, 25)), ("pitzDaily", "jacobi3"): ((3068, 2262, 25), (3065, 2250, 25)),
-        ("smallBC", "default"): ((3866, 2740, 33), (3851, 2723, 33)), ("smallBC", "jacobi3"): ((3798, 2454, 33), (3795, 2443, 33))}
+# (cell operations, lowered instructions, one-tile registers held from entry, one-tile registers alive beside the
+# multigrid setup) with the floor exit, and without it
+PINS = {("pitzDaily", "default"): ((3136, 2559, 25, 18), (3121, 2538, 25, 18)),
+        ("pitzDaily", "jacobi3"): ((3068, 2259, 25, 18), (3065, 2247, 25, 18)),
+        ("smallBC", "default"): ((3866, 2764, 33, 22), (3851, 2734, 33, 22)),
+        ("smallBC", "jacobi3"): ((3798, 2474, 33, 22), (3795, 2462, 33, 22))}
 
 
 def _patch(path, patch, body):
@@ -63,7 +68,8 @@ def census(case, stack, *extra):
                         *STACKS[stack], *extra, "--preflight", "--min-free-gb", "0"], cwd=ROOT, capture_output=True, text=True, timeout=900,
                        env=dict(os.environ, PYTHONHASHSEED="0", CFD_AMG_CHUNK="3", CFD_POOL_PAD="0"))
     assert r.returncode == 0 and "preflight ok" in r.stdout, r.stdout[-2000:] + r.stderr[-2000:]
-    return tuple(int(re.search(p, r.stdout, re.M).group(1)) for p in (r"cells ew (\d+)", r"^MIR (\d+)", r"held from entry (\d+) one-tile"))
+    return tuple(int(re.search(p, r.stdout, re.M).group(1)) for p in (r"cells ew (\d+)", r"^MIR (\d+)", r"held from entry (\d+) one-tile",
+                                                                         r"(\d+) beside the multigrid setup"))
 
 
 @pytest.mark.parametrize("case,stack", PINS)

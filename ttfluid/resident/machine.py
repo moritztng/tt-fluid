@@ -3279,6 +3279,12 @@ class Machine:
         self.phys, self.hphys = phys, hphys
         self.adj = adj
         self.live_entry = live0
+        # one-tile registers alive beside the multigrid setup at its widest. A pressure program's one-tile peak is
+        # there, so each of them is a tile of every core's L1 at the point where L1 is fullest
+        one = lambda r: isinstance(r, int) and r in slot and not pool(r) and self.space[r] is not SCRATCH
+        coarse = lambda r: self.space[r].name.startswith("amg")
+        wide = max(live_in, key=lambda L: sum(1 for r in L if one(r) and coarse(r)), default=())
+        self.beside_setup = sum(1 for r in wide if one(r) and not coarse(r))
 
     @staticmethod
     def _loop_regions(mir):
@@ -4625,7 +4631,7 @@ class Machine:
                 f"{self.nhalo} x {self.maps.hmax} ({self.hwords} words, {self.hwords_plan} unaliased; plan hmax {self.maps.hmax_q}); maps {len(self.maps.maps)}; peak fine halos live {self.halo_peak[0]} at MIR {self.halo_peak[1]} (defined at {self.halo_peak[2]}, phase index {self.halo_peak[3]}); P {self.P}, cells/core "
                 f"{self.lay.count[self.prog.cells.name].max()}; peak halo readers (sent at, source, gathers at, allocation-time MIR) "
                 f"{[(d, self.space[s].name, rd) for d, s, rd in getattr(self, 'halo_peak_readers', [])]}; "
-                f"held from entry {held} one-tile")
+                f"held from entry {held} one-tile, {self.beside_setup} beside the multigrid setup")
 
 
 # ---- MIR helpers
