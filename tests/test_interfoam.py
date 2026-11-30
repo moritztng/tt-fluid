@@ -896,10 +896,9 @@ def test_phase_mean_outlet_and_variable_height_inflow(tmp_path, arm):
     assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
 
 
-def _stream_start(tmp_path, ref, arm=lambda s: None, cache=False):
-    """The worst field difference of two localEuler steps from a tutorial's start (a uniform stream, no phi file,
-    0/U giving the pressureInletOutletVelocity top the value zero) against OpenFOAM v2412's `ref`."""
-    ref = np.load(DATA / ref)
+def _stream_case(tmp_path, cache=False):
+    """The through flow as a tutorial starts it: a uniform stream, no phi file, 0/U giving the
+    pressureInletOutletVelocity top the value zero."""
     case = _outlet_case(tmp_path)
     (case / "0" / "phi").unlink()
     text, n = re.subn(r"internalField\s+nonuniform List<vector>\s*\d+\s*\(.*?\n\)\s*;", "internalField uniform (-0.3 0 0);",
@@ -911,7 +910,14 @@ def _stream_start(tmp_path, ref, arm=lambda s: None, cache=False):
     if cache:
         with open(case / "system" / "fvSolution", "a") as f:
             f.write("\ncache\n{\n    grad(U);\n}\n")
-    s = InterFoam(case, log=lambda *a: None, backend="ell")
+    return case
+
+
+def _stream_start(tmp_path, ref, arm=lambda s: None, cache=False):
+    """The worst field difference of two localEuler steps from the tutorial start of `_stream_case` against OpenFOAM
+    v2412's `ref`."""
+    ref = np.load(DATA / ref)
+    s = InterFoam(_stream_case(tmp_path, cache), log=lambda *a: None, backend="ell")
     arm(s)
     worst = 0.0
     for t in ("1.2", "2.2"):
@@ -936,9 +942,31 @@ def test_cached_gradient_of_a_tutorial_start(tmp_path, arm):
     """The same start with `cache { grad(U); }` in fvSolution (DTCHull has it): OpenFOAM's first momentum matrix
     reads the gradient validate() made, start value on the top patch and all, because a matrix updates the patches
     without telling the cache. With the gradient made anew at that matrix the bar is missed."""
-    anew = (lambda s: setattr(s.U, "grad_held", None)) if arm else (lambda s: None)
+    anew = (lambda s: setattr(s, "hold_grad", lambda: None)) if arm else (lambda s: None)
     worst = _stream_start(tmp_path, "damBreak_lts_stream_cache_v2412.npz", anew, cache=True)
     assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
+
+
+@pytest.mark.parametrize("arm", [None, "gradient made anew"])
+def test_device_program_holds_the_cached_gradient(tmp_path, arm):
+    """The cached start of `test_cached_gradient_of_a_tutorial_start` as a device program: two steps in fp32 on the
+    emulator against the fp64 host at 1e-7 solves. A host that makes the gradient anew is another program."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+    case = _stream_case(tmp_path, cache=True)
+    f = case / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    s = InterFoam(case, log=lambda *a: None, backend="ell", dtype=np.float32)
+    me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    st = me.state()
+    d = InterFoam(case, log=lambda *a: None, backend="ell")
+    if arm:
+        d.hold_grad = lambda: None
+    d.step(), d.step()
+    err = {x.name: maxrel(np.asarray(st[x.name], float).reshape(x.internal.shape), x.internal) for x in d.fields()}
+    assert (max(err.values()) < 5e-4) if arm is None else (max(err.values()) > 5e-3), err
 
 
 @pytest.mark.parametrize("arm", [None, "two smoothing sweeps"])

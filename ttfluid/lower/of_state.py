@@ -71,8 +71,16 @@ def case_view(case, names, d):
     return d
 
 
-def solver_state(case):
-    s = simple.SimpleFoam(case, backend="ell", dtype=np.float32, log=lambda *x: None, ell_order=G["ell_order"])
+def solver_state(case, start=None):
+    """The state of the solver the lowering builds. interFoam restarts from its own time directory START (a restart
+    as OpenFOAM's: rDeltaT read, CorrectPhi, the step counter at 0 so setRDeltaT does not damp the first two steps) and
+    adds what the program carries beside the fields (InterFoam.state_holders)."""
+    kw = dict(backend="ell", dtype=np.float32, log=lambda *x: None, ell_order=G["ell_order"])
+    if start is None:
+        s = simple.SimpleFoam(case, **kw)
+    else:
+        from ttfluid.solver.inter import InterFoam
+        s = InterFoam(case, start=start, **kw)
     st = {}
     for f in s.fields():
         st[f.name] = np.asarray(f.internal, np.float32)
@@ -81,6 +89,10 @@ def solver_state(case):
             if hasattr(b, "w"):       # the stored inflow fraction of inletOutlet (resident/program.py carries it)
                 st[f"{f.name}.{k}.w"] = np.asarray(b.w, np.float32)
     st["phi"] = np.asarray(s.phi, np.float32)
+    for name, get, _, _ in getattr(s, "state_holders", lambda: ())():
+        st[name] = np.asarray(get(), np.float32)
+    if start is not None and getattr(s, "lts", False):
+        st["steps"] = np.zeros(len(s.p_rgh.internal), np.float32)
     return st
 
 
@@ -138,6 +150,10 @@ def main():
     fl = img.shared["flags"]
     G["ell_order"] = ell_mod.slot_order(fl.get("layout"), fl.get("order"))   # phi in the images' slot order
     case, tdir = Path(a.case), Path(a.tdir)
+    if simple.Case(case).control.get("application", [""])[0] == "interFoam":   # one solver, restarted in TIMEDIR's case
+        assert not a.subs, "--subs: no sub-case interFoam yet"
+        st = solver_state(tdir.parent, start=tdir.name)
+        return save(a.out, st, layout, n_of)
     fields = merged_fields(case, tdir)
     log("fields", list(fields), "from", tdir)
     view = case_view(case, list(fields), Path(a.out).with_suffix(".view"))
@@ -155,12 +171,16 @@ def main():
             for part in pool.imap_unordered(chip_state, range(K)):
                 for name, (ids, v) in part.items():
                     st[name][ids] = v
+    save(a.out, st, layout, n_of)
+
+
+def save(out, st, layout, n_of):
     miss = sorted(set(layout) - set(st))
     assert not miss, ("state names the solver did not produce", miss)
     for name, (shape, regs) in layout.items():
         assert st[name].shape == (n_of[regs[0][0]],) + tuple(shape), (name, st[name].shape, shape, n_of[regs[0][0]])
-    np.savez(a.out, **{k: st[k] for k in layout}, ell_order=G["ell_order"])
-    log("wrote", a.out, len(layout), "state arrays")
+    np.savez(out, **{k: st[k] for k in layout}, ell_order=G["ell_order"])
+    log("wrote", out, len(layout), "state arrays")
 
 
 if __name__ == "__main__":
