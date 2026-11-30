@@ -669,8 +669,10 @@ class EllOps:
         own = e.side > 0
         phiO = np.where(own, phi, -phi)              # owner-oriented flux of each slot's face
         corr = None
-        if scheme in ("upwind", "linearUpwind", "linearUpwindV"):
+        if scheme in ("upwind", *fvm.LINEAR_UPWIND):
             wO = (phiO >= 0).astype(self.dtype)
+            if scheme == "LUST":   # LUST::weights: 0.75 linear + 0.25 upwind, with 0.25 of linearUpwind's correction
+                wO = 0.75 * e.wown + 0.25 * wO
         elif scheme == "linear":
             wO = e.wown
         elif isinstance(scheme, tuple) and scheme[0] == "limitedLinear":
@@ -682,13 +684,13 @@ class EllOps:
         M.off = np.where(e.internal, phi * (1 - wS), 0)
         M.diag = self.rowsum(np.where(e.internal, wS * phi, 0))
         del wS
-        if scheme not in ("linearUpwind", "linearUpwindV"):
+        if scheme not in fvm.LINEAR_UPWIND:
             del phiO, own
         ic, bc = self._bc_coeffs(field, "value")
         pf = np.where(e.boundary, phi, 0)
         M.bdiag, M.bsrc = self._scale_bc(pf, ic, bc)
         del pf
-        if scheme in ("linearUpwind", "linearUpwindV"):
+        if scheme in fvm.LINEAR_UPWIND:
             g, _ = self.grad(field)
             up_self = np.where(own, phiO > 0, phiO <= 0)
             if hasattr(x, "space") or hasattr(g, "space") or hasattr(phi, "space"):
@@ -735,7 +737,7 @@ class EllOps:
             f = np.where(sfCorrs > 0, np.where(maxCorrs < 0, 0.0,
                          np.where(sfCorrs > maxCorrs, maxCorrs / (sfCorrs + vsmall), 1.0)), 1.0)
             corr = corr * f[..., None]
-        ff = _b(phi, corr) * corr
+        ff = _b(phi, corr) * corr * (0.25 if scheme == "LUST" else 1.0)
         return np.where(_b(e.internal[r], ff), ff, 0)
 
     def _limited_linear_wown(self, field, phiO, k):

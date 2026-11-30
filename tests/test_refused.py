@@ -34,7 +34,7 @@ ENTRIES = [
      "gradSchemes grad(U) cellLimited Gauss linear 1", {"backend": "face"}),
     (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss limitedLinearV 1;", "divSchemes div(phi,U) bounded Gauss limitedLinearV 1"),
     (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss limitedLinear 1;", "divSchemes div(phi,U) bounded Gauss limitedLinear 1"),
-    (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss LUST grad(U);", "divSchemes div(phi,U) bounded Gauss LUST grad(U)"),
+    (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss QUICK;", "divSchemes div(phi,U) bounded Gauss QUICK"),
     (SCHEMES, ("default         Gauss linear;\n}\n\ndiv", "div(phi,k)      $turbulence;"),
      ("default Gauss linear; grad(U) cellLimited Gauss linear 1;\n}\n\ndiv", "div(phi,k) bounded Gauss linearUpwind grad(U);"),
      "divSchemes div(phi,k) bounded Gauss linearUpwind grad(U)"),
