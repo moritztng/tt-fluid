@@ -26,3 +26,33 @@ def test_strips_touch_only_their_neighbours():
 def test_strips_are_the_equal_cut_when_no_face_reaches_across():
     xyz, faces = _line(80)
     assert np.array_equal(rcb(xyz, 8, chips=8, faces=faces), np.arange(80) // 10)
+
+
+def _wedge(nx=48, h0=12):
+    """A lattice whose columns grow taller along x (column i has h0 + i // 2 cells): the middle of a strip of
+    columns sits higher in the next strip, so equal cuts of neighbouring strips do not meet."""
+    ids = {(i, j): k for k, (i, j) in enumerate((i, j) for i in range(nx) for j in range(h0 + i // 2))}
+    xyz = np.array([(i, j, 0.0) for i, j in ids], float)
+    f = [(k, ids[q]) for (i, j), k in ids.items() for q in ((i + 1, j), (i, j + 1)) if q in ids]
+    return xyz, (np.array([a for a, _ in f]), np.array([b for _, b in f]))
+
+
+def test_grid_blocks_touch_only_the_blocks_beside_them():
+    from ttfluid.resident.machine import _strips
+    R, C = 4, 8
+    xyz, faces = _wedge()
+    chip = rcb(xyz, R * C, chips=(R, C), faces=faces)   # one core per chip
+    hops = lambda chip: np.abs(chip[faces[0]] // C - chip[faces[1]] // C) + np.abs(chip[faces[0]] % C - chip[faces[1]] % C)
+    assert hops(chip).max() == 1
+    n = np.bincount(chip, minlength=R * C)
+    assert n.min() > 0.8 * n.mean() and n.max() < 1.2 * n.mean(), n
+    assert list(chipplan.place_blocks(chipplan.chip_adjacency(chip, faces[0], faces[1], R * C), R * C, R, C)) == list(range(R * C))
+    # the same cuts without the moves: blocks meet diagonally, and the placement refuses them
+    col = _strips(xyz[:, 0], C)
+    raw = _strips(xyz[:, 1], R, part=col) * C + col
+    assert hops(raw).max() == 2
+    try:
+        chipplan.place_blocks(chipplan.chip_adjacency(raw, faces[0], faces[1], R * C), R * C, R, C)
+    except AssertionError:
+        return
+    raise AssertionError("diagonal blocks were placed")
