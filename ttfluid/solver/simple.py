@@ -146,7 +146,10 @@ class SimpleFoam:
         self.turb = None
         from .turbulence import LES_MODELS
         if turbulence and model in LES_MODELS:
-            self.turb = LES_MODELS[model](m, self.U, self.nu, self.case.path, ops=self.ops)
+            names = supported.TRANSPORTED[model]
+            self.turb = LES_MODELS[model](m, self.U, self.nu, self.case.path, ops=self.ops,
+                                          relax={n: self.case.relax(n) for n in names},
+                                          div={n: self.case.div_scheme(f"div(phi,{n})") for n in names})
         elif turbulence:
             if model != "kOmegaSST":
                 raise ValueError(f"{self.case.path}: constant/turbulenceProperties asks for {model}; tt-fluid implements "

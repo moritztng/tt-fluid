@@ -245,12 +245,21 @@ def pitz_les(pitz_transient):
     return case
 
 
-def _les_error(case, model="Smagorinsky", coeffs=""):
+LES_REF = {"Smagorinsky": "step2_v2412.npz", "WALE": "step2_wale_v2412.npz", "kEqn": "step2_keqn_v2412.npz"}
+
+
+def _set_les(case, model, coeffs=""):
     f = case / "constant" / "turbulenceProperties"
     f.write_text(f.read_text().replace("LESModel        Smagorinsky;", f"LESModel {model}; {coeffs}"))
+    if model == "kEqn":       # its transported field, from the tutorial's 0/k
+        shutil.copy(ROOT / "cases" / "pitzDaily" / "0" / "k", case / "0" / "k")
+
+
+def _les_error(case, model="Smagorinsky", coeffs=""):
+    _set_les(case, model, coeffs)
     s = PimpleFoam(case, backend="ell", **QUIET)
     s.ops.krylov = _direct
-    ref = np.load(DATA / "pitz_les" / {"Smagorinsky": "step2_v2412.npz", "WALE": "step2_wale_v2412.npz"}[model])
+    ref = np.load(DATA / "pitz_les" / LES_REF[model])
     for _ in range(2):
         s.step()
     return {n: maxrel(x.internal, ref[n]) for n, x in (("U", s.U), ("p", s.p), ("nut", s.turb.nut))}
@@ -273,7 +282,7 @@ def test_les_with_another_model_coefficient_fails(pitz_les):
 
 
 @pytest.mark.parametrize("old,new,error,says", [
-    ("LESModel        Smagorinsky;", "LESModel kEqn;", ValueError, "kEqn"),
+    ("LESModel        Smagorinsky;", "LESModel dynamicKEqn;", ValueError, "dynamicKEqn"),
     ("delta           cubeRootVol;", "delta vanDriest;", NotImplementedError, "vanDriest")])
 def test_les_model_or_delta_not_implemented_is_refused(pitz_les, old, new, error, says):
     f = pitz_les / "constant" / "turbulenceProperties"
@@ -284,6 +293,15 @@ def test_les_model_or_delta_not_implemented_is_refused(pitz_les, old, new, error
 
 def test_les_wale_against_openfoam(pitz_les):
     assert max(_les_error(pitz_les, "WALE").values()) < 1e-9
+
+
+def test_les_keqn_against_openfoam(pitz_les):
+    """The one-equation model: k is transported (ddt, convection, diffusion by nut + nu, production, dissipation)."""
+    assert max(_les_error(pitz_les, "kEqn").values()) < 1e-9
+
+
+def test_les_keqn_with_another_dissipation_coefficient_fails(pitz_les):
+    assert _les_error(pitz_les, "kEqn", "kEqnCoeffs { Ce 2; }")["nut"] > 1e-4
 
 
 def test_les_wale_with_another_coefficient_fails(pitz_les):
@@ -356,7 +374,8 @@ def test_backward_on_the_device_program(cavity, scheme, ok):
 
 
 @pytest.mark.parametrize("model,ck,ok", [("Smagorinsky", None, True), ("Smagorinsky", "Ck 0.1", False),
-                                         ("WALE", None, True), ("WALE", "Cw 0.3", False)])
+                                         ("WALE", None, True), ("WALE", "Cw 0.3", False),
+                                         ("kEqn", None, True), ("kEqn", "Ck 0.1", False)])
 def test_les_on_the_device_program(pitz_les, model, ck, ok):
     """The traced program (fp32, emulator) after 2 steps against OpenFOAM's nut: the model is arithmetic on grad U,
     no solve. The same program with another model coefficient is the control (Ck cancels in WALE's nut, so Cw)."""
@@ -366,13 +385,11 @@ def test_les_on_the_device_program(pitz_les, model, ck, ok):
 
     f = pitz_les / "system" / "fvSolution"
     f.write_text(f.read_text().replace("1e-14", "1e-7"))
-    f = pitz_les / "constant" / "turbulenceProperties"
-    f.write_text(f.read_text().replace("LESModel        Smagorinsky;",
-                                       f"LESModel {model}; " + (f"{model}Coeffs {{ {ck}; }}" if ck else "")))
+    _set_les(pitz_les, model, f"{model}Coeffs {{ {ck}; }}" if ck else "")
     s = PimpleFoam(str(pitz_les), backend="ell", dtype=np.float32, **QUIET)
     me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
     me.run()
-    ref = np.load(DATA / "pitz_les" / {"Smagorinsky": "step2_v2412.npz", "WALE": "step2_wale_v2412.npz"}[model])["nut"]
+    ref = np.load(DATA / "pitz_les" / LES_REF[model])["nut"]
     err = maxrel(np.asarray(me.state()["nut"], float).reshape(ref.shape), ref)
     print(model, ck, err)
     assert (err < 5e-4) == ok and (ok or err > 1e-2)

@@ -161,8 +161,8 @@ with `ruff` and a full-history `gitleaks` scan.
 
 - Incompressible flow only. Steady: simpleFoam with k-omega SST on the device (steady laminar runs on the CPU solver).
   Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme and a fixed time step, PIMPLE
-  with any number of outer correctors and equation relaxation, laminar, k-omega SST or LES with the Smagorinsky or WALE
-  model (delta `cubeRootVol`). Not yet on the device: `adjustTimeStep yes` (the CPU solver follows it, the device
+  with any number of outer correctors and equation relaxation, laminar, k-omega SST or LES with the Smagorinsky, WALE or
+  kEqn model (delta `cubeRootVol`). Not yet on the device: `adjustTimeStep yes` (the CPU solver follows it, the device
   refuses it), field relaxation of p, other LES models and deltas. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
 - Boundary conditions: fixedValue, uniformFixedValue, zeroGradient, fixedGradient, inletOutlet, noSlip, slip,
   symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions. Cyclic and wedge

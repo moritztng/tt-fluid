@@ -581,9 +581,10 @@ class LESEddyViscosity:
     name = None
     coeffs = {}
 
-    def __init__(self, mesh, U, nu, case_dir, time="0", ops=None):
+    def __init__(self, mesh, U, nu, case_dir, time="0", ops=None, div=None, relax=None):
         self.mesh, self.U, self.nu = mesh, U, float(nu)
         self.ops = ops or FaceOps(mesh)
+        self.div, self.relax = div, relax
         les = _les_dict(case_dir)
         if _words(les.get("delta", "cubeRootVol")) != "cubeRootVol":
             raise NotImplementedError(f"LES delta {_words(les['delta'])} (implemented: cubeRootVol)")
@@ -651,7 +652,46 @@ class WALE(LESEddyViscosity):
         return ((self.Cw * self.Cw / self.Ck) * delta * r) ** 2 / (1.0 + u * u)
 
 
-LES_MODELS = {"Smagorinsky": Smagorinsky, "WALE": WALE}
+class KEqn(LESEddyViscosity):
+    """OpenFOAM's one-equation model: ddt(k) + div(phi, k) - laplacian(nut + nu, k) = G - (2/3) div(U) k
+    - Ce sqrt(k) / delta k with G = nut (grad U && devTwoSymm(grad U)), and nut = Ck delta sqrt(k)."""
+
+    name, coeffs = "kEqn", {"Ck": 0.094, "Ce": 1.048}
+    kMin = SMALL
+
+    def __init__(self, mesh, U, nu, case_dir, time="0", **kw):
+        super().__init__(mesh, U, nu, case_dir, time, **kw)
+        self.k = VolField.read(mesh, Path(case_dir) / str(time) / "k", registry=REGISTRY)
+        self.k.name = "k"
+        self.transported = (self.k,)
+
+    def correctNut(self):
+        k = self.k.internal
+        self.nut.internal = self.Ck * self.delta.astype(k.dtype) * np.sqrt(k)
+        self.nut.correct_bc()
+
+    def correct(self, phi, solver):
+        ops, k, nut = self.ops, self.k, self.nut
+        divU = ops.surface_integrate(phi)
+        gU, _ = ops.grad(self.U)
+        G = nut.internal * _gbynu0(gU)
+        bounded, scheme = self.div["k"]
+        eq = ops.div(phi, k, scheme, bounded=bounded)
+        if self.ddt is not None:
+            eq += self.ddt(k)
+        eq -= ops.laplacian(ops.interp(nut.internal + self.nu, {n: b.value + self.nu for n, b in nut.bc.items()}), k)
+        eq.source += ops.V * G
+        eq += ops.SuSp((2.0 / 3.0) * divU, k)
+        eq += ops.Sp(self.Ce * np.sqrt(k.internal) / self.delta.astype(k.internal.dtype), k)
+        eq.relax(self.relax["k"])
+        self.res_k = solver(eq, "k")
+        k.correct_bc()
+        self.bound(k, self.kMin)
+        self.correctNut()
+        return None
+
+
+LES_MODELS = {"Smagorinsky": Smagorinsky, "WALE": WALE, "kEqn": KEqn}
 
 
 # ---- the model --------------------------------------------------------------------------------------------------
@@ -944,3 +984,6 @@ class KOmegaSST:
 
         self.correctNut(S2, S2_b)
         return self.res_omega, self.res_k
+
+
+KEqn.bound, KEqn._bound_apply = KOmegaSST.bound, KOmegaSST._bound_apply
