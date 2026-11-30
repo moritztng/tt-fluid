@@ -152,3 +152,23 @@ def test_another_case_gets_means_and_no_grade(monkeypatch, capsys):
     cdgrade.main()
     out = capsys.readouterr().out
     assert "diff +15.0 +- 4.6 counts" in out and "GRADE" not in out
+
+
+@pytest.mark.parametrize("error, rc", [(1.00, 0), (1.01, 1)])
+def test_means_band_grades_another_case(tmp_path, error, rc):
+    """--means --band grades a case without a noise model on its own batch errors: a 1 % force error fails."""
+    rows = (H100 / "A_DP_g6" / "coefficient.dat").read_text().splitlines()
+    out = []
+    for r in rows:
+        f = r.split("\t")
+        if not r.startswith("#"):
+            f[1] = f"{float(f[1]) * error:.12e}"
+        out.append("\t".join(f))
+    (tmp_path / "coefficient.dat").write_text("\n".join(out) + "\n")
+    sys.argv = ["cdgrade.py", "--means", "--band", "12.5", "--run", str(tmp_path / "coefficient.dat"), "--ref", str(H100 / "A_DP_g7" / "coefficient.dat")]
+    if rc:
+        with pytest.raises(SystemExit) as e:
+            cdgrade.main()
+        assert e.value.code == rc
+    else:
+        cdgrade.main()

@@ -265,8 +265,9 @@ def upwind_weights(phi):
     return (phi >= 0).astype(float)
 
 
-def limited_linear_weights(psi, phi, k=1.0):
-    """limitedLinear(k) TVD weights (NVDTVD r, limiter max(min(2r/k, 1), 0))."""
+def limited_weights(psi, phi, limiter):
+    """Owner weights of a limited scheme (limitedScheme::weights): limiter(r) of the way from upwind to linear, r the
+    NVD/TVD ratio 2 d.grad(psi)_upwind / (psi_N - psi_P) - 1."""
     mesh = psi.mesh
     o, n = mesh.owner[:mesh.nInternalFaces], mesh.neighbour
     x = psi.internal
@@ -280,12 +281,21 @@ def limited_linear_weights(psi, phi, k=1.0):
         # e.g. everywhere in a uniform field, where OpenFOAM's limiter is 1 (linear), not 0 (upwind)
         fsign = lambda a: np.where(a >= 0, 1.0, -1.0)
         r = np.where(big, 2 * 1000 * fsign(gradcf) * fsign(gradf) - 1, 2 * (gradcf / gradf) - 1)
-    lim = np.maximum(np.minimum(2.0 / max(k, SMALL) * r, 1.0), 0.0)
+    lim = limiter(r)
     return lim * mesh.weights + (1 - lim) * upwind_weights(phi)
 
 
+# schemes that add the upwind cell's gradient correction (LUST takes a quarter of it)
+LINEAR_UPWIND = ("linearUpwind", "linearUpwindV", "LUST")
+
+
+def limited_linear_weights(psi, phi, k=1.0):
+    """limitedLinear(k): limiter max(min(2r/k, 1), 0)."""
+    return limited_weights(psi, phi, lambda r: np.maximum(np.minimum(2.0 / max(k, SMALL) * r, 1.0), 0.0))
+
+
 def div(phi, phib, psi, scheme, bounded=True):
-    """Gauss convection fvm::div(phi, psi). scheme: 'upwind' | 'linearUpwind' | ('limitedLinear', k) | 'linear'."""
+    """Gauss convection fvm::div(phi, psi). scheme: 'upwind' | 'linearUpwind' | 'LUST' | ('limitedLinear', k) | 'linear'."""
     mesh = psi.mesh
     M = FvMatrix(psi)
     corr = None
@@ -293,7 +303,7 @@ def div(phi, phib, psi, scheme, bounded=True):
         w = upwind_weights(phi)
     elif scheme == "linear":
         w = mesh.weights
-    elif scheme == "linearUpwind":
+    elif scheme in ("linearUpwind", "LUST"):
         w = upwind_weights(phi)
         g, _ = fvc.grad(psi)
         o, n = mesh.owner[:mesh.nInternalFaces], mesh.neighbour
@@ -303,6 +313,8 @@ def div(phi, phib, psi, scheme, bounded=True):
             corr = np.where(phi > 0, _dot(dO, g[o]), _dot(dN, g[n]))
         else:
             corr = np.where((phi > 0)[:, None], _vdot(dO, g[o]), _vdot(dN, g[n]))
+        if scheme == "LUST":   # LUST: 0.75 linear + 0.25 linearUpwind
+            w, corr = 0.75 * mesh.weights + 0.25 * w, 0.25 * corr
     elif isinstance(scheme, tuple) and scheme[0] == "limitedLinear":
         w = limited_linear_weights(psi, phi, scheme[1])
     else:
