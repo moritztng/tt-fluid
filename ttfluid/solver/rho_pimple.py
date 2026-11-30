@@ -38,6 +38,8 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         self.dpdt = np.zeros(self.mesh.nCells, self.ops.dtype)      # fvc::ddt(p) of the last pressure corrector
         self._K = 0.5 * _sqr(self.U.internal)      # the kinetic energy it left: the next step's old level
         self._began = None
+        # the old levels a step shifts into the levels before them; backward weighs those by 0 in a run's first step
+        self._rho0, self._rho0_b, self._p0, self._K0 = self.rho, dict(self.rho_b), self.p.internal.copy(), self._K
         self.p.wave = lambda name: (self.rho_b[name], th.psi_b[name], self.deltaT)      # waveTransmissive's patch state
         # EEqn.H in e: the pressure work is fvc::div(phi / interpolate(rho), p) beside div(phi, K), not div(phi, K + p / rho)
         self._work, th.work = th.work, False
@@ -48,8 +50,18 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         return super()._scalars()[0], "K"
 
     def state_holders(self):
-        if self.ddt == "backward":      # rho, p, K and p's patch values of the level before the old one are not held yet
-            raise NotImplementedError("rhoPimpleFoam with ddtSchemes backward on the device")
+        if self.ddt == "backward":
+            # what a step leaves in its old levels is the next step's level before the old one
+            wave = [(k, b) for k, b in self.p.bc.items() if hasattr(b, "old")]
+            return super().state_holders() + [
+                ("dpdt", lambda: self.dpdt, lambda v: setattr(self, "dpdt", v), None),
+                ("K", lambda: self._K, lambda v: setattr(self, "_K", v), None),
+                ("rho_00", lambda: self._rho0, lambda v: setattr(self, "_rho0", v), None),
+                ("p_00", lambda: self._p0, lambda v: setattr(self, "_p0", v), None),
+                ("K_00", lambda: self._K0, lambda v: setattr(self, "_K0", v), None),
+                *[(f"rho_00.{k}", (lambda k=k: self._rho0_b[k]), (lambda v, k=k: self._rho0_b.__setitem__(k, v)), k)
+                  for k in self._rho0_b],
+                *[(f"p_00.{k}", (lambda b=b: b.old), (lambda v, b=b: setattr(b, "old", v)), k) for k, b in wave]]
         return super().state_holders() + [("dpdt", lambda: self.dpdt, lambda v: setattr(self, "dpdt", v), None),
                                           ("K", lambda: self._K, lambda v: setattr(self, "_K", v), None)]
 
@@ -58,13 +70,11 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
 
     def _old_flux(self, U0, U0b, level=0):      # ddtCorr(rho, U, phi): of interpolate(rho0 U0)
         # both are asked for before `before_momentum` shifts the levels: self.rho is the old density, _rho0 the one before
-        rho, rho_b = (self._rho0, self._rho0_b) if level and self._began is not None else (self.rho, self.rho_b)
+        rho, rho_b = (self._rho0, self._rho0_b) if level else (self.rho, self.rho_b)
         return self.ops.flux(rho[:, None] * U0, {k: rho_b[k][:, None] * v for k, v in U0b.items()})
 
     def _level00(self, x00):
         """`_ddt` multiplies the old levels by rho0: rho00 x00 is (rho00 / rho0) x00 there."""
-        if self._began is None:
-            return x00
         r = self._rho0 / self.rho
         return (r[:, None] if x00.ndim == 2 else r) * x00
 
@@ -78,15 +88,14 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
     def before_momentum(self, rDeltaT):
         if self._began != self.time:      # the first outer corrector: the old levels, then rhoEqn.H
             c, c0, c00 = self._c
-            first = self._began is None      # no level before the old one yet: backward's c00 is 0 then
-            self._rho00, self._p00, self._K00 = (self.rho, self.p.internal, self._K) if first else (self._rho0, self._p0, self._K0)
+            self._rho00, self._p00, self._K00 = self._rho0, self._p0, self._K0
             self._began, self._rD = self.time, rDeltaT
             self._rho0, self._p0, self._K0 = self.rho, self.p.internal.copy(), self._K
-            self._rho0_b = self.rho_b
+            self._rho0_b = dict(self.rho_b)
             self._Kfirst = None
             for b in self.p.bc.values():      # waveTransmissive reads p.oldTime() on its patch
                 if hasattr(b, "old"):
-                    b.old00 = b.value.copy() if first else b.old
+                    b.old00 = b.old
                     b.old, b.backward = b.value.copy(), self.ddt == "backward"
             # rhoEqn.H: fvm::ddt(rho) + fvc::div(phi) = 0
             self.rho = (c0 * self.rho - c00 * self._rho00 - self.deltaT * self.ops.surface_integrate(self.phi)) / c

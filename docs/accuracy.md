@@ -633,7 +633,13 @@ outlet's waveTransmissive with Euler's weights (p 6.5e-4), the fields before the
 step's first outer corrector's (e 1.0e-4), the inlet drawn once before the first step as pimpleFoam does
 (U 3.5e-3), limitedLinear for LUST (e 3.8e-3) and hConst for eConst (e off by its level). Two limits: the first
 step of a run is Euler, as OpenFOAM's is without old-time files; a start from a state that carries them (`U_0`,
-`rho_0`, ...), where OpenFOAM takes backward at once, is refused. And backward has no device program yet.
+`rho_0`, ...), where OpenFOAM takes backward at once, is refused.
+
+As a device program in single precision on the emulator (the same state with backward, eConst and LUST, a fixed
+inlet since turbulentInlet draws other numbers on a device): over three steps the initial residuals of p and k
+follow the float64 host solver to 2e-4 (bar 5e-4); with Euler's weights in the program k's residual is off by more than 2e-3
+from the second step on, which fails. U's and e's residuals (3e-7, 1e-5) are below what single precision resolves
+of them and are not in the check. Not on a chip yet.
 
 The device program in single precision follows the host solver on the emulator: over three steps of the same case the
 initial residuals of U, p, k and omega agree to 1e-3, and a program with ddt(U) in place of ddt(rho, U) does not
