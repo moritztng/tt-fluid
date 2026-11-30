@@ -333,7 +333,12 @@ pimpleFoam with three outer correctors and the momentum equation relaxed by 0.7 
 OpenFOAM from the tutorial's initial fields to 1.3e-11 over five steps; with two correctors or without the relaxation
 it is more than 1e-4 off. With `adjustTimeStep yes` (maxCo 0.5) the CPU solver takes OpenFOAM's time steps (1.2e-5,
 5.42e-6, 5.59e-6 s, ...) to 2e-12 and its fields to 1.3e-10 over twelve steps, Euler and backward; a fixed step fails
-that test. The device runs the outer correctors and refuses the adjustable step.
+that test. The device runs both. On one Blackhole chip,
+100 adjustable steps of that case (k-omega SST, maxCo 0.5, p solved to 1e-6 and the other fields to 1e-7) are U 9.8e-6,
+p 8.1e-5, k 6.6e-5, omega 9.7e-6 and nut 1.5e-4 from OpenFOAM's 100th step (bar 5e-4), and the 100th time step is
+OpenFOAM's to 9e-7 (bar 1e-4); the third, where OpenFOAM has cut the step to 5.59e-6 s, to 6e-6. Against OpenFOAM's
+fixed-step run at 1e-3 s the same state is 0.30 off in U, and fails. 22.8 ms per time step at 1350 MHz. An
+adjustable-step run cannot start from a saved state on the device yet.
 
 The backward scheme in the device program, on the emulator in fp32: the cavity after 5 steps is 1.9e-6 from
 OpenFOAM's backward run (bar 5e-6), and the same program with Euler is 2.5e-2 from it, which fails. The chip row is
