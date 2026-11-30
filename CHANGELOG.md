@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- buoyantPimpleFoam, the transient buoyant solver, in the float64 host solver (not on the device yet): rhoPimpleFoam's
+  time step with buoyantSimpleFoam's p_rgh corrector, `momentumPredictor` yes or no, and the wall condition
+  lumpedMassWallTemperature. Two time steps of the tutorial hotRoom from OpenFOAM v2412's own state at 200 s read
+  OpenFOAM to 2.8e-7 in U and 4.2e-9 in h, where OpenFOAM with another pressure preconditioner differs from itself by
+  2.9e-7 and 3.5e-9. Run to 2000 s with every solve at 1e-10 it gives OpenFOAM's heat through floor and ceiling
+  (26.420 W, -26.363 W) to 1e-5 %. Without dpdt in the energy equation the floor reads 9.7 % high.
+- rhoPimpleFoam takes the turbulent heat diffusivity with the density of the old time level, as OpenFOAM stores it.
 - rhoPimpleFoam, the transient compressible solver, in the host solver and on the emulator (no chip grade yet): Euler in time,
   energy in h (with dpdt) or in e (with the pressure work `div(phiv,p)`) and the time derivative of the kinetic
   energy, hePsiThermo, PISO correctors with psi ddt(p) in the pressure equation. Two time steps of the tutorial RAS/cavity from OpenFOAM v2412's own state

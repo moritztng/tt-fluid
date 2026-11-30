@@ -184,7 +184,9 @@ with `ruff` and a full-history `gitleaks` scan.
   buoyantCavity, see [docs/accuracy.md](docs/accuracy.md) section 8: the heat through its walls is within 0.07 % of
   OpenFOAM's on one chip. That tutorial is not steady at its `endTime` of 1000, run it to 10000. Give the p_rgh
   entry a `maxIter` well above the default 1000 when its tolerance is tight (the graded run used 5000): the host
-  solver's is a Jacobi-preconditioned PCG.
+  solver's is a Jacobi-preconditioned PCG. buoyantPimpleFoam, the transient solver, runs in the float64 host solver: Euler, energy
+  in h, a fixed time step, `momentumPredictor` yes or no, and the wall condition lumpedMassWallTemperature. It is graded
+  on the tutorial hotRoom, see [docs/accuracy.md](docs/accuracy.md) section 8, and does not run on the device yet.
 - Otherwise incompressible flow. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
 - Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme, PIMPLE with any number of
