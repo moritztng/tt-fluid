@@ -24,7 +24,7 @@ Each case is opened in its own process, so one that runs out of memory or time i
 
 `grade` takes the tutorials that load. OpenFOAM first runs each as shipped (WORK/shipped; to endTime, or CAP
 iterations or time steps if that is longer) and its end state becomes the 0/ of a second copy (WORK/tight) in which
-every linear solve is set to tolerance 1e-10, relTol 0, residualControl is off and the run is STEPS steps; nothing
+every linear solve is set to tolerance TIGHT, relTol 0, residualControl is off and the run is STEPS steps; nothing
 else changes. OpenFOAM runs
 that copy serially and on two ranks, the float64 reference solver runs it too, and per solved field the number is
 max |ours - OpenFOAM| / max |OpenFOAM| over the cells (a vector by its magnitude). `self` is the same distance between OpenFOAM's two runs.
@@ -77,6 +77,9 @@ echo "ALL-DONE $(date -u +%H:%M:%S)"
 
 
 STEPS, BAR, BAR_CHIP, BAR_QUANTITY, CAP = 10, 1e-6, 1e-3, 1e-2, 2000
+# OpenFOAM's tolerance is a residual normalised over the whole field. From a nearly converged state 1e-10 is three to
+# five digits of the update, and two linear solvers then stop 1e-5 apart where a field is small (omega in a wake)
+TIGHT = "1e-14"
 QUANTITIES = ("forces", "forceCoeffs")      # the function objects whose value is a tutorial's engineering quantity
 OUTPUT = "writeFormat ascii;\nwritePrecision 16;\npurgeWrite 0;\n"
 # runs in the container: every directory of /work/RUN.txt by its own application, CPUS at a time; a directory with a
@@ -216,12 +219,12 @@ def shipped(src, dst, cap=None):
 
 
 def tighten(src, state, dst, ranks=1):
-    """Copy a built case to dst with the time directory `state` as its 0/, every linear solve at 1e-10 and STEPS
+    """Copy a built case to dst with the time directory `state` as its 0/, every linear solve at TIGHT and STEPS
     steps from there, whatever the residuals."""
     _copy(src, dst)
     shutil.rmtree(dst / "0")
     shutil.copytree(state, dst / "0", ignore=shutil.ignore_patterns("uniform"))
-    edits = ((r"\btolerance\s+[^;{}]+;", "tolerance 1e-10;"), (r"\brelTol\s+[^;{}]+;", "relTol 0;"),
+    edits = ((r"\btolerance\s+[^;{}]+;", f"tolerance {TIGHT};"), (r"\brelTol\s+[^;{}]+;", "relTol 0;"),
              (r"\bresidualControl\b", "residualControlOff"))      # a converged state would stop after one iteration
     _rewrite(dst / "system/fvSolution", lambda t: functools.reduce(lambda t, e: re.sub(*e, t), edits, t))
     dt = _times(dst)[2]
