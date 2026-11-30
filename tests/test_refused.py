@@ -18,7 +18,7 @@ OPTION = "FoamFile { version 2.0; format ascii; class dictionary; object fvOptio
 # (file, text to replace or None to write the file, replacement, key and value the refusal names[, SimpleFoam kwargs]);
 # a tuple of texts and a tuple of replacements make several edits
 ENTRIES = [
-    (SCHEMES, "default         steadyState;", "default Euler;", "ddtSchemes default Euler"),
+    (SCHEMES, "default         steadyState;", "default backward;", "ddtSchemes default backward"),
     (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default leastSquares;\n}\n\ndiv", "gradSchemes default leastSquares"),
     (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default cellLimited Gauss linear 1;\n}\n\ndiv",
      "gradSchemes default cellLimited Gauss linear 1"),
@@ -92,12 +92,12 @@ def test_unimplemented_entry_is_refused_by_name(tmp_path, entry):
 
 def test_every_refusal_of_a_case_is_named_at_once(tmp_path):
     from ttfluid.solver.supported import Refused
-    case = _case(tmp_path, SCHEMES, "default         steadyState;", "default Euler;")
+    case = _case(tmp_path, SCHEMES, "default         steadyState;", "default backward;")
     f = case / SOLUTION
     f.write_text(f.read_text().replace("nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 1; frozenFlow yes;"))
     with pytest.raises(Refused) as e:
         SimpleFoam(case)
-    assert [x[:3] for x in e.value.entries] == [(SCHEMES, "ddtSchemes default", "Euler"),
+    assert [x[:3] for x in e.value.entries] == [(SCHEMES, "ddtSchemes default", "backward"),
                                                 (SOLUTION, "SIMPLE frozenFlow", "yes")]
 
 

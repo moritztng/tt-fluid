@@ -564,6 +564,15 @@ class KOmegaSST:
     wf_beta1 = 0.075   # omegaWallFunction beta1
     wf_n = 2.0         # omegaWallFunction binomial exponent
 
+    rDeltaT = 0.0     # 1 / deltaT under `ddtSchemes default Euler`; 0 is steadyState
+
+    def _ddt(self, eq, field):
+        """fvm::ddt(field) with Euler in a steady solver: V / deltaT on the diagonal and times the field's value
+        at the start of the iteration on the right-hand side. Nothing under steadyState."""
+        if self.rDeltaT:
+            eq += self.ops.Sp(self.rDeltaT, field)
+            add_source(eq, self.ops.V * (self.rDeltaT * field.internal))
+
     def __init__(self, mesh, U, nu, case_dir, time="0", relax=None, wall_distance=None, ops=None, div=None):
         self.mesh, self.U, self.nu = mesh, U, float(nu)
         # (bounded, scheme) for div(phi,k) and div(phi,omega); pitzDaily's bounded Gauss limitedLinear 1 by default
@@ -798,6 +807,7 @@ class KOmegaSST:
             ops.sub_laplacian(eq, ops.interp(D, D_b), omega)                 # eq -= laplacian, never whole
         else:
             eq -= ops.laplacian(ops.interp(D, D_b), omega)
+        self._ddt(eq, omega)
         add_source(eq, ops.V * (gamma * GbyNu))
         eq += ops.SuSp((2.0 / 3.0) * gamma * divU, omega)
         eq += ops.Sp(beta * om, omega)
@@ -821,6 +831,7 @@ class KOmegaSST:
             ops.sub_laplacian(eq, ops.interp(D, D_b), k)                 # eq -= laplacian, never whole
         else:
             eq -= ops.laplacian(ops.interp(D, D_b), k)
+        self._ddt(eq, k)
         add_source(eq, ops.V * np.minimum(G, (self.c1 * self.betaStar) * k.internal * om))
         eq += ops.SuSp((2.0 / 3.0) * divU, k)
         eq += ops.Sp(self.betaStar * om, k)
