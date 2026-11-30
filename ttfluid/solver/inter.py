@@ -3,20 +3,18 @@
 A time step moves the phase fraction alpha with the old flux (an implicit upwind predictor, then the higher-order and
 interface-compression flux added under the MULES limiter, which keeps alpha between 0 and 1), builds the mixture
 density and viscosity from it, and runs PISO on p_rgh = p - rho g.h with the buoyancy and surface-tension fluxes on
-the faces.
-
-WORK IN PROGRESS: written on the ops interface and checked against OpenFOAM v2412 on the face backend and on the
-cell-centric backend in fp64; the step traces into the device program and runs on the fp32 emulator. It still
-carries its own step(); the loop moves onto PimpleFoam's next.
+the faces. The time step itself is PimpleFoam's: this file supplies what goes into it (the alpha transport before
+the momentum equation, the mixture's momentum matrix, the p_rgh corrector).
 """
 
 import numpy as np
 
-from . import fvc, fvm
+from . import fvc, fvm, supported
 from .fields import FixedGradient, VolField
 from .mesh import NO_BC, Mesh
 from .ops import EllOps, FaceOps, Surf
-from .simple import Case, _dev2T, _lookup, _scalar, turbulence_model
+from .pimple import PimpleFoam, field_averages
+from .simple import Case, _dev2T, _lookup, _scalar
 
 SMALL, ROOTVSMALL = 1e-15, 1e-150
 
@@ -111,26 +109,22 @@ def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0
     return lam
 
 
-class InterFoam:
+class InterFoam(PimpleFoam):
     """interFoam, laminar, static mesh, on the face backend or the cell-centric one (backend="ell")."""
+
+    application, algorithm, ddt, nOuter, turb = "interFoam", "PIMPLE", "Euler", 1, None
+    limit, compress = True, True          # the failing arms switch these off
 
     def __init__(self, case, start="0", log=print, backend="face", dtype=np.float64, ell_order="face", chunk=1 << 16,
                  merge_patches=True, host_solver=None):
         self.case = c = Case(case)
-        model = turbulence_model(c.path)
-        if model != "laminar":
-            raise NotImplementedError(f"{case}: interFoam with turbulence model {model} (implemented: laminar)")
-        ddt = c.schemes.get("ddtSchemes", {}).get("default", ["Euler"])[0]
-        if ddt != "Euler":
-            raise NotImplementedError(f"{case}: interFoam with ddtSchemes {ddt} (implemented: Euler)")
-        if (c.path / "constant" / "dynamicMeshDict").exists():
-            raise NotImplementedError(f"{case}: interFoam on a moving mesh (constant/dynamicMeshDict)")
+        supported.check(c.path)
         self.mesh = m = Mesh(case)
         self.ops = ops = EllOps(m, dtype, ell_order, chunk=chunk) if backend == "ell" else FaceOps(m, dtype)
         self.log = log
         t0 = c.path / start
         self.U = VolField.read(m, t0 / "U")
-        self.p_rgh = VolField.read(m, t0 / "p_rgh", registry={"fixedFluxPressure": FixedGradient})
+        self.p = self.p_rgh = VolField.read(m, t0 / "p_rgh", registry={"fixedFluxPressure": FixedGradient})
         ph = [x for x in c.transport["phases"] if x not in ("(", ")")]
         self.alpha = VolField.read(m, t0 / f"alpha.{ph[0]}")
         self.U.name, self.p_rgh.name, self.alpha.name = "U", "p_rgh", f"alpha.{ph[0]}"
@@ -156,14 +150,9 @@ class InterFoam:
         a = _lookup(c.solution["solvers"], self.alpha.name)
         self.nAlphaCorr, self.nLimiterIter = int(_scalar(a["nAlphaCorr"])), int(_scalar(a.get("nLimiterIter"), 3))
         self.cAlpha = _scalar(a["cAlpha"])
-        self.MULESCorr = a.get("MULESCorr", ["no"])[0] in ("yes", "true", "on")
-        if int(_scalar(a.get("nAlphaSubCycles"), 1)) != 1 or not self.MULESCorr:
-            raise NotImplementedError("alpha sub-cycles and explicit MULES (MULESCorr no)")
         alg = c.solution["PIMPLE"]
         self.nCorr = int(_scalar(alg.get("nCorrectors"), 1))
         self.momentumPredictor = alg.get("momentumPredictor", ["yes"])[0] in ("yes", "true", "on")
-        if self.momentumPredictor or int(_scalar(alg.get("nOuterCorrectors"), 1)) != 1:
-            raise NotImplementedError("momentumPredictor yes, nOuterCorrectors > 1")
         self.deltaT = _scalar(c.control["deltaT"])
         ctl = c.control
         self.adjust = str(ctl.get("adjustTimeStep", ["no"])[0]) in ("yes", "true", "on")
@@ -175,17 +164,11 @@ class InterFoam:
         self.t_start, self.write_index = _scalar(ctl.get("startTime"), 0.0), 0
         self.deltaN = 1e-8 / np.cbrt(m.V.mean())
         self.time, self.t = 0, _scalar(c.control.get("startTime"), 0.0)
+        self.averages, self.means, self.averaged_time = field_averages(c.control, known=("U",)), {}, 0.0
         self.mixture()
-
-    # ---- what the device program (resident/program.py build) asks of a solver -------------------------------------
-    turb, ddt, phase_hook = None, "Euler", None
-    limit, compress = True, True          # the failing arms switch these off
 
     def fields(self):
         return [self.U, self.p_rgh, self.alpha]
-
-    def iterate(self):
-        return self.step()
 
     # ---- the mixture -----------------------------------------------------------------------------------------
     def _alpha_b(self):
@@ -288,63 +271,77 @@ class InterFoam:
                     if on_write is not None:
                         on_write(self)
 
-    # ---- the step ---------------------------------------------------------------------------------------------
-    def step(self):
-        ops, m, U, p = self.ops, self.mesh, self.U, self.p_rgh
-        if self.adjust:
-            self.set_deltaT()
-        rDeltaT = 1.0 / self.deltaT
-        U0, U0b, phi0 = U.internal.copy(), {k: b.value.copy() for k, b in U.bc.items()}, self.phi
-        rho0, _ = self._props()
+    # ---- what goes into PimpleFoam's step -----------------------------------------------------------------------
+    def before_momentum(self, rDeltaT):
+        """alpha with the old flux, then the mass flux and the mixture properties of the new alpha."""
+        self.rho0, _ = self._props()
         aphi = self.alpha_step(rDeltaT)
-        rhoPhi = aphi * (self.rho1 - self.rho2) + phi0 * self.rho2
-        rho, mu = self._props()
-        rb, mub = ({k: b.value for k, b in f.bc.items()} for f in (rho, mu))
-        # fvc::ddtCorr(U, phi)
-        phiCorr0 = phi0 - ops.flux(U0, U0b)
-        ddt_corr = ops.ddt_coupling(phiCorr0, phi0, U) * rDeltaT * phiCorr0
-        # UEqn: ddt(rho, U) + div(rhoPhi, U) - laplacian(mu, U) - div(mu dev2(T(grad U)))
+        self.rhoPhi = aphi * (self.rho1 - self.rho2) + self.phi * self.rho2
+        self.rho, self.mu = self._props()
+
+    def _ddt(self, f, rDeltaT, old, c):
+        """fvm::ddt(rho, U). Euler only, so c is 1."""
+        return self.ops.ddt(f, rDeltaT, self.rho0.internal[:, None] * old, self.rho.internal)
+
+    def momentum(self, res, stress=True):
+        """div(rhoPhi, U) - laplacian(mu, U) - div(mu dev2(T(grad U)))."""
+        ops, U, mu = self.ops, self.U, self.mu
+        mub = {k: b.value for k, b in mu.bc.items()}
         _, scheme = self.case.div_scheme("div(rhoPhi,U)")
-        UEqn = ops.div(rhoPhi, U, scheme, bounded=False)
-        UEqn += ops.ddt(U, rDeltaT, rho0.internal[:, None] * U0, rho.internal)
+        UEqn = ops.div(self.rhoPhi, U, scheme, bounded=False)
         gU, gUb = ops.grad(U)
         UEqn -= ops.laplacian(ops.interp(mu.internal, mub), U)
         T = mu.internal[:, None, None] * _dev2T(gU)
         Tb = {k: mub[k][:, None, None] * _dev2T(v) for k, v in gUb.items()}
-        UEqn.source += m.V[:, None] * ops.surface_integrate(ops.flux_tensor(T, Tb))
-        UEqn.relax(self.case.relax("UFinal"))
-        res = {}
-        for corr in range(self.nCorr):
-            rAU = 1.0 / UEqn.A()
-            rAUf = ops.interp(rAU)
-            HbyA = rAU[:, None] * UEqn.H()
-            HbyAb = {k: HbyA[b.patch.faceCells] if b.assignable else b.value.copy() for k, b in U.bc.items()}
-            phiHbyA = ops.flux(HbyA, HbyAb) + ops.interp(rho.internal * rAU, {k: rb[k] * rAU[m.patch[k].faceCells]
-                                                                            for k in rb}) * ddt_corr
-            # the face forces: surface tension interpolate(sigma K) snGrad(alpha) and buoyancy -ghf snGrad(rho)
-            ga, _ = ops.grad(self.alpha)
-            gr, _ = ops.grad(rho)
-            force = ops.interp(self.sigma * self.K) * ops.snGrad(self.alpha, ga) - self.ghf * ops.snGrad(rho, gr)
-            phig = force * rAUf * ops.magSf
-            phiHbyA = phiHbyA + phig
-            for k, b in p.bc.items():        # constrainPressure: fixedFluxPressure takes the gradient that closes the flux
-                if isinstance(b, FixedGradient):
-                    q = m.patch[k]
-                    b.gradient = ((ops.patch_flux(phiHbyA, k) - fvm._dot(q.Sf, U.bc[k].value))
-                                  / (q.magSf * ops.patch_flux(rAUf, k)))
-            pEqn = ops.laplacian(rAUf, p)
-            pEqn.source += m.V * ops.surface_integrate(phiHbyA)
-            last = corr == self.nCorr - 1
-            res.setdefault("p_rgh", pEqn.solve(self.case.solver_controls("p_rghFinal" if last else "p_rgh"),
-                                              symmetric=True))
-            flux = pEqn.flux()
-            self.phi = phiHbyA - flux
-            U.internal[:] = HbyA + rAU[:, None] * ops.reconstruct(phig - flux, rAUf)
-            U.internal[:, ~m.solutionD] = 0.0
-            U.correct_bc()
-        self.t += self.deltaT
-        self.time += 1
-        return res
+        UEqn.source += self.mesh.V[:, None] * ops.surface_integrate(ops.flux_tensor(T, Tb))
+        return UEqn
+
+    def _face_force(self):
+        """Surface tension interpolate(sigma K) snGrad(alpha) and buoyancy -ghf snGrad(rho), per unit face area."""
+        ops = self.ops
+        ga, _ = ops.grad(self.alpha)
+        gr, _ = ops.grad(self.rho)
+        return ops.interp(self.sigma * self.K) * ops.snGrad(self.alpha, ga) - self.ghf * ops.snGrad(self.rho, gr)
+
+    def solve_momentum(self, UEqn, res, name="U"):
+        """solve(UEqn == reconstruct((face forces - snGrad(p_rgh)) |Sf|)); UEqn itself is left without them."""
+        ops = self.ops
+        gp, _ = ops.grad(self.p_rgh)
+        f = self.mesh.V[:, None] * ops.reconstruct((self._face_force() - ops.snGrad(self.p_rgh, gp)) * ops.magSf)
+        UEqn.source += f
+        self._phase("U_solve")
+        res["U"] = UEqn.solve(self.case.solver_controls(name))
+        self._phase("p_asm")
+        UEqn.source -= f
+
+    def correct_pressure(self, UEqn, res, ddt_corr, name):
+        """One p_rgh corrector (VoF pEqn.H): the buoyancy and surface-tension fluxes ride with HbyA's, and U comes
+        back from the face fluxes by fvc::reconstruct."""
+        ops, m, U, p, rho = self.ops, self.mesh, self.U, self.p_rgh, self.rho
+        rb = {k: b.value for k, b in rho.bc.items()}
+        rAU = 1.0 / UEqn.A()
+        rAUf = ops.interp(rAU)
+        HbyA = rAU[:, None] * UEqn.H()
+        HbyAb = {k: HbyA[b.patch.faceCells] if b.assignable else b.value.copy() for k, b in U.bc.items()}
+        phiHbyA = ops.flux(HbyA, HbyAb) + ops.interp(rho.internal * rAU, {k: rb[k] * rAU[m.patch[k].faceCells]
+                                                                        for k in rb}) * ddt_corr
+        phig = self._face_force() * rAUf * ops.magSf
+        phiHbyA = phiHbyA + phig
+        for k, b in p.bc.items():        # constrainPressure: fixedFluxPressure takes the gradient that closes the flux
+            if isinstance(b, FixedGradient):
+                q = m.patch[k]
+                b.gradient = ((ops.patch_flux(phiHbyA, k) - fvm._dot(q.Sf, U.bc[k].value))
+                              / (q.magSf * ops.patch_flux(rAUf, k)))
+        pEqn = ops.laplacian(rAUf, p)
+        pEqn.source += m.V * ops.surface_integrate(phiHbyA)
+        self._phase("p_solve")
+        res.setdefault("p_rgh", pEqn.solve(self.case.solver_controls(name), symmetric=True))
+        self._phase("flux")
+        flux = pEqn.flux()
+        self.phi = phiHbyA - flux
+        U.internal[:] = HbyA + rAU[:, None] * ops.reconstruct(phig - flux, rAUf)
+        U.internal[:, ~m.solutionD] = 0.0
+        U.correct_bc()
 
     def write(self, case, time=None):
         for f in self.fields():
