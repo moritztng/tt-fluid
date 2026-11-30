@@ -11,16 +11,18 @@ from .foamio import read_dict
 
 # convection schemes by the rank of the transported field; limitedLinear and linearUpwind take an argument (below)
 DIV = {"vector": ("upwind", "linear", "linearUpwind", "linearUpwindV"),
-       "scalar": ("upwind", "linear", "linearUpwind", "limitedLinear")}
+       "scalar": ("upwind", "linear", "linearUpwind", "limitedLinear"),
+       "buoyant vector": ("upwind", "linear", "linearUpwind", "linearUpwindV", "limitedLinear")}
 GRAD = ("Gauss linear", "cellLimited Gauss linear 1")      # the limited one on a named field only, never as default
 # surface-normal gradients: every laplacianSchemes and snGradSchemes entry of a case names the same one of these.
 # `orthogonal` is 1 / |d| with no correction (Mesh.orthogonal_schemes), `corrected` the over-relaxed non-orthogonal form
 SNGRAD = ("corrected", "orthogonal")
 # time schemes by application; the transient ones run a fixed time step and one outer corrector
 TRANSIENT = ("icoFoam", "pisoFoam", "pimpleFoam")
-COMPRESSIBLE = ("rhoSimpleFoam",)
+COMPRESSIBLE = ("rhoSimpleFoam", "buoyantSimpleFoam")
+BUOYANT = ("buoyantSimpleFoam",)      # these build U from the pressure equation only: momentumPredictor no
 # constant/thermophysicalProperties thermoType, the values implemented per entry
-THERMO = {"type": ("hePsiThermo",), "mixture": ("pureMixture",), "transport": ("const",), "thermo": ("hConst",),
+THERMO = {"type": ("hePsiThermo", "heRhoThermo"), "mixture": ("pureMixture",), "transport": ("const",), "thermo": ("hConst",),
           "equationOfState": ("perfectGas",), "specie": ("specie",),
           "energy": ("sensibleInternalEnergy", "sensibleEnthalpy")}
 DDT = {False: ("steadyState",), True: ("Euler", "backward")}
@@ -205,7 +207,8 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     divs = S.get("divSchemes", {})
     for i, name in enumerate(transported):
         key = f"div(phi,{name})"
-        ok = _div(lookup(divs, key), name, "scalar" if i else "vector", S.get("gradSchemes", {}))
+        rank = "scalar" if i else "buoyant vector" if app in BUOYANT else "vector"      # U by limitedLinear: graded in buoyantCavity
+        ok = _div(lookup(divs, key), name, rank, S.get("gradSchemes", {}))
         if ok:
             bad(f"divSchemes {key}", lookup(divs, key) or "(no entry)", ok)
     compressible = app in COMPRESSIBLE
@@ -237,7 +240,11 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
             if float(_words(v)) != 1:
                 out.append(("system/fvSolution", f"relaxationFactors fields {key}", _words(v), 1))
     simple = {} if transient else sol.get("SIMPLE", {})
+    if app in BUOYANT and "momentumPredictor" not in simple:
+        out.append(("system/fvSolution", "SIMPLE momentumPredictor", "(no entry: yes)", "no"))
     for key, want in SIMPLE.items():
+        if key == "momentumPredictor":
+            want = app not in BUOYANT
         if key in simple:
             w = _words(simple[key])
             if (w not in (_TRUE if want else _FALSE)) if isinstance(want, bool) else (float(w) != want):

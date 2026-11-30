@@ -399,3 +399,26 @@ show it.
 **Speed.** The same tutorial meshed at eight times its cell counts in both directions (1,024,000 hexahedra, from its
 own blockMeshDict) runs 100 iterations in 14.1 s on one Blackhole chip at 1350 MHz, three runs within a millisecond
 of each other. This is a timing: the comparison with OpenFOAM above is on the mesh as shipped.
+
+## 7. Buoyant flow against OpenFOAM v2412 (buoyantSimpleFoam, buoyantCavity)
+
+Host solver in float64 only; the device does not run this solver yet.
+
+One iteration of the tutorial buoyantCavity (closed cavity, hot and cold wall, k-omega SST, energy in h), started
+from OpenFOAM's own state, every linear solve of both sides at 1e-14. Largest difference per field, relative to the
+field's range (p, p_rgh, h, T) or largest magnitude:
+
+| mesh | from iteration | h, T | rho | p_rgh | U | k | omega | nut |
+|---|---|---|---|---|---|---|---|---|
+| 35 x 150 x 15 (tutorial) | 1000 | 8.4e-13 | 5.1e-14 | 1.0e-8 | 1.4e-8 | 1.4e-8 | 1.1e-7 | 1.2e-8 |
+| 12 x 48 x 6 (test) | 100 | 1.4e-13 | 8.2e-15 | 2.6e-8 | 2.6e-8 | 4.6e-8 | 1.3e-7 | 6.6e-8 |
+
+The fields solved after the pressure stop near 1e-7, and so does OpenFOAM against itself: the same iteration on the
+tutorial mesh with p_rgh solved by DIC-PCG and by diagonal PCG, both to 1e-14, differs by 1.3e-8 in U and 1.6e-7 in
+omega. p_rgh sits at 1e5 Pa and no patch fixes its value. The bar of `tests/test_buoyant_simple.py` is therefore
+1e-6, with h, T and rho held to 1e-11. OpenFOAM's reference must solve p_rgh with PCG: its GAMG stops at 1000
+iterations with a residual of 2.9e-10.
+
+The gate fails when it should: without the work of gravity in the energy equation h is off by more than 1e-5,
+without the buoyancy flux U is off by more than 1e-3. A velocity corrector that takes the flux of the unrelaxed
+pressure reads 4.2e-3 in U.

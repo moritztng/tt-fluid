@@ -164,8 +164,13 @@ with `ruff` and a full-history `gitleaks` scan.
   transport, energy in e or h, laminar or k-omega SST, without the `transonic` and `consistent` switches. Graded on
   the tutorial aerofoilNACA0012 (Mach 0.72), see [docs/accuracy.md](docs/accuracy.md) section 6. In fp32 the pressure
   residual of that case stays near 1.5e-3, so a device run ends on its iteration count and not on the case's
-  residualControl. Out of scope: rhoCentralFoam, sonicFoam, buoyant solvers, combustion and species, multi-region
-  conjugate heat transfer, radiation. Each is refused by name.
+  residualControl. Out of scope: rhoCentralFoam, sonicFoam, combustion and species, multi-region conjugate heat
+  transfer, radiation. Each is refused by name.
+- Buoyant flow: buoyantSimpleFoam runs in the float64 host solver only (`open_case(case, backend="ell")`), not yet on
+  the device, where it is refused by name. heRhoThermo with the same gas model, gravity through p_rgh with
+  fixedFluxPressure walls, `momentumPredictor no`, no `hRef`. Graded on the tutorial buoyantCavity, see
+  [docs/accuracy.md](docs/accuracy.md) section 7. Give the p_rgh solver a `maxIter` well above the default 1000 when
+  its tolerance is tight: the host solver is a Jacobi-preconditioned PCG.
 - Otherwise incompressible flow. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
 - Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme and a fixed time step, PIMPLE

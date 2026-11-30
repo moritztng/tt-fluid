@@ -679,9 +679,17 @@ class EllOps:
         return np.where(_b(e.internal[r], ff), ff, 0)
 
     def _limited_linear_wown(self, field, phiO, k):
-        """limitedLinear(k) owner weight per slot (NVDTVD r; OpenFOAM's sign(0) = +1)."""
+        """limitedLinear(k) owner weight per slot (NVDTVD r; OpenFOAM's sign(0) = +1). A vector is limited on its
+        squared magnitude (limitFuncs::magSqr), one weight for all components."""
         e = self.e
         x = field.internal
+        if x.ndim == 2:
+            from .fields import VolField
+            sq = lambda v: v[..., 0] ** 2 + v[..., 1] ** 2 + v[..., 2] ** 2
+            vec, field = field, VolField("magSqr", self.mesh, sq(x), {".*": {"type": "fixedValue", "value": 0.0}})
+            for n, b in field.bc.items():
+                b.value = sq(vec.bc[n].value)
+            x = field.internal
         g, _ = self.grad(field)
         xo = self.nb(x)
         own = e.side > 0
