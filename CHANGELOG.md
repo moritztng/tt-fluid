@@ -33,8 +33,8 @@ All notable changes to this project are documented here. The format follows
   from OpenFOAM's files) and returns them with the fields; they are not written to the time directory yet.
 - `orthogonal` laplacian and snGrad schemes are solved as stated (1 / |d|, no non-orthogonal correction) when every
   laplacianSchemes and snGradSchemes entry of the case names them; a mix is refused. The refusal list follows the
-  application: icoFoam, pisoFoam and pimpleFoam take Euler or backward and refuse steadyState, `adjustTimeStep yes`
-  and more than one PIMPLE outer corrector.
+  application: icoFoam, pisoFoam and pimpleFoam take Euler or backward and refuse steadyState, and the device
+  program refuses `adjustTimeStep yes`.
 - Transient solvers on the device: icoFoam, pisoFoam and pimpleFoam (PISO correctors, ddtCorr, one outer corrector,
   laminar or k-omega SST, Euler or backward). On one Blackhole chip against OpenFOAM v2412: the
   cavity tutorial at t = 0.5 s to 1.9e-6, pitzDaily with SST after 100 steps to 2.7e-4, and the HPC lid-driven cavity
