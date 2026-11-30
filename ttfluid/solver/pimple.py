@@ -192,7 +192,10 @@ class PimpleFoam(SimpleFoam):
 
 
 def open_case(case, **kw):
-    """The solver of a case: PimpleFoam when controlDict's application is a transient one, else SimpleFoam."""
+    """The solver of a case: InterFoam or PimpleFoam when controlDict's application is one of theirs, else SimpleFoam."""
     from .simple import Case
     app = Case(case).control.get("application", ["simpleFoam"])[0]
+    if app == "interFoam":
+        from .inter import InterFoam
+        return InterFoam(case, **kw)
     return (PimpleFoam if app in ("icoFoam", "pisoFoam", "pimpleFoam") else SimpleFoam)(case, **kw)
