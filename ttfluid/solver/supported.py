@@ -268,7 +268,8 @@ def _number(s):
         return False
 
 
-WAVE_MODELS = ("StokesI", "StokesII", "StokesV", "Boussinesq", "Grimshaw", "McCowan", "cnoidal", "shallowWaterAbsorption")       # ttfluid/solver/waves.py MODELS
+WAVE_MODELS = ("StokesI", "StokesII", "StokesV", "Boussinesq", "Grimshaw", "McCowan", "cnoidal", "streamFunction", "irregularMultiDirectional",
+               "shallowWaterAbsorption")       # ttfluid/solver/waves.py MODELS
 
 
 def vof_refusals(case):
