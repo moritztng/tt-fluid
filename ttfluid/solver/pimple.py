@@ -43,6 +43,9 @@ def _sqr(x):
 class PimpleFoam(SimpleFoam):
     """The solver controlDict's `application` names (icoFoam, pisoFoam or pimpleFoam), one `step()` per time step."""
 
+    def hold_grad(self):
+        """After the turbulence model's correct(): interFoam keeps grad(U) here when fvSolution caches it."""
+
     def __init__(self, case, application=None, **kw):
         from .simple import Case
         c = Case(case)
@@ -178,6 +181,7 @@ class PimpleFoam(SimpleFoam):
             self._phase("mom")
             self.before_momentum(rDeltaT)
             UEqn = self.momentum(res, stress=not ico)
+            self.U.grad_held = None   # the pressure corrector assigns U: the cached gradient is made anew after it
             UEqn += ddt(U)
             if not ico:
                 UEqn.relax(self.case.relax(Uname))
@@ -189,6 +193,7 @@ class PimpleFoam(SimpleFoam):
             if turb is not None and final:
                 self._phase("turb_asm")
                 res.update(turb.correct(self.phi, self._solve_turb))
+                self.hold_grad()
         if self.step_hook is not None:      # sums of the step's final state for the history (forces on a patch)
             res.update(self.step_hook())
         self.old, self.w00 = [x0, U0b, phi0], 1.0

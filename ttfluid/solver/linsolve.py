@@ -222,6 +222,7 @@ def amg_pcg(A, x, b, c, iter_scale=100):
     tsetup = time.time() - t0
     r = bb - K @ x
     res, it, p, rho_old = r0, 0, None, None
+    restarts, last_true = 0, np.inf
     maxIter = c.maxIter * iter_scale
     while it < maxIter:
         z = P(r)
@@ -235,7 +236,11 @@ def amg_pcg(A, x, b, c, iter_scale=100):
         it += 1
         res = np.abs(r).sum() / nf
         if it >= c.minIter and _converged(res, r0, c):   # the recurrence residual, as OpenFOAM's PCG tests it
-            break
+            true = bb - K @ x                            # the recurrence drifts from b - K x over many iterations:
+            tres = np.abs(true).sum() / nf               # restart from the true residual until it meets the test too
+            if _converged(tres, r0, c) or restarts == 5 or tres >= last_true:
+                break
+            r, p, restarts, last_true = true, None, restarts + 1, tres
     _host_log("amgpcg", len(x), it, r0, res, time.time() - t0)
     print(f"    true residual {np.abs(bb - K @ x).sum() / nf:.6e}", flush=True)
     print(f"    amg setup {tsetup:.1f} s, levels {len(ml.levels)}", flush=True)
