@@ -549,7 +549,7 @@ def test_fixed_iteration_pressure_solve_without_the_rho_exit_fails(cavity, monke
     assert not all(np.isfinite(v) for r in h for v in r.values())
 
 
-def _emulated(cavity, n, scheme):
+def _emulated(cavity, n, scheme, start=None):
     """n steps of the cavity on the emulator of the device program (fp32), linear solves to 1e-7."""
     from ttfluid.resident.machine import Machine
     from ttfluid.resident.memu import MachineEmu
@@ -560,7 +560,7 @@ def _emulated(cavity, n, scheme):
     f = cavity / "system" / "fvSolution"
     f.write_text(f.read_text().replace("1e-14", "1e-7"))
     s = PimpleFoam(str(cavity), backend="ell", dtype=np.float32, **QUIET)
-    me = MachineEmu(Machine(build(s, n), s.mesh, 16, log=lambda *a: None))
+    me = MachineEmu(Machine(build(s, n, start=start), s.mesh, 16, log=lambda *a: None))
     me.run()
     return me.state()
 
@@ -576,6 +576,19 @@ def test_backward_on_the_device_program(cavity, scheme, ok):
     err = max(maxrel(np.asarray(st[f], float).reshape(ref[f"0.025/{f}"].shape), ref[f"0.025/{f}"]) for f in ("U", "p"))
     print(scheme, err)
     assert (err < 5e-6) == ok and (ok or err > 1e-3)
+
+
+def test_a_run_from_a_saved_state_stays_second_order(cavity):
+    """backward across a saved state (fp32, emulator): two steps, save, two steps against four steps. The level
+    before the old one and the count of steps done come along, so the first step of the second run is second order.
+    Without the count that step is Euler, and that is the control."""
+    whole, half = _emulated(cavity, 4, "backward"), _emulated(cavity, 2, "backward")
+    again = _emulated(cavity, 2, "backward", half)
+    err = max(maxrel(np.asarray(again[f], float), np.asarray(whole[f], float)) for f in ("U", "p", "U_00", "phi"))
+    lost = _emulated(cavity, 2, "backward", {n: v for n, v in half.items() if n != "steps"})
+    bad = maxrel(np.asarray(lost["U"], float), np.asarray(whole["U"], float))
+    print(err, bad)
+    assert err < 1e-5 and bad > 1e-4
 
 
 @pytest.mark.parametrize("model,ck,ok", [("Smagorinsky", None, True), ("Smagorinsky", "Ck 0.1", False),
