@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from . import fvc, linsolve
-from .fields import PressureInletOutletVelocity, VolField
+from .fields import PressureInletOutletVelocity, TotalPressure, VolField
 from .foamio import read_dict
 from .mesh import Mesh
 from .ops import EllOps, FaceOps
@@ -179,6 +179,7 @@ class SimpleFoam:
             self.phi = self.ops.surface(d["internal"], pv)
         else:
             self.phi = self.ops.flux(self.U.internal, fvc.boundary_values(self.U))
+        self.p.velocity = self.U   # totalPressure reads the velocity's patch value
         for f in self.fields():   # inletOutlet and pressureInletOutletVelocity switch on the sign of the current flux
             f.flux = lambda name: self.ops.patch_flux(self.phi, name)
             for b in f.bc.values():
@@ -299,6 +300,7 @@ class SimpleFoam:
             HbyA = HbyA - (rAU - rAtU)[:, None] * gp
         alpha = self.case.relax("p", "fields")
         p0 = p.internal.copy() if 0 < alpha < 1 else None
+        pb0 = {n: b.value.copy() for n, b in p.bc.items() if isinstance(b, TotalPressure)} if p0 is not None else {}
         pEqn = ops.laplacian(ops.interp(rAtU), p)
         pEqn.source += V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
         if self.pref is not None:             # setReference: source += diag * value, diag += diag in the cell
@@ -313,7 +315,12 @@ class SimpleFoam:
         self.phi = phiHbyA - pEqn.flux()
         if p0 is not None:      # p.relax(): the flux above is the unrelaxed solution's, the momentum corrector's p is not
             p.internal = p0 + alpha * (p.internal - p0)
+            cur = {n: p.bc[n].value for n in pb0}
             p.correct_bc()
+            for n, v in pb0.items():     # GeometricField::relax assigns the patch values too, without an evaluate
+                p.bc[n].value = cur[n]
+                p.bc[n].relax(v, alpha)
+                p.bc[n].updated = False
         gp, _ = ops.grad(p)
         U.internal[:] = HbyA - rAtU[:, None] * gp
         U.internal[:, ~m.solutionD] = 0.0

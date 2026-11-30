@@ -110,6 +110,7 @@ class FaceOps:
         return FaceMatrix(fvm.div(phi.i, phi.b, field, scheme, bounded=bounded))
 
     def laplacian(self, gamma, field):
+        update_coeffs(field)
         return FaceMatrix(fvm.laplacian(gamma.i, gamma.b, field))
 
     def Sp(self, coeff, field):
@@ -506,6 +507,7 @@ class EllOps:
         return self.bslots(ic, field.internal), self.bslots(bc, field.internal)
 
     def laplacian(self, gamma, field):
+        update_coeffs(field)
         e = self.e
         M = EllMatrix(self, field)
         gms = gamma * e.magSf
