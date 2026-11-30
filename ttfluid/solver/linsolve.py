@@ -293,6 +293,6 @@ def csr_pbicgstab(A, x, b, c, iter_scale=100):
     return Perf(r0n, res, it)
 
 
-def host_krylov(symmetric):
+def host_krylov(symmetric, elliptic=False):
     """ops.krylov replacement for SimpleFoam(host_solver="amg")."""
     return amg_pcg if symmetric else csr_pbicgstab

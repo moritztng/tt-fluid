@@ -261,11 +261,11 @@ def _pcg_joint(A, x, b, c):
     return Perf(r0, RES.t, IT.t)
 
 
-def amg_pcg(A, x, b, c, levels):
-    """pcg with a multigrid V-cycle (ttfluid.resident.amg, aggregates fixed at setup) as the preconditioner instead of Jacobi.
-    The coarse operators are recomputed from A by summation at the start of every solve."""
+def cycle(A, levels):
+    """The multigrid cycle of `levels` on A (aggregates fixed at setup, coarse operators summed from A at the start
+    of the solve, or lagged): ops with ops.vcycle(r), the preconditioner of amg_pcg and of pbicgstab(M=)."""
     from . import amg, sa
-    tr = x.tr
+    tr = A.d.tr
     if getattr(levels, "lmax", None) is not None and getattr(levels, "lag", None):
         # lagged Galerkin: the coarse operators are recomputed on one solve in `k` and kept in loop-carried
         # registers in between; the fine operator (the PCG's A and the fine smoother) is always the current one
@@ -287,6 +287,14 @@ def amg_pcg(A, x, b, c, levels):
     else:
         ops = amg.Ops(levels, A.d, A.off, A.nbr, tr.dtype.type)
     ops.mark = getattr(tr, "phase_level", None)
+    return ops
+
+
+def amg_pcg(A, x, b, c, levels):
+    """pcg with a multigrid V-cycle (ttfluid.resident.amg, aggregates fixed at setup) as the preconditioner instead of Jacobi.
+    The coarse operators are recomputed from A by summation at the start of every solve."""
+    tr = x.tr
+    ops = cycle(A, levels)
     maxit = min(c.maxIter, int(os.environ.get("CFD_AMG_MAXIT", 10 ** 9)))
     if isinstance(getattr(ops, "shape", None), dict) and ops.shape.get("outer") == "fcg1":
         return _amg_fcg1(A, x, b, c, ops.vcycle, maxit)
@@ -434,8 +442,10 @@ def _amg_fcg1(A, x, b, c, M, maxit):
     return Perf(r0, RES.t, IT.t)
 
 
-def pbicgstab(A, x, b, c):
-    if BJOINT:
+def pbicgstab(A, x, b, c, M=None):
+    """M: the preconditioner applied to a residual (default Jacobi; a multigrid cycle's vcycle for a pressure
+    equation that is not symmetric, where Jacobi needs hundreds of iterations and stalls in single precision)."""
+    if BJOINT and M is None:
         return _pbicgstab_joint(A, x, b, c)
     tr = x.tr
     Ax = A(x)
@@ -452,7 +462,9 @@ def pbicgstab(A, x, b, c):
     IT, RES = Var(_scalar(tr, 0.0)), Var(r0n)
     if c.minIter <= 0:
         tr.jumpif(_converged(r0n, r0n, c).c[()], END)
-    rD = 1.0 / A.d
+    if M is None:
+        rD = 1.0 / A.d
+        M = lambda v: rD * v
     r0 = r.copy()
     # rho = r0.r of the next pass sits beside |r| at the end of the loop (and t.t beside t.s), so --redm pairs each
     # into one reduction and reuses r / t without re-reading DRAM; same values, same order
@@ -466,7 +478,7 @@ def pbicgstab(A, x, b, c):
     tr.jumpif((np.abs(rho) < _vsmall(tr)).c[()], END)
     p = R.t + beta * (P.t - OMEGA.t * V.t)
     P.set(p)
-    y = rD * p
+    y = M(p)
     v = A(y)
     V.set(v)
     r0v = r0 @ v
@@ -481,7 +493,7 @@ def pbicgstab(A, x, b, c):
     done = _converged(res, r0n, c, floor=fl)
     done = done if gate is None else done * gate
     tr.jumpif(done.c[()], EXIT_S)        # converged on s: x += alpha y, r = s, stop
-    z = rD * s
+    z = M(s)
     t = A(z)
     tt_, ts_ = t * t, t * s
     tt, ts = tt_.sum(), ts_.sum()

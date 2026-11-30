@@ -84,3 +84,20 @@ def test_the_volumetric_flux_is_finite_on_a_mesh_with_unused_slots():
     assert np.allclose(got, ops.surface_integrate(ops.flux(U, ops.cells_on(U))), rtol=0, atol=1e-12 * np.abs(got).max())
     with np.errstate(invalid="ignore"):
         assert not np.isfinite(ops.surface_integrate(phi / rhof)).all()
+
+
+def test_single_precision_holds_the_pressure_less_its_level():
+    """float32 keeps p less the mean of 0/p: the state follows float64 closer than with the absolute pressure, and
+    the force coefficients and a loaded device state see the absolute pressure again."""
+    def run(**kw):
+        s = open_case(CASE, backend="ell", log=lambda *a, **k: None, **kw)
+        for _ in range(3):
+            s.iterate()
+        return s
+    ref, gauge, absolute = run(), run(dtype=np.float32), run(dtype=np.float32, p_offset=0.0)
+    level = ref.device_level(CASE)
+    assert 9e4 < level < 1.1e5 and gauge.p_offset == level and ref.p_offset == 0 and ref.state_levels() == {"p": level}
+    err = lambda s: np.abs(s.p.internal + s.p_offset - ref.p.internal).max() / np.ptp(ref.p.internal)
+    assert err(gauge) < 0.5 * err(absolute), (err(gauge), err(absolute))
+    cd = lambda s: _coeffs(s)["Cd"]
+    assert abs(cd(gauge) - cd(ref)) < 1e-2 * abs(cd(ref)), (cd(gauge), cd(ref))
