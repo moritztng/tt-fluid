@@ -62,6 +62,15 @@ def _floor(ras, key, default):
     return default if v is None else float(v[-1] if isinstance(v, list) else v)
 
 
+def _sin(x):
+    """sin on [0, pi / 2] (the roughness function's argument, KsPlus from 2.25 to 90) as its series to x^15, within
+    6e-12: adds and multiplies only, so the device program runs the same arithmetic as the host."""
+    x2, s = x * x, -1.0 / 1307674368000.0
+    for c in (6227020800.0, -39916800.0, 362880.0, -5040.0, 120.0, -6.0):
+        s = s * x2 + 1.0 / c
+    return x * (s * x2 + 1.0)
+
+
 # ---- boundary conditions owned by the turbulence model ------------------------------------------------------------
 
 class OmegaWallFunction(FixedValue):
@@ -789,7 +798,7 @@ class RAS:
         uStar = self.Cmu25 * np.sqrt(self.k.internal[self.mesh.patch[name].faceCells])
         yPlus, KsPlus = uStar * self.wd.near[name] / nu, uStar * b.Ks / nu
         Kr = np.maximum(KsPlus, 2.25)
-        fn = np.where(Kr < 90.0, np.power((Kr - 2.25) / 87.75 + b.Cs * Kr, np.sin(0.4258 * (np.log(Kr) - 0.811))),
+        fn = np.where(Kr < 90.0, np.power((Kr - 2.25) / 87.75 + b.Cs * Kr, _sin(0.4258 * (np.log(Kr) - 0.811))),
                       1.0 + b.Cs * Kr)
         Edash = np.where(KsPlus > 2.25, self.E / fn, self.E)
         lim = np.maximum(nutw, nu)
