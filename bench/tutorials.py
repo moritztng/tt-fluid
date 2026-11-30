@@ -433,7 +433,8 @@ def grade(work, res, timeout=7200, save=lambda res: None):
     save(res) is called after each tutorial, so a long run that dies keeps what it had."""
     import numpy as np
     work = Path(work).resolve()
-    todo = sorted((rel for rel, r in res.items() if r["status"] == "LOADS"), key=lambda rel: (res[rel].get("cells", 0), rel))
+    todo = sorted((rel for rel, r in res.items() if r["status"] == "LOADS" and "grade" not in r),
+                  key=lambda rel: (res[rel].get("cells", 0), rel))
     for rel in todo:
         if not (work / "shipped" / rel).exists():
             shipped(built_dir(work / "tutorials", rel), work / "shipped" / rel)
