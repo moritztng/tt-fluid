@@ -499,6 +499,7 @@ device program in single precision on the emulator against the double-precision 
 | `nAlphaSubCycles 2` | 1.9e-10 | alpha 5.4e-3 | 8.7e-7, 3.0e-6, 3.1e-6 (3 sub-cycles) |
 | `MULESCorr no`, `nAlphaSubCycles 3` | 2.2e-13 | alpha 5.0e-3 | 2.6e-7, 2.7e-6, 2.1e-6 |
 | `nOuterCorrectors 3` | 4.3e-11 | U 7.0e-3 | 3.5e-7, 8.1e-7, 2.5e-6 |
+| `alpha.water` capped at one sweep, `alpha.waterFinal` tight (the predictor of the final outer corrector reads the Final entry) | 9.7e-11 | U 1.1e-1 (Final entry ignored) | |
 | laplacian and snGrad `orthogonal` | 1.4e-10 | U 1.4e-2 | 5.3e-7, 2.0e-6, 2.5e-6 |
 | `uncorrected` | 1.4e-10 | U 1.4e-2 | 5.3e-7, 2.7e-6, 3.9e-6 |
 | `limited corrected 0.33` | 1.4e-10 | U 1.6e-2 | 5.2e-7, 1.8e-6, 3.5e-6 |
@@ -519,13 +520,18 @@ On one Blackhole chip (anx-glx chip 29, aiclk 1350, 3 runs of 2 damBreak steps f
 | the tutorial's entries (`MULESCorr yes`, 1 sub-cycle) | 4.2e-7, 1.7e-6, 5.0e-6 | 6.6e-7, 1.2e-6, 3.0e-6 | | | 9b35ad9 |
 | 45 degree contact-angle walls, `MULESCorr no`, 2 sub-cycles | 4.2e-7, 1.1e-6, 3.3e-6 | 4.2e-7, 7.2e-7, 2.7e-6 | 4.2e-7, 7.1e-7, 2.7e-6 | walls read as `zeroGradient`: alpha 1.8e-3 | 59734d3 |
 
-Columns are alpha, U, p_rgh. Three outer correctors have no chip number: that program's circular buffers are 37 KB over the
-core's L1 region. The other rows of the table above are emulator readings.
+| `nOuterCorrectors 3` (run with `--nwin 4096`) | 4.8e-7, 2.9e-6, 3.4e-6 | 4.8e-7, 2.9e-6, 2.9e-6 | 5.7e-6, 4.3e-4, 6.5e-5 (solves at 1e-7: the fp64 host at 1e-7 reads the same) | graded as one outer corrector: U 1.2e-2 | cecc4cf |
+
+Columns are alpha, U, p_rgh. Three outer correctors fit one chip only with the code read through a window (`--nwin 4096`);
+without it the program's circular buffers are 30 KB over the core's L1 region and the run stops before launch, naming the flag.
+The other rows of the table above are emulator readings.
 
 The contact-angle wall is also graded on its own tutorial, capillaryRise (20 x 400 cells, 1 mm wide): from rest 7.6e-14 and from a
 developed meniscus 3.6e-14 against OpenFOAM, with the wall read as `zeroGradient` p_rgh off by 5.7. On the emulator that case reads
 alpha 2.0e-7 and U 4.4e-7 against the fp64 solver but p_rgh 3.2e-5, just over the 3e-5 bar: the fp32 solver on the host alone is
-1.9e-5 from fp64 there. That reading is open.
+1.9e-5 from fp64 there. A reference height (`--h-ref auto`, which carries a fixedValue p_rgh patch such as
+the inlet here) does not help: the fitted level is 0.5 mm, there is no deep column to take out, and the emulator reads p_rgh
+3.7e-5. capillaryRise in single precision is therefore a known miss of the p_rgh bar by about 1.2x.
 
 interFoam corrects the flux it starts from: before the first step it solves `laplacian(pcorr) == div(phi)` (solver entry `pcorr`)
 and subtracts that flux, so a state written with loose solves, or a case with no `phi` file at all, starts divergence-free. With
