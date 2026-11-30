@@ -364,7 +364,7 @@ class InterFoam(PimpleFoam):
                               / (q.magSf * ops.patch_flux(rAUf, k)))
         for n in range(self.nNonOrth, -1, -1):       # correctNonOrthogonal(): again with the correction of the p just solved
             pEqn = ops.laplacian(rAUf, p)
-            pEqn.source += m.V * ops.surface_integrate(phiHbyA)
+            pEqn.source = pEqn.source + m.V * ops.surface_integrate(phiHbyA)   # not in place: without a correction the source is a constant of the trace
             self._phase("p_solve")
             res.setdefault("p_rgh", pEqn.solve(self.case.solver_controls(name if n == 0 else p.name), symmetric=True))
         self._phase("flux")

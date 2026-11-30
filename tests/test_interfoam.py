@@ -204,6 +204,30 @@ def test_non_orthogonal_entries(tmp_path, what, ops):
         assert max(e.values()) > 1e3 * BAR, e
 
 
+@pytest.mark.parametrize("what,arm", [("orthogonal", False), ("orthogonal", True),
+                                      ("limited, two non-orthogonal correctors", False)])
+def test_non_orthogonal_entries_on_the_emulator(tmp_path, what, arm):
+    """The same entries in the traced program, fp32 on the emulator, two steps on the sheared mesh against the fp64
+    solver at the same 1e-7 solves. Built with the laplacians read as corrected it must fail."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+    _, sn, n = SKEW[what]
+    case = _skew_case(tmp_path, sn, n)
+    f = case / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    s = open_case(case, log=lambda *a: None, backend="ell", dtype=np.float32)
+    if arm:
+        s.ops.lap_limit.clear(), s.ops.sn_limit.clear()
+    me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    st, d = me.state(), InterFoam(case, log=lambda *a: None, backend="ell")
+    d.step(), d.step()
+    err = [maxrel(np.asarray(st[x.name], float).reshape(x.internal.shape), x.internal) for x in (d.alpha, d.U, d.p_rgh)]
+    ok = all(e < bar for e, bar in zip(err, (3e-6, 3e-5, 3e-5)))
+    assert ok != arm, err
+
+
 def test_adjustable_run_to_openfoam_state(tmp_path):
     """The tutorial's own time stepping (maxCo 1, maxAlphaCo 1, steps fitted to the write time) from rest to
     t = 0.2 s lands on OpenFOAM's state: the front has reached the obstacle."""
