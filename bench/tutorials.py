@@ -289,7 +289,9 @@ def tighten(src, state, dst, ranks=1):
     start0(dst)
     for x in _time_dirs(dst):          # the state is the only time the copy holds
         shutil.rmtree(x)
-    shutil.copytree(state, dst / "0", ignore=shutil.ignore_patterns("uniform"))
+    # without uniform/time OpenFOAM is at time index 0 and starts backward with an Euler step; its serial run then
+    # ignores the old-time files and its two-rank run does not, so they are left out
+    shutil.copytree(state, dst / "0", ignore=shutil.ignore_patterns("uniform", "*_0", "*_0.gz"))
     def per(value):                 # a coupled solve carries one tolerance per component: (1e-05 1e-05 1e-05)
         return lambda m: f"{m[1]} " + (f"({' '.join([value] * len(m[2].strip('() ').split()))})" if "(" in m[2] else value) + ";"
     edits = ((r"\b(tolerance)\s+([^;{}]+);", per(TIGHT)), (r"\b(relTol)\s+([^;{}]+);", per("0")),

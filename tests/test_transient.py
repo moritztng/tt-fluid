@@ -65,6 +65,42 @@ def test_icofoam_backward(cavity, backend):
     assert max(_steps(s, ref, ("0.005", "0.01", "0.015", "0.02", "0.025"))) < 1e-9
 
 
+def _under(ref, prefix):
+    return {k[len(prefix):]: v for k, v in ref.items() if k.startswith(prefix)}
+
+
+@pytest.fixture
+def cavity_saved(cavity):
+    """The cavity under backward with OpenFOAM's time directory 0.1 as its 0/: U, p, phi, the old-time files U_0 and
+    phi_0, and uniform/time (index 20). cavity_saved_v2412.npz: OpenFOAM's next two steps from that 0/ (`saved`) and
+    from the same 0/ without uniform/ (`plain`)."""
+    f = cavity / "system" / "fvSchemes"
+    f.write_text(f.read_text().replace("Euler", "backward"))
+    shutil.copytree(DATA / "cavity_saved", cavity / "0", dirs_exist_ok=True)
+    return cavity
+
+
+def test_backward_from_a_saved_state_is_refused(cavity_saved, monkeypatch):
+    """With uniform/time OpenFOAM's first step is a backward one and ours an Euler one: refused by file and key.
+    The arm, the refusal taken out, is 1e-4 from OpenFOAM."""
+    from ttfluid.solver import supported
+    ref = np.load(DATA / "cavity_saved_v2412.npz")
+    with pytest.raises(supported.Refused) as e:
+        PimpleFoam(cavity_saved, backend="ell", **QUIET)
+    assert [x[:3] for x in e.value.entries] == [("0/uniform/time", "index", "20")]
+    monkeypatch.setattr(supported, "saved_state", lambda case: [])
+    s = PimpleFoam(cavity_saved, backend="ell", **QUIET)
+    assert max(_steps(s, _under(ref, "saved/"), ("0.005", "0.01"))) > 5e-5
+
+
+def test_old_time_files_alone_do_not_change_the_start(cavity_saved):
+    """Without uniform/time OpenFOAM is at time index 0, ignores U_0 and phi_0 and starts backward with an Euler step."""
+    shutil.rmtree(cavity_saved / "0" / "uniform")
+    ref = np.load(DATA / "cavity_saved_v2412.npz")
+    s = PimpleFoam(cavity_saved, backend="ell", **QUIET)
+    assert max(_steps(s, _under(ref, "plain/"), ("0.005", "0.01"))) < 1e-9
+
+
 @pytest.mark.parametrize("dtype,bar", [(np.float64, 2e-6), (np.float32, 5e-6)])
 def test_icofoam_cavity_end_time(dtype, bar):
     """The stock tutorial (PCG and smoothSolver tolerances as shipped) at t = 0.5 against OpenFOAM's own stock run.

@@ -295,6 +295,19 @@ def start_time(case):
     return []
 
 
+def saved_state(case):
+    """A 0/ that OpenFOAM wrote during a run holds uniform/time with the step count. Under ddtSchemes backward
+    OpenFOAM then takes its first step as a backward one, from the old-time files (U_0, phi_0) or without them from
+    the start values. The solvers here start backward with an Euler step, as OpenFOAM does at time index 0 (the
+    old-time files alone change nothing there), so such a start is refused."""
+    f = Path(case) / "0/uniform/time"
+    if not f.exists() or _words(schemes(case).get("ddtSchemes", {}).get("default", "")) != "backward":
+        return []
+    index = _words(read_dict(f).get("index", "0"))
+    return [] if index == "0" else [("0/uniform/time", "index", index, "0, or a 0/ without uniform/time: "
+                                     "backward does not start from the level before the old one")]
+
+
 def moving_mesh(case):
     """The refusal of a constant/dynamicMeshDict that asks for anything but a static mesh: no solver here moves or
     refines its mesh."""
@@ -332,7 +345,7 @@ def vof_refusals(case):
     from .simple import turbulence_model
     if turbulence_model(case) != "laminar":
         out.append(("constant/turbulenceProperties", "turbulence model", turbulence_model(case), "laminar"))
-    out += start_time(case) + moving_mesh(case) + [(f, "(the file)", what, "a case without it") for f, what in (
+    out += start_time(case) + saved_state(case) + moving_mesh(case) + [(f, "(the file)", what, "a case without it") for f, what in (
         ("constant/MRFProperties", "a rotating zone"), ("constant/porosityProperties", "a porous zone")) if (case / f).exists()]
     out += [(f, f"{name} type", typ, "no fvOption with interFoam") for f, name, typ, _ in fv_options(case)]
     return out + [("system/controlDict", *r) for r in function_objects(control(case), case)[2]]
@@ -350,7 +363,7 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     if app in VOF:
         return vof_refusals(case)
     transient = app in TRANSIENT
-    out += start_time(case) + moving_mesh(case)
+    out += start_time(case) + saved_state(case) + moving_mesh(case)
     if app == "icoFoam":      # laminar by definition: U is the only transported field
         transported, turbulence = tuple(transported)[:1], False
     for key, v in S.get("ddtSchemes", {}).items():

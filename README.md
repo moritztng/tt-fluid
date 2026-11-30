@@ -234,7 +234,9 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
   the CPU reference solver, not yet run on a card) and, in the steady solvers, `explicitPorositySource`. icoFoam reads
   no fvOptions, as in OpenFOAM, so an icoFoam case with one is refused. No solver moves or refines its mesh: a
   `constant/dynamicMeshDict` other than `staticFvMesh` is refused. A case starts from its `0/` directory: a
-  `startTime` other than 0, or `startFrom latestTime` with a later time directory in the case, is refused. A case that asks for
+  `startTime` other than 0, or `startFrom latestTime` with a later time directory in the case, is refused. So is
+  a `0/` that carries `uniform/time` from an earlier run under `ddtSchemes backward`: OpenFOAM continues such a run
+  with a second-order first step, tt-fluid starts every run with a first-order one. A case that asks for
   anything else is refused with the file, the key and the value, so a case that loads solves what its dictionaries
   state.
 - Linear solver tolerances are read from `fvSolution`. A GAMG pressure solve with a fixed iteration count
