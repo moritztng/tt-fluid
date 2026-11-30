@@ -47,7 +47,7 @@ from ttfluid.tools import tutorial_census  # noqa: E402
 IMAGE = "opencfd/openfoam-default:2412"
 SOLVERS = ("simpleFoam", "icoFoam", "pisoFoam", "pimpleFoam", "interFoam", "rhoSimpleFoam", "rhoPimpleFoam",
            "buoyantSimpleFoam", "buoyantPimpleFoam")
-CPUS = 8      # of the host, for the whole container: some Allruns start 12 ranks
+CPUS = min(8, os.cpu_count())      # of the host, for the whole container: some Allruns start 12 ranks
 BASHRC = "source /usr/lib/openfoam/openfoam2412/etc/bashrc"
 # runs in the container, /work = WORK. One root at a time; a root's log is Allrun.log beside its Allrun
 BUILD = BASHRC + r"""
