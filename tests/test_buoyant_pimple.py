@@ -94,3 +94,27 @@ def test_a_wrong_enthalpy_equation_fails_the_first_step(tmp_path, arm):
     assert one["h"] > 1000 * ONE, one
     if arm == "ceiling":
         assert two["Tceiling"] > 1e-6, two
+
+
+def test_k_epsilon_floors_stay_under_a_slow_flow_in_single_precision(tmp_path):
+    """RASModel's kMin and epsilonMin are 1e-15 in both precisions. hotRoom's epsilon falls below 1e-6 soon after
+    200 s; floors of 1e-6 (the single-precision SMALL) hold it there, which by 600 s has taken k to its floor in every
+    cell and the heat through the ceiling to a third of OpenFOAM's. 60 steps from OpenFOAM's 200 s state."""
+    def smallest(entries=""):
+        case = tmp_path / ("hotRoom" + entries[:4].strip())
+        shutil.rmtree(case, ignore_errors=True)
+        shutil.copytree(DATA / "hotRoom", case)
+        shutil.rmtree(case / "0")
+        with tarfile.open(DATA / "hotRoom_t200.tgz") as t:
+            t.extractall(case / "0", filter="data")
+        f = case / "constant" / "turbulenceProperties"
+        text = f.read_text()
+        assert "printCoeffs" in text
+        f.write_text(text.replace("printCoeffs", entries + "\n    printCoeffs", 1))
+        s = open_case(case, backend="ell", dtype=np.float32, log=lambda *a, **k: None)
+        for _ in range(60):
+            s.step()
+        return s.turb.kMin, s.turb.epsilonMin, float(s.turb.epsilon.internal.min())
+    kMin, epsilonMin, low = smallest()
+    assert (kMin, epsilonMin) == (1e-15, 1e-15) and 1e-7 < low < 9e-7, (kMin, epsilonMin, low)
+    assert smallest("kMin 1e-6; epsilonMin epsilonMin [0 2 -3 0 0] 1e-6;") == (1e-6, 1e-6, np.float32(1e-6))

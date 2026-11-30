@@ -63,6 +63,11 @@ All notable changes to this project are documented here. The format follows
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Fixed
+- k-epsilon and realizable k-epsilon in single precision floored k and epsilon at 1e-6. The epsilon of a slow
+  buoyant flow lies below that (hotRoom: 5e-9), so its turbulence died: at 2000 s the heat through hotRoom's ceiling
+  read 65 % under OpenFOAM's. Both floors are now 1e-15 in either precision, as in OpenFOAM's double-precision build,
+  and the same run reads the ceiling to -0.23 % and the floor to -0.17 %. `kMin` and `epsilonMin` in the RAS
+  dictionary still override them. pitzDaily with k-epsilon and squareBend give the same bytes as before.
 - `ttfluid.tools.tutorial_census` counted a tutorial with a `setups.orig` directory (bump2D, turbulentFlatPlate) as
   one case read from `common` alone, which has no turbulence model. It now counts one case per setup, each read as
   the tutorial's Allrun assembles it.
