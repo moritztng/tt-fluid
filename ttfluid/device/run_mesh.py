@@ -85,6 +85,7 @@ ap.add_argument("--fuse", action="store_true", help="segment tile-loop fusion (M
 ap.add_argument("--redm", type=int, default=1, help="1: pair adjacent independent global sums into one reduction (same values, fewer all-gathers); 0: one per sum")
 ap.add_argument("--owner", help="npz with key parts: the global core of every cell (drivaer part2d), in place of rcb")
 ap.add_argument("--strips", action="store_true", help="chip blocks as strips along the longest axis on any R x C mesh (snake placement)")
+ap.add_argument("--blocks", action="store_true", help="chip blocks as the R x C grid itself: C strips along the longest axis, each cut into R (row-major placement). A chip's interface is 1 / R of the mesh's cross-section; with --strips it is all of it, whatever the chip count")
 ap.add_argument("--sysfs-nodes", default=None, help="comma list: the /sys/class/tenstorrent node of each visible chip, "
                 "for the AICLK sampler (default: the TT_VISIBLE_DEVICES indices)")
 ap.add_argument("--block2d", action="store_true", help="R x C is the chips' own physical shape (a Wormhole Galaxy tray of 8 is 2,4); without it a 2D mesh is refused, because a view the chips do not have (4,2 on a 2x4 tray) routes over hops that are not links and wedged all eight chips of a tray in testing")
@@ -252,6 +253,9 @@ for out in (a.images, a.save, a.mcache and not Path(a.mcache).exists() and a.mca
     if out:   # fail before a lowering that can take an hour, not after it
         check_free(out, 0, a.min_free_gb)
 R, C = map(int, a.mesh.split(","))
+assert not (a.strips and a.blocks), "--strips or --blocks"
+CHIP_LINE = (R, C) if a.blocks and min(R, C) > 1 else a.strips or min(R, C) == 1   # Machine(chip_line=): a line, a grid, or no chip-first cut
+CHIPS = None if not CHIP_LINE else CHIP_LINE if a.blocks and min(R, C) > 1 else K   # the same, as rcb's chips
 assert min(R, C) == 1 or a.block2d or a.plan or a.emuonly, "2D mesh %dx%d needs --block2d (chips must be a physical block)" % (R, C)
 GRID, l1_default, NCB, DA = ARCH[a.arch]
 a.l1_bytes = a.l1_bytes or l1_default
@@ -324,6 +328,8 @@ if a.phase_levels:
     LOWER["phase_levels"] = True
 if a.phase:
     LOWER["phase"] = True
+if a.blocks:
+    LOWER["blocks"] = True
 if a.tsort:   # images and --save files from before the flag have unsorted tables, so 0 stays out of LOWER
     LOWER["tsort"] = 1
 # flags added since: in LOWER only when not at their default, so an image or --save without them still matches
@@ -404,7 +410,7 @@ else:
         def placed(mesh, core=[]):   # the cores' partition, once; on a mesh of chips it must place (chip blocks one hop apart)
             if not core:
                 with ST("partition"):
-                    core.append(ttfluid.resident.machine.rcb(mesh.C, K * P, chips=K if a.strips or min(R, C) == 1 else None, faces=ttfluid.resident.machine.mesh_faces(mesh)))
+                    core.append(ttfluid.resident.machine.rcb(mesh.C, K * P, chips=CHIPS, faces=ttfluid.resident.machine.mesh_faces(mesh)))
                 if K > 1:
                     from ttfluid.resident import chipplan
                     nI = mesh.nInternalFaces
@@ -446,7 +452,7 @@ else:
         import ttfluid.resident.machine
         if a.cache:   # the stage's key: every flag, file, environment variable and source file the trace reads (lower/cache.py)
             from ttfluid.lower import cache as lcache
-            TRACE_FLAGS = ("what", "n", "layout", "mesh", "strips", "arch", "cores", "phase", "amg", "amg_kind", "amg_shape", "amg_smoothed", "amg_stack", "amg_lag", "amg_lag_warm",
+            TRACE_FLAGS = ("what", "n", "layout", "mesh", "strips", "blocks", "arch", "cores", "phase", "amg", "amg_kind", "amg_shape", "amg_smoothed", "amg_stack", "amg_lag", "amg_lag_warm",
                            "amg_global", "amg_depth", "amg_min_core", "amg_chunk", "vpre", "vpost", "vcoarse", "vgamma", "jointred", "cg1", "bjoint", "hlate", "usolve", "tsolve", "ucad", "uomega", "usolve_break")
             with ST("cache key"):
                 key = dict({k: getattr(a, k) for k in TRACE_FLAGS}, ell_order=ELL_ORDER,
@@ -500,7 +506,7 @@ else:
         ST.methods(ttfluid.resident.machine.Maps, ["finish"])
         ST.methods(ttfluid.resident.machine.Layout, ["__init__"])
         with ST("machine"):
-            m = Machine(prog, mesh, K * P, layout=a.layout, tiles=a.tiles, chip_cores=P, red2=None if a.red2 < 0 else bool(a.red2), chip_line=a.strips or min(R, C) == 1,
+            m = Machine(prog, mesh, K * P, layout=a.layout, tiles=a.tiles, chip_cores=P, red2=None if a.red2 < 0 else bool(a.red2), chip_line=CHIP_LINE,
                         l1_vec=None if a.l1 in (None, "auto") else int(a.l1), fuse=a.fuse, redm=bool(a.redm), sched=a.sched, hoist=bool(a.hoist),
                         joint_red=bool(a.jointred), fold1=bool(a.fold1), fusepart=bool(a.fusepart), gsplit=bool(a.gsplit), wplace=a.wplace,
                         bcast_run=bool(a.bcast), bgather=bool(a.bgather), bscal=bool(a.bscal), scratch_cap=a.cap, narrow=a.narrow,
