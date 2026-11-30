@@ -180,7 +180,7 @@ class FoamDict(dict):
         for p in parts:
             if not isinstance(v, FoamDict):
                 return None
-            v = v.find(p)
+            v = v.parent if p == ".." else v if p == "." else v.find(p)
         return v
 
     def set_entry(self, key, val, pattern=False):
@@ -224,6 +224,15 @@ def _lookup_tokens(scope, var, ctx):
             return [os.environ[var]]
         raise KeyError(f"undefined variable ${var}")
     return v
+
+
+def _tolerate(ctx, scope, err):
+    """An include or a variable that does not resolve is an error, except inside an entry of a `tolerant` top-level
+    dictionary (read_dict): there it is recorded on the dictionary it stands in, under '#unresolved', and reading
+    goes on, so whoever uses the entry can refuse it and whoever skips it need not care."""
+    if len(ctx.get("keys", ())) < 2 or ctx["keys"][0] not in ctx.get("tolerant", ()):
+        raise err
+    scope.setdefault("#unresolved", []).append(str(err.args[0]))
 
 
 def _expand_string(s, scope, ctx):
@@ -304,21 +313,33 @@ def _parse_dict(tokens, i, scope=None, ctx=None):
             continue
         if t == "}":
             return out, i
+        if t == ";":                        # entry::getKeyword skips statement ends before a keyword
+            i += 1
+            continue
         if t in _INCLUDES:
             arg = tokens[i + 1]
             i += 2
-            if t in ("#includeFunc", "#includeFunctions"):    # function objects: not part of the solve
+            if t in ("#includeFunc", "#includeFunctions"):    # OpenFOAM's own post-processing: not part of the solve
+                if ctx.get("keys", [None])[0] in ctx.get("tolerant", ()):     # kept by name, for whoever lists them
+                    out.set_entry(arg, FoamDict(type=[t]))
                 continue
             name = _expand_string(arg.strip('"'), out, ctx)
             if t == "#includeEtc":
-                p = _etc_file(name)
+                if name.startswith("caseDicts/postProcessing/"):    # function-object defaults: not part of the solve
+                    continue
+                try:
+                    p = _etc_file(name)
+                except FileNotFoundError as e:
+                    _tolerate(ctx, out, e)
+                    continue
             else:   # includeEntry::resolveFile: relative to the including file's directory
                 cur = ctx["files"][-1] if ctx["files"] else None
                 p = Path(name) if Path(name).is_absolute() or cur is None else Path(cur).parent / name
                 if not p.is_file():
                     if t != "#include":
                         continue
-                    raise FileNotFoundError(f"#include {name} (resolved {p})")
+                    _tolerate(ctx, out, FileNotFoundError(f"#include {name} (resolved {p})"))
+                    continue
             tokens[i:i] = _include_tokens(p)
             continue
         if t in ("#inputMode", "#remove"):
@@ -328,7 +349,11 @@ def _parse_dict(tokens, i, scope=None, ctx=None):
         key = t.strip('"')
         i += 1
         if t.startswith("$") and len(t) > 1:
-            v = _lookup_tokens(out, t[1:], ctx)
+            try:
+                v = _lookup_tokens(out, t[1:], ctx)
+            except KeyError as e:
+                _tolerate(ctx, out, e)
+                v = [t] if tokens[i] == "{" else FoamDict()
             if tokens[i] == "{":            # $var { .. }: the variable's value is the keyword (entryIO.C)
                 if isinstance(v, FoamDict) or not v:
                     raise ValueError(f"{t} as a keyword is not a word or string")
@@ -338,12 +363,11 @@ def _parse_dict(tokens, i, scope=None, ctx=None):
                     raise ValueError(f"{t}; does not name a dictionary")
                 for k, e in v.items():
                     out.set_entry(k, _copy(e), k in v.patterns)
-                while tokens[i] != ";":
-                    i += 1
-                i += 1
-                continue
+                continue                    # nothing more is read; a ';' after it is skipped as any stray one
         if tokens[i] == "{":
+            ctx.setdefault("keys", []).append(key)
             sub, i = _parse_dict(tokens, i + 1, out, ctx)
+            ctx["keys"].pop()
             out.set_entry(key, sub, quoted)
             i += 1
             continue
@@ -354,7 +378,11 @@ def _parse_dict(tokens, i, scope=None, ctx=None):
                 depth += (t == "(") - (t == ")")
                 val.append(t)
             i += 1
-        out.set_entry(key, _expand_value(val, out, ctx), quoted)
+        try:
+            val = _expand_value(val, out, ctx)
+        except KeyError as e:
+            _tolerate(ctx, out, e)
+        out.set_entry(key, val, quoted)
         i += 1
 
 
@@ -394,11 +422,12 @@ def _tokens(text):
         out.append(t)
 
 
-def parse_dict_text(text, path=None, case=None):
-    """Parse dictionary text. `path` (the file it came from) resolves relative #include; `case` is $FOAM_CASE."""
+def parse_dict_text(text, path=None, case=None, tolerant=()):
+    """Parse dictionary text. `path` (the file it came from) resolves relative #include; `case` is $FOAM_CASE;
+    `tolerant` names the top-level dictionaries whose entries may hold what does not resolve (_tolerate)."""
     toks = _tokens(_strip_comments(text))
-    out, _ = _parse_dict(toks + ["}"], 0, None, {"case": case, "files": [Path(path)] if path else []})
-    return out
+    ctx = {"case": case, "files": [Path(path)] if path else [], "tolerant": tolerant}
+    return _parse_dict(toks + ["}"], 0, None, ctx)[0]
 
 
 def _case_of(path):
@@ -406,9 +435,10 @@ def _case_of(path):
     return Path(path).resolve().parent.parent
 
 
-def read_dict(path, case=None):
+def read_dict(path, case=None, tolerant=()):
     """Read an OpenFOAM dictionary file (FoamFile header dropped), expanding includes and macros."""
-    d = parse_dict_text(Path(path).read_text(errors="replace"), path=path, case=case or _case_of(path))
+    d = parse_dict_text(Path(path).read_text(errors="replace"), path=path, case=case or _case_of(path),
+                        tolerant=tolerant)
     d.pop("FoamFile", None)
     return d
 

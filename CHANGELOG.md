@@ -15,6 +15,9 @@ All notable changes to this project are documented here. The format follows
   `momentumPredictor no`, a non-Newtonian `transportModel` and every fvOption other than `velocityDampingConstraint`
   were read past and the case ran as something else. An fvOption with `active no` is now skipped, and a convection
   scheme is found through `divSchemes default` as in OpenFOAM.
+- `controlDict` function objects: the ones that only write output are skipped and named in one line, also when
+  their own includes or variables do not resolve without an OpenFOAM installation (windAroundBuildings stopped
+  there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Added
 - interFoam (two incompressible phases with a free surface, volume of fluid with MULES) in the host solver and as a
@@ -61,6 +64,9 @@ All notable changes to this project are documented here. The format follows
   inletOutlet and pressureInletOutletVelocity with flow entering and leaving through the patch.
 - Boundary condition totalPressure in its incompressible form (p0 minus the dynamic head where the flow enters).
 - Boundary condition flowRateInletVelocity for a constant volumetric flow rate with the uniform profile.
+- Boundary conditions freestream, freestreamVelocity and freestreamPressure (subsonic form): the airFoil2D
+  tutorial's patches.
+- Boundary conditions outletInlet and fixedFluxPressure (fixedFluxPressure not together with MRF).
 - `relaxationFactors { fields { p } }` is applied. It was ignored before, so a SIMPLE case without `consistent yes`
   ran with unrelaxed pressure.
 - A case with a cyclicAMI, cyclicACMI, cyclicSlip, mixingPlane or wedge patch, or with an fvOption the solver does not
