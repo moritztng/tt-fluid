@@ -317,6 +317,7 @@ def test_a_one_step_leg_is_graded_against_the_float64_solver_at_one_step(tmp_pat
     tutorials.chip(tmp_path, "t/a", r, steps=1)
     assert steps == [1] and r["chip1_grade"] == "PASS" and r["chip1"]["U"] == 0.0 and r["chip_grade"] == "FAIL"
     assert r["chip1_run"]["steps"] == 1 and r["chip1_moved"]["U"] == pytest.approx(0.2 / 1.2)
+    assert tutorials.passes({"grade": "PASS", **r})
     (out / "0/U").write_text(_vol("vector", "(1 0 0)"))       # a chip that did nothing fails the one-step bar too
     tutorials.chip(tmp_path, "t/a", r, steps=1)
-    assert r["chip1_grade"] == "FAIL"
+    assert r["chip1_grade"] == "FAIL" and not tutorials.passes({"grade": "PASS", **r})
