@@ -602,15 +602,21 @@ class TurbulentInlet(FixedValue):
 
 
 class TotalPressure(FixedValue):
-    """totalPressure, incompressible (psi none, rho the kinematic default): p = p0 where the flux leaves and
-    p0 - |U|^2 / 2 where it enters, U the velocity's patch value. A fixed value that OpenFOAM recomputes in
-    updateCoeffs, so when the pressure matrix is built (update_coeffs below) or at an evaluate no update preceded;
-    p.relax() relaxes the patch value with the cells (relax here)."""
+    """totalPressure, incompressible (psi none): p = p0 where the flux leaves and p0 - rho |U|^2 / 2 where it enters,
+    U the velocity's patch value. The flux is the one the entry names (`phi`, default phi): interFoam's wave
+    tutorials name rhoPhi, which the alpha equation writes once per outer corrector, so the inflow faces of such a
+    patch stand through the pressure correctors while phi's move with each. rho is the density's patch value where
+    the pressure is a dynamic one (the solver gives `density`), 1 for a kinematic pressure. A fixed value that
+    OpenFOAM recomputes in updateCoeffs, so when the pressure matrix is built (update_coeffs below) or at an evaluate
+    no update preceded; p.relax() relaxes the patch value with the cells (relax here)."""
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
         if entry.get("psi", "none") != "none":
             raise NotImplementedError(f"totalPressure patch {patch.name}: psi {entry['psi']} (compressible form)")
+        self.phi = entry.get("phi", "phi")
+        if self.phi not in ("phi", "rhoPhi"):
+            raise NotImplementedError(f"totalPressure patch {patch.name}: phi {self.phi} (phi or rhoPhi)")
         self.p0 = np.broadcast_to(np.asarray(entry["p0"], float), self.value.shape).copy()
         self.updated = False
 
@@ -618,10 +624,14 @@ class TotalPressure(FixedValue):
         U = getattr(self.field, "velocity", None)
         if self.updated or U is None or getattr(self.field, "flux", None) is None:
             return
+        named = getattr(self.field, "named_flux", {}).get(self.phi)
+        w = _inflow(self) if named is None else np.where(named(self.patch.name) < 0, 1.0, 0.0)
+        rho = getattr(self.field, "density", None)
+        if rho is not None:
+            w = w * rho(self.patch.name)
         Ub = U.bc[self.patch.name].value
-        rho = getattr(self.field, "density", None)     # p_rgh of interFoam: the mixture's, on the patch
-        half = 0.5 * (1.0 if rho is None else rho(self.patch.name))
-        self.value = self.p0 - half * _inflow(self) * (Ub[:, 0] ** 2 + Ub[:, 1] ** 2 + Ub[:, 2] ** 2)
+        level = getattr(self.field, "patch_level", None)       # a solver holding the pressure less a level (interFoam's hRef)
+        self.value = self.p0 + (0.0 if level is None else level(self.patch.name)) - 0.5 * w * (Ub[:, 0] ** 2 + Ub[:, 1] ** 2 + Ub[:, 2] ** 2)
         self.updated = True
 
     def evaluate(self):
@@ -837,6 +847,9 @@ class VolField:
             if p.type in NO_BC:
                 continue
             e = _entry(entries, p, self.width)
+            if e["type"] not in reg:        # a condition tt-fluid does not have: refused by name, not a KeyError
+                from .supported import Refused
+                raise Refused(f"field {name}", [(name, f"patch {p.name} type", e["type"], "a condition tt-fluid implements")])
             self.bc[p.name] = reg[e["type"]](self, p, e)
         self.entries = entries
 

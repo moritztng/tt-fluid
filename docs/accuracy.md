@@ -400,7 +400,7 @@ to the residual OpenFOAM's 67 iterations reach, and is compared with a converged
 bar is how far OpenFOAM's own 67-iteration run is from that converged run. `bench/fieldgrade.py RUN REF --bar U=1.24e-3 --bar p=9.1e-3`
 prints the grade for a device state or an OpenFOAM time directory.
 
-## 6. interFoam against OpenFOAM v2412 (damBreak, laminar; DTCHull, k-omega SST)
+## 6. interFoam against OpenFOAM v2412 (damBreak, laminar and k-epsilon; DTCHull, k-omega SST)
 
 The case is the damBreak tutorial (`cases/damBreak`, 2,268 cells): a water
 column collapses under gravity, runs along the floor, hits an obstacle and splashes. Every reference is OpenFOAM v2412
@@ -486,6 +486,120 @@ by 0.16 %. A chip in a full box is as fast as a chip alone. All 32 alpha fields 
 One simulated second of this case (50,000 steps) is 0.89 h of the box for 32 cases, 0.224 $ a case at the box's
 8.04 $/h (`bench/per_dollar.py`). There is no GPU number to set against it yet.
 
+**The settings beside the tutorial's.** Each entry below was graded by running OpenFOAM with it and the solver with
+it, from OpenFOAM's state at t = 0.2 s with every solve at 1e-14, on both the face and the cell-centric form (bar
+1e-9). The arm is the solver reading the entry as the tutorial's value: it has to miss the bar by orders. The schemes
+for non-orthogonal meshes were graded on the same case with its points sheared by 16.7 degrees. The last column is the
+device program in single precision on the emulator against the double-precision solver, two steps at 1e-7 solves
+(alpha, U, p_rgh; bars 3e-6, 3e-5, 3e-5).
+
+| entry | worst field against OpenFOAM | read as the tutorial's | emulator |
+|---|---|---|---|
+| `MULESCorr no` | 2.2e-13 | alpha 7.0e-3 | 1.0e-7, 1.6e-6, 2.7e-6 |
+| `nAlphaSubCycles 2` | 1.9e-10 | alpha 5.4e-3 | 8.7e-7, 3.0e-6, 3.1e-6 (3 sub-cycles) |
+| `MULESCorr no`, `nAlphaSubCycles 3` | 2.2e-13 | alpha 5.0e-3 | 2.6e-7, 2.7e-6, 2.1e-6 |
+| `nOuterCorrectors 3` | 4.3e-11 | U 7.0e-3 | 3.5e-7, 8.1e-7, 2.5e-6 |
+| laplacian and snGrad `orthogonal` | 1.4e-10 | U 1.4e-2 | 5.3e-7, 2.0e-6, 2.5e-6 |
+| `uncorrected` | 1.4e-10 | U 1.4e-2 | 5.3e-7, 2.7e-6, 3.9e-6 |
+| `limited corrected 0.33` | 1.4e-10 | U 1.6e-2 | 5.2e-7, 1.8e-6, 3.5e-6 |
+| `nNonOrthogonalCorrectors 1` | 1.3e-10 | U 6.3e-4 | 5.1e-7, 2.5e-6, 3.8e-6 |
+| `limited corrected 0.33`, `nNonOrthogonalCorrectors 2` | 1.3e-10 | U 3.8e-5 (one of two) | 5.4e-7, 4.4e-7, 3.5e-6 |
+| `div(rhoPhi,U) Gauss vanLeerV` | 1.1e-10 | U 3.2e-2 | 3.7e-7, 1.8e-6, 2.7e-6 |
+| `div(rhoPhi,U) Gauss limitedLinear 0.2` | 1.0e-10 | U 3.8e-2 | 5.0e-7, 1.2e-6, 2.3e-6 |
+| `div(phirb,alpha) Gauss vanLeer` | 4.3e-11 | U 1.2e-1 | 3.2e-7, 1.3e-6, 4.1e-6 |
+| `div(phirb,alpha) Gauss interfaceCompression` | 4.6e-11 | U 1.3e-1 | 2.9e-7, 2.1e-6, 2.6e-6 |
+| `constantAlphaContactAngle` walls (45 degrees, `limit gradient`), `MULESCorr no`, 2 sub-cycles | 2.2e-13 | U 7.6e-3 (walls read as `zeroGradient`) | 1.3e-7, 1.5e-6, 3.7e-6 |
+| the same walls, `MULESCorr yes` | 9.7e-11 | U 7.6e-3 | 3.3e-7, 2.4e-6, 3.8e-6 |
+
+On one Blackhole chip (anx-glx chip 29, aiclk 1350, 3 runs of 2 damBreak steps from OpenFOAM's 0.2 s state, fp32, solves 1e-7):
+
+| entries on the chip | chip vs fp32 emulator (bar 1e-5) | chip vs fp64 host (bars 3e-6, 3e-5, 3e-5) | chip vs OpenFOAM v2412 | failing arm | sha |
+|---|---|---|---|---|---|
+| `MULESCorr no`, 3 sub-cycles | 9.5e-7, 2.2e-6, 5.4e-6 | 9.9e-7, 6.9e-7, 5.6e-6 | 9.9e-7, 6.9e-7, 5.6e-6 | graded as the tutorial's entries: alpha 1.2e-2 | 9b35ad9 |
+| the tutorial's entries (`MULESCorr yes`, 1 sub-cycle) | 4.2e-7, 1.7e-6, 5.0e-6 | 6.6e-7, 1.2e-6, 3.0e-6 | | | 9b35ad9 |
+| 45 degree contact-angle walls, `MULESCorr no`, 2 sub-cycles | 4.2e-7, 1.1e-6, 3.3e-6 | 4.2e-7, 7.2e-7, 2.7e-6 | 4.2e-7, 7.1e-7, 2.7e-6 | walls read as `zeroGradient`: alpha 1.8e-3 | 59734d3 |
+
+Columns are alpha, U, p_rgh. Three outer correctors have no chip number: that program's circular buffers are 37 KB over the
+core's L1 region. The other rows of the table above are emulator readings.
+
+The contact-angle wall is also graded on its own tutorial, capillaryRise (20 x 400 cells, 1 mm wide): from rest 7.6e-14 and from a
+developed meniscus 3.6e-14 against OpenFOAM, with the wall read as `zeroGradient` p_rgh off by 5.7. On the emulator that case reads
+alpha 2.0e-7 and U 4.4e-7 against the fp64 solver but p_rgh 3.2e-5, just over the 3e-5 bar: the fp32 solver on the host alone is
+1.9e-5 from fp64 there. That reading is open.
+
+interFoam corrects the flux it starts from: before the first step it solves `laplacian(pcorr) == div(phi)` (solver entry `pcorr`)
+and subtracts that flux, so a state written with loose solves, or a case with no `phi` file at all, starts divergence-free. With
+that in the solver the tutorial's own capillaryRise state at 0.05 s (flux divergence 2e-7) steps to 2.4e-14 of OpenFOAM; before,
+p_rgh was off by 2e-7. damBreak started at 0.2 s with the `phi` file removed agrees to the bar, and with the correction switched
+off it does not (tests/test_interfoam.py `test_start_without_a_flux_file`).
+
+Wave patches (`waveVelocity`, `waveAlpha`), three steps from OpenFOAM's state, host fp64 against OpenFOAM, bar 1e-9, both backends:
+
+| case | worst of alpha, U, p_rgh, phi | failing arm, first step |
+|---|---|---|
+| StokesI inlet during its ramp (active absorption), `shallowWaterAbsorption` outlet, 3 alpha sub-cycles, 100 x 15 cells | 1.4e-10 | both patches frozen at the start values: U 2.8e-2 |
+| the same case at 12 s, the wave at the outlet | 4.7e-12 | both frozen U 3.2e-2; the outlet alone U 5.0e-3 |
+| StokesII inlet during its ramp, 100 x 11 cells | 7.2e-11 | |
+| StokesII at 12 s | 3.0e-12 | read as StokesI: U 0.22 |
+| StokesV at 12 s, 150 x 14 cells (during the ramp 1.6e-11) | 1.2e-12 | read as StokesII: U 3.8e-2 |
+| Boussinesq solitary wave as the crest enters, 100 x 30 cells | 6.9e-12 | read as Grimshaw: U 0.17 |
+| Grimshaw solitary wave, 3D 70 x 4 x 8 cells with an open top whose faces reverse (2 correctors; 3 correctors 4.5e-13, 2 outer correctors 1.5e-12) | under 1e-9 on 3 steps | read as Boussinesq: fails; top reading phi: 3.4e-6 |
+| McCowan solitary wave, same mesh | 2.1e-12 | read as Grimshaw: fails |
+| cnoidal wave at 12 s, 150 x 14 cells (during the ramp 1.9e-11; elliptic parameter 0.99789999999994516 as in OpenFOAM's log) | 2.9e-12 | read as StokesI: fails |
+| stream function wave at 12 s, 200 x 16 cells (during the ramp 7.2e-11) | 1.1e-12 | read as StokesI: fails |
+| irregular multi-directional sea, 1482 components, 3D 75 x 4 x 12 cells, at 12 s (at 1 s 4.6e-12) | 1.2e-12 | phases dropped: fails |
+| StokesI on the tutorial's own mesh (37,500 cells), from 0.97 s | alpha 5.4e-12, p_rgh 5.5e-12, U 1.2e-9, phi 3.2e-9 (OpenFOAM against itself 9.8e-10): no verdict | both frozen: U 1.7e-2 |
+
+The inlet model is recomputed whenever the time index changes, and alpha sub-cycling changes it: with three sub-cycles the inlet
+level and velocity are those of each sub-cycle's own time, then of the new time at the momentum assembly. The water level the
+active absorption measures is a sequential sum over the patch faces (the still level sits on a face edge, so the order of the sum
+decides which faces count as wet). The references are written with every solve at 1e-18 and PCG: p_rgh carries the 5880 Pa
+hydrostatic jump, and at 1e-14 the solver tolerance alone shows as 1e-7 in U. On the tutorial's own mesh the last row is over the
+bar by a factor of three in phi; two OpenFOAM runs of that step that differ only in the pressure solver (PCG, GAMG) are themselves
+9.8e-10 apart in phi, so the bar sits at OpenFOAM's own spread there. Under the fleet rule for such rows (pass when both are under the bar, fail when ours is over and OpenFOAM's spread is under a tenth of it) the row has no verdict: OpenFOAM is not reproducible from its own state there. StokesV keeps StokesI's wave number in the level and the velocity, as OpenFOAM does: its fifth-order solve supplies the
+expansion parameter alone (0.0775691930568 for the tutorial, OpenFOAM's log to 14 digits). The open top of the Grimshaw and McCowan tutorials is a totalPressure patch that names rhoPhi as its flux. Only the alpha
+equation writes rhoPhi, so the faces that count as inflow stand through the pressure correctors of an outer corrector while phi
+changes under them; the patch reads the flux its entry names and multiplies the dynamic term by the density's patch value. McCowan's
+level and constants come from Newton iterations OpenFOAM stops at a residual of 1e-5, repeated here loop for loop. The cnoidal model's elliptic parameter is the best of
+OpenFOAM's scan in steps of 1e-4, its elliptic functions the same arithmetic-geometric mean loops. The irregular sea adds its components in the
+dictionary's order. All nine laminar/waves tutorials of OpenFOAM v2412 now open on the host.
+
+Wave patches in the device program (`test_wave_program` and one run per model). A wave patch has a part that depends on time
+alone (the model's level, its velocity per face and its alpha) and a part that depends on the state (the water level the
+absorption measures at the patch). The time part is built on the host as a table with one row per step and per alpha sub-cycle
+and travels as state of the program; the absorption is traced, so it reads the level of the device's own fields. Two steps of the
+program in single precision (emulator, linear solves at 1e-7) against the fp64 host from OpenFOAM's state, relative to each
+field's maximum, bars 3e-6 (alpha), 3e-5 (U), 3e-5 (p_rgh):
+
+| model | alpha | U | p_rgh |
+|---|---|---|---|
+| StokesI | 2.2e-7 | 1.4e-5 | 1.8e-6 |
+| StokesII | 1.7e-7 | 8.3e-6 | 1.7e-7 |
+| StokesV | 2.7e-7 | 6.2e-6 | 1.9e-6 |
+| Boussinesq | 1.2e-6 | 1.4e-5 | 8.6e-7 |
+| Grimshaw | 3.6e-7 | 7.5e-6 | 2.3e-7 |
+| McCowan | 3.6e-7 | 5.7e-6 | 2.9e-7 |
+| cnoidal | 2.0e-7 | 7.6e-6 | 1.1e-6 |
+| streamFunction | 3.3e-7 | 4.7e-6 | 5.3e-7 |
+| irregularMultiDirectional | 2.6e-7 | 2.8e-6 | 2.9e-6 |
+
+Failing arms (StokesI): the table held at its first row for both steps, 2.2e-2; no reference height, U 1.96e-4.
+
+The second arm is why these runs set a reference height. A wave flume starts from a deep column of still water, so p_rgh
+jumps by rho g h across the surface (5886 Pa in the StokesI tutorial) while the wave moves it by a few pascal, and single
+precision loses the wave under the jump. OpenFOAM's hRef removes it: p_rgh = p - rho (gh - ghRef). `InterFoam(h_ref="auto")`
+(`--h-ref auto` on the mesh runner) fits the height to the start's p_rgh, weighted by cell volume, or takes a height in
+metres; written fields are shifted back, so a written case holds OpenFOAM's p_rgh. It is off unless asked for, and the
+damBreak rows above were graded without it.
+
+Limits of the device wave path: a fixed time step only (an adjustable step changes the table's times, and the program refuses
+it); one program carries the rows of its own steps, so a run longer than one program's window needs the next table loaded;
+the patch level is a plain single-precision sum over the patch.
+
+On one Blackhole chip the coarse StokesI case (1,500 cells, two steps, three runs, aiclk 1350) reads the fp64 solver to
+5.1e-7 in alpha, 1.1e-5 in U and 3.1e-6 in p_rgh, inside the bars; the same program built without a reference height
+misses them (U 4.9e-4). The Grimshaw case (2,240 cells, 3D) does not fit one chip's circular-buffer memory yet.
+
 ### DTCHull: k-omega SST and local time stepping
 
 The case is OpenFOAM's `multiphase/interFoam/RAS/DTCHull` tutorial as shipped: a ship hull (the Duisburg Test Case)
@@ -517,7 +631,16 @@ momentum matrix reuses the velocity gradient the turbulence model computed a ste
 that (the numbers above). The device program computes the gradient where it is used. OpenFOAM with and without the
 entry differ by 2.5e-6 in U after one step.
 
-Not graded: any other interFoam case, any turbulence model but k-omega SST with interFoam, the adjustable time step on the device.
+### RAS damBreak: k-epsilon with variable density
+
+The tutorial `multiphase/interFoam/RAS/damBreak` sets `density variable` in turbulenceProperties. OpenFOAM then runs
+k-epsilon with the mixture's density in every term, transported by the mass flux, and starts from nut as written.
+Three steps from the tutorial's own state at 0.2 s (OpenFOAM v2412, every solve at 1e-14), relative to each field's
+largest value: U 1.4e-10, p_rgh 6.1e-12, alpha.water 1.9e-12, k 1.5e-10, epsilon 9.4e-11, nut 4.0e-11, on both
+forms (bar 1e-9). Read as `density uniform`, k is 2.7e-2 off after one step. k-epsilon with `density uniform` and
+k-omega SST with `density variable` are refused until graded.
+
+Not graded: other turbulence models with interFoam, the adjustable time step on the device, k-epsilon interFoam on a chip.
 
 ## 7. Compressible flow against OpenFOAM v2412 (rhoSimpleFoam, aerofoilNACA0012)
 

@@ -207,6 +207,10 @@ class PimpleFoam(SimpleFoam):
     def after_turbulence(self):
         pass
 
+    def model_flux(self):
+        """The flux the turbulence model is transported by."""
+        return self.phi
+
     def _turb_relax(self, names, final=None):
         """fvMatrix::relax(): the factor of the equation's name, of nameFinal in the final outer corrector. Read in
         the step (a table of the time has no value at construction)."""
@@ -266,7 +270,7 @@ class PimpleFoam(SimpleFoam):
             if turb is not None and (final or self.turb_every_outer):
                 turb.relax = self._turb_relax(turb.solves, "Final" if final and pimple else "")
                 self._phase("turb_asm")
-                res.update(turb.correct(self.phi, self._solve_turb))
+                res.update(turb.correct(self.model_flux(), self._solve_turb))
                 self.after_turbulence()
                 self.hold_grad()
         if self.step_hook is not None:      # sums of the step's final state for the history (forces on a patch)
