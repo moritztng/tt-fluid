@@ -178,7 +178,8 @@ def test_unknown_patch_field_type_is_refused_by_name(tmp_path):
 def test_field_files_as_three_tutorials_write_them(tmp_path):
     """snappyHexMesh/addLayersToFaceZone writes dimensions by unit name, atmDownstreamDevelopment keeps variables
     beside the patches of boundaryField, and turbulentFlatPlate's k-epsilon setup asks epsilonWallFunction for
-    lowReCorrection: the first two are read as OpenFOAM reads them, the third is refused by file, patch and key."""
+    lowReCorrection: all three are read as OpenFOAM reads them; a blending other than stepwise is refused by file,
+    patch and key."""
     import shutil
 
     from ttfluid.solver import supported
@@ -200,9 +201,12 @@ def test_field_files_as_three_tutorials_write_them(tmp_path):
     set_model(case, "kEpsilon")
     SimpleFoam(case)
     eps.write_text(eps.read_text().replace("epsilonWallFunction;", "epsilonWallFunction; lowReCorrection on;", 1))
+    s = SimpleFoam(case)
+    assert sorted(b.low for b in s.turb.epsilon.bc.values() if hasattr(b, "low")) == [False, True]
+    eps.write_text(eps.read_text().replace("stepwise;", "max;", 1))      # OpenFOAM wrote the default out
     with pytest.raises(supported.Refused) as e:
         SimpleFoam(case)
-    assert e.value.entries[0][0] == "0/epsilon" and e.value.entries[0][1].endswith(" lowReCorrection")
+    assert e.value.entries[0][0] == "0/epsilon" and e.value.entries[0][1].endswith(" blending")
 
 
 def test_a_coupled_solve_states_one_tolerance_per_component():
