@@ -163,7 +163,7 @@ ap.add_argument("--vpre", type=int, default=3, help="sa V-cycle: Chebyshev degre
 ap.add_argument("--vpost", type=int, default=3, help="sa V-cycle: Chebyshev degree of the post smoothing (0: none, an unsymmetric preconditioner)")
 ap.add_argument("--vcoarse", type=int, default=8, help="sa V-cycle: Chebyshev degree on the coarsest level (sa.COARSE_DEG)")
 ap.add_argument("--vgamma", default="", help="sa cycle: comma list of levels taking two coarse corrections (a W at each), e.g. 1")
-ap.add_argument("--amg-global", action="store_true", help="CPU reference only (--emuonly / --plan): the multigrid over all K x 72 cores, coarse levels across chips")
+ap.add_argument("--amg-global", action="store_true", help="multigrid across all K chips (coarse halo plans ride the chip gateways)")
 ap.add_argument("--hoist", type=int, default=0, help="Machine(hoist=True): a gather, halo or reduction independent of a fused run moves around it, so a cross-chip wait can sit behind interior work")
 ap.add_argument("--wide", action="store_true", help="22-bit gather entries even at T <= 64 (forced on above: a test of the T > 64 format)")
 ap.add_argument("--tscheck", action="store_true", help="with --tabstream: replay the streamed table walk on the CPU (tabstream.check)")
@@ -328,7 +328,6 @@ if a.tsort:   # images and --save files from before the flag have unsorted table
 LOWER.update({k: getattr(a, k) for k in ("cse", "dedup", "narrow", "amg", "amg_kind", "amg_shape", "amg_stack", "amg_vec", "ptiles", "lsched", "sliced", "amg_smoothed", "amg_lag",
                                          "amg_lag_warm", "amg_depth", "amg_min_core", "amg_global", "amg_chunk", "hlate", "hre", "gtile", "vpre", "vpost", "vcoarse", "vgamma", "forces", "pseg", "lsplit", "span", "hpack", "gsmin", "gbatch", "order", "span_homes", "tdefer", "kfold", "kfold_broken", "deadpass", "deadpass_broken", "usolve", "tsolve", "ucad", "uomega", "usolve_break") if getattr(a, k) != ap.get_default(k)})
 assert a.pseg < 3 or a.tabstream, "--pseg 3, 4 patch many pages per stream: the reader does that with --tabstream only"
-assert not a.amg_global or a.emuonly or a.plan, "--amg-global: a CPU reference (the gateway carries the cell plan only)"
 ELL_ORDER = slot_order(a.layout, a.order)   # of every per-slot array: the trace, the images, a state's phi
 IMG = None
 
@@ -515,7 +514,7 @@ else:
     mp = m.maps
     chip = lambda g: g // P
     NPL = len(getattr(mp, "plans", [None]))
-    for q, pq in enumerate(getattr(mp, "plans", [])[1:], 1):    # the gateway carries plan 0 (cells) only
+    for q, pq in enumerate(getattr(mp, "plans", [])[1:], 1):    # without --amg-global coarse plans stay inside a chip
         xs = [(j, i) for (j, i) in pq["send"] if chip(j) != chip(i)]
         assert a.amg_global or not xs, ("halo plan %d (%s) crosses chips" % (q, pq["space"]), xs[:4])
 
@@ -523,8 +522,18 @@ else:
     # ---- the chips' halo plan: gateways, shadows, placement (ttfluid.resident.chipplan, shared with the per-chip lowering)
     from ttfluid.resident import chipplan  # noqa: E402
     cross = {(j, i): (mp.recv_off[(j, i)], len(mp.send[(j, i)])) for (j, i) in mp.send if chip(j) != chip(i)}
-    pl = chipplan.plan(cross, K, P, R, C, gw=a.gw, nsh=a.nsh, nhalo=m.nhalo, hmax=mp.hmax,
-                       runs={key: (mp.recv_off[key], len(mp.send[key])) for key in mp.send})
+    extra_plans = None
+    if a.amg_global and NPL > 1:
+        extra_plans = [
+            ({(j, i): (pq["recv_off"][(j, i)], len(pq["send"][(j, i)])) for (j, i) in pq["send"] if chip(j) != chip(i)},
+             pq["hmax"],
+             {key: (pq["recv_off"][key], len(pq["send"][key])) for key in pq["send"]})
+            for pq in mp.plans[1:]
+        ]
+    pl = chipplan.plan(cross, K, P, R, C, gw=a.gw, nsh=a.nsh, nhalo=m.nhalo,
+                       hmax=mp.plans[0]["hmax"] if NPL > 1 else mp.hmax,
+                       runs={key: (mp.recv_off[key], len(mp.send[key])) for key in mp.send},
+                       extra_plans=extra_plans)
     pairs, nbrs, gw, lane, place, cells = pl["pairs"], pl["nbrs"], pl["gw"], pl["lane"], pl["place"], pl["cells"]
     LINKS = [int(x) for x in a.links.split(",")]
     assert a.gw <= len(LINKS) and a.rlink not in LINKS, ("--gw needs one link per gateway, the reduce has its own", a.gw, LINKS, a.rlink)
@@ -532,6 +541,11 @@ else:
 
     assert a.page & (a.page - 1) == 0, "--page: a power of 2"
     SHS, NSH = pl["SHS"], pl["NSH"]            # words per shadow region, shadow regions (ttfluid.resident.chipplan)
+    gw_pad = 64
+    if pl["nplans"] > 1 and pl["gtab"]:
+        from ttfluid.lower import image_dev as _idev  # noqa: E402
+        _xy0 = [0] * P
+        gw_pad = max(64, max(len(_idev.gw_words(v, _xy0, P)) for v in pl["gtab"].values()))
 
 
     def cb_bytes(E, full_gcache=False):
@@ -544,7 +558,7 @@ else:
         ts = 2 * (4096 + 2560) if E.tab_stream else 0
         ts += 4096 if E.tab_stream and (a.bpatch != 0 or any(gshare())) else 0      # cb_sync may grow a page for the mailboxes
         gc = a.gcache if a.gcache >= 0 else (mm.T + 1 if full_gcache else min(6, mm.T + 1))
-        return mm.ntiles * 4096 + code + pad(E.tab.shape[1] + 64) + fixed + rings + mesh + gc * 4096 + ts + (0 if mm.ndram else 2048 * min(a.narrow, 2))
+        return mm.ntiles * 4096 + code + pad(E.tab.shape[1] + gw_pad) + fixed + rings + mesh + gc * 4096 + ts + (0 if mm.ndram else 2048 * min(a.narrow, 2))
 
 
     ttfluid.resident.encode.WIDE = a.wide or m.T > 64   # over 65,536 lanes a core: 22-bit gather entries (ttfluid/resident/encode.py)
@@ -630,13 +644,16 @@ else:
         print("--nwin raised to %d words (longest N op %d)" % (a.nwin, NMAX), flush=True)
     with ST("rewrite"):
         tab = [list(row) for row in E.tab]
-        chipplan.rewrite(tab, E.tab_halo, range(K * P), pl, 1 if a.amg_global else NPL)   # halo sections: local ids, remote via gateways
+        chipplan.rewrite(tab, E.tab_halo, range(K * P), pl, NPL)   # halo sections: local ids, remote via gateways
     gtab = pl["gtab"]
     info = dict(K=K, mesh=[R, C], place={k: cells[place[k]] for k in range(K)}, T=m.T, hmax=mp.hmax, nhalo=m.nhalo, shs=SHS, nsh=NSH,
                 cross_pairs={f"{x}->{y}": len(v) for (x, y), v in pairs.items()},
                 gateways={f"{x}->{y}" + (f".{k}" if a.gw > 1 else ""): g for (x, y, k), g in gw.items()}, shadow_kb=NSH * SHS * 4 / 1024,
                 gw_load={g: (v["gP"], v["gR"], len(v["rec"])) for g, v in gtab.items()},
                 cells_per_chip=[int(np.sum(m.lay.owner[prog.cells.name] // P == k)) for k in range(K)])
+    if pl["nplans"] > 1:
+        info["gw_plans"] = pl["nplans"]
+        info["mgw"] = pl["max_ngw"]
     if E.tab_stream:
         info["loc"] = list(E.tab_stream["loc"])   # for --bpatch auto on a run from the images
     print("plan", json.dumps(info), flush=True)
@@ -853,15 +870,11 @@ node = {rc: md.get_fabric_node_id(ttnn.MeshCoordinate(*rc)) for rc in cells} if 
 if IMG is not None:
     tab_gw, chip_tab, L = image_dev.gateway_tables(IMG, gtab, xyw, K, P)
 else:
+    from ttfluid.lower import image_dev as _idev  # noqa: E402
     L0 = max(len(t) for t in tab)
     tab_gw = [0] * (K * P)
     for g, v in gtab.items():
-        w = [v["gR"], v["gP"], xyw[v["peer"] % P], len(v["rec"])]
-        for (i, q, lo, n, cnt) in v["rec"]:
-            w += [xyw[i % P], q, lo, n, cnt]
-        w += [len(v["mem"])]
-        for (j, k) in v["mem"]:
-            w += [j % P, k]
+        w = _idev.gw_words(v, xyw, P)
         tab_gw[g] = L0
         tab[g] = tab[g] + [0] * (L0 - len(tab[g])) + w
     L = max(len(t) for t in tab)
@@ -960,8 +973,10 @@ has_dp = bool((dshare and dshare[4]) or (pshare and pshare[4]))
 has_dmp = has_dm or has_dp
 need_mb = bool(a.bpatch or a.bgts or a.tgts or (dshare and (dshare[1] or dshare[2])) or (pshare and (pshare[1] or pshare[2])) or has_dmp)
 need_tmb = bool(a.tgts or (dshare and dshare[2]) or (pshare and pshare[2]) or has_dmp)
+GW_PLANS = int(info.get("gw_plans", 1))
+MGW = int(info.get("mgw", 1))
 # + the B-patch mailbox (vm_brisc.cpp), the T-gather one before it (vm_compute.cpp) and the 64-B D-gather mailbox
-SYNCB = -(-(E0 + 1616 + (256 if need_mb else 0) + (256 if need_tmb else 0) + (64 if has_dmp else 0)) // 4096) * 4096
+SYNCB = -(-(E0 + 1600 + 16 * MGW + (256 if need_mb else 0) + (256 if need_tmb else 0) + (64 if has_dmp else 0)) // 4096) * 4096
 
 
 def cbd(i, pages, page, fmt=ttnn.uint32):
@@ -1051,6 +1066,7 @@ else:
                  out=to_dev(np.zeros((K * P, 1024 + nv * 1024), np.uint32)))
 TILES[0].update(arena=t_arena, hist=t_hist, home=t_home, out=t_out)
 defs = [("CFD_PROF", "1")] * a.prof + [("CFD_STOP", str(a.stop))] * bool(a.stop) + [("CFD_CP", str(m.cpages)), ("CFD_MESH", str(K)), ("CFD_NSH", str(NSH)), ("CFD_SYNCB", str(SYNCB)), ("CFD_GB", str(GB)), ("CFD_RB", str(RB)), ("CFD_CONS", str(E0 + 512))] + ([("CFD_RED2", "1")] if m.red2 else []) + \
+       ([("CFD_GW_MULTI", str(GW_PLANS)), ("CFD_MGW", str(MGW))] if GW_PLANS > 1 else []) + \
        ([("CFD_TABSTREAM", str(CB_TS))] if a.tabstream else []) + ([("CFD_WIDE", "1")] if ttfluid.resident.encode.WIDE else []) + ([("CFD_BSCAL", "1")] if a.bscal else []) + ([("CFD_OS", str(a.os))] if a.os else []) + \
        ([("CFD_KFOLD", str(m.kfold_tile))] if getattr(m, "kfold_tile", None) is not None else []) + \
        ([("CFD_DPT", str(m.dp_tile))] if getattr(m, "dp_tile", None) is not None else [])
