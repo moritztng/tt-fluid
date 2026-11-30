@@ -30,7 +30,7 @@ ENTRIES = [
      "gradSchemes limited cellLimited Gauss linear 1"),
     (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; grad(U) cellLimited Gauss linear 1;\n}\n\ndiv",
      "gradSchemes grad(U) cellLimited Gauss linear 1", {"backend": "face"}),
-    (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss limitedLinearV 1;", "divSchemes div(phi,U) bounded Gauss limitedLinearV 1"),
+    (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss limitedLinearV;", "divSchemes div(phi,U) bounded Gauss limitedLinearV"),
     (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss limitedLinear 1;", "divSchemes div(phi,U) bounded Gauss limitedLinear 1"),
     (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss LUST grad(U);", "divSchemes div(phi,U) bounded Gauss LUST grad(U)"),
     (SCHEMES, ("default         Gauss linear;\n}\n\ndiv", "div(phi,k)      $turbulence;"),

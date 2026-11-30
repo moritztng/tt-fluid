@@ -593,7 +593,8 @@ class EllOps:
             wO = (phiO >= 0).astype(self.dtype)
         elif scheme == "linear":
             wO = e.wown
-        elif isinstance(scheme, tuple) and scheme[0] == "limitedLinear":
+        elif isinstance(scheme, tuple) and scheme[0] in ("limitedLinear", "limitedLinearV"):
+            assert (scheme[0] == "limitedLinearV") == (x.ndim == 2), (scheme, x.shape)
             wO = self._limited_linear_wown(field, phiO, scheme[1])
         else:
             raise ValueError(scheme)
@@ -660,18 +661,31 @@ class EllOps:
         return np.where(_b(e.internal[r], ff), ff, 0)
 
     def _limited_linear_wown(self, field, phiO, k):
-        """limitedLinear(k) owner weight per slot (NVDTVD r; OpenFOAM's sign(0) = +1)."""
+        """limitedLinear(k) owner weight per slot (NVDTVD r; OpenFOAM's sign(0) = +1). A vector field takes
+        limitedLinearV's r (NVDVTVDV): both differences projected on the face's own jump phiN - phiP, one weight for
+        the three components."""
         e = self.e
         x = field.internal
         g, _ = self.grad(field)
         xo = x[self.cnbr]
         own = e.side > 0
+        d = np.where(own[..., None], e.dCC, -e.dCC)  # C_nei - C_own
+        if x.ndim == 2:
+            jump = np.where(own[..., None], xo - x[:, None], x[:, None] - xo)          # phiN - phiP
+            gup = np.where(((phiO > 0) == own)[..., None, None], g[:, None], g[self.cnbr])   # the upwind cell's
+            dg = (d[..., :, None] * gup).sum(axis=-2)                                        # d & grad(U)
+            gradf = (jump * jump).sum(axis=-1)
+            gradcf = (jump * dg).sum(axis=-1)
+            return self._limited_weight(gradf, gradcf, phiO, k)
         xP, xN = np.where(own, x[:, None], xo), np.where(own, xo, x[:, None])
         gs, go = np.broadcast_to(g[:, None], (e.nCells, e.S, 3)), g[self.cnbr]
         gP, gN = np.where(own[..., None], gs, go), np.where(own[..., None], go, gs)
-        d = np.where(own[..., None], e.dCC, -e.dCC)  # C_nei - C_own
         gradf = xN - xP
         gradcf = np.where(phiO > 0, _dot(d, gP), _dot(d, gN))
+        return self._limited_weight(gradf, gradcf, phiO, k)
+
+    def _limited_weight(self, gradf, gradcf, phiO, k):
+        e = self.e
         sgn = lambda a: np.where(a >= 0, 1.0, -1.0)
         big = np.abs(gradcf) >= 1000 * np.abs(gradf)
         with np.errstate(divide="ignore", invalid="ignore"):

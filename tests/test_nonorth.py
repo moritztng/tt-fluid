@@ -50,6 +50,13 @@ def test_gradient_limiter_coefficient(tmp_path):
     assert run(tmp_path / "b", "gradlim05", grad_k=1.0) > 1e-3
 
 
+def test_limited_linear_v(tmp_path):
+    """div(phi,U) `bounded Gauss limitedLinearV 1` on the limited 0.33 case, and the arm: the same OpenFOAM run
+    against the solver with linearUpwind."""
+    assert run(tmp_path / "a", "llv") < 1e-9
+    assert run(tmp_path / "b", "lim033", ref_name="llv") > 1e-3
+
+
 def test_wrong_coefficient_fails(tmp_path):
     """The arm: the 0.33 case solved with the full correction (coefficient 1) is not OpenFOAM's answer."""
     assert run(tmp_path, "lim033", limit=1.0) > 1e-3
