@@ -88,6 +88,7 @@ ap.add_argument("--emu-check", action="store_true", help="memu checks every read
 ap.add_argument("--ref", help="emulator reference file: --emuonly writes it, a device run reads it instead of emulating, so the "
                 "emulator (minutes at 576+ cores) runs outside the chip locks and their bound")
 ap.add_argument("--fuse", action="store_true", help="segment tile-loop fusion (Machine(fuse=True))")
+ap.add_argument("--red2-joint", type=int, default=0, help="1: joint sums (--redm) on both stages of a two-stage reduction too (fewer barriers from 8 chips)")
 ap.add_argument("--redm", type=int, default=1, help="1: pair adjacent independent global sums into one reduction (same values, fewer all-gathers); 0: one per sum")
 ap.add_argument("--owner", help="npz with key parts: the global core of every cell (drivaer part2d), in place of rcb")
 ap.add_argument("--strips", action="store_true", help="chip blocks as strips along the longest axis on any R x C mesh (snake placement)")
@@ -337,7 +338,7 @@ stamp("python imports done")
 
 t0 = time.time()
 # the flags that shape the lowering and the encoding: a --load must carry the ones its --save had
-LOWER = {k: getattr(a, k) for k in ("what", "n", "case", "mesh", "layout", "tiles", "l1", "red2", "strips", "fuse", "redm", "sched",
+LOWER = {k: getattr(a, k) for k in ("what", "n", "case", "mesh", "layout", "tiles", "l1", "red2", "strips", "fuse", "redm", "red2_joint", "sched",
                                     "hoist", "jointred", "fold1", "fusepart", "gsplit", "wplace", "bcast", "cg1", "page", "tabstream",
                                     "bgather", "bscal", "bjoint", "cap")}
 if a.phase_levels:
@@ -542,7 +543,7 @@ else:
         ST.methods(ttfluid.resident.machine.Layout, ["__init__"])
         with ST("machine"):
             m = Machine(prog, mesh, K * P, layout=a.layout, tiles=a.tiles, chip_cores=P, red2=None if a.red2 < 0 else bool(a.red2), chip_line=CHIP_LINE,
-                        l1_vec=None if a.l1 in (None, "auto") else int(a.l1), fuse=a.fuse, redm=bool(a.redm), sched=a.sched, hoist=bool(a.hoist),
+                        l1_vec=None if a.l1 in (None, "auto") else int(a.l1), fuse=a.fuse, redm=bool(a.redm), red2_joint=bool(a.red2_joint), sched=a.sched, hoist=bool(a.hoist),
                         joint_red=bool(a.jointred), fold1=bool(a.fold1), fusepart=bool(a.fusepart), gsplit=bool(a.gsplit), wplace=a.wplace,
                         bcast_run=bool(a.bcast), bgather=bool(a.bgather), bscal=bool(a.bscal), scratch_cap=a.cap, narrow=a.narrow,
                         amg_vec=a.amg_vec, ptiles=a.ptiles, lsched=a.lsched, sliced=a.sliced, dedup=a.dedup, cse_ir=a.cse, hlate=bool(a.hlate), hre=a.hre, pseg=a.pseg, span=a.span, lsplit=a.lsplit, order=a.order, hpack=bool(a.hpack), gsmin=a.gsmin, gbatch=bool(a.gbatch), span_homes=bool(a.span_homes), tdefer=bool(a.tdefer), kfold=bool(a.kfold), deadpass=bool(a.deadpass), deadpass_broken=a.deadpass_broken)
@@ -986,7 +987,7 @@ CB_IN, CB_OUT, CB_RS, CB_BS, CB_GC, CB_XR, CB_SH, CB_FH, CB_TS, CB_H, CB_OH = ra
 RING = a.ring
 XB = 16 if m.red2 else 12 * PP   # all-gather block per chip (vm_brisc.cpp): its chip sum, or P partials per sum (up to 3)
 KW = -(-K * P // 4) * 4   # partials stride, 16-B aligned (vm_brisc.cpp KW)
-BW = 4 * (-(-max(K, P) // 4) * 4) + 16 if m.red2 else 8 * KW + 16   # broadcast region; room for a pair without red2
+BW = 4 * (3 if m.redm else 1) * (-(-max(K, P) // 4) * 4) + 16 if m.red2 else 8 * KW + 16   # broadcast region: up to 3 sums of K chip sums under red2 joint; room for a pair without red2
 GB = 1024 if 1024 + 32 * P <= 4000 else 4096   # vm_brisc.cpp gather slots: before the fixed words at 4000, or after
 RB = 4096 if GB == 1024 else GB + 32 * P       # reduction broadcast
 E0 = RB + 2 * BW    # mesh words to E0 + 1616
@@ -1117,7 +1118,7 @@ else:
         t.update(arena=to_dev(arena), hist=to_dev(np.zeros((K * H, 16), np.uint32)), home=to_dev(home),
                  out=to_dev(np.zeros((K * P, 1024 + nv * 1024), np.uint32)))
 TILES[0].update(arena=t_arena, hist=t_hist, home=t_home, out=t_out)
-defs = [("CFD_PROF", "1")] * a.prof + [("CFD_STOP", str(a.stop))] * bool(a.stop) + [("CFD_CP", str(m.cpages)), ("CFD_MESH", str(K)), ("CFD_NSH", str(NSH)), ("CFD_SYNCB", str(SYNCB)), ("CFD_GB", str(GB)), ("CFD_RB", str(RB)), ("CFD_CONS", str(E0 + 512))] + ([("CFD_RED2", "1")] if m.red2 else []) + \
+defs = [("CFD_PROF", "1")] * a.prof + [("CFD_STOP", str(a.stop))] * bool(a.stop) + [("CFD_CP", str(m.cpages)), ("CFD_MESH", str(K)), ("CFD_NSH", str(NSH)), ("CFD_SYNCB", str(SYNCB)), ("CFD_GB", str(GB)), ("CFD_RB", str(RB)), ("CFD_CONS", str(E0 + 512))] + ([("CFD_RED2", "1")] if m.red2 else []) + ([("CFD_RED2J", "1")] if m.red2 and m.redm else []) + \
        ([("CFD_GW_MULTI", str(GW_PLANS)), ("CFD_MGW", str(MGW))] if GW_PLANS > 1 else []) + \
        ([("CFD_TABSTREAM", str(CB_TS))] if a.tabstream else []) + ([("CFD_WIDE", "1")] if ttfluid.resident.encode.WIDE else []) + ([("CFD_BSCAL", "1")] if a.bscal else []) + ([("CFD_OS", str(a.os))] if a.os else []) + \
        ([("CFD_KFOLD", str(m.kfold_tile))] if getattr(m, "kfold_tile", None) is not None else []) + \
@@ -1492,7 +1493,7 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
         h[:, w] += h[:, w + 400] << 32
     root = [k * P for k in range(K)]
     gws = sorted(gtab)
-    res = dict(jointred=a.jointred, cg1=a.cg1, fold1=a.fold1, fusepart=a.fusepart, gsplit=a.gsplit, wplace=a.wplace, bcast=a.bcast, ring=a.ring, page=a.page, nwin=a.nwin, sched=a.sched, dedup=a.dedup, tsort=a.tsort, bpatch=a.bpatch, bgts=a.bgts, tgts=a.tgts, tpat=a.tpat, dshare=a.dshare, pshare=a.pshare, sprefetch=a.sprefetch, usolve=a.usolve, tsolve=a.tsolve, ucad=a.ucad, uomega=a.uomega, gtile=a.gtile, amg=a.amg, amg_kind=a.amg_kind, amg_shape=a.amg_shape, amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, hoist=a.hoist, tabstream=a.tabstream, state_in=a.state_in, gcache=a.gcache, icache=a.icache, red2=m.red2, redm=m.redm, fuse=a.fuse, what=a.what, n=a.n, chips=umd, mesh=[R, C], K=K, layout=a.layout, T=m.T, l1_vec=a.l1, ndram=m.ndram, narrow=a.narrow, case=a.case,
+    res = dict(jointred=a.jointred, cg1=a.cg1, fold1=a.fold1, fusepart=a.fusepart, gsplit=a.gsplit, wplace=a.wplace, bcast=a.bcast, ring=a.ring, page=a.page, nwin=a.nwin, sched=a.sched, dedup=a.dedup, tsort=a.tsort, bpatch=a.bpatch, bgts=a.bgts, tgts=a.tgts, tpat=a.tpat, dshare=a.dshare, pshare=a.pshare, sprefetch=a.sprefetch, usolve=a.usolve, tsolve=a.tsolve, ucad=a.ucad, uomega=a.uomega, gtile=a.gtile, amg=a.amg, amg_kind=a.amg_kind, amg_shape=a.amg_shape, amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, hoist=a.hoist, tabstream=a.tabstream, state_in=a.state_in, gcache=a.gcache, icache=a.icache, red2=m.red2, redm=m.redm, red2_joint=a.red2_joint, fuse=a.fuse, what=a.what, n=a.n, chips=umd, mesh=[R, C], K=K, layout=a.layout, T=m.T, l1_vec=a.l1, ndram=m.ndram, narrow=a.narrow, case=a.case,
                plan=info, sizes=E.sizes(), l1=l1, cores=P, pack=a.pack, rows=nrow, walls=walls, ticks=ticks,
                ms_device=[max(t) / amax / 1e3 for t in ticks], aiclk=clks, aiclk_suspect=suspect,
                same_history_all_chips=bool(all(np.array_equal(hist_all[0, :nrow], hist_all[k, :nrow]) for k in range(K))),

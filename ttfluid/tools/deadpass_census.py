@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from ttfluid.resident import encode as E
-from ttfluid.resident.machine import DBASE, LANES
+from ttfluid.resident.machine import DBASE, LANES, red_pairs
 from ttfluid.resident.program import PHASES
 
 ONE_U32 = int(np.float32(1.0).view(np.uint32))
@@ -228,7 +228,7 @@ def load_from_extract(cx_path, core, aux_path=None):
                 events.append((j, reg, ph, ("halo", int(h), reg_desc(src_r))))
         elif op in ("red", "red2"):
             pairs = []
-            for fr, pr in (zip(ins[1::2], ins[2::2]) if op == "red2" else [(ins[1], ins[2])]):
+            for fr, pr in red_pairs(ins)[0]:
                 if pr in info and fr in info:
                     pairs.append((info[pr]["phys"], info[fr]["phys"]))
             events.append((j, reg, ph, ("red", pairs)))
