@@ -1,0 +1,3 @@
+STATE 604bf3b5a4f0 cases=1 its=274 dp=-5.35571 (-0.418 %) xr=0.182795 (+2.459 %) OUT e.g. run/c2arm.case
+GRADE cases=1 unreadable=0 distinct_states=1 worst dp 0.418 % xr 2.459 % bar 1.27 % vs ref/conv_kEpsilon_tight (dp -5.37816, xr 0.178407): FAIL
+arm rc 1
