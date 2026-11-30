@@ -138,8 +138,8 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     S = read_dict(case / "system/fvSchemes")
     bad = lambda key, value, ok: out.append(("system/fvSchemes", key, _words(value), ok))
     for key, v in S.get("ddtSchemes", {}).items():
-        if _words(v) != "steadyState":
-            bad(f"ddtSchemes {key}", v, "steadyState")
+        if _words(v) not in (("steadyState", "Euler") if key == "default" else ("steadyState",)):
+            bad(f"ddtSchemes {key}", v, "steadyState | Euler as default")
     for key, v in S.get("gradSchemes", {}).items():
         w, named = _words(v), re.fullmatch(r"grad\(\w+\)", key)
         limited = named and _cell_limited(w)

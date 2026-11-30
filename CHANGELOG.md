@@ -26,6 +26,9 @@ All notable changes to this project are documented here. The format follows
   boundary condition and now is, with the one normal of the plane.
 
 ### Added
+- `ddtSchemes default Euler` in a steady case: k and omega carry OpenFOAM's 1 / deltaT term (velocity and pressure
+  have no time derivative in simpleFoam). Two steps on pitzDaily with a slip wall agree with OpenFOAM v2412 to 1e-8;
+  without the term the same run fails. Not yet run on the device.
 - `limitedLinearV` convection of velocity (`div(phi,U) bounded Gauss limitedLinearV <k>`), on the ELL backend. Three
   iterations on the sheared channel agree with OpenFOAM v2412 to 6e-13. Not yet run on the device.
 - The coefficient of a limited gradient: `cellLimited Gauss linear <k>` with 0 < k <= 1 on a named field (only 1 was
