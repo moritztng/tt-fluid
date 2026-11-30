@@ -22,6 +22,15 @@ TRANSPORTED = {"kOmegaSST": ("k", "omega"), "kEpsilon": ("k", "epsilon"), "reali
 FVOPTIONS = ("velocityDampingConstraint", "explicitPorositySource")
 FVOPTION_SELECTION = {"velocityDampingConstraint": ("all",), "explicitPorositySource": ("cellZone",)}
 FVOPTION_FILES = ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints")
+# controlDict function objects by what they do to a run. The solver computes the first kinds itself; the second kinds
+# change the solution or end the run, so a case with one is refused; any other kind only writes output and is skipped
+FUNCTIONS = ("forces", "forceCoeffs")
+FUNCTIONS_REFUSED = ("setTimeStep", "setTimeStepFaRegion", "abort", "timeActivatedFileUpdate",
+                     "runTimeControl", "setFlow", "limitFields")
+# `coded` is compiled C++. The registry and the time hand a function object const references, so code can change the
+# solution or the run only through one of these; without them it reads and writes output (occDrivAer times its steps)
+CODED_WRITES = re.compile(r"lookupObjectRef|getObjectRef|getObjectPtr|const_cast|constCast|\bstopAt\b|writeAndEnd|"
+                          r"setDeltaT|setEndTime")
 # SIMPLE switches solutionControl reads that change the algorithm, with the only value implemented
 SIMPLE = {"nNonOrthogonalCorrectors": 0, "momentumPredictor": True, "frozenFlow": False, "transonic": False}
 _TRUE, _FALSE = ("yes", "true", "on", "y", "t"), ("no", "false", "off", "n", "f", "none")
@@ -64,6 +73,49 @@ def fv_options(case):
             for name, d in read_dict(Path(case) / f).items():
                 if isinstance(d, dict) and "type" in d and active(d):
                     yield f, name, d["type"][0], d
+
+
+def control(case):
+    """system/controlDict. An include or a variable that does not resolve is tolerated inside a function object
+    (foamio._tolerate): most of them only write output, and `function_objects` decides which may be skipped."""
+    return read_dict(Path(case) / "system/controlDict", tolerant=("functions",))
+
+
+def _unresolved(d):
+    """Everything foamio recorded as unresolved in a dictionary and the dictionaries inside it."""
+    return d.get("#unresolved", []) + [u for v in d.values() if isinstance(v, dict) for u in _unresolved(v)]
+
+
+def _code(d):
+    """The verbatim #{ .. #} blocks of a dictionary and the dictionaries inside it, as one text."""
+    return " ".join(_code(v) if isinstance(v, dict) else " ".join(t for t in v if str(t).startswith("#{"))
+                    for v in d.values())
+
+
+def function_objects(control, kinds=FUNCTIONS):
+    """controlDict's enabled function objects as (run, skipped, refused): `run` {name: entry} of the `kinds` the
+    solver computes, `skipped` [(name, type)] it leaves out, `refused` [(key, value, implemented)]: the kinds that
+    change the solve, and a kind in `kinds` with an entry that did not resolve."""
+    run, skipped, refused = {}, [], []
+    for name, d in (control.get("functions") or {}).items():
+        if not isinstance(d, dict) or _words(d.get("enabled", "yes")) in _FALSE:
+            continue
+        typ = _words(d.get("type", "(no type)"))
+        writes = CODED_WRITES.search(_code(d)) if typ == "coded" else None
+        if typ in FUNCTIONS_REFUSED or writes:
+            refused.append((f"functions {name} type", f"{typ} ({writes.group(0)})" if writes else typ,
+                            "function objects that leave the solution alone"))
+        elif "type" not in d and any(u.startswith("#include ") for u in _unresolved(d)):
+            # the type would be in the missing file. One that comes from an OpenFOAM etc file is skipped below: none
+            # of v2412's etc/caseDicts sets a kind of FUNCTIONS_REFUSED
+            refused.append((f"functions {name}", "; ".join(_unresolved(d)), "an entry with its type"))
+        elif typ not in kinds:
+            skipped.append((name, typ))
+        elif _unresolved(d):
+            refused.append((f"functions {name}", "; ".join(_unresolved(d)), "an entry that resolves"))
+        else:
+            run[name] = d
+    return run, skipped, refused
 
 
 def _div(tokens, field, rank, grads):
@@ -131,6 +183,9 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
             out.append((f, f"{name} type", typ, " | ".join(FVOPTIONS)))
         elif mode not in FVOPTION_SELECTION[typ]:
             out.append((f, f"{name} selectionMode", mode, " | ".join(FVOPTION_SELECTION[typ])))
+
+    if (case / "system/controlDict").exists():
+        out += [("system/controlDict", *r) for r in function_objects(control(case))[2]]
 
     tp = case / "constant/transportProperties"
     model = _words(read_dict(tp).get("transportModel", "Newtonian")) if tp.exists() else "Newtonian"

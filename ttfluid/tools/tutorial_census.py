@@ -214,7 +214,8 @@ def census(case):
                        log=lambda *a, **k: None)
             r["verdict"] = "PASS"
         except Exception as e:  # noqa: BLE001 - whatever the solver raises is the finding
-            r["verdict"] = f"load: {type(e).__name__}: {str(e)[:120]}"
+            what = " ".join(map(str, e.entries[0][:3])) if getattr(e, "entries", None) else str(e)[:120]
+            r["verdict"] = f"load: {type(e).__name__}: {what}"
     return r
 
 

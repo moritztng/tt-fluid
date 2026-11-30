@@ -15,6 +15,7 @@ from ttfluid.solver.simple import SimpleFoam
 
 REPO = Path(__file__).parents[1]
 SCHEMES, SOLUTION, TRANSPORT = "system/fvSchemes", "system/fvSolution", "constant/transportProperties"
+CONTROL, FUNCS = "system/controlDict", "#includeFunc streamlines"
 OPTION = "FoamFile { version 2.0; format ascii; class dictionary; object fvOptions; }\n%s\n"
 # (file, text to replace or None to write the file, replacement, key and value the refusal names[, SimpleFoam kwargs]);
 # a tuple of texts and a tuple of replacements make several edits
@@ -65,6 +66,13 @@ ENTRIES = [
     ("system/fvOptions", None, OPTION % "limitU { type velocityDampingConstraint; selectionMode cellZone; cellZone z; UMax 100; }",
      "limitU selectionMode cellZone"),
     (TRANSPORT, "transportModel  Newtonian;", "transportModel CrossPowerLaw;", "transportModel CrossPowerLaw"),
+    (CONTROL, FUNCS, "stop { type abort; }", "functions stop type abort"),
+    (CONTROL, FUNCS, 'c { type coded; name c; codeExecute #{ mesh().lookupObjectRef<volVectorField>("U") *= 0.5; #}; }',
+     "functions c type coded (lookupObjectRef)"),
+    (CONTROL, FUNCS, "dt { type setTimeStep; deltaT 1; }", "functions dt type setTimeStep"),
+    (CONTROL, FUNCS, "f { type timeActivatedFileUpdate; fileToUpdate fvSolution; }", "functions f type timeActivatedFileUpdate"),
+    (CONTROL, FUNCS, "forces1 { type forces; patches (lowerWall); rhoInf $rhoRef; }", "functions forces1 undefined variable $rhoRef"),
+    (CONTROL, FUNCS, 'x { #include "missing"\n }', "functions x #include missing"),
 ]
 
 
@@ -119,6 +127,26 @@ def test_what_openfoam_does_not_apply_is_not_refused(tmp_path):
     s = SimpleFoam(case, backend="ell")
     assert s.case.div_scheme("div(phi,k)") == (True, "upwind") and s.damping == []
     assert s.case.div_scheme("div(phi,U)") == (True, "linearUpwind")
+
+
+def test_function_objects_that_only_write_are_skipped_by_name(tmp_path):
+    """Sampling, images and profiling do not change the solution: they are named in one line and left out, also
+    when their own includes and variables do not resolve here (windAroundBuildings takes a colour scheme from an
+    OpenFOAM etc file), and so is `coded` that cannot write to the solver's state. A switched-off `abort` is not
+    refused; the same unresolved variable outside `functions` is an error as before."""
+    funcs = ('#includeFunc streamlines\n probes1 { type probes; fields (p); probeLocations ((0 0 0)); }\n'
+             ' img { type runTimePostProcessing; colours { ${../colourScheme/paraview}; } title "v${FOAM_API}"; }\n'
+             ' prof { #includeEtc "caseDicts/profiling/parallel.cfg"\n detail 1; }\n off { type abort; enabled no; }\n'
+             ' clock { type coded; name clock; codeExecute #{ Info<< mesh().time().elapsedClockTime() << endl; #}; }')
+    case, lines = _case(tmp_path, CONTROL, FUNCS, funcs), []
+    s = SimpleFoam(case, backend="ell", log=lines.append)
+    assert lines[0] == ("system/controlDict function objects not run: streamlines (#includeFunc), probes1 (probes), "
+                        "img (runTimePostProcessing), prof ((no type)), clock (coded)")
+    assert s.case.control["endTime"] == ["2000"]
+    f = case / CONTROL
+    f.write_text(f.read_text().replace("endTime         2000;", "endTime $FOAM_API;"))
+    with pytest.raises(KeyError, match="FOAM_API"):
+        SimpleFoam(case, backend="ell", log=lines.append)
 
 
 @pytest.mark.parametrize("model", ["kEpsilon", "realizableKE", "SpalartAllmaras", "laminar"])
