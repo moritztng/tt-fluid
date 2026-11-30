@@ -1133,3 +1133,44 @@ def test_k_epsilon_device_program_on_the_emulator(tmp_path, arm):
     bars = {"alpha.water": 3e-6, "U": 3e-5, "p_rgh": 3e-5, "k": 3e-5, "epsilon": 3e-5, "nut": 3e-5}
     err = {x.name: maxrel(np.asarray(st[x.name], float).reshape(x.internal.shape), x.internal) for x in d.fields()}
     assert all(err[k] < b for k, b in bars.items()) != arm, err
+
+
+@pytest.mark.parametrize("arm", [False, True])
+def test_adjustable_time_step_device_program_on_the_emulator(tmp_path, arm):
+    """interFoam with adjustTimeStep yes (maxCo, maxAlphaCo and writeControl adjustable) in the traced device program,
+    fp32 on the emulator, four steps from OpenFOAM's 0.2 s RAS damBreak state against the fp64 host solver at the same
+    1e-7 solves. With adjustTimeStep disabled (fixed step), deltaT and fields fail the bar."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+    case = _ras_case(tmp_path)
+    f = case / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    cd = case / "system" / "controlDict"
+    cd.write_text(
+        cd.read_text()
+        + "\nadjustTimeStep  yes;\nmaxCo           0.5;\nmaxAlphaCo      0.5;\nmaxDeltaT       1;\n"
+    )
+    # writeControl adjustable with a short writeInterval that the 4th step crosses
+    cd.write_text(
+        cd.read_text().replace("writeControl    timeStep;", "writeControl    adjustable;")
+        .replace("writeInterval   1;", "writeInterval   0.002;")
+    )
+    s = open_case(case, log=lambda *a: None, backend="ell", dtype=np.float32)
+    if arm:
+        s.adjust = False
+    me = MachineEmu(Machine(build(s, 4), s.mesh, 16, log=lambda *a: None))
+    hist = me.run()
+    st, d = me.state(), InterFoam(case, log=lambda *a: None, backend="ell")
+    dts_host = []
+    for _ in range(4):
+        d.step()
+        dts_host.append(float(d.deltaT))
+    dts_emu = [float(r.get("deltaT", s.deltaT)) for r in hist]
+    dt_err = max(abs(e - h) / h for e, h in zip(dts_emu, dts_host))
+    bars = {"alpha.water": 2e-5, "U": 5e-5, "p_rgh": 5e-5, "k": 5e-5, "epsilon": 5e-5, "nut": 5e-5}
+    err = {x.name: maxrel(np.asarray(st[x.name], float).reshape(x.internal.shape), x.internal) for x in d.fields()}
+    if arm:
+        assert dt_err > 1e-1 and err["U"] > 1e-2, (dt_err, err)
+    else:
+        assert dt_err < 1e-4 and all(err[k] < b for k, b in bars.items()), (dt_err, err)

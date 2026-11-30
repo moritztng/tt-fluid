@@ -641,13 +641,18 @@ class InterFoam(PimpleFoam):
         return aphi
 
     # ---- the time step -----------------------------------------------------------------------------------------
-    def courant(self):
-        """(Co, interface Co) of the current flux: 0.5 max(sum over a cell's faces of |phi| / V) deltaT, the second
-        over the cells with 0.01 <= alpha <= 0.99 (CourantNo.H, alphaCourantNo.H)."""
+    def _courant_rates(self):
+        """(0.5 max(|phi| / V), 0.5 max(nearInterface |phi| / V)): CourantNo.H and alphaCourantNo.H."""
         s = self.ops.sum_mag(self.phi) / self.mesh.V
         a = self.alpha.internal
         near = (a >= 0.01) & (a <= 0.99)
-        return 0.5 * s.max() * self.deltaT, 0.5 * (near * s).max() * self.deltaT
+        return 0.5 * s.max(), 0.5 * (near * s).max()
+
+    def courant(self):
+        """(Co, interface Co) of the current flux: 0.5 max(sum over a cell's faces of |phi| / V) deltaT, the second
+        over the cells with 0.01 <= alpha <= 0.99 (CourantNo.H, alphaCourantNo.H)."""
+        r, ar = self._courant_rates()
+        return r * self.deltaT, ar * self.deltaT
 
     damp_w = None
 
@@ -673,38 +678,14 @@ class InterFoam(PimpleFoam):
         self.rDeltaT = r
         return r
 
-    def _fit_write(self):
-        """Time::adjustDeltaT: a whole number of steps to the next write time, the step at most doubled or cut to a fifth."""
-        if self.write_interval is None:
-            return
-        left = max(0.0, (self.write_index + 1) * self.write_interval - (self.t - self.t_start))
-        new = left / max(1, int(np.floor(left / self.deltaT + 0.5)))       # C's round: halves go up
-        self.deltaT = min(new, 2.0 * self.deltaT) if new >= self.deltaT else max(new, 0.2 * self.deltaT)
-
-    def set_deltaT(self):
-        """setInitialDeltaT.H before the first step, then VoF/setDeltaT.H: the step follows maxCo and maxAlphaCo, growing
-        by at most a fifth."""
-        if self.time == 0:
-            co, _ = self.courant()
-            if co > SMALL:
-                self.deltaT = min(self.maxCo * self.deltaT / co, min(self.deltaT, self.maxDeltaT))
-                self._fit_write()
-        co, aco = self.courant()
-        f = min(self.maxCo / (co + SMALL), self.maxAlphaCo / (aco + SMALL))
-        self.deltaT = min(min(min(f, 1.0 + 0.1 * f), 1.2) * self.deltaT, self.maxDeltaT)
-        self._fit_write()
-
     def run(self, end=None, on_write=None):
         """Steps to endTime; on_write(solver) at every write time of an adjustable run."""
         end = _scalar(self.case.control["endTime"]) if end is None else end
         while self.t < end - 0.5 * self.deltaT:          # Time::run
+            prev = self.write_index
             self.step()
-            if self.write_interval is not None:
-                i = int((self.t - self.t_start + 0.5 * self.deltaT) / self.write_interval)
-                if i > self.write_index:
-                    self.write_index = i
-                    if on_write is not None:
-                        on_write(self)
+            if self.write_interval is not None and self.write_index > prev and on_write is not None:
+                on_write(self)
 
     # ---- what goes into PimpleFoam's step -----------------------------------------------------------------------
     def step(self):

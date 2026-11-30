@@ -450,16 +450,22 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         raise NotImplementedError(f"the device program of {solver.application} with " + ", ".join(refused)
                                   + ": taken by the host solver only")
     adjust = getattr(solver, "adjust", False)
+    fit_write = adjust and getattr(solver, "write_interval", None) is not None
     if adjust:
         # adjustTimeStep: the time step is carried like the step counter. The Courant number is a maximum over all
         # cells (Machine._expand_extrema). The step before the old one equals the step the last iteration took.
         DT, AT = krylov.Var(one * float(solver.deltaT)), krylov.Var(one * float(getattr(solver, "averaged_time", 0.0)))
+    if fit_write:
+        T_NOW = krylov.Var(one * float(solver.t))
+        WI = krylov.Var(one * float(solver.write_index))
     tr.label(OUTER)
     steps = solver.steps if counted else None
     if adjust:
         solver.deltaT = solver.deltaT0 = DT.t
         solver.first = 1.0 - np.minimum(IT.t, 1.0)       # setInitialDeltaT.H: before the first step of a run only
         solver.averaged_time = AT.t                      # fieldAverage weights by time, not by steps
+    if fit_write:
+        solver.t, solver.write_index = T_NOW.t, WI.t
     elif getattr(solver, "averages", None):
         solver.average_weight = 1.0 / (steps + 1.0)
     if getattr(solver, "ddt", None) == "backward":
@@ -523,6 +529,9 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
             AT.set(at)
         tr.out("deltaT", DT.c[()])
         outs.append("deltaT")
+    if fit_write:
+        T_NOW.set(solver.t)
+        WI.set(solver.write_index)
     it = IT.t + 1.0
     IT.set(it)
     tr.out("outer", IT.c[()])
