@@ -108,7 +108,8 @@ def axes(dragDir, liftDir):
 def forces(mesh, p, U, nut_b, nu, patches, CofR, rhoInf=1.0, pRef=0.0, grad_limit=None, faces=None):
     """Pressure / viscous force and moment sums over `patches` (global frame), as forces::calcForcesMoments.
 
-    p, U: VolFields (p kinematic); nut_b: {patch: nut patch values}; nu: laminar viscosity; grad_limit: the k of
+    p, U: VolFields (p kinematic); nut_b: {patch: nut patch values}; nu: laminar viscosity, one number or patch values
+    by patch name; grad_limit: the k of
     'cellLimited Gauss linear k' for grad(U) (None for plain Gauss linear); faces: {patch: face indices} to sum
     over part of a patch (a merged run of which only some parts are force patches)."""
     _, gUb = grad_with_bc(U, grad_limit)
@@ -121,12 +122,31 @@ def forces(mesh, p, U, nut_b, nu, patches, CofR, rhoInf=1.0, pRef=0.0, grad_limi
         Sf = pa.Sf[f]
         Md = pa.Cf[f] - origin
         fP = rhoInf * Sf * (p.bc[name].value[f] - pRef_k)[:, None]
-        nuEff = nut_b[name][f] + nu
+        nuEff = nut_b[name][f] + (nu[name][f] if isinstance(nu, dict) else nu)
         R = (-rhoInf * nuEff)[:, None, None] * dev_two_symm(gUb[name][f])
         fV = np.einsum("fi,fij->fj", Sf, R)
         Fp += fP.sum(0); Fv += fV.sum(0)
         Mp += np.cross(Md, fP).sum(0); Mv += np.cross(Md, fV).sum(0)
     return dict(Fp=Fp, Fv=Fv, Mp=Mp, Mv=Mv)
+
+
+def solver_coeffs(solver, patches, CofR, magUInf, lRef, Aref, rhoInf, dragDir=(1, 0, 0), liftDir=(0, 0, 1), pRef=0.0):
+    """forceCoeffs of a host solver's current state. A compressible solver (RhoSimpleFoam: p in Pa, `rho_b`, `mu_b`)
+    gives fP = Sf (p_b - pRef) and fV = Sf & (-rho_b (nut_b + mu_b / rho_b) devTwoSymm(gradU_b)), as forces.C does
+    with `rho rho`; rhoInf then only scales the coefficients."""
+    g = solver.case.schemes.get("gradSchemes", {}).get("grad(U)")
+    limit = float(g[-1]) if g and g[0] == "cellLimited" else None
+    nut = solver.turb.nut.bc if solver.turb is not None else None
+    if hasattr(solver, "rho_b"):
+        nut_b = {w: (solver.rho_b[w] * nut[w].value if nut else 0.0 * solver.mu_b[w]) for w in patches}
+        F = forces(solver.mesh, solver.p, solver.U, nut_b, {w: solver.mu_b[w] for w in patches}, patches, CofR,
+                   pRef=pRef, grad_limit=limit)
+    else:
+        nut_b = {w: (nut[w].value if nut else np.zeros(solver.mesh.patch[w].size)) for w in patches}
+        F = forces(solver.mesh, solver.p, solver.U, nut_b, solver.nu, patches, CofR, rhoInf=rhoInf, pRef=pRef,
+                   grad_limit=limit)
+        return force_coeffs(F, magUInf, lRef, Aref, dragDir, liftDir, rhoInf=rhoInf)
+    return force_coeffs(F, magUInf, lRef, Aref, dragDir, liftDir, rhoInf=rhoInf)
 
 
 COEFF_ORDER = ["Cd", "Cd(f)", "Cd(r)", "Cl", "Cl(f)", "Cl(r)", "CmPitch", "CmRoll", "CmYaw", "Cs", "Cs(f)", "Cs(r)"]

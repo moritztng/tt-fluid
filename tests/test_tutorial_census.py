@@ -55,7 +55,7 @@ def test_a_transient_les_case_is_not_named_missing(case):
 
 
 BREAK = {       # one edit to the passing case -> the verdict it must turn into
-    "solver": ("system/controlDict", r"application\s+simpleFoam", "application rhoSimpleFoam", "solver: rhoSimpleFoam"),
+    "solver": ("system/controlDict", r"application\s+simpleFoam", "application rhoPimpleFoam", "solver: rhoPimpleFoam"),
     "model": ("constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", r"RASModel\1LRR", "model: RAS LRR"),
     "patch": ("constant/polyMesh/boundary", r"type(\s+)patch;", r"type\1cyclicAMI;", "patch: cyclicAMI"),
     "bc": ("0/U", r"type(\s+)fixedValue;", r"type\1codedFixedValue;", "bc: codedFixedValue"),
@@ -127,9 +127,9 @@ def test_a_transient_case_is_listed_and_loaded_by_its_own_solver(tmp_path, capsy
 
 
 def test_one_case_is_listed_whatever_its_solver(case, capsys):
-    _sub(case / "system/controlDict", r"application\s+simpleFoam", "application rhoSimpleFoam")
+    _sub(case / "system/controlDict", r"application\s+simpleFoam", "application rhoPimpleFoam")
     tc.main([str(case)])
-    assert capsys.readouterr().out.startswith("solver: rhoSimpleFoam")
+    assert capsys.readouterr().out.startswith("solver: rhoPimpleFoam")
 
 
 def test_gaps_counts_what_one_feature_alone_unblocks():
@@ -139,3 +139,19 @@ def test_gaps_counts_what_one_feature_alone_unblocks():
     res = {k: r for k, r in res.items() if r["solver"] == "simpleFoam"}
     assert tc.gaps(res) == [("model: RAS kEpsilon", 1, 2), ("patch: cyclic", 0, 1)]
     assert tc.plan(res) == [("model: RAS kEpsilon", 1, 1), ("patch: cyclic", 1, 2)]
+
+
+AEROFOIL = PITZ.parents[1] / "tests" / "data" / "aerofoilNACA0012"
+
+
+def test_a_compressible_case_passes_and_its_gaps_are_named(tmp_path):
+    """rhoSimpleFoam's aerofoilNACA0012 loads; a model without the density-weighted form and a thermophysical model
+    the solver lacks are each named."""
+    case = Path(shutil.copytree(AEROFOIL, tmp_path / "aerofoil"))
+    assert tc.census(case)["verdict"] == "PASS"
+    _sub(case / "constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", r"RASModel\1kEpsilon")
+    assert tc.census(case)["verdict"] == "model: RAS kEpsilon"
+    _sub(case / "constant/turbulenceProperties", r"RASModel(\s+)kEpsilon", r"RASModel\1kOmegaSST")
+    _sub(case / "constant/thermophysicalProperties", r"transport(\s+)const", r"transport\1sutherland")
+    v = tc.census(case)["verdict"]
+    assert v.startswith("load: ") and "sutherland" in v
