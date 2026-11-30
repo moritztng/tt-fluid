@@ -10,7 +10,22 @@
   "usd_h": 0.6339794520547946,
   "s_case": 655.155,
   "usd_case": 0.11537633553082192,
-  "tt_advantage": 1.0
+  "tt_advantage": 1.0,
+  "galaxy_advantage": 2.4759858880135326
+ },
+ {
+  "name": "Tenstorrent Blackhole Galaxy (32 Blackhole chips)",
+  "capex": 160000,
+  "kw": 10.0,
+  "cases": 16,
+  "s_batch": 333.908847214,
+  "how": "measured: 16 cases at once, one per pair of chips, first launch to last exit, mean of 3 batches",
+  "price": "Tenstorrent list price (starting at)",
+  "usd_h": 8.0382800608828,
+  "s_case": 20.869302950875,
+  "usd_case": 0.04659813938737253,
+  "tt_advantage": 0.4038795232400511,
+  "galaxy_advantage": 1.0
  },
  {
   "name": "8x H100 SXM (HGX)",
@@ -24,7 +39,8 @@
   "usd_h": 10.092852211324855,
   "s_case": 96.4375,
   "usd_case": 0.2703692875360113,
-  "tt_advantage": 2.3433686491436903
+  "tt_advantage": 2.3433686491436903,
+  "galaxy_advantage": 5.802147705693111
  },
  {
   "name": "8x H100 SXM (HGX), 2 cases per GPU",
@@ -38,7 +54,8 @@
   "usd_h": 10.207033394550425,
   "s_case": 55.70625,
   "usd_case": 0.15794320945421517,
-  "tt_advantage": 1.3689393819586324
+  "tt_advantage": 1.3689393819586324,
+  "galaxy_advantage": 3.389474591275541
  },
  {
   "name": "8x H100 SXM (HGX), 4 cases per GPU",
@@ -52,7 +69,8 @@
   "usd_h": 10.308123314626224,
   "s_case": 41.6125,
   "usd_case": 0.11915188373052325,
-  "tt_advantage": 1.032723765946724
+  "tt_advantage": 1.032723765946724,
+  "galaxy_advantage": 2.557009470700279
  },
  {
   "name": "8x H100 SXM (HGX), 8 cases per GPU",
@@ -66,7 +84,8 @@
   "usd_h": 10.396152110088073,
   "s_case": 33.1609375,
   "usd_case": 0.09576281954531216,
-  "tt_advantage": 0.8300039960944143
+  "tt_advantage": 0.8300039960944143,
+  "galaxy_advantage": 2.055078181324609
  },
  {
   "name": "8x H100 SXM (HGX), 8 cases per GPU, Richardson smoother",
@@ -80,7 +99,8 @@
   "usd_h": 10.3857730972154,
   "s_case": 32.221875,
   "usd_case": 0.0929580784768993,
-  "tt_advantage": 0.8056944957492279
+  "tt_advantage": 0.8056944957492279,
+  "galaxy_advantage": 1.9948882015252671
  },
  {
   "name": "8x B200 (HGX)",
@@ -94,6 +114,33 @@
   "usd_h": 15.33900891313591,
   "s_case": 86.3125,
   "usd_case": 0.36776339078195647,
-  "tt_advantage": 3.187511451893107
+  "tt_advantage": 3.187511451893107,
+  "galaxy_advantage": 7.8922333727688585
+ },
+ {
+  "name": "1x EPYC 9355P server (32 cores), OpenFOAM v2412 fp64",
+  "capex": 10019.85,
+  "kw": 0.35,
+  "cases": 64,
+  "s_batch": 11.4913,
+  "how": "measured on an EPYC 9354P: 64 serial cases at once, one per pinned hardware thread, fastest of 5",
+  "price": "CDW, HPE DL325 Gen11 P94953-005 plus a 1 TB NVMe",
+  "usd_h": 0.4495228310502283,
+  "s_case": 0.1795515625,
+  "usd_case": 2.2420146304025558e-05,
+  "galaxy_advantage": 0.32318232142548087
+ },
+ {
+  "name": "Tenstorrent Blackhole Galaxy (32 Blackhole chips)",
+  "capex": 160000,
+  "kw": 10.0,
+  "cases": 640,
+  "s_batch": 19.884294537666666,
+  "how": "measured: 20 cases on every chip, first launch to last exit, mean of 3 batches",
+  "price": "Tenstorrent list price (starting at)",
+  "usd_h": 8.0382800608828,
+  "s_case": 0.031069210215104164,
+  "usd_case": 6.937305916095778e-05,
+  "galaxy_advantage": 1.0
  }
 ]
