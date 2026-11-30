@@ -13,9 +13,9 @@ from ttfluid.solver.simple import SimpleFoam
 DATA = Path(__file__).parent / "data"
 
 
-def run(tmp_path, name, limit=None, correctors=0, ref_name=None):
+def run(tmp_path, name, limit=None, correctors=0, ref_name=None, grad_k=None):
     """Worst relative max-norm error of U and p over the three iterations; `limit` overrides the case's coefficient,
-    `correctors` is written as nNonOrthogonalCorrectors, `ref_name` names another OpenFOAM run to compare with."""
+    `correctors` is written as nNonOrthogonalCorrectors, `grad_k` overrides the gradient limiter's, `ref_name` names another OpenFOAM run to compare with."""
     case = tmp_path / "case"
     shutil.copytree(DATA / "sym40", case)
     shutil.copy(DATA / "sym40" / f"fvSchemes.{name}", case / "system/fvSchemes")
@@ -27,6 +27,8 @@ def run(tmp_path, name, limit=None, correctors=0, ref_name=None):
     if limit is not None:
         s.ops.lap_limit = dict.fromkeys(s.ops.lap_limit, limit)
         s.ops.sn_limit = dict.fromkeys(s.ops.sn_limit, limit)
+    if grad_k is not None:
+        s.ops.grad_limit = dict.fromkeys(s.ops.grad_limit, grad_k)
     worst = 0.0
     for it in (1, 2, 3):
         s.iterate()
@@ -39,6 +41,13 @@ def run(tmp_path, name, limit=None, correctors=0, ref_name=None):
 @pytest.mark.parametrize("name", ["lim033", "lim05old", "uncorrected", "orthogonal"])
 def test_vs_openfoam(tmp_path, name):
     assert run(tmp_path, name) < 1e-9
+
+
+def test_gradient_limiter_coefficient(tmp_path):
+    """grad(U) `cellLimited Gauss linear 0.5` on the limited 0.33 case, and the arm: the same OpenFOAM run against
+    the solver with the coefficient 1 it had before."""
+    assert run(tmp_path / "a", "gradlim05") < 1e-9
+    assert run(tmp_path / "b", "gradlim05", grad_k=1.0) > 1e-3
 
 
 def test_wrong_coefficient_fails(tmp_path):
