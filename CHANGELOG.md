@@ -38,14 +38,30 @@ All notable changes to this project are documented here. The format follows
   symmetryPlane patches) agrees with OpenFOAM v2412 to 1e-9 over three iterations.
 
 ### Added
+- buoyantSimpleFoam in the float64 host solver (not on the device yet, where it is refused by name): p_rgh with the
+  buoyancy flux, fixedFluxPressure, the closed-volume pressure level from the initial mass, heRhoThermo, the work of
+  gravity in the energy equation, nutUWallFunction, limitedLinear on the velocity. One iteration of the tutorial
+  buoyantCavity from OpenFOAM v2412's own state reads OpenFOAM to 1.3e-7 (bar 1e-6; two converged OpenFOAM solves
+  of that pressure system differ by 1.6e-7), and a missing gravity work or buoyancy flux fails it.
+- rhoSimpleFoam, the steady compressible solver, for one perfect gas (hePsiThermo, pureMixture, hConst, constant
+  transport; energy in e or h with the kinetic-energy and pressure-work terms; pressure limits; relaxed density;
+  fvOption limitTemperature; laminar or k-omega SST with alphat from Prt). One iteration of the tutorial
+  aerofoilNACA0012 from OpenFOAM v2412's own state reads OpenFOAM to 1.1e-11 in fp64 (bar 1e-9), a wrong turbulent
+  Prandtl number or a missing pressure-work term fails it, and force coefficients of a fixed state match
+  forceCoeffs to 1e-9. On one Blackhole chip the case runs 3000 iterations in 25 s and ends with Cd 3.70376e-4
+  against OpenFOAM's 3.70349e-4 at the same count; at 1,024,000 cells 100 iterations take 14.1 s. `transonic`, `consistent`, other thermophysical models and other
+  turbulence models with a variable density are refused by name.
+- `run_mesh` warns, and writes `aiclk_suspect` to its json, when the cores ticked faster than the clock it sampled:
+  the sampler then read another chip's sysfs node and `--sysfs-nodes` is needed.
+- A linearUpwind scheme uses the gradient scheme it names, also when that is not the scheme of `grad(field)` (the
+  aerofoil case names `limited` for the energy while `grad(e)` is the default).
 - `gradSchemes default cellLimited Gauss linear <k>`: every gradient of the case is limited, the pressure gradient
   included. Three laminar iterations on the sheared channel agree with OpenFOAM v2412 to 4e-13, and two k-omega SST
   iterations on pitzDaily with a symmetry patch to 1e-10 (the gradients of p, k and omega limited too); limiting the
   velocity gradient alone fails against both runs. On one Blackhole chip three iterations of that pitzDaily case
   follow the fp32 CPU solver to 1.6 % in the residuals; a converged run on a card has not been compared with OpenFOAM.
 - A gradient scheme under a name of its own (`limited cellLimited Gauss linear 1; grad(U) $limited;` with
-  `linearUpwind limited`, as windAroundBuildings writes it) is read; before, the name itself was refused. linearUpwind
-  on a name whose scheme is not the field's own stays refused. The windAroundBuildings tutorial loads unmodified: two of
+  `linearUpwind limited`, as windAroundBuildings writes it) is read; before, the name itself was refused. The windAroundBuildings tutorial loads unmodified: two of
   its iterations agree with OpenFOAM v2412 to 2e-10 on the CPU reference solver, and with the limiter read as plain
   `Gauss linear` they fail.
 - `fixedMean` under `relaxationFactors { fields { p } }`: the patch value is relaxed with the cells, as OpenFOAM's

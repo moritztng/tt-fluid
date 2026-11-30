@@ -28,7 +28,7 @@ import numpy as np
 from ttfluid.solver import fields, foamio, supported, turbulence
 
 CHECKS = ("solver", "model", "patch", "bc", "fvOption", "scheme")
-SOLVERS = {"simpleFoam", *supported.TRANSIENT}
+SOLVERS = {"simpleFoam", *supported.TRANSIENT, *supported.COMPRESSIBLE}
 PATCHES = {"patch", "wall", "empty", "symmetry", "symmetryPlane", "cyclic"}
 # the schemes and fvOptions are the solver's own lists, so the pattern check cannot drift from what the load accepts
 DIV = {d for rank in supported.DIV.values() for d in rank}
@@ -188,16 +188,23 @@ def unsupported(f):
     out = []
     if f["solver"] not in SOLVERS:
         out.append(("solver", f["solver"]))
-    if f["model"] not in MODELS:
+    compressible = f["solver"] in supported.COMPRESSIBLE
+    model = turbulence.MODELS.get(f["model"].split()[-1])
+    if f["model"] not in MODELS or (compressible and model is not None and not getattr(model, "compressible", False)):
         out.append(("model", f["model"]))
     out += [("patch", p) for p in f["patches"] if p not in PATCHES]
     known = set(fields.REGISTRY) | {"empty"}
     seen = set()
-    for name in FIELDS.get(f["model"], ("U", "p")):
-        ok = known | (set(turbulence.REGISTRY) if name not in ("U", "p") else set())
+    names = FIELDS.get(f["model"], ("U", "p"))
+    if compressible:      # the temperature, and the turbulent thermal diffusivity's wall function with a model
+        names += ("T",) + (("alphat",) if f["model"] != "laminar" else ())
+    for name in names:
+        ok = known | (set(turbulence.REGISTRY) if name not in ("U", "p", "T") else set())
+        ok |= {"compressible::alphatWallFunction"} if name == "alphat" else set()
         seen |= {t for t in f["bcs"].get(name, ()) if t not in ok and t not in PATCH_WORDS}
     out += [("bc", t) for t in sorted(seen)]
-    out += [("fvOption", o) for o in f["fvOptions"] if o not in FVOPTIONS]
+    options = FVOPTIONS | (set(supported.FVOPTIONS_COMPRESSIBLE) if compressible else set())
+    out += [("fvOption", o) for o in f["fvOptions"] if o not in options]
     s = f["schemes"]
     ddt = s["ddt"].get("default", "steadyState")
     transient = f["solver"] in supported.TRANSIENT
