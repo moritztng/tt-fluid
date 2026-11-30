@@ -88,6 +88,22 @@ def setup(d, LOWER, K, P, R, C):
 
 
 def gw_words(v, xyw, P):
+    if "plans" in v:
+        plans = v["plans"]
+        ngp = len(plans)
+        w = [xyw[v["peer"] % P], ngp, 0] + [0] * ngp
+        w[2] = len(w)
+        w += [len(v["mem"])]
+        for (j, gi) in v["mem"]:
+            w += [j % P, gi]
+        for q, pq in enumerate(plans):
+            if pq["gR"] == 0 and pq["gP"] == 0:
+                continue
+            w[3 + q] = len(w)
+            w += [pq["gR"], pq["gP"], len(pq["rec"])]
+            for (i, sq, lo, n, cnt) in pq["rec"]:
+                w += [xyw[i % P], sq, lo, n, cnt]
+        return w
     w = [v["gR"], v["gP"], xyw[v["peer"] % P], len(v["rec"])]
     for (i, q, lo, n, cnt) in v["rec"]:
         w += [xyw[i % P], q, lo, n, cnt]
