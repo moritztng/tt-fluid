@@ -574,10 +574,15 @@ exit sits near 1e-18 and no case reaches it.
 `bench/tutorials.py` builds every v2412 tutorial of the solvers tt-fluid runs with the tutorial's own Allrun, loads
 each, and compares the ones that load with OpenFOAM v2412 in double precision. OpenFOAM first runs the tutorial as
 shipped. From its end state OpenFOAM and the float64 solver both take 10 more iterations or time steps with every
-linear solve at 1e-10, and each solved field must be within 1e-6 of OpenFOAM's (largest difference over the cells,
+linear solve at 1e-14, and each solved field must be within 1e-6 of OpenFOAM's (largest difference over the cells,
 relative to the field's largest value). OpenFOAM also runs the same 10 steps on two ranks, and the table shows that
 distance beside ours. A tutorial passes when both distances are within 1e-6. It fails when ours is not and
 OpenFOAM's is within 1e-7, and gets no verdict in between.
+
+The linear solves are set that tight because OpenFOAM's tolerance is a residual normalised over the whole field. From
+a nearly converged state 1e-10 is only a few digits of the update, and two linear solvers then stop 1e-5 apart where
+a field is small: on the bump2D tutorial (k-omega SST, omega spans seven decades) nut read 1.2e-5 from OpenFOAM at
+1e-10 and 2.2e-7 at 1e-14.
 
 The comparison starts from OpenFOAM's end state because it cannot start from the initial one. simpleFoam/pitzDaily
 ships uniform k and epsilon, and after one iteration with tight linear solves OpenFOAM on one rank and on two ranks
@@ -586,10 +591,10 @@ closer to the serial run than that (2.5e-4, 1.9e-4, 9.8e-4). From OpenFOAM's con
 
 | field | solver from OpenFOAM | OpenFOAM on two ranks from one |
 |---|---|---|
-| U | 3.0e-9 | 6e-10 |
-| p | 8.2e-9 | 2e-9 |
-| k | 7.0e-9 | 6e-9 |
-| epsilon | 7.8e-9 | 3e-9 |
-| nut | 1.5e-7 | 3e-8 |
+| U | 9.4e-13 | 1e-13 |
+| p | 2.0e-12 | 6e-13 |
+| k | 7.0e-13 | 1e-12 |
+| epsilon | 1.1e-12 | 4e-13 |
+| nut | 7.0e-12 | 4e-12 |
 
 With `div(phi,k)` read as upwind instead of the tutorial's limitedLinear the same check reads k 1.5e-1 and fails.
