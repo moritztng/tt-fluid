@@ -42,7 +42,7 @@ stamp() { echo "[$(date -u +%FT%TZ)] $*"; }
 # PLAN-END line, and a variant without its dictionary ran the baseline under the variant's name.
 for c in $CELLS; do
   [ $c = auto ] && continue
-  [[ $c =~ ^env:(BRAE|SPUMA|BFX|KE|KET)=[A-Za-z0-9_./-]*$ ]] && continue
+  [[ $c =~ ^env:(BRAE|SPUMA|BFX|KE|KET|SPUMA_THERMO_HOST)=[A-Za-z0-9_./-]*$ ]] && continue
   [[ $c =~ ^[0-9]+:(mps|off|mpi)(:[A-Za-z0-9_-]*(:[0-9]*(:[0-9]*(:[A-Za-z0-9_]*)?)?)?)?$ ]] ||
     { stamp "PLAN-FAILED: bad cell $c, want <k>:<mps|off|mpi>[:<variant>[:<its>[:<need-s>[:<case>]]]]"; exit 1; }
   IFS=: read -r _ _ cv _ <<< "$c"; [ "$cv" = - ] && cv=

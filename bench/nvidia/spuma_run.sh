@@ -32,6 +32,19 @@ if [ -n "${BRAE:-}" ]; then
   done
   which brae || { echo "no brae under /opt/brae (brae_build.sh packs it)"; exit 127; }; ldd /opt/brae/bin/brae | grep "not found"
 else
+if [ -n "${SPUMA_THERMO_HOST:-}" ] && [ -f constant/thermophysicalProperties ]; then
+  # SPUMA v2512 deviceHeThermo::init hits CUDA illegal memory access on hePsiThermo/heRhoThermo;
+  # basicThermo.C:129 accepts `device false;` in thermoType to keep FV/linear solves on GPU with host thermo.
+  python3 - <<'PY'
+import re
+p = "constant/thermophysicalProperties"
+t = open(p).read()
+if "device" not in t:
+    t2 = re.sub(r"(thermoType\s*\{)", r"\1\n    device          false;", t, count=1)
+    open(p + ".tmp", "w").write(t2)
+    import os; os.replace(p + ".tmp", p)
+PY
+fi
 P=$(ls -d $S/platforms/linux64Nvidia*Int32Opt | head -1)
 set --  # OpenFOAM's bashrc reads positional arguments as config overrides
 set +u; export WM_COMPILER=Nvidia; source $S/etc/bashrc >/dev/null 2>&1; set -u

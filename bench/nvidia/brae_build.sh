@@ -28,14 +28,14 @@ stamp "build -j $NP"
 nice -n 10 $CM --build build -j $NP --target brae > build.log 2>&1 || fail "build, see $W/build.log"
 [ -x build/brae ] || fail "no build/brae"
 stamp pack
-rm -rf rt && mkdir -p rt/opt/brae/bin rt/opt/brae/lib && cp build/brae rt/opt/brae/bin/
+rm -rf rt && mkdir -p rt/opt/brae/bin rt/opt/brae/lib && cp build/brae build/brae_*Foam rt/opt/brae/bin/
 # everything outside the base system: CUDA math libraries, MPI, SCOTCH
-LD_LIBRARY_PATH=$CUDA/lib64:${LD_LIBRARY_PATH:-} ldd build/brae | awk '/=> \//{print $3}' |
+LD_LIBRARY_PATH=$CUDA/lib64:${LD_LIBRARY_PATH:-} ldd rt/opt/brae/bin/brae* | awk '/=> \//{print $3}' | sort -u |
   grep -Ev '/(libc|libm|libdl|librt|libpthread|libgcc_s|libstdc\+\+|ld-linux[^/]*|libz)\.so' | xargs -r cp -L -t rt/opt/brae/lib/
 # nvrtc loads its builtins by name at run time, so ldd does not list them
 [ -e rt/opt/brae/lib/libnvrtc.so.13 ] && cp -L $CUDA/lib64/libnvrtc-builtins.so.13.? rt/opt/brae/lib/
 # resolved from the pack alone; libcuda.so.1 is the driver's and comes with the box
-LD_LIBRARY_PATH=$PWD/rt/opt/brae/lib ldd build/brae | grep "not found" | grep -v 'libcuda\.so\.1' && fail "unresolved libraries"
+LD_LIBRARY_PATH=$PWD/rt/opt/brae/lib ldd rt/opt/brae/bin/brae* | grep "not found" | grep -v 'libcuda\.so\.1' && fail "unresolved libraries"
 git -C brae rev-parse HEAD > rt/opt/brae/SHA
 tar cf - -C rt opt | zstd -T8 -10 -q > brae_rt.tar.zst || fail pack
 ls -la brae_rt.tar.zst; stamp BRAE-PACK-DONE
