@@ -4,6 +4,8 @@ A time step is the momentum equation with the time derivative, then PISO pressur
 PIMPLE repeats the pair nOuterCorrectors times. The momentum assembly and the pressure corrector are SimpleFoam's.
 """
 
+import re
+
 import numpy as np
 
 from .simple import SimpleFoam, _scalar
@@ -40,6 +42,34 @@ def _sqr(x):
     return np.stack([x[:, i] * x[:, j] for i in range(3) for j in range(i, 3)], axis=1)
 
 
+
+class _StepResiduals(dict):
+    """A time step's residuals, as mesh.data().solverPerformanceDict() keeps them for pimpleControl: beside the
+    report itself, the initial residual of each field's first and latest solve of the step (a vector's largest
+    component)."""
+
+    def __init__(self):
+        super().__init__()
+        self.first, self.last = {}, {}
+
+    def _note(self, name, r):
+        m = float(np.max(np.asarray(r, float)))
+        self.first.setdefault(name, m)
+        self.last[name] = m
+
+    def __setitem__(self, name, r):
+        self._note(name, r)
+        super().__setitem__(name, r)
+
+    def setdefault(self, name, r):
+        self._note(name, r)
+        return super().setdefault(name, r)
+
+    def update(self, other):
+        for name, r in other.items():
+            self[name] = r
+
+
 class PimpleFoam(SimpleFoam):
     """The solver controlDict's `application` names (icoFoam, pisoFoam or pimpleFoam), one `step()` per time step."""
 
@@ -56,7 +86,7 @@ class PimpleFoam(SimpleFoam):
         # device can run in single precision (fields.small_random), or wherever small_random=True asks for it
         small = kw.pop("small_random", np.dtype(kw.get("dtype", np.float64)) == np.float32)
         super().__init__(case, **kw)
-        if self.mrf is not None or self.porous is not None:
+        if self.mrf is not None or (self.porous is not None and self.application != "rhoPimpleFoam"):
             raise NotImplementedError(f"{self.application} with MRF or porous zones")
         # createFields.H: createPhi takes the patch values of the file, then turbulence->validate() evaluates U's
         # patches (turbulentInlet's first draw, at time index 0) before the first nut
@@ -76,6 +106,7 @@ class PimpleFoam(SimpleFoam):
         alg = self.case.solution[self.algorithm]
         self.nCorr = int(_scalar(alg.get("nCorrectors"), 1))
         self.nOuter = int(_scalar(alg.get("nOuterCorrectors"), 1)) if self.algorithm == "PIMPLE" else 1
+        self.outer_control, self._outer_ini = [], {}      # set by the solvers that take PIMPLE's residualControl
         self.momentumPredictor = alg.get("momentumPredictor", ["yes"])[0] in ("yes", "true", "on")
         self.ddt = self.case.schemes["ddtSchemes"]["default"][0]
         if self.ddt not in ("Euler", "backward"):
@@ -94,6 +125,7 @@ class PimpleFoam(SimpleFoam):
         self.w00 = 0.0                   # 0 until that level exists (the first step is Euler), then 1
 
     draws_at_start = True    # turbulentInlet's draw at time index 0 (see __init__)
+    turb_every_outer = False      # PIMPLE turbOnFinalIterOnly no: the turbulence model in every outer corrector
 
     def _ddt_coeffs(self):
         """(coefft, coefft0, coefft00) of backward at the current pair of time steps; Euler is (1, 1, 0). w00 scales
@@ -162,12 +194,21 @@ class PimpleFoam(SimpleFoam):
     def before_momentum(self, rDeltaT):
         """What an outer corrector transports before its momentum equation: nothing here, interFoam's alpha."""
 
+    def after_turbulence(self):
+        pass
+
+    def _turb_relax(self, names, final=None):
+        """fvMatrix::relax(): the factor of the equation's name, of nameFinal in the final outer corrector. Read in
+        the step (a table of the time has no value at construction)."""
+        return {n: 0.0 if final is None else self.case.relax(n + final) for n in names}
+
     def step(self):
         ops, U, turb = self.ops, self.U, self.turb
         res = {}
         if self.adjust:
             self.set_deltaT()
         rDeltaT = 1.0 / self.deltaT
+        self.case.now = self.t + self.deltaT
         c, c0, c00 = self._c = self._ddt_coeffs()
         # the old-time level: every transported field, U's patch values and the flux
         x0 = {f.name: f.internal.copy() for f in self.transported()}
@@ -188,8 +229,15 @@ class PimpleFoam(SimpleFoam):
             turb.ddt = ddt
         ico = self.application == "icoFoam"
         pimple = self.algorithm == "PIMPLE"
+        if self.outer_control:
+            res = _StepResiduals()
+        converged = False
         for outer in range(self.nOuter):
+            if converged:      # pimpleControl::loop: the corrector after the criteria were met was the final one
+                break
             final = outer == self.nOuter - 1
+            if not final and outer > 0 and self.outer_control and self._outer_converged(outer + 1, res):
+                converged = final = True
             self.final = final      # the device program reports the solves of the final corrector only
             Uname = "UFinal" if final and pimple else "U"
             self._phase("mom")
@@ -204,9 +252,11 @@ class PimpleFoam(SimpleFoam):
             for corr in range(self.nCorr):
                 last = final and corr == self.nCorr - 1
                 self.correct_pressure(UEqn, res, ddt_corr, self.p.name + "Final" if last else self.p.name)
-            if turb is not None and final:
+            if turb is not None and (final or self.turb_every_outer):
+                turb.relax = self._turb_relax(turb.solves, "Final" if final and pimple else "")
                 self._phase("turb_asm")
                 res.update(turb.correct(self.phi, self._solve_turb))
+                self.after_turbulence()
         self.old, self.w00 = [x0, U0b, phi0], 1.0
         self.deltaT0 = self.deltaT
         self.t += self.deltaT
@@ -214,6 +264,36 @@ class PimpleFoam(SimpleFoam):
         if self.averages:
             self.average()
         return res
+
+    def read_outer_control(self, alg):
+        """PIMPLE's residualControl: [(pattern, tolerance, relTol)] in the dictionary's order
+        (solutionControl::read; every entry a dictionary with both keys)."""
+        out = []
+        for name, d in alg.get("residualControl", {}).items():
+            if not isinstance(d, dict) or "tolerance" not in d or "relTol" not in d:
+                raise NotImplementedError(f"PIMPLE residualControl {name}: OpenFOAM asks for a dictionary with "
+                                          "tolerance and relTol")
+            out.append((re.compile(name.strip('"')), float(_scalar(d["tolerance"], 0.0)), float(_scalar(d["relTol"], 0.0))))
+        return out
+
+    def _outer_converged(self, corr, res):
+        """pimpleControl::criteriaSatisfied before outer corrector `corr` (from 2, never the last): every field
+        solved so far in this time step that a residualControl entry names must have the initial residual of its
+        latest solve below the entry's tolerance, or below relTol times the initial residual of its first solve of
+        the step as stored before corrector 2 (so the relative test starts at corrector 3)."""
+        checked, achieved = False, True
+        for name, last in res.last.items():
+            entry = next((e for e in self.outer_control if e[0].fullmatch(name)), None)
+            if entry is None:
+                continue
+            checked = True
+            ok = last < entry[1]
+            if corr == 2:
+                self._outer_ini[name] = res.first[name]
+            else:
+                ok = ok or last / (self._outer_ini.get(name, 0.0) + 1e-300) < entry[2]
+            achieved = achieved and ok
+        return checked and achieved
 
     average_weight = None
 

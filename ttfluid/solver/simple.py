@@ -69,7 +69,15 @@ class Case:
         dictionary without the two sub-dictionaries is the old flat form, read for both."""
         rf = self.solution.get("relaxationFactors", {})
         d = rf.get(kind, {}) if "fields" in rf or "equations" in rf else rf
-        return _scalar(_lookup(d, name), 0.0)
+        v = _lookup(d, name)
+        if isinstance(v, list) and v[0] == "table":      # a Function1 of the time: linear between its points, held outside
+            if self.now is None:
+                raise NotImplementedError(f"relaxationFactors {name}: a table of the time in a steady solver")
+            xy = np.array([float(x) for x in v[1:] if x not in "()"]).reshape(-1, 2)
+            return float(np.interp(self.now, xy[:, 0], xy[:, 1]))
+        return _scalar(v, 0.0)
+
+    now = None      # the time a transient solver's step ends at (a table of relaxation factors reads it)
 
     def div_scheme(self, key):
         divs = self.schemes["divSchemes"]
@@ -176,7 +184,7 @@ class SimpleFoam:
         if turbulence and model != "laminar":
             M = MODELS[model]
             self.turb = M(m, self.U, self.nu, self.case.path, ops=self.ops,
-                          relax={n: self.case.relax(n) for n in M.solves},
+                          relax=self._turb_relax(M.solves),
                           div={n: self.case.div_scheme(f"div(phi,{n})") for n in M.solves}, **self._turb_kw())
         # Euler in a steady case; the transient solvers set the models' own ddt hook
         if (self.turb is not None and self.algorithm == "SIMPLE"
@@ -283,6 +291,10 @@ class SimpleFoam:
         if self.porous is not None:                                        # == fvOptions(U): Cd . U in the zones
             diag, off, speed = self.porous
             Ui = U.internal
+            if self.nu is None:      # DarcyForchheimer in a compressible solver: Cd = mu D + rho |U| F
+                mu, rho = self.thermo.mu, self.rho
+                diag, off = diag * mu, [a * mu[:, None] for a in off]
+                speed = speed and (speed[0] * rho, [b * rho[:, None] for b in speed[1]])
             if speed is not None:
                 magU = np.sqrt(Ui[:, 0] ** 2 + Ui[:, 1] ** 2 + Ui[:, 2] ** 2)
                 diag = diag + speed[0] * magU
@@ -365,10 +377,17 @@ class SimpleFoam:
     def _p_ddt(self, pEqn):
         """The pressure equation's time derivative: none here, the compressible transient solver's psi ddt(p)."""
 
+    def _turb_relax(self, names):
+        return {n: self.case.relax(n) for n in names}
+
+    def _relaxed_p(self):
+        """The name p.relax() looks its factor up by."""
+        return self.pressure
+
     def _before_relax_p(self):
         """(factor, cell values, patch values) of the solved pressure before its equation, for p.relax()."""
         p = self.p
-        alpha = self.case.relax(self.pressure, "fields")
+        alpha = self.case.relax(self._relaxed_p(), "fields")
         p0 = p.internal.copy() if 0 < alpha < 1 else None
         return alpha, p0, {n: b.value.copy() for n, b in p.bc.items() if hasattr(b, "relax")} if p0 is not None else {}
 

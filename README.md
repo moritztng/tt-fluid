@@ -183,7 +183,10 @@ with `ruff` and a full-history `gitleaks` scan.
   residualControl on the device (at iteration 2796). rhoPimpleFoam: Euler or backward, energy in h or e, hConst or
   eConst, hePsiThermo, with or without `consistent`, no `transonic`, a fixed time step. The LES model kEqn runs under it too. It
   is graded in the host solver on the tutorials RAS/cavity, RAS/aerofoilNACA0012 and LES/pitzDaily, each with its
-  own dictionaries (two or three time steps from OpenFOAM's own state, 3e-11 or better), see
+  own dictionaries (two or three time steps from OpenFOAM's own state, 3e-11 or better), and on RAS/angledDuct from
+  its start (`SIMPLErho`, a porous zone, `turbOnFinalIterOnly no`, p relaxed by a table of the time and the outer
+  correctors' residualControl, all in the host solver only: 1.8e-10 or better after two steps of 50 correctors
+  with every linear solve at 1e-14; with its own `relTol 0.1` smoothSolver entries the first step blows up, see the section), see
   [docs/accuracy.md](docs/accuracy.md) section 7. Its device program follows the host solver on the emulator,
   Euler and backward; on one chip RAS/cavity and RAS/aerofoilNACA0012 (Euler) stay within 4.5e-4 rms of the
   fp64 host solver over 100 and 500 steps (backward has not run on a chip); a backward run can be continued from a

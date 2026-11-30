@@ -414,6 +414,13 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
             store.append((krylov.Var(z(L.space)), [krylov.Var(o) for o in offs]))
         # the counter starts at -warm: the first warm + 1 solves all recompute (the transient), then one in amg_lag
         tops.amg_levels.lag = (amg_lag, krylov.Var(one * float(-amg_lag_warm)), store)
+    if getattr(solver, "outer_control", None):
+        raise NotImplementedError("the device program with PIMPLE residualControl: the number of outer correctors of "
+                                  "a step would depend on the state")
+    refused = getattr(solver, "program_refusals", lambda: [])()
+    if refused:
+        raise NotImplementedError(f"the device program of {solver.application} with " + ", ".join(refused)
+                                  + ": taken by the host solver only")
     adjust = getattr(solver, "adjust", False)
     if adjust:
         # adjustTimeStep: the time step is carried like the step counter. The Courant number is a maximum over all

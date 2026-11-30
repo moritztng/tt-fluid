@@ -298,12 +298,12 @@ def vof_refusals(case):
     return out + [("system/controlDict", *r) for r in function_objects(control(case))[2]]
 
 
-RHO_PIMPLE = {"transonic": ("no", "no"), "SIMPLErho": ("no", "no")}
+RHO_PIMPLE = {"transonic": ("no", "no")}
 
 
 def rho_pimple_refusals(case, full=False):
     """What rhoPimpleFoam's solver refuses at construction, read from the dictionaries: the PIMPLE switches of
-    RHO_PIMPLE, a residualControl of the outer correctors, a stored density (heRhoThermo) and adjustTimeStep.
+    RHO_PIMPLE, an outerCorrectorResidualControl, a stored density (heRhoThermo) and adjustTimeStep.
     `full` adds what `refusals` and `check_thermo` name themselves (the time scheme, the energy's convection scheme
     and the thermo model), for the tutorial census, which reads this list alone."""
     case = Path(case)
@@ -311,7 +311,7 @@ def rho_pimple_refusals(case, full=False):
     out = [("system/fvSolution", f"PIMPLE {k}", v, want) for k, (want, default) in RHO_PIMPLE.items()
            for v in [_words(alg.get(k, default))] if not _same(v, want)]
     out += [("system/fvSolution", f"PIMPLE {k}", "(set)", "no entry") for k in
-            ("residualControl", "outerCorrectorResidualControl") if k in alg]
+            ("outerCorrectorResidualControl",) if k in alg]
     tt = read_dict(case / "constant/thermophysicalProperties").get("thermoType", {})
     if _words(tt.get("type", "hePsiThermo")) != "hePsiThermo":
         out.append(("constant/thermophysicalProperties", "thermoType type", _words(tt["type"]), "hePsiThermo"))
@@ -406,13 +406,15 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
         alg = sol.get(section, {})
         if app == "rhoPimpleFoam":
             out += rho_pimple_refusals(case)
-        if _words(alg.get("turbOnFinalIterOnly", "true")) not in _TRUE:
+        if app != "rhoPimpleFoam" and _words(alg.get("turbOnFinalIterOnly", "true")) not in _TRUE:
             out.append(("system/fvSolution", f"{section} turbOnFinalIterOnly",
                         _words(alg["turbOnFinalIterOnly"]), "true"))
     # relaxationFactors: the equation factors are applied, and in simpleFoam the field factor of p (it relaxes no
     # other field). Any other field factor is not what the solver would do with it, so it is refused.
     for name, f in sol.get("relaxationFactors", {}).get("fields", {}).items():
         relaxed = ("p", "rho") + (("p_rgh",) if app in BUOYANT else ()) if app in COMPRESSIBLE else ("p",)
+        if app == "rhoPimpleFoam" and name in ("p", "p.*", "pFinal"):      # pcEqn.H / pEqn.H: p.relax()
+            continue
         if (transient or name not in relaxed) and float(_words(f)) != 1:
             out.append(("system/fvSolution", f"relaxationFactors fields {name}", _words(f),
                         1 if transient else "fields { p ... } only"))

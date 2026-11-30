@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- rhoPimpleFoam takes the tutorial RAS/angledDuct in the host solver: `SIMPLErho yes`, `turbOnFinalIterOnly no`,
+  field relaxation of p and pFinal (also as a table of the time), a DarcyForchheimer zone under a compressible
+  solver, and PIMPLE's residualControl of the outer correctors. Against OpenFOAM v2412 at 1e-14 linear tolerances:
+  1.8e-10 or better after two steps of the tutorial's 50 correctors, and the same corrector counts where the
+  criteria are met (12 + 2 by tolerance, 7 + 12 by relTol). The device program refuses these five.
 - rhoPimpleFoam with PIMPLE `consistent yes` (2.5e-11 against OpenFOAM v2412 over three steps of LES/pitzDaily's
   state; the corrector without it is 1.2e-5 off), host solver and device program.
 - rhoPimpleFoam with `ddtSchemes backward`, thermo `eConst` and `Gauss LUST` on the energy (host solver): the
@@ -74,6 +79,10 @@ All notable changes to this project are documented here. The format follows
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Fixed
+- turbulentIntensityKineticEnergyInlet and turbulentMixingLengthDissipationRateInlet beside a mass flow rate
+  inlet moved their stored patch value when the matrix was built; OpenFOAM moves it at the evaluation after the
+  solve, and the laplacian's non-orthogonal correction reads the stored one. On angledDuct's sheared inlet cells k
+  was 7.1e-5 off after one corrector (now 4.3e-10).
 - rhoPimpleFoam drew turbulentInlet's noise once before the first step, as pimpleFoam does; OpenFOAM's
   rhoPimpleFoam draws first in the first step (inlet values 0.16 m/s off on LES/pitzDaily).
 - `ttfluid.tools.tutorial_census` counted a tutorial with a `setups.orig` directory (bump2D, turbulentFlatPlate) as
