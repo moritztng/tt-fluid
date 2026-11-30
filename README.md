@@ -176,8 +176,9 @@ with `ruff` and a full-history `gitleaks` scan.
   and a turbulence model with interFoam. `adjustTimeStep yes` runs on the CPU solver only.
 - Boundary conditions: fixedValue, uniformFixedValue, surfaceNormalFixedValue, uniformNormalFixedValue (both without a
   ramp), zeroGradient, fixedGradient, totalPressure (incompressible form), inletOutlet, pressureInletOutletVelocity,
-  flowRateInletVelocity (constant volumetric rate, uniform profile), turbulentInlet (velocity, with an LES model,
-  CPU solver only: OpenFOAM's own random numbers on one process), freestream, freestreamVelocity,
+  flowRateInletVelocity (constant volumetric rate, uniform profile), turbulentInlet (velocity, with an LES model;
+  in double precision the random numbers are OpenFOAM's own on one process, in single precision and on the device
+  they come from a small generator that single precision runs exactly, so only the statistics match OpenFOAM), freestream, freestreamVelocity,
   freestreamPressure (subsonic form), outletInlet, fixedFluxPressure (not together with MRF),
   noSlip, slip, symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions.
   inletOutlet and pressureInletOutletVelocity take flow both ways (no tangentialVelocity entry).

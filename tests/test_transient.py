@@ -372,12 +372,37 @@ def test_les_stock_tutorial_with_another_inlet_fails(pitz_les_stock, old, new):
     assert err["inlet"] > 1e-3 and err["U"] > 1e-5
 
 
-def test_turbulent_inlet_is_refused_by_the_device_program(pitz_les_stock):
+@pytest.mark.parametrize("seed, ok", [(0, True), (1, False)])
+def test_turbulent_inlet_on_the_device_program(pitz_les_stock, seed, ok):
+    """The tutorial as shipped, two steps on the emulator of the device program against the fp32 CPU solver. Both draw
+    the inlet from fields.small_random, whose integers single precision holds exactly: the generator's state is equal
+    bit for bit, the inlet values to rounding, U to what fp32 does to the impulsive start. A CPU run with another
+    seed fails."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
     from ttfluid.resident.program import build
 
-    s = PimpleFoam(str(pitz_les_stock), backend="ell", dtype=np.float32, **QUIET)
-    with pytest.raises(NotImplementedError, match="turbulentInlet runs on the CPU solver only"):
-        build(s, 1)
+    f = pitz_les_stock / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    args = dict(backend="ell", dtype=np.float32, **QUIET)
+    host = PimpleFoam(str(pitz_les_stock), **args)
+    b = host.U.bc["inlet"]
+    if seed:       # redo the start with other numbers
+        b.use_small_random(seed)
+        b.value, b.index = b.ref.copy(), -1
+        b.start()
+        host.turb.validate(np.float32)
+    for _ in range(2):
+        host.step()
+    s = PimpleFoam(str(pitz_les_stock), **args)
+    me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    st = me.state()
+    same = all(np.array_equal(np.asarray(st[f"U.inlet.rng{j}"], float), np.asarray(b.small[j], float)) for j in range(3))
+    inlet = float(np.abs(np.asarray(st["U.inlet"], float) - b.value).max())
+    u = maxrel(np.asarray(st["U"], float), host.U.internal)
+    print(seed, same, inlet, u)
+    assert (same and inlet < 1e-5 and u < 2e-3) == ok and (ok or inlet > 1e-2)
 
 
 def test_turbulent_inlet_with_a_ras_model_is_refused(pitz_transient):

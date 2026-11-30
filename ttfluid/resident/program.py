@@ -332,14 +332,19 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     for key in getattr(solver, "means", {}):
         holders.append((key, (lambda key=key: solver.means[key]), (lambda v, key=key: solver.means.__setitem__(key, v)),
                         cells))
+    for pname, b in solver.U.bc.items():
+        if hasattr(b, "start"):
+            # turbulentInlet: the patch value is state already; its random numbers come from the generator single
+            # precision runs exactly (fields.small_random), whose three integers per value are state too
+            if getattr(b, "small", None) is None:
+                b.use_small_random()
+            b.small = [np.asarray(x, tr.dtype) for x in b.small]
+            for j in range(3):
+                holders.append((f"U.{pname}.rng{j}", (lambda b=b, j=j: b.small[j]),
+                                (lambda v, b=b, j=j: b.small.__setitem__(j, v)), pspace[pname]))
     for name, get, put, sp in holders:
         put(wrap(name, get(), sp))
 
-    for pname, b in solver.U.bc.items():
-        if hasattr(b, "start"):
-            # the patch value is a new random draw every time step; the traced program holds patch values as constants
-            raise NotImplementedError(f"{solver.case.path}: 0/U patch {pname} type turbulentInlet runs on the CPU "
-                                      "solver only; the device program has no random inlet yet")
     if getattr(solver, "adjust", False):
         # the Courant number is a maximum over all cells, and the Machine's cross-core reduction is a sum
         # (machine._lower, "reduce"); the time step would then be carried like the step counter (krylov.Var)
