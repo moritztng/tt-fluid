@@ -112,6 +112,34 @@ class FixedGradient(BC):
         return self.gradient.copy()
 
 
+class FixedFluxPressure(FixedGradient):
+    """fixedFluxPressure: a fixed gradient that the pressure equation sets so the patch flux equals the velocity
+    condition's (constrainPressure -> set_flux_gradient). Until the first one the file's value and gradient stand;
+    without both in the file the cell value and a zero gradient do."""
+
+    def __init__(self, field, patch, entry):
+        BC.__init__(self, field, patch, entry)
+        g = entry.get("gradient")
+        if g is None or entry.get("value") is None:
+            g, self.value = 0.0, self.internal().copy()
+        self.gradient = np.broadcast_to(np.asarray(g, float), self.value.shape).copy()
+        self.constrained = False
+
+    def evaluate(self):
+        if self.constrained:        # the file's value is not re-evaluated before the first pressure equation
+            super().evaluate()
+
+    def set_flux_gradient(self, phiHbyA, U, rAU):
+        """(phiHbyA - Sf . U) / (|Sf| rAU) on the patch: zero wherever the velocity condition fixes HbyA's value."""
+        self.constrained = True
+        phiU = (self.patch.Sf * U.bc[self.patch.name].value).sum(axis=1)
+        self.gradient = (phiHbyA - phiU) / (self.patch.magSf * rAU[self.patch.faceCells])
+
+    def relax(self, prev, alpha):
+        """GeometricField::relax assigns the patch value too: the file's value fades over the iterations."""
+        self.value = prev + alpha * (self.value - prev)
+
+
 class NormalFixedValue(FixedValue):
     """surfaceNormalFixedValue (`refValue`) and uniformNormalFixedValue (`uniformValue`, a constant): the value times
     the outward face normal. A `ramp` or a time-varying uniformValue changes the value every iteration and is refused."""
@@ -141,6 +169,29 @@ class Calculated(BC):
     valueBoundaryCoeffs = gradientInternalCoeffs = gradientBoundaryCoeffs = valueInternalCoeffs
 
 
+def symmetry_normal(patch):
+    """The normal a slip or symmetry condition reflects in: the face normals, and on a symmetryPlane patch the one
+    normal of the plane (symmetryPlanePolyPatch::n, the normalised sum of the face area vectors)."""
+    if patch.type != "symmetryPlane":
+        return patch.nf
+    n = patch.Sf.sum(axis=0)
+    return np.broadcast_to(n / np.linalg.norm(n), patch.nf.shape)
+
+
+def symmetry_grad(patch, T):
+    """The gradient tensor of a vector at a symmetry or symmetryPlane patch, before gaussGrad corrects its normal
+    part. OpenFOAM gives every field a constraint patch field on a constraint patch, also the calculated field
+    grad(U): the patch value is (T + R T R) / 2 with R = I - 2 n n, T the cell's gradient. Other patches: T."""
+    if patch.type not in ("symmetry", "symmetryPlane"):
+        return T
+    n = symmetry_normal(patch).astype(patch.nf.dtype)
+    nT = n[:, 0, None] * T[:, 0, :] + n[:, 1, None] * T[:, 1, :] + n[:, 2, None] * T[:, 2, :]
+    Tn = T[:, :, 0] * n[:, 0, None] + T[:, :, 1] * n[:, 1, None] + T[:, :, 2] * n[:, 2, None]
+    nTn = nT[:, 0] * n[:, 0] + nT[:, 1] * n[:, 1] + nT[:, 2] * n[:, 2]
+    return (T - n[:, :, None] * nT[:, None, :] - Tn[:, :, None] * n[:, None, :]
+            + (2.0 * nTn)[:, None, None] * (n[:, :, None] * n[:, None, :]))
+
+
 class SlipVector(BC):
     """slip on a vector (basicSymmetry through transformFvPatchField): the patch keeps the tangential part of the
     cell value, snGrad = (transform(I - 2 n n, U_i) - U_i) deltaCoeffs / 2 = -n (n . U_i) deltaCoeffs, and the matrix
@@ -151,8 +202,8 @@ class SlipVector(BC):
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
-        self.n = patch.nf
-        self.diag = np.abs(patch.nf)
+        self.n = symmetry_normal(patch)
+        self.diag = np.abs(self.n)
         self.evaluate()
 
     def _normal(self):
@@ -199,19 +250,28 @@ class InletOutlet(BC):
     zero and is refreshed from the current flux by update_coeffs() (when the field's matrix is built, see
     update_coeffs below, or where the solver asks, as kOmegaSST does for omega) and by an evaluate() that no update
     preceded. Anything between (grad(k) in the next iteration) sees the fraction of the last refresh."""
+    fixes_value = True    # mixedFvPatchField::fixesValue(): ddtCorr's coupling is zero here, MULES counts the patch value
+
+    fixes_value = True    # mixedFvPatchField::fixesValue()
+    ref_key = "inletValue"
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
-        v = entry.get("inletValue")
+        v = entry.get(self.ref_key)
         if v is None:
-            raise ValueError(f"inletOutlet patch {patch.name} of {field.name} has no inletValue")
+            raise ValueError(f"{entry.get('type')} patch {patch.name} of {field.name} has no {self.ref_key}")
         self.ref = np.broadcast_to(np.asarray(v, float), self.value.shape).copy()
+        if entry.get("value") is None:
+            self.value = self.ref.copy()
         self.w = np.zeros(patch.size)
         self.updated = False
 
+    def _fraction(self):
+        return _inflow(self)
+
     def update_coeffs(self):
         if not self.updated:
-            w = _inflow(self)
+            w = self._fraction()
             if w is not None:
                 self.w = w
             self.updated = True
@@ -241,6 +301,71 @@ class InletOutlet(BC):
 
     def gradientBoundaryCoeffs(self):
         return self._w() * self._dc() * self.ref
+
+    def relax(self, prev, alpha):
+        """GeometricField::relax assigns the patch value too (it matters once the fraction moved in between)."""
+        self.value = prev + alpha * (self.value - prev)
+
+
+class Freestream(InletOutlet):
+    """freestream: inletOutlet whose inflow value is freestreamValue. A freestreamBC entry is refused."""
+    ref_key = "freestreamValue"
+
+    def __init__(self, field, patch, entry):
+        if "freestreamBC" in entry:
+            raise NotImplementedError(f"freestream patch {patch.name} of {field.name}: freestreamBC")
+        super().__init__(field, patch, entry)
+
+
+def _toward(U, n):
+    """U . n / |U| per face."""
+    return (U * n).sum(axis=1) / np.sqrt((U * U).sum(axis=1))
+
+
+class FreestreamVelocity(InletOutlet):
+    """freestreamVelocity (mixed, refValue freestreamValue, refGradient 0): the fixed share is (1 - U.n / |U|) / 2 of
+    the patch's own current value, so it moves continuously from fixed where the flow enters head-on to zeroGradient
+    where it leaves along the normal. Stored and refreshed like inletOutlet's; it starts at 1."""
+    ref_key = "freestreamValue"
+    assignable = False    # mixedFvPatchField's; inletOutlet and freestream override it to true
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        self.w = np.ones(patch.size)
+
+    def _fraction(self):
+        return 0.5 - 0.5 * _toward(self.value, self.patch.nf)
+
+
+class FreestreamPressure(InletOutlet):
+    """freestreamPressure, subsonic form: the fixed share is (1 + U.n / |U|) / 2 of the velocity's patch value, the
+    complement of freestreamVelocity's. supersonic is refused."""
+    ref_key = "freestreamValue"
+
+    def __init__(self, field, patch, entry):
+        if str(entry.get("supersonic", "false")).lower() in ("true", "yes", "on", "1"):
+            raise NotImplementedError(f"freestreamPressure patch {patch.name}: supersonic")
+        super().__init__(field, patch, entry)
+
+    def _fraction(self):
+        U = getattr(self.field, "velocity", None)
+        return None if U is None else 0.5 + 0.5 * _toward(U.bc[self.patch.name].value, self.patch.nf)
+
+
+class OutletInlet(InletOutlet):
+    """outletInlet: fixedValue outletValue where the flux leaves, zeroGradient where it enters. A plain mixed
+    condition otherwise: not assignable, and without a value in the file it starts from the cell value."""
+    ref_key = "outletValue"
+    assignable = False
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        if entry.get("value") is None:
+            self.value = self.internal().copy()
+
+    def _fraction(self):
+        w = _inflow(self)
+        return None if w is None else 1.0 - w
 
 
 class FlowRateInletVelocity(FixedValue):
@@ -310,6 +435,7 @@ class PressureInletOutletVelocity(BC):
     valueFraction = neg(phi) (I - n n)): zeroGradient where the flux leaves; where it enters the tangential part is
     fixed to zero and the normal part is zeroGradient. The matrix takes the fixed part implicitly through
     snGradTransformDiag = sqrt(1 - n_i^2) per component. A tangentialVelocity entry is refused."""
+    fixes_value = True    # directionMixedFvPatchField::fixesValue(), though assignable: ddtCorr's coupling is zero here
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
@@ -353,10 +479,37 @@ class PressureInletOutletVelocity(BC):
         return self._ones(0.0) if w is None else self.snGrad() + self._dc() * (w * self.sq) * self.internal()
 
 
+class FixedMean(FixedValue):
+    """fixedMean with meanValue 0: the cell values shifted so that their area average over the patch is the mean
+    (fixedMeanFvPatchField::updateCoeffs, its additive branch). OpenFOAM recomputes it when the field's equation is
+    built (update_coeffs, called by the first term of the pressure equation) and nowhere else."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        mean = np.unique(np.asarray(entry.get("meanValue", np.nan), float))
+        if field.width != 1 or mean.size != 1 or abs(mean[0]) > 1e-15:
+            raise NotImplementedError(f"fixedMean on patch {patch.name}: meanValue {entry.get('meanValue')!r}; "
+                                      "only a scalar field with meanValue 0 is implemented")
+        self.mean = float(mean[0])
+
+    def update_coeffs(self):
+        x, a = self.internal(), self.patch.magSf
+        self.value = x + (self.mean - (a * x).sum() / a.sum())
+
+    def relax(self, prev, alpha):
+        self.value = prev + alpha * (self.value - prev)
+
 REGISTRY = {
+    "fixedMean": FixedMean,
     "slip": slip,
     "symmetry": slip,          # symmetryFvPatchField and slipFvPatchField are both basicSymmetryFvPatchField
+    "symmetryPlane": slip,     # the same with the one normal of the plane (symmetry_normal)
     "inletOutlet": InletOutlet,
+    "outletInlet": OutletInlet,
+    "fixedFluxPressure": FixedFluxPressure,
+    "freestream": Freestream,
+    "freestreamVelocity": FreestreamVelocity,
+    "freestreamPressure": FreestreamPressure,
     "pressureInletOutletVelocity": PressureInletOutletVelocity,
     "totalPressure": TotalPressure,
     "flowRateInletVelocity": FlowRateInletVelocity,

@@ -229,12 +229,14 @@ def SuSp(coeff, psi):
     return M
 
 
-def laplacian(gamma_f, gamma_b, psi, correct=True):
-    """Gauss linear corrected laplacian(gamma, psi); gamma_f on internal faces, gamma_b per patch."""
+def laplacian(gamma_f, gamma_b, psi, correct=True, limit=None):
+    """Gauss linear corrected laplacian(gamma, psi); gamma_f on internal faces, gamma_b per patch. `limit`: the
+    coefficient of `limited corrected <limit>` (None: corrected), or "orthogonal": 1 / |d| coefficients and no correction."""
     mesh = psi.mesh
     M = FvMatrix(psi)
     gms = gamma_f * mesh.magSf
-    M.upper = mesh.nonOrthDeltaCoeffs * gms
+    orthogonal = limit == "orthogonal"
+    M.upper = (mesh.deltaCoeffs if orthogonal else mesh.nonOrthDeltaCoeffs) * gms
     M.lower = M.upper.copy()
     M.negSumDiag()
     for k, b in psi.bc.items():
@@ -242,31 +244,46 @@ def laplacian(gamma_f, gamma_b, psi, correct=True):
         pg = pg if psi.width == 1 else pg[:, None]
         M.internalCoeffs[k] = pg * b.gradientInternalCoeffs()
         M.boundaryCoeffs[k] = -pg * b.gradientBoundaryCoeffs()
-    if correct:
-        corr = nonorth_correction(psi)
+    if correct and not orthogonal:
+        corr = nonorth_correction(psi, limit=limit)
         cf = (gms[:, None] * corr) if corr.ndim > 1 else gms * corr
         M.faceFluxCorrection = cf
         M.source -= fvc.scatter_faces(mesh, cf)
     return M
 
 
-def nonorth_correction(psi, g=None):
-    """nonOrthCorrectionVectors . interpolate(grad(psi)) on internal faces (correctedSnGrad::correction)."""
+def nonorth_correction(psi, g=None, limit=None):
+    """nonOrthCorrectionVectors . interpolate(grad(psi)) on internal faces (correctedSnGrad::correction), times the
+    limiter of `limited corrected <limit>` when one is given (limit_correction)."""
     mesh = psi.mesh
     if g is None:
         g, _ = fvc.grad(psi)
     gf = fvc.interpolate(mesh, g)
-    if psi.width == 1:
-        return _dot(mesh.nonOrthCorrectionVectors, gf)
-    return _vdot(mesh.nonOrthCorrectionVectors, gf)
+    dot = _dot if psi.width == 1 else _vdot
+    corr = dot(mesh.nonOrthCorrectionVectors, gf)
+    if limit is None:
+        return corr
+    x, o, n = psi.internal, mesh.owner[:mesh.nInternalFaces], mesh.neighbour
+    dc = mesh.nonOrthDeltaCoeffs if psi.width == 1 else mesh.nonOrthDeltaCoeffs[:, None]
+    return limit_correction(dc * (x[n] - x[o]), corr, limit, vector=psi.width > 1)
+
+
+def limit_correction(orth, corr, limit, vector):
+    """limitedSnGrad: the correction times min(limit |orth| / ((1 - limit) |corr| + SMALL), 1), orth the uncorrected
+    snGrad. One limiter per face: | | is the vector magnitude for a vector field. limit 0 is uncorrected; limit 1
+    is corrected wherever orth is not zero."""
+    mag = (lambda v: np.sqrt((v * v).sum(axis=-1))) if vector else np.abs
+    lim = np.minimum(limit * mag(orth) / ((1.0 - limit) * mag(corr) + 1e-15), 1.0)
+    return corr * (lim[..., None] if vector else lim)
 
 
 def upwind_weights(phi):
     return (phi >= 0).astype(float)
 
 
-def limited_linear_weights(psi, phi, k=1.0):
-    """limitedLinear(k) TVD weights (NVDTVD r, limiter max(min(2r/k, 1), 0))."""
+def limited_weights(psi, phi, limiter):
+    """Owner weights of a limited scheme (limitedScheme::weights): limiter(r) of the way from upwind to linear, r the
+    NVD/TVD ratio 2 d.grad(psi)_upwind / (psi_N - psi_P) - 1."""
     mesh = psi.mesh
     o, n = mesh.owner[:mesh.nInternalFaces], mesh.neighbour
     x = psi.internal
@@ -280,12 +297,21 @@ def limited_linear_weights(psi, phi, k=1.0):
         # e.g. everywhere in a uniform field, where OpenFOAM's limiter is 1 (linear), not 0 (upwind)
         fsign = lambda a: np.where(a >= 0, 1.0, -1.0)
         r = np.where(big, 2 * 1000 * fsign(gradcf) * fsign(gradf) - 1, 2 * (gradcf / gradf) - 1)
-    lim = np.maximum(np.minimum(2.0 / max(k, SMALL) * r, 1.0), 0.0)
+    lim = limiter(r)
     return lim * mesh.weights + (1 - lim) * upwind_weights(phi)
 
 
+# schemes that add the upwind cell's gradient correction (LUST takes a quarter of it)
+LINEAR_UPWIND = ("linearUpwind", "linearUpwindV", "LUST")
+
+
+def limited_linear_weights(psi, phi, k=1.0):
+    """limitedLinear(k): limiter max(min(2r/k, 1), 0)."""
+    return limited_weights(psi, phi, lambda r: np.maximum(np.minimum(2.0 / max(k, SMALL) * r, 1.0), 0.0))
+
+
 def div(phi, phib, psi, scheme, bounded=True):
-    """Gauss convection fvm::div(phi, psi). scheme: 'upwind' | 'linearUpwind' | ('limitedLinear', k) | 'linear'."""
+    """Gauss convection fvm::div(phi, psi). scheme: 'upwind' | 'linearUpwind' | 'LUST' | ('limitedLinear', k) | 'linear'."""
     mesh = psi.mesh
     M = FvMatrix(psi)
     corr = None
@@ -293,7 +319,7 @@ def div(phi, phib, psi, scheme, bounded=True):
         w = upwind_weights(phi)
     elif scheme == "linear":
         w = mesh.weights
-    elif scheme == "linearUpwind":
+    elif scheme in ("linearUpwind", "LUST"):
         w = upwind_weights(phi)
         g, _ = fvc.grad(psi)
         o, n = mesh.owner[:mesh.nInternalFaces], mesh.neighbour
@@ -303,6 +329,8 @@ def div(phi, phib, psi, scheme, bounded=True):
             corr = np.where(phi > 0, _dot(dO, g[o]), _dot(dN, g[n]))
         else:
             corr = np.where((phi > 0)[:, None], _vdot(dO, g[o]), _vdot(dN, g[n]))
+        if scheme == "LUST":   # LUST: 0.75 linear + 0.25 linearUpwind
+            w, corr = 0.75 * mesh.weights + 0.25 * w, 0.25 * corr
     elif isinstance(scheme, tuple) and scheme[0] == "limitedLinear":
         w = limited_linear_weights(psi, phi, scheme[1])
     else:
