@@ -16,6 +16,9 @@ All notable changes to this project are documented here. The format follows
   were read past and the case ran as something else. A field relaxation factor (`relaxationFactors.fields`, or a
   factor written flat) is refused too: only `equations` is applied, so such a case ran with its pressure unrelaxed. An fvOption with `active no` is now skipped, and a convection
   scheme is found through `divSchemes default` as in OpenFOAM.
+- A GAMG pressure solve with a fixed iteration count (`minIter` equal to `maxIter`) is refused by name. The count is in
+  OpenFOAM's multigrid cycles and does not carry over to another preconditioner: the HPC conicalDiffuser case, which
+  sets 2, diverged at iteration 11 on the chips and at 13 on the CPU reference solver. With `relTol 0.1` on `p` it runs.
 - `controlDict` function objects: the ones that only write output are skipped and named in one line, also when
   their own includes or variables do not resolve without an OpenFOAM installation (windAroundBuildings stopped
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.

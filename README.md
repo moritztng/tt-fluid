@@ -195,6 +195,9 @@ with `ruff` and a full-history `gitleaks` scan.
   `velocityDampingConstraint` and `explicitPorositySource`. A case that asks for
   anything else is refused with the file, the key and the value, so a case that loads solves what its dictionaries
   state.
+- Linear solver tolerances are read from `fvSolution`. A GAMG pressure solve with a fixed iteration count
+  (`minIter` equal to `maxIter`, as the HPC conicalDiffuser case sets) is refused: the count is in OpenFOAM's
+  multigrid cycles, and tt-fluid's preconditioner needs more of its own. Give `p` a `relTol` instead (0.1 for that case).
 - `controlDict` function objects that only write output (sampling, probes, images, `coded` that reads) are skipped
   and named in one line at start. `forces` and `forceCoeffs` are read by `--forces`. Those that change the solution or
   end the run (`runTimeControl`, `abort`, `setTimeStep`, `timeActivatedFileUpdate`, `setFlow`, `limitFields`, `coded`

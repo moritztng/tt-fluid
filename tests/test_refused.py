@@ -63,6 +63,7 @@ ENTRIES = [
     (SCHEMES, "default         Gauss linear corrected;", "default none; laplacian(nuEff,U) Gauss linear corrected;",
      "laplacianSchemes / snGradSchemes for p none"),
     (SOLUTION, "relaxationFactors\n{", "relaxationFactors\n{\n    fields { U 0.7; }", "relaxationFactors fields U 0.7"),
+    (SOLUTION, "tolerance       1e-06;\n        relTol          0.1;", "minIter 2; maxIter 2;", "solvers p maxIter 2 with minIter 2"),
     (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 0; momentumPredictor no;", "SIMPLE momentumPredictor no"),
     (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 0; frozenFlow yes;", "SIMPLE frozenFlow yes"),
     ("system/fvOptions", None, OPTION % "momentumSource { type meanVelocityForce; selectionMode all; fields (U); Ubar (10 0 0); }",
@@ -262,3 +263,10 @@ def test_each_model_refuses_by_its_own_fields(tmp_path, model):
     f.write_text(stock.replace("div(phi,k)      $turbulence;", "div(phi,k) bounded Gauss vanLeer;")
                  .replace("div(phi,omega)  $turbulence;", "div(phi,omega) bounded Gauss vanLeer;"))
     assert [r[1] for r in refusals(case, transported=("U",) + own)] == ["divSchemes div(phi,k)"] * ("k" in own)
+
+
+def test_a_capped_pressure_solve_that_can_end_on_tolerance_is_not_refused(tmp_path):
+    from ttfluid.solver.supported import refusals
+    case = _case(tmp_path, SOLUTION, "relTol          0.1;\n        smoother        GaussSeidel;",
+                 "relTol 0.1; minIter 1; maxIter 50;\n        smoother        GaussSeidel;")
+    assert refusals(case) == []

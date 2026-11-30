@@ -292,6 +292,16 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     if not re.fullmatch(r"\d+", n):
         out.append(("system/fvSolution", "SIMPLE nNonOrthogonalCorrectors", n, "an integer >= 0"))
 
+    # An iteration count that the tolerance cannot end is a count of OpenFOAM's multigrid cycles. The pressure solve
+    # here has another preconditioner, and at such a count it does less per iteration (conicalDiffuser diverges).
+    for name in ("p", "pFinal") if transient else ("p",):
+        d = lookup(sol.get("solvers", {}), name) or {}
+        pre = d.get("preconditioner", "")
+        gamg = "GAMG" in (_words(d.get("solver", "")), _words(pre.get("preconditioner", "") if isinstance(pre, dict) else pre))
+        if gamg and "maxIter" in d and int(_words(d.get("minIter", "0"))) >= int(_words(d["maxIter"])):
+            out.append(("system/fvSolution", f"solvers {name} maxIter", f"{_words(d['maxIter'])} with minIter {_words(d['minIter'])}",
+                        "a GAMG pressure solve that ends on tolerance or relTol"))
+
     for f, name, typ, d in fv_options(case):
         c = d.get(f"{typ}Coeffs", d)
         mode = _words(c.get("selectionMode", d.get("selectionMode", "all")))
