@@ -1,5 +1,6 @@
 """The transient solvers against OpenFOAM v2412, every linear solve to 1e-14: icoFoam (PISO; Euler and backward) on the
 cavity tutorial, pisoFoam and pimpleFoam with k-omega SST on pitzDaily; and the stock cavity run to its end time."""
+import re
 import shutil
 from pathlib import Path
 
@@ -258,11 +259,11 @@ def _set_les(case, model, coeffs=""):
         shutil.copy(ROOT / "cases" / "pitzDaily" / "0" / "k", case / "0" / "k")
 
 
-def _les_error(case, model="Smagorinsky", coeffs=""):
+def _les_error(case, model="Smagorinsky", coeffs="", ref=None):
     _set_les(case, model, coeffs)
     s = PimpleFoam(case, backend="ell", **QUIET)
     s.ops.krylov = _direct
-    ref = np.load(DATA / "pitz_les" / LES_REF[model])
+    ref = np.load(DATA / "pitz_les" / (ref or LES_REF[model]))
     for _ in range(2):
         s.step()
     return {n: maxrel(x.internal, ref[n]) for n, x in (("U", s.U), ("p", s.p), ("nut", s.turb.nut))}
@@ -292,6 +293,22 @@ def test_les_model_or_delta_not_implemented_is_refused(pitz_les, old, new, error
     f.write_text(f.read_text().replace(old, new))
     with pytest.raises(error, match=says):
         PimpleFoam(pitz_les, backend="ell", **QUIET)
+
+
+def _set_div_u(case, scheme):
+    f = case / "system" / "fvSchemes"
+    text, n = re.subn(r"div\(phi,U\)[^;]*;", f"div(phi,U) Gauss {scheme} grad(U);", f.read_text())
+    assert n == 1
+    f.write_text(text)
+
+
+@pytest.mark.parametrize("scheme", ["LUST", "linearUpwind"])
+def test_lust_convection_against_openfoam(pitz_les, scheme):
+    """div(phi,U) Gauss LUST grad(U), the scheme of OpenFOAM's LES tutorials: 0.75 linear and 0.25 linearUpwind.
+    Two steps of the Smagorinsky case run with it in OpenFOAM v2412; linearUpwind is the control."""
+    _set_div_u(pitz_les, scheme)
+    err = _les_error(pitz_les, ref="step2_lust_v2412.npz")
+    assert (max(err.values()) < 1e-9) == (scheme == "LUST") and (scheme == "LUST" or err["U"] > 1e-2)
 
 
 def test_les_wale_against_openfoam(pitz_les):
@@ -430,17 +447,31 @@ def test_backward_on_the_device_program(cavity, scheme, ok):
 def test_les_on_the_device_program(pitz_les, model, ck, ok):
     """The traced program (fp32, emulator) after 2 steps against OpenFOAM's nut: the model is arithmetic on grad U,
     no solve. The same program with another model coefficient is the control (Ck cancels in WALE's nut, so Cw)."""
+    _set_les(pitz_les, model, f"{model}Coeffs {{ {ck}; }}" if ck else "")
+    err = _les_emulated_error(pitz_les, LES_REF[model])["nut"]
+    print(model, ck, err)
+    assert (err < 5e-4) == ok and (ok or err > 1e-2)
+
+
+def _les_emulated_error(case, ref):
+    """Two steps of the LES case on the emulator of the device program (fp32, solves to 1e-7) against OpenFOAM."""
     from ttfluid.resident.machine import Machine
     from ttfluid.resident.memu import MachineEmu
     from ttfluid.resident.program import build
 
-    f = pitz_les / "system" / "fvSolution"
+    f = case / "system" / "fvSolution"
     f.write_text(f.read_text().replace("1e-14", "1e-7"))
-    _set_les(pitz_les, model, f"{model}Coeffs {{ {ck}; }}" if ck else "")
-    s = PimpleFoam(str(pitz_les), backend="ell", dtype=np.float32, **QUIET)
+    s = PimpleFoam(str(case), backend="ell", dtype=np.float32, **QUIET)
     me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
     me.run()
-    ref = np.load(DATA / "pitz_les" / LES_REF[model])["nut"]
-    err = maxrel(np.asarray(me.state()["nut"], float).reshape(ref.shape), ref)
-    print(model, ck, err)
-    assert (err < 5e-4) == ok and (ok or err > 1e-2)
+    ref, st = np.load(DATA / "pitz_les" / ref), me.state()
+    return {f: maxrel(np.asarray(st[f], float).reshape(ref[f].shape), ref[f]) for f in ("U", "nut")}
+
+
+@pytest.mark.parametrize("scheme", ["LUST", "linearUpwind"])
+def test_lust_on_the_device_program(pitz_les, scheme):
+    """Graded on nut like the models above (U is 4.6e-4 here, the fp32 CPU solver 3.6e-4: the impulsive start)."""
+    _set_div_u(pitz_les, scheme)
+    err = _les_emulated_error(pitz_les, "step2_lust_v2412.npz")
+    print(scheme, err)
+    assert (err["nut"] < 5e-4) == (scheme == "LUST") and (scheme == "LUST" or err["U"] > 1e-2)
