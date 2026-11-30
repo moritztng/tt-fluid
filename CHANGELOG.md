@@ -14,6 +14,11 @@ All notable changes to this project are documented here. The format follows
   scheme is found through `divSchemes default` as in OpenFOAM.
 
 ### Added
+- Turbulence models beside k-omega SST: k-epsilon, realizable k-epsilon, Spalart-Allmaras and laminar flow, in the
+  reference solver and on the device. `RASModel` or `simulationType laminar` in `constant/turbulenceProperties`
+  selects one, and the stock simpleFoam pitzDaily tutorial (k-epsilon) runs as shipped. Each model matches OpenFOAM
+  v2412 to 1e-9 over single iterations; converged pitzDaily on a Blackhole chip against OpenFOAM is in
+  `docs/accuracy.md` section 2b.
 - A measured whole-Galaxy cost row: 16 HPC_motorbike Small cases at once on the 32 chips of a Blackhole Galaxy in
   333.3 s, $0.0465 per case, 2.00x cheaper than an H100 server with eight cases per GPU ($0.0930). Raw logs, clocks,
   power and eight graded histories (Cd -4.2 +- 4.7 counts against the 12.5 bar) are in

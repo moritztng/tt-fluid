@@ -72,7 +72,7 @@ started from OpenFOAM v2412's own iteration-1 fields agree with OpenFOAM to bett
 magnitude. For Spalart-Allmaras and realizable k-epsilon the reference is OpenFOAM restarted from its iteration 1, because
 OpenFOAM recomputes the eddy viscosity at start-up and its continuous run differs from its own restart by 1e-5.
 
-k-epsilon, Spalart-Allmaras and laminar flow run on the device. Converged pitzDaily on one Blackhole chip (AICLK
+k-epsilon, realizable k-epsilon, Spalart-Allmaras and laminar flow run on the device. Converged pitzDaily on one Blackhole chip (AICLK
 1350 MHz) against OpenFOAM v2412 fp64 on the same mesh; the pressure drop is the mean inlet pressure (the outlet is
 at zero), the reattachment length is taken on the lower wall:
 
@@ -80,12 +80,15 @@ at zero), the reattachment length is taken on the lower wall:
 |---|---|---|---|---|
 | k-epsilon, the tutorial as shipped | stops at 281 | stops at 277 | -2.0 % | +0.6 % |
 | k-epsilon, 2000 iterations each | | | +0.015 % | -0.014 % |
+| realizable k-epsilon, the tutorial with the model switched | stops at 257 | stops at 270 | -4.6 % | +0.3 % |
+| realizable k-epsilon, 2000 iterations each | | | -0.11 % | -0.12 % |
 | Spalart-Allmaras | stops at 522 | 800 iterations | +0.19 % | +0.14 % |
 | laminar, viscosity 1e-3 | stops at 253 | stops at 250 | -0.24 % | +0.08 % |
 
 The tutorial's residualControl (1e-3) stops a run while the answer still moves by about 1 %: OpenFOAM's own state at
 iteration 281 is 0.8 % in pressure drop and 1.3 % in reattachment length away from its state at 2000. Run that long,
-the device and OpenFOAM agree to 0.015 %. With Spalart-Allmaras the pressure residual of this case hovers at 1e-2,
+the device and OpenFOAM agree to 0.015 %. Realizable k-epsilon is the same story with a larger open margin: OpenFOAM's
+state at its stop is 3.7 % in pressure drop from its state at 2000 iterations, and at 2000 the two agree to 0.12 %. With Spalart-Allmaras the pressure residual of this case hovers at 1e-2,
 the stopping threshold, in OpenFOAM as on the device (1.1e-2 and 1.3e-2), so the device run does not stop by itself;
 set the iteration count. Laminar pitzDaily does not reach a steady state at the tutorial's viscosity, so that row uses
 a viscosity of 1e-3.
