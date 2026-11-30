@@ -325,13 +325,24 @@ def test_field_average_against_openfoam(pitz_les):
     assert maxrel(s.U.internal, ref["UMean"]) > 1e-2
 
 
-def test_field_average_is_refused_by_the_device_program(pitz_les):
+def test_field_average_on_the_device_program(pitz_les):
+    """The means as state of the traced program (fp32, emulator): UMean after three steps against OpenFOAM's file.
+    The instantaneous U of the same state is the control."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
     from ttfluid.resident.program import build
 
     f = pitz_les / "system" / "controlDict"
     f.write_text(f.read_text() + AVERAGE % "")
-    with pytest.raises(NotImplementedError, match="fieldAverage"):
-        build(PimpleFoam(str(pitz_les), backend="ell", dtype=np.float32, **QUIET), 1)
+    f = pitz_les / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    s = PimpleFoam(str(pitz_les), backend="ell", dtype=np.float32, **QUIET)
+    me = MachineEmu(Machine(build(s, 3), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    st, ref = me.state(), np.load(DATA / "pitz_les" / "step3_means_v2412.npz")
+    err = {n: maxrel(np.asarray(st[n], float).reshape(ref[n].shape), ref[n]) for n in ("UMean", "UPrime2Mean", "pMean")}
+    print(err)
+    assert err["UMean"] < 5e-4 and maxrel(np.asarray(st["U"], float).reshape(ref["UMean"].shape), ref["UMean"]) > 1e-2
 
 
 def test_field_average_with_a_window_is_refused(pitz_les):

@@ -34,7 +34,7 @@ def field_averages(control, known=("U", "p")):
 
 def _sqr(x):
     """x x: the square of a scalar field, the symmTensor (xx xy xz yy yz zz) of a vector field."""
-    if x.ndim == 1:
+    if np.ndim(x) == 1:
         return x * x
     return np.stack([x[:, i] * x[:, j] for i in range(3) for j in range(i, 3)], axis=1)
 
@@ -156,11 +156,15 @@ class PimpleFoam(SimpleFoam):
             self.average()
         return res
 
+    average_weight = None
+
     def average(self):
         """fieldAverage after a step: mean = a mean + b x with b = deltaT / (time averaged so far), a = 1 - b, and
         prime2Mean = a (prime2Mean + mean mean) + b x x - (new mean) (new mean)."""
-        self.averaged_time += self.deltaT
-        b = self.deltaT / self.averaged_time
+        b = self.average_weight          # the device program's: 1 / (steps done + 1), its time step being fixed
+        if b is None:
+            self.averaged_time += self.deltaT
+            b = self.deltaT / self.averaged_time
         a = 1.0 - b
         for name, (mean, prime2) in self.averages.items():
             x = getattr(self, name).internal
