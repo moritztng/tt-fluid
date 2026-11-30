@@ -23,11 +23,12 @@ def host_any(a, cells=None):
 class TracedOps(EllOps):
     """EllOps over traced arrays: same constants, traced Krylov solves, boundary slots as gathers."""
 
+    reported = staticmethod(lambda: True)  # build(): is the solve being traced one the history row reports?
+
     def __init__(self, ops, tr, pspace):
         self.__dict__.update(ops.__dict__)
         self.tr, self.pspace = tr, pspace
         self.perfs, self._bsl = [], {}     # _bsl: each patch's (cells, slots, positions) for bslots
-        self.reported = lambda: True       # build(): is the solve being traced one the history row reports?
 
     def ddt(self, field, rDeltaT, old, c=1.0):
         if not isinstance(c, T):
