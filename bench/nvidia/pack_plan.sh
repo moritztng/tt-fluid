@@ -18,8 +18,10 @@
 #        CASE (mbs_np1), APP (simpleFoam), DICT (mbs), FO (1): another case directory, solver, fvSolution.spuma.<DICT>
 #        family and function object (spuma_run.sh). DICT=- keeps the case's own fvSolution and allows no variant.
 #        BRAE=1 runs every cell with brae (spuma_run.sh); SPUMA and BFX name another bundle under /opt and its fix lib.
-#        A CELLS entry env:<BRAE|SPUMA|BFX>=<value> sets that for the cells after it (empty value = back to the
+#        A CELLS entry env:<BRAE|SPUMA|BFX|KE|KET>=<value> sets that for the cells after it (empty value = back to the
 #        default), so one plan compares solvers on one box. Tags: B_ for brae, P<x>_ for bundle spuma<x> other than spumaS.
+#        env:KE=<ke-dir> makes the cells after it kEpsilon restarts (ke_run.sh: KET SST its, default 100, the switch,
+#        kEpsilon up to <its>; tag suffix _ke), also settable as env:KET=<n>.
 #        pack_plan.sh --check                            checks CELLS and exits (rc 1 and a PLAN-FAILED line on a bad cell)
 # GPUS="0 1 ... 7" fills a whole box: a cell then runs k cases on EACH listed GPU in one batch (cases _c0.. in GPU
 # order), so the makespan carries the shared host; per_case stays makespan / k, the per-GPU figure the price uses. One
@@ -40,7 +42,7 @@ stamp() { echo "[$(date -u +%FT%TZ)] $*"; }
 # PLAN-END line, and a variant without its dictionary ran the baseline under the variant's name.
 for c in $CELLS; do
   [ $c = auto ] && continue
-  [[ $c =~ ^env:(BRAE|SPUMA|BFX)=[A-Za-z0-9_./-]*$ ]] && continue
+  [[ $c =~ ^env:(BRAE|SPUMA|BFX|KE|KET)=[A-Za-z0-9_./-]*$ ]] && continue
   [[ $c =~ ^[0-9]+:(mps|off|mpi)(:[A-Za-z0-9_-]*(:[0-9]*(:[0-9]*(:[A-Za-z0-9_]*)?)?)?)?$ ]] ||
     { stamp "PLAN-FAILED: bad cell $c, want <k>:<mps|off|mpi>[:<variant>[:<its>[:<need-s>[:<case>]]]]"; exit 1; }
   IFS=: read -r _ _ cv _ <<< "$c"; [ "$cv" = - ] && cv=
@@ -61,11 +63,12 @@ if [ -n "${CPG:-}" ]; then
 fi
 
 cell() {
-  local k=$1 mode=$2 var=${3:-} it=${4:-$IT} need=${5:-${NEED:-$(( 400 + 500 * $1 ))}} cs=$CASE${6:+_$6} rep=${7:-1} tag fvs L pool g i f j=0 pids=() ta tb div=$1 tot PSN=$APP
+  local k=$1 mode=$2 var=${3:-} it=${4:-$IT} need=${5:-${NEED:-$(( 400 + 500 * $1 ))}} cs=$CASE${6:+_$6} rep=${7:-1} tag fvs L pool g i f j=0 pids=() ta tb div=$1 tot PSN=$APP RUN=spuma_run.sh
   [ "$var" = - ] && var=
   tag=P; [ "${SPUMA:-spumaS}" = spumaS ] || tag=P${SPUMA#spuma}; [ -n "${BRAE:-}" ] && tag=B && PSN=brae
   tag=${tag}_${mode}_k$k${var:+_$var}; fvs=$(dict "$var"); [ $it != $IT ] && tag=${tag}_it$it
   [ -n "${6:-}" ] && tag=${tag}_$6
+  [ -n "${KE:-}" ] && tag=${tag}_ke && RUN=ke_run.sh
   [ $rep -gt 1 ] && tag=${tag}_r$rep
   tot=$(( k * NG )); [ $mode = mpi ] && cs=${cs/_np1/}_np$k && div=1 && tot=1
   [ -d $W/$cs/system ] || { stamp "$tag skipped, no case $W/$cs"; return; }
@@ -86,12 +89,12 @@ cell() {
   if [ $mode = mpi ]; then   # one case, k ranks; SPUMA spreads the ranks over the visible GPUs
     clone
     CUDA_VISIBLE_DEVICES=${GS// /,} NP=$k SPUMA=${SPUMA:-spumaS} BFX=${BFX:-$W/libspumaBoundFix_spdp.so} timeout -s TERM $L \
-      bash $H/spuma_run.sh $R $it $pool "$fvs" $FO ${WRITE:+$it} > $W/run_${tag}_c$j.out 2>&1 &
+      bash $H/$RUN $R $it $pool "$fvs" $FO ${WRITE:+$it} > $W/run_${tag}_c$j.out 2>&1 &
     pids+=($!)
   else for g in $GS; do gi=$((gi+1)); for i in $(seq 1 $k); do
     clone
     CUDA_VISIBLE_DEVICES=$g SPUMA=${SPUMA:-spumaS} BFX=${BFX:-$W/libspumaBoundFix_spdp.so} ${PIN[$gi]:+taskset -c ${PIN[$gi]}} timeout -s TERM $L \
-      bash $H/spuma_run.sh $R $it $pool "$fvs" $FO ${WRITE:+$it} > $W/run_${tag}_c$j.out 2>&1 &
+      bash $H/$RUN $R $it $pool "$fvs" $FO ${WRITE:+$it} > $W/run_${tag}_c$j.out 2>&1 &
     pids+=($!); j=$((j+1))
   done; done; fi
   ta=$(date +%s.%N)
@@ -126,7 +129,7 @@ print("CELL", tag, f"{tb-ta:.1f}", f"per_case={(tb-ta)/k:.1f}", f"ok={sum(i == I
       f"util_mean={st.mean(u):.1f}%", f"sm_median={srt[len(srt)//2]:.0f}MHz", f"sm_at_max={100*sum(x >= max(sm) for x in sm)/len(sm):.0f}%",
       f"gpu_mem_max={max(mem):.0f}MiB", f"host_rss_max={open(f'{W}/rss_{tag}.txt').read().strip()}MiB")
 EOF
-  cat $W/${tag}_c[0-9]*/summary.txt
+  cat $W/${tag}_c[0-9]*/*summary.txt
   for R in $W/${tag}_c[0-9]*; do rm -rf $R/[0-9]* $R/constant $R/processor[0-9]*; done   # keep logs and postProcessing
 }
 

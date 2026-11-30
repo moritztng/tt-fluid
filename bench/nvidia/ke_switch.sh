@@ -26,4 +26,5 @@ open(f"{d}/epsilon", "wb").write(t[:m.start()] + b"internalField   nonuniform Li
                                  + e.astype(f"<f{w // 8}").tobytes() + b")\n;" + t[m.end():])
 print(f"epsilon written: {len(e)} cells, min {e.min():.4g} max {e.max():.4g}, scalar={w}")
 PY
-cp "$KE/turbulenceProperties" "$C/constant/"; cp "$KE/fvSchemes" "$C/system/"
+# pack_plan.sh hardlinks constant/ from the source case: replace the file, never write through the link
+cp --remove-destination "$KE/turbulenceProperties" "$C/constant/"; cp --remove-destination "$KE/fvSchemes" "$C/system/"
