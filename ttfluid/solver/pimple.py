@@ -73,6 +73,8 @@ class _StepResiduals(dict):
 class PimpleFoam(SimpleFoam):
     """The solver controlDict's `application` names (icoFoam, pisoFoam or pimpleFoam), one `step()` per time step."""
 
+    outer_control = ()      # PIMPLE's residualControl entries, read by the solvers that take it (rhoPimpleFoam)
+
     def __init__(self, case, application=None, **kw):
         from .simple import Case
         c = Case(case)
@@ -106,7 +108,7 @@ class PimpleFoam(SimpleFoam):
         alg = self.case.solution[self.algorithm]
         self.nCorr = int(_scalar(alg.get("nCorrectors"), 1))
         self.nOuter = int(_scalar(alg.get("nOuterCorrectors"), 1)) if self.algorithm == "PIMPLE" else 1
-        self.outer_control, self._outer_ini = [], {}      # set by the solvers that take PIMPLE's residualControl
+        self._outer_ini = {}
         self.momentumPredictor = alg.get("momentumPredictor", ["yes"])[0] in ("yes", "true", "on")
         self.ddt = self.case.schemes["ddtSchemes"]["default"][0]
         if self.ddt not in ("Euler", "backward"):
