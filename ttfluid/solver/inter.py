@@ -213,7 +213,26 @@ class InterFoam(PimpleFoam):
         self.deltaN = 1e-8 / np.cbrt(m.V.mean())
         self.time, self.t = 0, _scalar(c.control.get("startTime"), 0.0)
         self.averages, self.means, self.averaged_time = field_averages(c.control, known=("U",)), {}, 0.0
+        self.correct_phi()
         self.mixture()
+
+    def correct_phi(self):
+        """initCorrectPhi.H: at every start, a restart included, interFoam makes the flux it starts from divergence-free
+        with a potential (CorrectPhi with coefficient 1: pcorr is zero where p_rgh fixes its value and zeroGradient
+        elsewhere, solved with the pcorr entry). A flux written after tight solves is left as it is to round-off; one
+        from a loose solve, or the flux of an inlet velocity into a fluid at rest, is not."""
+        ops, m = self.ops, self.mesh
+        if not any(b.fixes_value for b in self.p_rgh.bc.values()):
+            return      # a closed domain: adjustPhi and a reference cell, which no case here needs yet
+        pc = VolField("pcorr", m, np.zeros(m.nCells), {k: ({"type": "fixedValue", "value": 0.0} if b.fixes_value else
+                                                           {"type": "zeroGradient"}) for k, b in self.p_rgh.bc.items()})
+        ops.lap_limit["pcorr"], ops.sn_limit["pcorr"] = ops.lap_limit["p_rgh"], ops.sn_limit["p_rgh"]
+        one = ops.interp(np.ones(m.nCells))
+        for n in range(self.nNonOrth, -1, -1):
+            eqn = ops.laplacian(one, pc)
+            eqn.source = eqn.source + m.V * ops.surface_integrate(self.phi)
+            eqn.solve(self.case.solver_controls("pcorrFinal" if n == 0 else "pcorr"), symmetric=True)
+        self.phi = self.phi - eqn.flux()
 
     def fields(self):
         return [self.U, self.p_rgh, self.alpha]
