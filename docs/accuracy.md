@@ -1089,3 +1089,27 @@ closer to the serial run than that (2.5e-4, 1.9e-4, 9.8e-4). From OpenFOAM's con
 | nut | 7.0e-12 | 4e-12 |
 
 With `div(phi,k)` read as upwind instead of the tutorial's limitedLinear the same check reads k 1.5e-1 and fails.
+
+## 12. DDES turbulence models (`SpalartAllmarasDDES`, `kOmegaSSTDDES`)
+
+Both delayed detached-eddy simulation models (`SpalartAllmarasDDES` and `kOmegaSSTDDES`, with `cubeRootVol`,
+`maxDeltaxyz` and `maxDeltaxyzCubeRoot` deltas) run in the float64 host solver, on the fp32 emulator and on the
+device (`tests/test_ddes.py`).
+
+In double precision, two `pimpleFoam` time steps started from OpenFOAM v2412's own developed state with linear
+tolerances at 1e-14 agree with OpenFOAM v2412 to 8.4e-12 or better on every field across both `face` and `ell`
+backends and all three delta definitions (bar 1e-9). Forcing the shielding function `fd` to zero (pure RANS length
+scale) fails that check by six orders of magnitude (nut 2.5e-2 for `SpalartAllmarasDDES`, k 1.7e-2 for
+`kOmegaSSTDDES`).
+
+On one Blackhole Galaxy chip (AICLK 1350 MHz, three runs each), 100 `pimpleFoam` time steps at case tolerances
+(`p 1e-6`, `U`/`nuTilda`/`k`/`omega` `1e-7`) against OpenFOAM v2412 fp64 (bar 5e-4 max relative error per field):
+
+| case | cells | delta | U | p | turb1 | turb2 | nut | `--broken-arm no-ddes` |
+|---|---|---|---|---|---|---|---|---|
+| pitzDaily `SpalartAllmarasDDES` | 12,225 | `cubeRootVol` | 1.6e-5 | 4.1e-5 | 9.1e-5 (nuTilda) | - | 1.2e-4 | 2.32 (nut) fail |
+| pitzDaily `kOmegaSSTDDES` | 12,225 | `cubeRootVol` | 1.3e-5 | 7.1e-5 | 1.6e-5 (k) | 2.1e-5 (omega) | 6.5e-5 | 1.21 (k) fail |
+| 3D extruded pitzDaily `SpalartAllmarasDDES` | 48,900 | `maxDeltaxyz` | 1.7e-5 | 7.7e-5 | 5.6e-5 (nuTilda) | - | 6.6e-5 | 1.92 (nut) fail |
+
+Each chip run finishes in 2.0 s (`12k` cells) or 10.6 s (`49k` cells) of device time for 100 steps.
+
