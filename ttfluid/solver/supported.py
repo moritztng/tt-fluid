@@ -147,11 +147,12 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     sol = read_dict(case / "system/fvSolution")
     if transient:
         alg = sol.get("PIMPLE" if app == "pimpleFoam" else "PISO", {})
-        if app == "pimpleFoam" and float(_words(alg.get("nOuterCorrectors", "1"))) != 1:
-            out.append(("system/fvSolution", "PIMPLE nOuterCorrectors", _words(alg["nOuterCorrectors"]), 1))
-        adj = _words(read_dict(case / "system/controlDict").get("adjustTimeStep", "no"))
-        if adj in _TRUE:
-            out.append(("system/controlDict", "adjustTimeStep", adj, "no"))
+        if _words(alg.get("turbOnFinalIterOnly", "true")) not in _TRUE:
+            out.append(("system/fvSolution", f"{'PIMPLE' if app == 'pimpleFoam' else 'PISO'} turbOnFinalIterOnly",
+                        _words(alg["turbOnFinalIterOnly"]), "true"))
+        for key, v in sol.get("relaxationFactors", {}).get("fields", {}).items():      # p.relax() is not implemented
+            if float(_words(v)) != 1:
+                out.append(("system/fvSolution", f"relaxationFactors fields {key}", _words(v), 1))
     simple = {} if transient else sol.get("SIMPLE", {})
     for key, want in SIMPLE.items():
         if key in simple:

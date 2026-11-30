@@ -297,6 +297,12 @@ rounding: icoFoam on the cavity tutorial 2.1e-14 (Euler and backward), pisoFoam 
 pitzDaily 6.3e-13. These are tests (`tests/test_transient.py`, bar 1e-9), and so are their controls: with the old-time
 velocity dropped from the time derivative the same step is 0.43 off, and it fails.
 
+pimpleFoam with three outer correctors and the momentum equation relaxed by 0.7 (1 in the final corrector) follows
+OpenFOAM from the tutorial's initial fields to 1.3e-11 over five steps; with two correctors or without the relaxation
+it is more than 1e-4 off. With `adjustTimeStep yes` (maxCo 0.5) the CPU solver takes OpenFOAM's time steps (1.2e-5,
+5.42e-6, 5.59e-6 s, ...) to 2e-12 and its fields to 1.3e-10 over twelve steps, Euler and backward; a fixed step fails
+that test. The device runs the outer correctors and refuses the adjustable step.
+
 The backward scheme in the device program, on the emulator in fp32: the cavity after 5 steps is 1.9e-6 from
 OpenFOAM's backward run (bar 5e-6), and the same program with Euler is 2.5e-2 from it, which fails. The chip row is
 in the table below. With k-omega SST on pitzDaily the numpy solver in fp64 follows OpenFOAM's backward run over the
