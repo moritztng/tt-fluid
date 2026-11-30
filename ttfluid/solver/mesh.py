@@ -252,6 +252,12 @@ class Mesh:
                 emptyDirs += np.abs(Sf[s]).sum(0)
         self.solutionD = ~(emptyDirs > 0.5 * np.abs(emptyDirs).max()) if emptyDirs.any() else np.ones(3, bool)
 
+    def orthogonal_schemes(self):
+        """`orthogonal` laplacian and snGrad schemes: 1 / |d| on the internal faces and no correction. The patch
+        coefficients are the same in both forms (the patch delta is along the normal)."""
+        self.nonOrthDeltaCoeffs = self.deltaCoeffs.copy()
+        self.nonOrthCorrectionVectors = np.zeros_like(self.nonOrthCorrectionVectors)
+
     def merge_patches(self, runs):
         """Replace each run of consecutive patches (names, new name) by one patch over their faces. The face order
         is unchanged, so every face sum is the same; a device program then carries one boundary vector for the run
