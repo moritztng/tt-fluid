@@ -30,8 +30,8 @@ def test_shipped_case_loads(case):
 BREAK = {       # one edit to the passing case -> the verdict it must turn into
     "solver": ("system/controlDict", r"application\s+simpleFoam", "application pimpleFoam", "solver: pimpleFoam"),
     "model": ("constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", r"RASModel\1kEpsilon", "model: RAS kEpsilon"),
-    "patch": ("constant/polyMesh/boundary", r"type(\s+)patch;", r"type\1cyclic;", "patch: cyclic"),
-    "bc": ("0/U", r"type(\s+)fixedValue;", r"type\1flowRateInletVelocity;", "bc: flowRateInletVelocity"),
+    "patch": ("constant/polyMesh/boundary", r"type(\s+)patch;", r"type\1cyclicAMI;", "patch: cyclicAMI"),
+    "bc": ("0/U", r"type(\s+)fixedValue;", r"type\1codedFixedValue;", "bc: codedFixedValue"),
     "scheme": ("system/fvSchemes", r"linearUpwind grad\(U\)", "LUST grad(U)", "scheme: div LUST"),
     "nonOrth": ("system/fvSolution", r"nNonOrthogonalCorrectors\s+0", "nNonOrthogonalCorrectors 2",
                 "scheme: nNonOrthogonalCorrectors"),
@@ -46,10 +46,11 @@ def test_one_missing_feature_is_named(case, kind):
     assert r["verdict"] == verdict and r["unsupported"] == [verdict]
 
 
-def test_fvoption_and_mrf_are_named(case):
-    (case / "system/fvOptions").write_text("porous\n{\n    type explicitPorositySource;\n    active yes;\n}\n")
+def test_an_fvoption_is_named_and_mrf_and_porosity_are_not(case):
+    (case / "system/fvOptions").write_text("porous\n{\n    type explicitPorositySource;\n    active yes;\n}\n"
+                                           "disk\n{\n    type actuationDiskSource;\n    active yes;\n}\n")
     (case / "constant/MRFProperties").write_text("MRF1\n{\n    cellZone rotor;\n    active yes;\n}\n")
-    assert tc.census(case)["unsupported"] == ["fvOption: MRF", "fvOption: explicitPorositySource"]
+    assert tc.census(case)["unsupported"] == ["fvOption: actuationDiskSource"]
 
 
 def test_unbuilt_mesh_is_not_a_pass(case):
@@ -61,15 +62,15 @@ def test_unbuilt_mesh_is_not_a_pass(case):
 def test_fields_are_read_from_the_unbuilt_zero_directory(case, name):
     """A case that keeps its fields in 0.orig, 0.org or 0_orig until Allrun copies them still has them checked."""
     (case / "0").rename(case / name)
-    _sub(case / name / "U", r"type(\s+)fixedValue;", r"type\1flowRateInletVelocity;")
-    assert tc.census(case)["verdict"] == "bc: flowRateInletVelocity"
+    _sub(case / name / "U", r"type(\s+)fixedValue;", r"type\1codedFixedValue;")
+    assert tc.census(case)["verdict"] == "bc: codedFixedValue"
 
 
 def test_a_feature_the_census_misses_still_fails_the_load(case, monkeypatch):
-    """With the patch check switched off, a cyclic case must still not pass: the solver itself refuses it."""
-    _sub(case / "constant/polyMesh/boundary", r"type(\s+)patch;", r"type\1cyclic;")
-    _sub(case / "0/U", r"type(\s+)fixedValue;", r"type\1cyclic;")
-    monkeypatch.setattr(tc, "PATCHES", tc.PATCHES | {"cyclic"})
+    """With the patch check switched off, a cyclicAMI case must still not pass: the solver itself refuses it."""
+    _sub(case / "constant/polyMesh/boundary", r"type(\s+)patch;", r"type\1cyclicAMI;")
+    _sub(case / "0/U", r"type(\s+)fixedValue;", r"type\1cyclicAMI;")
+    monkeypatch.setattr(tc, "PATCHES", tc.PATCHES | {"cyclicAMI"})
     assert tc.census(case)["verdict"].startswith("load: ")
 
 
