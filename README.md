@@ -3,11 +3,11 @@
 [![CI](https://github.com/moritztng/tt-fluid/actions/workflows/ci.yml/badge.svg)](https://github.com/moritztng/tt-fluid/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-**tt-fluid runs OpenFOAM's steady incompressible solver (simpleFoam, k-omega SST) entirely on Tenstorrent chips.** It
-reads an ordinary OpenFOAM case directory and runs every SIMPLE iteration on the device: momentum assembly, the
-turbulence model, all four linear solves and the flux correction. It writes the fields back as OpenFOAM time directories.
-OpenFOAM is not needed at run time. The same program also runs on a CPU emulator, which needs no hardware and follows the
-device closely but not bit for bit.
+**tt-fluid runs OpenFOAM's steady incompressible solver (simpleFoam with k-omega SST, k-epsilon or Spalart-Allmaras
+turbulence) entirely on Tenstorrent chips.** It reads an ordinary OpenFOAM case directory and runs every SIMPLE
+iteration on the device: momentum assembly, the turbulence model, all four linear solves and the flux correction. It
+writes the fields back as OpenFOAM time directories. OpenFOAM is not needed at run time. The same program also runs on a
+CPU emulator, which needs no hardware and follows the device closely but not bit for bit.
 
 On the OpenFOAM HPC benchmark's motorbike case (HPC_motorbike Small: 8.66 M cells, 800 SIMPLE iterations), a
 32-chip Tenstorrent Blackhole Galaxy runs 16 cases at once in 334 s, **$0.047 per case**. An 8x H100 SXM server running
