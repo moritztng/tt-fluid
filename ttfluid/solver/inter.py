@@ -165,6 +165,7 @@ class InterFoam(PimpleFoam):
         self.deltaN = 1e-8 / np.cbrt(m.V.mean())
         self.time, self.t = 0, _scalar(c.control.get("startTime"), 0.0)
         self.averages, self.means, self.averaged_time = field_averages(c.control, known=("U",)), {}, 0.0
+        self.damping, self.mean_force = [], None      # no fvOption with interFoam (supported.check)
         self.mixture()
 
     def fields(self):
