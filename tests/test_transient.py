@@ -223,7 +223,10 @@ def test_outer_correctors_on_the_device_program(pitz_rest, outer):
     f = pitz_rest / "system" / "fvSolution"
     f.write_text(f.read_text().replace("1e-14", "1e-7"))
     s = PimpleFoam(str(pitz_rest), backend="ell", dtype=np.float32, **QUIET)
-    me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
+    prog = build(s, 2)
+    # the kernel's history row holds 15 values: the row carries the final corrector's solves, not all three's
+    assert len(prog.outs) == len(set(prog.outs)) <= 15 and sum(o.startswith("its") for o in prog.outs) == 6
+    me = MachineEmu(Machine(prog, s.mesh, 16, log=lambda *a: None))
     me.run()
     ref, st = np.load(DATA / "pitz_pimple" / "outer3r_step2_v2412.npz"), me.state()
     err = {f: maxrel(np.asarray(st[f], float).reshape(ref[f].shape), ref[f]) for f in ("U", "p", "nut")}
