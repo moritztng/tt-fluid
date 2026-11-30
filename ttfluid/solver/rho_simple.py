@@ -246,7 +246,8 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
 
     def __init__(self, case, **kw):
         if not self.device and np.dtype(kw.get("dtype", np.float64)) != np.float64:
-            raise NotImplementedError("buoyantSimpleFoam: the float64 host solver only, the device program is not built")
+            raise supported.Refused(case, [("system/controlDict", "application", "buoyantSimpleFoam",
+                                            "the float64 host solver only (dtype=numpy.float64)")])
         if np.dtype(kw.get("dtype", np.float64)) != np.float64 and "p_offset" not in kw:
             # single precision holds p and p_rgh less the case's pressure level: the flow is driven by about 1 Pa of 1e5
             kw["p_offset"] = self.device_level(case)

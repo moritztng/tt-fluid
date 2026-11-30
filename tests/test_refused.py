@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from conftest import set_model
+from ttfluid.solver import supported
 from ttfluid.solver.simple import SimpleFoam
 
 REPO = Path(__file__).parents[1]
@@ -157,7 +158,7 @@ def test_function_objects_that_only_write_are_skipped_by_name(tmp_path):
     """Sampling, images and profiling do not change the solution: they are named in one line and left out, also
     when their own includes and variables do not resolve here (windAroundBuildings takes a colour scheme from an
     OpenFOAM etc file), and so is `coded` that cannot write to the solver's state. A switched-off `abort` is not
-    refused; the same unresolved variable outside `functions` is an error as before."""
+    refused; the same unresolved variable outside `functions` refuses the case by file and variable."""
     funcs = ('#includeFunc streamlines\n probes1 { type probes; fields (p); probeLocations ((0 0 0)); }\n'
              ' img { type runTimePostProcessing; colours { ${../colourScheme/paraview}; } title "v${FOAM_API}"; }\n'
              ' prof { #includeEtc "caseDicts/profiling/parallel.cfg"\n detail 1; }\n off { type abort; enabled no; }\n'
@@ -169,8 +170,9 @@ def test_function_objects_that_only_write_are_skipped_by_name(tmp_path):
     assert s.case.control["endTime"] == ["2000"]
     f = case / CONTROL
     f.write_text(f.read_text().replace("endTime         2000;", "endTime $FOAM_API;"))
-    with pytest.raises(KeyError, match="FOAM_API"):
+    with pytest.raises(supported.Refused, match=r"system/controlDict: variable \$FOAM_API") as e:
         SimpleFoam(case, backend="ell", log=lines.append)
+    assert e.value.entries[0][:3] == ("system/controlDict", "variable", "$FOAM_API")
 
 
 def _cavity(tmp_path, file, old, new):
