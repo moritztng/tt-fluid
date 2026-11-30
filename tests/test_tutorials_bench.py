@@ -41,7 +41,7 @@ def test_tight_copy_changes_the_solves_the_count_and_the_start_only(tmp_path):
     d = tmp_path / "tight"
     tutorials.tighten(ROOT / "cases/pitzDaily", state, d, ranks=2)
     solution, control = (d / "system/fvSolution").read_text(), tutorials.supported.control(d)
-    assert "relTol 0;" in solution and "tolerance 1e-10;" in solution and "residualControlOff" in solution
+    assert "relTol 0;" in solution and f"tolerance {tutorials.TIGHT};" in solution and "residualControlOff" in solution
     assert "relTol          0.1" not in solution and (d / "0/marker").exists()
     assert [control[k][0] for k in ("startTime", "endTime", "writeInterval")] == ["0", str(tutorials.STEPS), str(tutorials.STEPS)]
     assert "numberOfSubdomains 2;" in (d / "system/decomposeParDict.tut").read_text()
