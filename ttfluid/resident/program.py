@@ -339,6 +339,7 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         state.append((name, c))
         return T(tr, space, c)
 
+    getattr(solver, "program_window", lambda n: None)(max_outer)     # state that is a table over the run's steps
     holders = []   # (name, get, set)
     for f in solver.fields():
         holders.append((f.name, (lambda f=f: f.internal), (lambda v, f=f: setattr(f, "internal", v)), cells))
@@ -527,7 +528,7 @@ def apply_state(solver, state, iterations):
     for f in solver.fields():
         f.internal = np.asarray(state[f.name], np.float64) + level.get(f.name, 0.0)
         for k, b in f.bc.items():
-            b.value = np.asarray(state[f"{f.name}.{k}"], np.float64) + level.get(f.name, 0.0)
+            b.value = np.asarray(state[f"{f.name}.{k}"], np.float64) + level.get(f"{f.name}.{k}", level.get(f.name, 0.0))
     solver.phi = state["phi"]
     for name, _, put, _ in getattr(solver, "state_holders", lambda: ())():
         put(np.asarray(state[name], np.float64))
