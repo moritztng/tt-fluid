@@ -1,0 +1,1 @@
+CELL 2026-11-30T10:06:10Z case=db1m cases=8 ranks=4 rep=1 load1_before=27.26 busy_before=0.6 load1_after=65.15 rc=0 app=interFoam ended=8/8 loop_makespan_s=3638.96 process_makespan_s=3640.05 steps=[8 cases x 600 steps ] loops_s=[3593.23 3596.52 3599.65 3603.54 3626.43 3629.83 3632.96 3638.96 ]

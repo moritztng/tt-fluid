@@ -314,9 +314,10 @@ class InterFoam(PimpleFoam):
         self.adjust = str(ctl.get("adjustTimeStep", ["no"])[0]) in ("yes", "true", "on")
         self.maxCo, self.maxAlphaCo = _scalar(ctl.get("maxCo"), 1.0), _scalar(ctl.get("maxAlphaCo"), 1.0)
         self.maxDeltaT = _scalar(ctl.get("maxDeltaT"), 1e15)
-        # writeControl adjustable: the step is stretched or cut so that a whole number of steps ends on a write time
-        self.write_interval = (_scalar(ctl["writeInterval"]) if ctl.get("writeControl", [""])[0] == "adjustable"
-                               else None)
+        # writeControl adjustable (alias adjustableRunTime): the step is stretched or cut so that a whole number of steps
+        # ends on a write time
+        self.write_interval = (_scalar(ctl["writeInterval"])
+                               if ctl.get("writeControl", [""])[0] in ("adjustable", "adjustableRunTime") else None)
         self.t_start, self.write_index = _scalar(ctl.get("startTime"), 0.0), 0
         # localEuler: every cell advances by its own time step, 1 / rDeltaT (VoF/setRDeltaT.H; defaults as there)
         self.lts = c.schemes["ddtSchemes"]["default"][0] == "localEuler"

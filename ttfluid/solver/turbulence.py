@@ -146,16 +146,34 @@ class KLowReWallFunction(FixedValue):
                                                 (("Ceps2", 1.9), ("Ck", -0.416), ("Bk", 8.366), ("C", 11.0)))
 
 
-class TurbulentIntensityKineticEnergyInlet(FixedValue):
+class _LaggedInlet(FixedValue):
+    """An inlet whose value follows another patch field (`source`). As OpenFOAM's inletOutlet family has it:
+    updateCoeffs, when the field's matrix is built, moves only the value the matrix's boundary coefficients take
+    (`ref`); the stored patch value, which every explicit operator reads (grad, and through it the laplacian's
+    non-orthogonal correction and the limited schemes), follows at evaluate(), after the solve."""
+    source = None
+    ref = None
+
+    def valueBoundaryCoeffs(self, w):
+        return (self.value if self.ref is None else self.ref).copy()
+
+    def gradientBoundaryCoeffs(self):
+        return self._dc() * (self.value if self.ref is None else self.ref)
+
+    def evaluate(self):
+        if self.ref is not None:
+            self.value = self.ref
+
+
+class TurbulentIntensityKineticEnergyInlet(_LaggedInlet):
     """turbulentIntensityKineticEnergyInlet on a patch where every face flows in: k = 1.5 (intensity |U|)^2 of the
     patch velocity. Set by the model at construction where that velocity is constant; where it moves (`source`: a
-    mass flow rate inlet) the file's value stands until the k matrix is built, as OpenFOAM's updateCoeffs has it."""
-    source = None      # the velocity's patch condition when it changes between iterations
+    mass flow rate inlet) the file's value stands until k is evaluated after its first solve."""
 
     def update_coeffs(self):
         if self.source is not None:
             Up = self.source.value
-            self.value = (1.5 * float(self.entry["intensity"]) ** 2) * (Up[:, 0] ** 2 + Up[:, 1] ** 2 + Up[:, 2] ** 2)
+            self.ref = (1.5 * float(self.entry["intensity"]) ** 2) * (Up[:, 0] ** 2 + Up[:, 1] ** 2 + Up[:, 2] ** 2)
 
 
 class TurbulentMixingLengthFrequencyInlet(FixedValue):
@@ -163,15 +181,15 @@ class TurbulentMixingLengthFrequencyInlet(FixedValue):
     the patch k, set by KOmegaSST at construction."""
 
 
-class TurbulentMixingLengthDissipationRateInlet(FixedValue):
+class TurbulentMixingLengthDissipationRateInlet(_LaggedInlet):
     """turbulentMixingLengthDissipationRateInlet on a patch where every face flows in: epsilon = Cmu^0.75 k^1.5 / L
-    of the patch k; at construction beside a constant k, at every update of epsilon's patches beside a moving one."""
-    source = None      # (k's patch condition, Cmu^0.75) when k's value changes between iterations
+    of the patch k's stored value; at construction beside a constant k, at every update of epsilon's patches beside
+    a moving one (`source`: k's patch condition and Cmu^0.75)."""
 
     def update_coeffs(self):
         if self.source is not None:
             kb, Cmu75 = self.source
-            self.value = (Cmu75 / float(self.entry["mixingLength"])) * kb.value ** 1.5
+            self.ref = (Cmu75 / float(self.entry["mixingLength"])) * kb.value ** 1.5
 
 
 REGISTRY = {"omegaWallFunction": OmegaWallFunction, "epsilonWallFunction": EpsilonWallFunction,
@@ -1148,10 +1166,12 @@ class KEpsilon(RAS):
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
-        # both floors follow SMALL of the scalar type, as an OpenFOAM build of that precision has them: the step
-        # divides by k (epsilon / k) and by epsilon (nut)
-        self.kMin = _floor(self.ras, "kMin", self._small())
-        self.epsilonMin = _floor(self.ras, "epsilonMin", self._small())
+        # RASModel.C: kMin and epsilonMin are SMALL unless the RAS dictionary sets them. Both keep the double-precision
+        # value in fp32: the epsilon of a slow buoyant flow lies below the single-precision SMALL (hotRoom 5e-9), and a
+        # floor of 1e-6 there takes k to its floor too and the walls go laminar. A cell left at the floor does in fp32
+        # what it does in fp64 (it recovers on squareBend and diverges on pitzDaily in both), unlike omega's.
+        self.kMin = _floor(self.ras, "kMin", SMALL)
+        self.epsilonMin = _floor(self.ras, "epsilonMin", SMALL)
         self.ewf, self.cornerWeights = self._wall_patches(self.epsilon)
         self.Cmu75 = self.Cmu ** 0.75
         self.bound(self.k, self.kMin)
@@ -1368,8 +1388,10 @@ class LESEddyViscosity(RAS):
     name = None
     coeffs = {}
 
-    def __init__(self, mesh, U, nu, case_dir, time="0", ops=None, div=None, relax=None):
-        self.mesh, self.U, self.nu = mesh, U, float(nu)
+    def __init__(self, mesh, U, nu, case_dir, time="0", ops=None, div=None, relax=None, fluid=None):
+        self.mesh, self.U, self.nu, self.fluid = mesh, U, None if nu is None else float(nu), fluid
+        if fluid is not None and not self.compressible:
+            raise NotImplementedError(f"{type(self).__name__} with a variable density")
         self.ops = ops or FaceOps(mesh)
         self.div, self.relax = div, relax
         les = _les_dict(case_dir)
@@ -1443,9 +1465,11 @@ class WALE(LESEddyViscosity):
 
 class KEqn(LESEddyViscosity):
     """OpenFOAM's one-equation model: ddt(k) + div(phi, k) - laplacian(nut + nu, k) = G - (2/3) div(U) k
-    - Ce sqrt(k) / delta k with G = nut (grad U && devTwoSymm(grad U)), and nut = Ck delta sqrt(k)."""
+    - Ce sqrt(k) / delta k with G = nut (grad U && devTwoSymm(grad U)), and nut = Ck delta sqrt(k). Under a
+    compressible solver every term carries the density and div(U) is the volumetric flux's."""
 
     name, coeffs = "kEqn", {"Ck": 0.094, "Ce": 1.048}
+    compressible = True
     solves = ("k",)
     kMin = SMALL
 
@@ -1462,15 +1486,15 @@ class KEqn(LESEddyViscosity):
         self.nut.correct_bc()
 
     def correct(self, phi, solver):
-        ops, k, nut = self.ops, self.k, self.nut
-        divU = ops.surface_integrate(phi)
+        ops, k, nut, rhow = self.ops, self.k, self.nut, self.rhow
+        divU = ops.surface_integrate(phi if self.fluid is None else ops.per(phi, ops.interp(self.fluid.rho, self.fluid.rho_b)))
         gU, gUb = ops.grad(self.U)
         Ck, Ce = self.coefficients(gU, gUb)
         G = nut.internal * _gbynu0(gU)
-        eq = self.transport(phi, k, nut.internal + self.nu, {n: b.value + self.nu for n, b in nut.bc.items()})
-        eq.source += ops.V * G
-        eq += ops.SuSp((2.0 / 3.0) * divU, k)
-        eq += ops.Sp(Ce * np.sqrt(k.internal) / self.delta.astype(k.internal.dtype), k)
+        eq = self.transport(phi, k, nut.internal + self.nuc(), {n: b.value + self.nub(n) for n, b in nut.bc.items()})
+        add_source(eq, ops.V * rhow(G))
+        eq += ops.SuSp(rhow((2.0 / 3.0) * divU), k)
+        eq += ops.Sp(rhow(Ce * np.sqrt(k.internal) / self.delta.astype(k.internal.dtype)), k)
         eq.relax(self.relax["k"])
         res = {"k": solver(eq, "k")}
         k.correct_bc()
@@ -1494,6 +1518,8 @@ class DynamicKEqn(KEqn):
     filtered field has its cell's value, and delta is SMALL on every patch, which only Ce's denominator sees (it
     makes Ce vanish in the cells on a patch). The differences S(a b) - S(a) S(b) cancel where the flow is smooth, so
     two fp64 implementations agree to about 1e-6 on k, not to rounding."""
+
+    compressible = False      # graded for constant density only
 
     name, coeffs = "dynamicKEqn", {}
 

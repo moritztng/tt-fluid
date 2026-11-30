@@ -55,7 +55,7 @@ def test_a_transient_les_case_is_not_named_missing(case):
 
 
 BREAK = {       # one edit to the passing case -> the verdict it must turn into
-    "solver": ("system/controlDict", r"application\s+simpleFoam", "application rhoPimpleFoam", "solver: rhoPimpleFoam"),
+    "solver": ("system/controlDict", r"application\s+simpleFoam", "application rhoCentralFoam", "solver: rhoCentralFoam"),
     "model": ("constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", r"RASModel\1LRR", "model: RAS LRR"),
     "patch": ("constant/polyMesh/boundary", r"type(\s+)patch;", r"type\1cyclicAMI;", "patch: cyclicAMI"),
     "bc": ("0/U", r"type(\s+)fixedValue;", r"type\1codedFixedValue;", "bc: codedFixedValue"),
@@ -127,9 +127,9 @@ def test_a_transient_case_is_listed_and_loaded_by_its_own_solver(tmp_path, capsy
 
 
 def test_one_case_is_listed_whatever_its_solver(case, capsys):
-    _sub(case / "system/controlDict", r"application\s+simpleFoam", "application rhoPimpleFoam")
+    _sub(case / "system/controlDict", r"application\s+simpleFoam", "application rhoCentralFoam")
     tc.main([str(case)])
-    assert capsys.readouterr().out.startswith("solver: rhoPimpleFoam")
+    assert capsys.readouterr().out.startswith("solver: rhoCentralFoam")
 
 
 def test_gaps_counts_what_one_feature_alone_unblocks():

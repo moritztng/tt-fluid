@@ -68,7 +68,7 @@ ENTRIES = [
     ("system/fvOptions", None, OPTION % "limitU { type velocityDampingConstraint; selectionMode cellZone; cellZone z; UMax 100; }",
      "limitU selectionMode cellZone"),
     (TRANSPORT, "transportModel  Newtonian;", "transportModel CrossPowerLaw;", "transportModel CrossPowerLaw"),
-    (CONTROL, "application     simpleFoam;", "application rhoPimpleFoam;", "application rhoPimpleFoam"),
+    (CONTROL, "application     simpleFoam;", "application rhoCentralFoam;", "application rhoCentralFoam"),
     (CONTROL, FUNCS, 'c { type coded; name c; codeExecute #{ mesh().lookupObjectRef<volVectorField>("U") *= 0.5; #}; }',
      "functions c type coded (lookupObjectRef)"),
     (CONTROL, FUNCS, "dt { type setTimeStep; deltaT 1; }", "functions dt type setTimeStep"),
@@ -240,18 +240,23 @@ def test_transient_laplacians_named_per_term(tmp_path):
     assert [k for _, k, *_ in refusals(case)] == ["laplacianSchemes / snGradSchemes for p"]
 
 
-def test_turb_on_final_iter_only_is_refused_only_where_it_changes_the_run(tmp_path):
-    """`turbOnFinalIterOnly no` corrects the turbulence model in every outer corrector. The solver corrects it once
-    per time step, which is the same run with one outer corrector or a laminar model (planarPoiseuille's form)."""
+def test_turb_on_final_iter_only_is_taken_where_the_solver_implements_it(tmp_path):
+    """`turbOnFinalIterOnly no` corrects the turbulence model in every outer corrector: pimpleFoam does it on the
+    host (the device program refuses it), pisoFoam and icoFoam ignore the key as OpenFOAM's pisoControl does."""
+    from ttfluid.solver.pimple import PimpleFoam
     from ttfluid.solver.supported import refusals
-    case = _cavity(tmp_path, "system/controlDict", "icoFoam", "pimpleFoam")
-    named = lambda: [k for _, k, *_ in refusals(case) if "turbOnFinalIterOnly" in k]
-    sol, model = case / "system/fvSolution", case / "constant/turbulenceProperties"
-    text = sol.read_text()
-    for outer, ras, want in ((1, True, []), (2, False, []), (2, True, ["PIMPLE turbOnFinalIterOnly"])):
-        sol.write_text(text + f"\nPIMPLE {{ nOuterCorrectors {outer}; turbOnFinalIterOnly no; }}\n")
-        model.write_text("simulationType RAS;\nRAS { RASModel kEpsilon; turbulence on; }\n" if ras else "simulationType laminar;\n")
-        assert named() == want, (outer, ras)
+    sol = "system/fvSolution"
+    for app, section in (("pimpleFoam", "PIMPLE"), ("icoFoam", "PISO")):
+        case = _cavity(tmp_path / app, "system/controlDict", "icoFoam", app)
+        f = case / "system/fvSchemes"
+        f.write_text(f.read_text().replace("div(phi,U)      Gauss linear;",
+                                           "div(phi,U) Gauss linear; div((nuEff*dev2(T(grad(U))))) Gauss linear;"))
+        f = case / sol
+        f.write_text(f.read_text() + f"\n{section} {{ nOuterCorrectors 2; nCorrectors 2; pRefCell 0; pRefValue 0; turbOnFinalIterOnly no; }}\n")
+        assert [k for _, k, *_ in refusals(case) if "turbOnFinalIterOnly" in k] == []
+        s = PimpleFoam(case, backend="ell", turbulence=False)
+        assert s.turb_every_outer == (app == "pimpleFoam")
+        assert s.program_refusals() == (["turbOnFinalIterOnly no"] if app == "pimpleFoam" else [])
 
 
 @pytest.mark.parametrize("app", ["icoFoam", "pimpleFoam", "simpleFoam", "interFoam"])

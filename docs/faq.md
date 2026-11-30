@@ -9,8 +9,8 @@ OpenCFD Ltd; this project is not affiliated with or endorsed by OpenCFD.
 **Which solvers and models are supported?**
 Steady incompressible SIMPLE/SIMPLEC (simpleFoam) on the device, with k-omega SST, k-epsilon, realizable k-epsilon,
 Spalart-Allmaras or laminar flow; the transient solvers icoFoam, pisoFoam and pimpleFoam; steady compressible
-rhoSimpleFoam for a perfect gas with k-omega SST, k-epsilon or laminar flow; and buoyantSimpleFoam for buoyant flow
-of the same gas. See the README's limitations for the details and
+rhoSimpleFoam and the transient rhoPimpleFoam for a perfect gas with k-omega SST, k-epsilon or laminar flow; and
+buoyantSimpleFoam and the transient buoyantPimpleFoam for buoyant flow of the same gas. See the README's limitations for the details and
 for boundary conditions.
 
 **Do I need a Tenstorrent card to try it?**
