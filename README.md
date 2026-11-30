@@ -180,11 +180,12 @@ with `ruff` and a full-history `gitleaks` scan.
 - `constant/MRFProperties` zones (constant omega) and a pressure pinned by `pRefCell`.
 - Porous zones: `explicitPorositySource` in fvOptions with the DarcyForchheimer or fixedCoeff model on a cellZone.
 - `relaxationFactors { fields { p } }` is applied, as are the equation factors.
-- Schemes: `Gauss linear` gradients (`cellLimited Gauss linear <k>` on a named field), `upwind`, `linear`,
+- Schemes: `Gauss linear` gradients (`cellLimited Gauss linear <k>` on a named field or as the default), `upwind`, `linear`,
   `linearUpwind`, `linearUpwindV`, `limitedLinear` and `limitedLinearV` convection, `Gauss linear` laplacians and
   snGrad with the `corrected`, `uncorrected`, `orthogonal` and `limited corrected <psi>` treatment of
   non-orthogonality, `nNonOrthogonalCorrectors`, and `ddtSchemes default Euler` in a steady case. Each is checked
-  against OpenFOAM v2412 on the CPU reference solver and has run on a card. The fvOptions read are
+  against OpenFOAM v2412 on the CPU reference solver and has run on a card (the limited gradient as default: CPU
+  reference solver so far). The fvOptions read are
   `velocityDampingConstraint` and `explicitPorositySource`. A case that asks for
   anything else is refused with the file, the key and the value, so a case that loads solves what its dictionaries
   state.

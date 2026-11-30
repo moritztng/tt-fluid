@@ -21,8 +21,8 @@ OPTION = "FoamFile { version 2.0; format ascii; class dictionary; object fvOptio
 ENTRIES = [
     (SCHEMES, "default         steadyState;", "default backward;", "ddtSchemes default backward"),
     (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default leastSquares;\n}\n\ndiv", "gradSchemes default leastSquares"),
-    (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default cellLimited Gauss linear 1;\n}\n\ndiv",
-     "gradSchemes default cellLimited Gauss linear 1"),
+    (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default cellMDLimited Gauss linear 1;\n}\n\ndiv",
+     "gradSchemes default cellMDLimited Gauss linear 1"),
     (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; grad(U) cellLimited Gauss linear 1.5;\n}\n\ndiv",
      "gradSchemes grad(U) cellLimited Gauss linear 1.5"),
     (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; grad(p) cellMDLimited Gauss linear 1;\n}\n\ndiv",

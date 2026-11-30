@@ -28,6 +28,9 @@ All notable changes to this project are documented here. The format follows
   boundary condition and now is, with the one normal of the plane.
 
 ### Added
+- `gradSchemes default cellLimited Gauss linear <k>`: every gradient of the case is limited, the pressure gradient
+  included. Three iterations on the sheared channel agree with OpenFOAM v2412 to 4e-13; limiting the velocity gradient
+  alone fails against the same run. CPU reference solver only so far, laminar check only.
 - `fixedMean` under `relaxationFactors { fields { p } }`: the patch value is relaxed with the cells, as OpenFOAM's
   `p.relax()` does. With p relaxed at 0.3 two iterations agree with OpenFOAM v2412 to 2e-10; with the patch left out
   of the relaxation the run is off by 7e-3. A field factor on any name but p is refused by name.
