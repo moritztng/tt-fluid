@@ -558,3 +558,27 @@ the zero denominator, at its best iterate. A tolerance the arithmetic can reach 
 exit sits near 1e-18 and no case reaches it.
 
 `--floor 0` on `ttfluid run` gives the solvers without the exit; an image lowered before this change is that program.
+
+## 10. The OpenFOAM tutorials, one procedure for all
+
+`bench/tutorials.py` builds every v2412 tutorial of the solvers tt-fluid runs with the tutorial's own Allrun, loads
+each, and compares the ones that load with OpenFOAM v2412 in double precision. OpenFOAM first runs the tutorial as
+shipped. From its end state OpenFOAM and the float64 solver both take 10 more iterations or time steps with every
+linear solve at 1e-10, and each solved field must be within 1e-6 of OpenFOAM's (largest difference over the cells,
+relative to the field's largest value). OpenFOAM also runs the same 10 steps on two ranks, and the table shows that
+distance beside ours; where it is above 1e-7 the tutorial gets no verdict.
+
+The comparison starts from OpenFOAM's end state because it cannot start from the initial one. simpleFoam/pitzDaily
+ships uniform k and epsilon, and after one iteration with tight linear solves OpenFOAM on one rank and on two ranks
+agree on U and p (1.7e-11, 5.2e-12) but not on k, epsilon and nut (1.2e-2, 5.3e-3, 3.8e-2). The float64 solver is
+closer to the serial run than that (2.5e-4, 1.9e-4, 9.8e-4). From OpenFOAM's converged state, 10 iterations:
+
+| field | solver from OpenFOAM | OpenFOAM on two ranks from one |
+|---|---|---|
+| U | 3.0e-9 | 6e-10 |
+| p | 8.2e-9 | 2e-9 |
+| k | 7.0e-9 | 6e-9 |
+| epsilon | 7.8e-9 | 3e-9 |
+| nut | 1.5e-7 | 3e-8 |
+
+With `div(phi,k)` read as upwind instead of the tutorial's limitedLinear the same check reads k 1.5e-1 and fails.
