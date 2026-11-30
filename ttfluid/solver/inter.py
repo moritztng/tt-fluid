@@ -581,7 +581,9 @@ class InterFoam(PimpleFoam):
         if self.MULESCorr:      # implicit upwind predictor: ddt(alpha) + div(phi, alpha) = 0
             M = ops.ddt(a, rDeltaT, a0)
             M += ops.div(phi, a, "upwind", bounded=False)
-            M.solve(self.case.solver_controls(a.name))
+            # fvMatrix::solve reads <name>Final in the final outer corrector (alphaControls, read above, never does)
+            final = getattr(self, "final", True) and _lookup(self.case.solution["solvers"], a.name + "Final")
+            M.solve(self.case.solver_controls(a.name + "Final" if final else a.name))
             aphi = upwind = ops.scheme_flux(phi, a, None)       # the matrix's flux: phi times the upwind value of the new alpha
             if self.prev_corr and self.corr0 is not None:
                 aphi = aphi + correct(aphi, self.corr0)
