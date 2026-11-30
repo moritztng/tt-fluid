@@ -199,6 +199,87 @@ class StokesV(StokesI):
         return np.where((frac > 0)[:, None], frac[:, None] * Uf * tc, 0.0)
 
 
+def _elliptic_ke(m):
+    """Complete elliptic integrals K(m), E(m) by OpenFOAM's arithmetic-geometric mean loop (Elliptic.H)."""
+    a, g, aux, tot = 1.0, np.sqrt(1 - m), 1.0, 2 - m
+    while True:
+        a0, g0 = a, g
+        ga = g0 * a0
+        a = 0.5 * (g0 + a0)
+        aux += aux
+        tot -= aux * (a * a - ga)
+        if abs(a0 - g0) < SMALL:
+            break
+        g = np.sqrt(ga)
+    return 0.5 * np.pi / a, 0.25 * np.pi / a * tot
+
+
+def _jacobi(u, m):
+    """sn, cn, dn of u at parameter m (0 < m < 1) through the amplitude, Elliptic.H's descending Landen steps."""
+    a, g, c, aux = [1.0], [np.sqrt(1 - m)], [np.sqrt(m)], 1.0
+    n = 0
+    while n < 25 and abs(a[n] - g[n]) >= SMALL:
+        aux += aux
+        a.append(0.5 * (a[n] + g[n]))
+        g.append(np.sqrt(a[n] * g[n]))
+        c.append(0.5 * (a[n] - g[n]))
+        n += 1
+    amp = aux * a[n] * u
+    for i in range(n, 0, -1):
+        amp = 0.5 * (amp + np.arcsin(c[i] * np.sin(amp) / a[i]))
+    return np.sin(amp), np.cos(amp), np.sqrt(1 - m * np.sin(amp) ** 2)
+
+
+class Cnoidal(WaveModel):
+    """Cnoidal wave. The elliptic parameter m is the best of OpenFOAM's scan from 0.5 in steps of 1e-4 (the period the
+    wave length and phase speed of that m give against wavePeriod), and the mean square of the level is its sum over
+    1000 points of a period."""
+
+    def __init__(self, solver, patch, d, start):
+        super().__init__(solver, patch, d, start)
+        self.H, self.T = _scalar(d["waveHeight"]), _scalar(d["wavePeriod"])
+        self.angle = np.deg2rad(_scalar(d.get("waveAngle"), 0.0))
+        self.ramp, self.active = _scalar(d.get("rampTime")), _word(d["activeAbsorption"]) in ("yes", "true", "on")
+        H, h, m, best = self.H, self.h, 0.5, np.inf
+        while m < 1.0:
+            K, E = _elliptic_ke(m)
+            L = K * np.sqrt(16 * h ** 3 * m / (3 * H))
+            c = np.sqrt(self.g * h) * (1 - H / h / 2 + H / h / m * (1 - 3 / 2 * E / K))
+            if abs(self.T - L / c) <= best:
+                self.m, self.L, best = m, L, abs(self.T - L / c)
+            m += 0.0001
+        self.K, self.E = _elliptic_ke(self.m)
+        ms = 0.0
+        for i in range(1000):
+            cn = _jacobi(-2 * self.K * ((i * self.T / 1000.0) / self.T), self.m)[1]
+            ms += (H * ((1 - self.E / self.K) / self.m - 1 + cn ** 2)) ** 2
+        self.ms = ms / 1000.0
+
+    def _u(self, t):
+        k = 2 * np.pi / self.L
+        return self.K / np.pi * (k * np.cos(self.angle) * self.xP + k * np.sin(self.angle) * self.yP - 2 * np.pi * t / self.T)
+
+    def eta(self, t):
+        return self.H * ((1 - self.E / self.K) / self.m - 1 + _jacobi(self._u(t), self.m)[1] ** 2)
+
+    def level(self, t, tc):
+        return self.h + tc * self.eta(t)
+
+    def velocity(self, t, tc, level):
+        frac, z = self.paddle(level)
+        H, h, m, eta = self.H, self.h, self.m, self.eta(t)
+        sn, cn, dn = _jacobi(self._u(t), m)
+        dx = 2 * self.K / self.L
+        d1 = -2 * H * cn * dn * sn * dx
+        d2 = 2 * H * (dn * dn * sn * sn - cn * cn * dn * dn + m * cn * cn * sn * sn) * (dx * dx)
+        d3 = 8 * H * (cn * sn * dn ** 3 * (-4 - 2 * m) + 4 * m * cn * sn ** 3 * dn - 2 * m * cn ** 3 * sn * dn) * (dx * (dx * dx))
+        c = self.L / self.T        # the wave number's length is the scan's own L
+        u = c * eta / h - c * (eta * eta / h / h + self.ms * self.ms / h / h) + 0.5 * c * h * (1 / 3 - z * z / h / h) * d2
+        w = -c * z * (d1 / h * (1 - 2 * eta / h) + 1 / 6 * h * (1 - z * z / h / h) * d3)
+        Uf = np.stack([u * np.cos(self.angle), u * np.sin(self.angle), w], axis=1)
+        return np.where((frac > 0)[:, None], frac[:, None] * Uf * tc, 0.0)
+
+
 class Solitary(WaveModel):
     """One crest, no ramp: it starts 3.5 h / sqrt(H / h) upstream of the patch and passes at celerity C."""
     ramp = None
@@ -326,7 +407,7 @@ class ShallowWaterAbsorption(WaveModel):
         return self.s.alpha.internal[self.patch.faceCells].copy()
 
 
-MODELS = {"StokesI": StokesI, "StokesII": StokesII, "StokesV": StokesV, "Boussinesq": Boussinesq, "Grimshaw": Grimshaw, "McCowan": McCowan, "shallowWaterAbsorption": ShallowWaterAbsorption}
+MODELS = {"StokesI": StokesI, "StokesII": StokesII, "StokesV": StokesV, "Boussinesq": Boussinesq, "Grimshaw": Grimshaw, "McCowan": McCowan, "cnoidal": Cnoidal, "shallowWaterAbsorption": ShallowWaterAbsorption}
 
 
 class WaveVelocity(FixedValue):

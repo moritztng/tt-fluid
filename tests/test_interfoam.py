@@ -513,7 +513,8 @@ WAVE_MODELS = [("stokesII", "11.97", ("11.98", "11.99", "12"), "StokesII", "Stok
                ("stokesV", "11.97", ("11.98", "11.99", "12"), "StokesV", "StokesII"),
                ("solitary", "0.97", ("0.98", "0.99", "1"), "Boussinesq", "Grimshaw"),
                ("solitaryGrimshaw", "0.97", ("0.98", "0.99", "1"), "Grimshaw", "Boussinesq"),
-               ("solitaryMcCowan", "0.97", ("0.98", "0.99", "1"), "McCowan", "Grimshaw")]
+               ("solitaryMcCowan", "0.97", ("0.98", "0.99", "1"), "McCowan", "Grimshaw"),
+               ("cnoidal", "11.97", ("11.98", "11.99", "12"), "cnoidal", "StokesI")]
 
 
 @BACKENDS
@@ -521,16 +522,17 @@ WAVE_MODELS = [("stokesII", "11.97", ("11.98", "11.99", "12"), "StokesII", "Stok
 def test_wave_models(tmp_path, monkeypatch, name, start, times, model, other, ops):
     """The other generation models on coarse meshes of their tutorials, three steps from OpenFOAM's state: StokesII
     (StokesI plus a second harmonic) and StokesV (five harmonics) at full height, the Boussinesq solitary wave as its
-    crest enters, the Grimshaw one in three dimensions (70 x 4 x 8, slip sides) just after its crest. Read as a
-    neighbouring model, the first step is off by orders more than the bar."""
+    crest enters, the Grimshaw and McCowan ones in three dimensions (70 x 4 x 8, slip sides) just after their crests,
+    the cnoidal wave at full height. Read as a neighbouring model, the first step is off by orders more than the bar."""
     from ttfluid.solver import waves
     ref = np.load(DATA / f"{name}_coarse_v2412.npz")
     case = _wave_case(tmp_path, start, name)
     s = InterFoam(case, start=start, log=lambda *a: None, backend=ops)
-    assert type(next(b.model for b in s.U.bc.values() if type(getattr(b, "model", None)).__name__ == model)) is getattr(waves, model)
+    right, wrong = waves.MODELS[model], waves.MODELS[other]
+    assert any(type(getattr(b, "model", None)) is right for b in s.U.bc.values())
     for e in _errors(s, ref, times):
         assert max(e.values()) < BAR, e
-    monkeypatch.setitem(waves.MODELS, model, getattr(waves, other))
+    monkeypatch.setitem(waves.MODELS, model, wrong)
     e = next(_errors(InterFoam(case, start=start, log=lambda *a: None, backend=ops), ref, times[:1]))
     assert max(e.values()) > 1e3 * BAR, e
 
