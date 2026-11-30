@@ -98,6 +98,26 @@ def test_arms_fail(tmp_path, ref, arm, monkeypatch, ops):
         assert s.alpha.internal.min() < -1e-6 or s.alpha.internal.max() > 1 + 1e-6
 
 
+@BACKENDS
+def test_alpha_final_entry(tmp_path, ref, ops):
+    """The predictor of the final outer corrector solves by alpha.waterFinal (fvMatrix::solve reads <name>Final there).
+    With alpha.water capped at one sweep and the Final entry tight, OpenFOAM v2412 writes the same fields as the tight
+    run (checked bit for bit), so the reference is that run's; with the Final entry removed the same step must fail."""
+    case = _case(tmp_path, 0.0005, DATA / "damBreak_t0.2")
+    f = case / "system" / "fvSolution"
+    text = f.read_text()
+    block = re.search(r'"alpha\.water\.\*"\s*\{[^}]*\}', text).group(0)
+    split = (block.replace('"alpha.water.*"', "alpha.water").replace("maxIter 20000", "maxIter 1") + "\n    "
+             + block.replace('"alpha.water.*"', "alpha.waterFinal"))
+    f.write_text(text.replace(block, split))
+    s = InterFoam(case, log=lambda *a: None, backend=ops)
+    for e in _errors(s, ref, ("0.2005", "0.201", "0.2015")):
+        assert max(e.values()) < BAR, e
+    f.write_text(text.replace(block, block.replace('"alpha.water.*"', "alpha.water").replace("maxIter 20000", "maxIter 1")))
+    e = next(_errors(InterFoam(case, log=lambda *a: None, backend=ops), ref, ("0.2005",)))
+    assert max(e.values()) > 1e3 * BAR, e
+
+
 def _predictor_on(case):
     f = case / "system" / "fvSolution"
     f.write_text(re.sub(r"\n    U\n", '\n    "(U|UFinal)"\n', f.read_text().replace("momentumPredictor   no", "momentumPredictor   yes")))
@@ -565,6 +585,31 @@ def test_open_top_reversing_inside_a_step(tmp_path, monkeypatch, ops):
     s.p_rgh.bc["top"].phi = "phi"
     first, second = _errors(s, ref, times)
     assert max(first.values()) < BAR and max(second.values()) > 1e3 * BAR, (first, second)
+
+
+@pytest.mark.parametrize("arm", [False, True], ids=["as built", "inlet not levelled"])
+def test_reference_height_fixed_value(tmp_path, monkeypatch, arm):
+    """A fixedValue p_rgh patch under a reference height (capillaryRise's inlet): OpenFOAM fixes p_rgh there, the
+    solver holds p_rgh + rho ghRef, so the held value follows the patch density. damBreak from its 0.2 s state with
+    the open top as fixedValue 0, two fp64 steps with h_ref auto against the same run without: the same pressure in
+    another variable, under the bar; with the patch value left unshifted the run moves off by orders more."""
+    case = _case(tmp_path, 0.0005, DATA / "damBreak_t0.2")
+    f = case / "0" / "p_rgh"
+    text, n = re.subn(r"(atmosphere\s*\{)[^}]*\}", r"\1 type fixedValue; value uniform 0; }", f.read_text())
+    assert n == 1
+    f.write_text(text)
+    if arm:
+        monkeypatch.setattr(inter.LevelledFixedValue, "update_coeffs", lambda self: None)
+        monkeypatch.setattr(inter.LevelledFixedValue, "evaluate", lambda self: None)
+    a = InterFoam(case, log=lambda *a: None, backend="ell")
+    b = InterFoam(case, log=lambda *a: None, backend="ell", h_ref="auto")
+    assert isinstance(b.p_rgh.bc["atmosphere"], inter.LevelledFixedValue) and b.ghRef != b.ghRef0
+    for _ in range(2):
+        a.step(), b.step()
+    p = b.p_rgh.internal + b.state_levels({b.alpha.name: b.alpha.internal,
+                                           **{f"{b.alpha.name}.{k}": c.value for k, c in b.alpha.bc.items()}})["p_rgh"]
+    err = max(maxrel(b.U.internal, a.U.internal), maxrel(p, a.p_rgh.internal))
+    assert (err > 1e3 * BAR) if arm else (err < BAR), err
 
 
 WAVE_ARMS = [None, "no reference height", "table not moving"]
