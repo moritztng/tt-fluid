@@ -838,7 +838,7 @@ class KOmegaSST(RAS):
 
         ops = self.ops
         # the volumetric flux's divergence; a compressible solver's phi is the mass flux
-        divU = ops.surface_integrate(phi if self.fluid is None else phi / ops.interp(self.fluid.rho, self.fluid.rho_b))
+        divU = ops.surface_integrate(phi if self.fluid is None else ops.per(phi, ops.interp(self.fluid.rho, self.fluid.rho_b)))
         gU, gUb = ops.grad(self.U)
         S2, S2_b = _symm_magsqr2(gU), {n: _symm_magsqr2(v) for n, v in gUb.items()}
         GbyNu0 = _gbynu0(gU)
