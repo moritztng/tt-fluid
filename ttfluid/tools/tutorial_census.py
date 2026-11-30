@@ -29,12 +29,12 @@ from ttfluid.solver import fields, foamio, turbulence
 CHECKS = ("solver", "model", "patch", "bc", "fvOption", "scheme")
 SOLVERS = {"simpleFoam"}
 MODELS = {"laminar", "RAS kOmegaSST"}
-PATCHES = {"patch", "wall", "empty", "symmetry"}
+PATCHES = {"patch", "wall", "empty", "symmetry", "cyclic"}
 DIV = {"upwind", "linear", "linearUpwind", "linearUpwindV", "limitedLinear"}
 GRAD = {"Gauss linear", "cellLimited Gauss linear 1"}
 LAPLACIAN = {"Gauss linear corrected", "Gauss linear limited corrected 1", "Gauss linear limited 1"}
 SNGRAD = {"corrected", "limited corrected 1", "limited 1"}
-FVOPTIONS = {"velocityDampingConstraint"}
+FVOPTIONS = {"velocityDampingConstraint", "explicitPorositySource", "MRF"}
 # fields SimpleFoam reads, by model; a boundary condition on any other file in 0/ is never constructed
 FIELDS = {"laminar": ("U", "p"), "RAS kOmegaSST": ("U", "p", "k", "omega", "nut")}
 

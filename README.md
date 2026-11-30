@@ -159,17 +159,24 @@ with `ruff` and a full-history `gitleaks` scan.
 
 - Steady incompressible flow only (simpleFoam). Turbulence models on the device: k-omega SST, k-epsilon,
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
-- Boundary conditions: fixedValue, uniformFixedValue, zeroGradient, fixedGradient, inletOutlet, noSlip, slip,
-  symmetry, symmetryPlane, empty, calculated, fixedMean (mean 0), turbulentIntensityKineticEnergyInlet and
-  turbulentMixingLengthFrequencyInlet (on an inlet with a fixed velocity), and the kqR, kLowRe, omega (binomial
-  blending, n 2), nutk, nutLowRe and nutUSpalding wall functions. The six that the conicalDiffuser case adds are
-  checked on the CPU reference solver and have not run on a card yet. Cyclic and wedge patches are not supported.
+- Boundary conditions: fixedValue, uniformFixedValue, surfaceNormalFixedValue, uniformNormalFixedValue (both without a
+  ramp), zeroGradient, fixedGradient, totalPressure (incompressible form), inletOutlet, pressureInletOutletVelocity,
+  noSlip, slip, symmetry, symmetryPlane, empty, calculated, fixedMean (mean 0), turbulentIntensityKineticEnergyInlet
+  and turbulentMixingLengthFrequencyInlet (on an inlet with a fixed velocity), and the kqR, kLowRe, omega (binomial
+  blending, n 2), nutk, nutLowRe and nutUSpalding wall functions. inletOutlet and pressureInletOutletVelocity take
+  flow both ways (no tangentialVelocity entry). The six that the conicalDiffuser case adds are checked on the CPU
+  reference solver and have not run on a card yet.
+- Cyclic patches, translational and rotational, with matching faces on the two sides. cyclicAMI and wedge patches are
+  not supported yet. A rotational pair does not fit one chip's memory yet and runs on the CPU solver only.
+- `constant/MRFProperties` zones (constant omega) and a pressure pinned by `pRefCell`.
+- Porous zones: `explicitPorositySource` in fvOptions with the DarcyForchheimer or fixedCoeff model on a cellZone.
+- `relaxationFactors { fields { p } }` is applied, as are the equation factors.
 - Schemes: `Gauss linear` gradients (`cellLimited Gauss linear <k>` on a named field), `upwind`, `linear`,
   `linearUpwind`, `linearUpwindV`, `limitedLinear` and `limitedLinearV` convection, `Gauss linear` laplacians and
   snGrad with the `corrected`, `uncorrected`, `orthogonal` and `limited corrected <psi>` treatment of
   non-orthogonality, `nNonOrthogonalCorrectors`, and `ddtSchemes default Euler` in a steady case. Each is checked
-  against OpenFOAM v2412 on the CPU reference solver and has run on a card. The only fvOption is
-  `velocityDampingConstraint`. A case that asks for
+  against OpenFOAM v2412 on the CPU reference solver and has run on a card. The fvOptions read are
+  `velocityDampingConstraint` and `explicitPorositySource`. A case that asks for
   anything else is refused with the file, the key and the value, so a case that loads solves what its dictionaries
   state.
 - The device works in fp32. Results differ from OpenFOAM's fp64 at the level shown in the accuracy table, and a
@@ -186,7 +193,7 @@ with `ruff` and a full-history `gitleaks` scan.
 - A whole QuietBox 2 run of the program the Galaxy ran, and the larger occDrivAer meshes (up to 65 M cells).
 - Lower large cases in parallel across chips (`ttfluid/lower/spmd.py`) so host RAM stops being the limit.
 - Close the first-iteration SST gap on pitzDaily.
-- More boundary conditions and the simpleFoam variants that keep the same structure (e.g. porosity, MRF).
+- More boundary conditions, porosity, and MRF zones on the device.
 
 ## Repository layout
 
