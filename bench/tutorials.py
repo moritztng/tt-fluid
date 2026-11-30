@@ -253,16 +253,20 @@ def write_end(d):
 
 def tighten(src, state, dst, ranks=1):
     """Copy a built case to dst with the time directory `state` as its 0/, every linear solve at TIGHT and STEPS
-    steps from there, whatever the residuals."""
+    steps from there (under adjustTimeStep: the time of STEPS steps of deltaT), whatever the residuals."""
     _copy(src, dst)
     shutil.rmtree(dst / "0")
     shutil.copytree(state, dst / "0", ignore=shutil.ignore_patterns("uniform"))
-    edits = ((r"\btolerance\s+[^;{}]+;", f"tolerance {TIGHT};"), (r"\brelTol\s+[^;{}]+;", "relTol 0;"),
+    def per(value):                 # a coupled solve carries one tolerance per component: (1e-05 1e-05 1e-05)
+        return lambda m: f"{m[1]} " + (f"({' '.join([value] * len(m[2].strip('() ').split()))})" if "(" in m[2] else value) + ";"
+    edits = ((r"\b(tolerance)\s+([^;{}]+);", per(TIGHT)), (r"\b(relTol)\s+([^;{}]+);", per("0")),
              (r"\bresidualControl\b", "residualControlOff"))      # a converged state would stop after one iteration
     _rewrite(dst / "system/fvSolution", lambda t: functools.reduce(lambda t, e: re.sub(*e, t), edits, t))
     dt = _times(dst)[2]
+    adjust = supported._words(supported.control(dst).get("adjustTimeStep", "no")) in supported._TRUE
+    write = f"writeControl adjustable;\nwriteInterval {STEPS * dt:.12g};\n" if adjust else f"writeControl timeStep;\nwriteInterval {STEPS};\n"
     _rewrite(dst / "system/controlDict", lambda t: t + f"\nstartFrom startTime;\nstartTime 0;\nendTime {STEPS * dt:.12g};\n"
-             f"writeControl timeStep;\nwriteInterval {STEPS};\n" + OUTPUT)
+             + write + OUTPUT)             # under adjustTimeStep the step count is the run's own: the state is written at the end time
     if ranks > 1:
         (dst / "system/decomposeParDict.tut").write_text(
             "FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\n"

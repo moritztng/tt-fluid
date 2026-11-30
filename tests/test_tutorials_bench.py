@@ -50,6 +50,22 @@ def test_tight_copy_changes_the_solves_the_count_and_the_start_only(tmp_path):
     assert "relTol          0.1" in (ROOT / "cases/pitzDaily/system/fvSolution").read_text()
 
 
+def test_tight_copy_keeps_a_tolerance_per_component_and_writes_an_adjustable_run_at_its_end(tmp_path):
+    src = tmp_path / "src"
+    shutil.copytree(ROOT / "cases/damBreak", src)
+    assert "adjustTimeStep  yes" in (src / "system/controlDict").read_text()
+    with open(src / "system/fvSolution", "a") as f:
+        f.write("coupled { U { solver PBiCCCG; tolerance (1e-05 1e-05 1e-05); relTol (0 0.1 0); } }\n")
+    state = next(d for d in src.iterdir() if d.is_dir() and d.name.startswith("0"))
+    tutorials.tighten(src, state, tmp_path / "tight")
+    solution, control = (tmp_path / "tight/system/fvSolution").read_text(), tutorials.supported.control(tmp_path / "tight")
+    T = tutorials.TIGHT
+    assert f"tolerance ({T} {T} {T});" in solution and "relTol (0 0 0);" in solution and "1e-05" not in solution
+    dt = tutorials._times(src)[2]
+    assert control["writeControl"][0] == "adjustable" and float(control["writeInterval"][0]) == pytest.approx(tutorials.STEPS * dt)
+    assert float(control["endTime"][0]) == pytest.approx(tutorials.STEPS * dt)
+
+
 def test_shipped_copy_is_capped(tmp_path, monkeypatch):
     monkeypatch.setattr(tutorials, "CAP", 100)
     tutorials.shipped(ROOT / "cases/pitzDaily", tmp_path / "s")
