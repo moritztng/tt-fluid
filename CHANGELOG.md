@@ -26,6 +26,9 @@ All notable changes to this project are documented here. The format follows
   boundary condition and now is, with the one normal of the plane.
 
 ### Added
+- The coefficient of a limited gradient: `cellLimited Gauss linear <k>` with 0 < k <= 1 on a named field (only 1 was
+  taken before). With `grad(U)` limited at 0.5 on the sheared channel, three iterations agree with OpenFOAM v2412 to
+  5e-13; solved with coefficient 1 the same run is off by 6e-2.
 - Laplacian and snGrad schemes `uncorrected`, `orthogonal`, `limited corrected <psi>` and its old spelling `limited
   <psi>`, per field as `fvSchemes` states them, and `nNonOrthogonalCorrectors` in the pressure step. Against OpenFOAM
   v2412 on a channel sheared by 40 and by 70 degrees, three iterations agree to 2e-12; the same case solved with the
