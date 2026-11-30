@@ -1990,14 +1990,8 @@ class Machine:
             mir.append(("blk", masked + [("fold", 0, "max")], [(0, part)]))
         ones = self._tmp(SCALAR)
         mir.append(("blk", [anchor, ("fill", 0, 1.0)], [(0, ones)]))
-        # two reductions, so two turns of the fold tiles' alternation: core 0 multicasts the next reduction's partials
-        # into its fold tile while a slow core may still read the one before (the caller counted the first turn)
-        k = (self.nred - 1) % 2
-        self.nred += 1
-        step = 3 if self.joint_red else 1
         for scope in ((1, 2) if self.red2 else (None,)):   # as for sums: this chip's cores, then the chips
-            base = 2 if scope == 2 else 0
-            valid, got = self.fold[base + step * k], self.fold[base + step * (1 - k)]
+            valid, got = self.fold[2 if scope == 2 else 0], self.fold[(2 if scope == 2 else 0) + (3 if self.joint_red else 1)]
             tail = () if scope is None else (scope,)
             mir.append(("red", valid, ones) + tail)
             mir.append(("red", got, part) + tail)
