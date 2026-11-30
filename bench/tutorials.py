@@ -16,6 +16,7 @@ every tutorial with the solver the device program is traced from and records one
 Each case is opened in its own process, so one that runs out of memory or time is a CRASHES line, not a lost table.
 
     python3 bench/tutorials.py grade WORK --json OUT.json  # needs docker; reads and extends OUT.json
+    python3 bench/tutorials.py arm WORK --tutorial T --edit FILE OLD NEW
 
 `grade` takes the tutorials that load. OpenFOAM first runs each as shipped (WORK/shipped; to endTime, or CAP
 iterations or time steps if that is longer) and its end state becomes the 0/ of a second copy (WORK/tight) in which
@@ -24,7 +25,8 @@ else changes. OpenFOAM runs
 that copy serially and on two ranks, the float64 reference solver runs it too, and per solved field the number is
 max |ours - OpenFOAM| / max |OpenFOAM| over the cells (a vector by its magnitude). PASS is every field inside BAR;
 `self` is the same distance between OpenFOAM's two runs. The comparison starts from OpenFOAM's own end state because
-from a uniform initial field OpenFOAM does not reproduce itself (docs/accuracy.md).
+from a uniform initial field OpenFOAM does not reproduce itself (docs/accuracy.md). `arm` repeats one tutorial with one
+text of one dictionary changed on the solver's side only, to show the check fails on a wrong entry.
 """
 import argparse
 import functools
@@ -34,6 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -215,11 +218,19 @@ def tighten(src, state, dst, ranks=1):
             f"numberOfSubdomains {ranks};\nmethod scotch;\n")
 
 
-def solve(case, out):
-    """The float64 reference solver to the case's own endTime; its solved fields to out (.npz)."""
+def solve(case, out, edit=None):
+    """The float64 reference solver to the case's own endTime; its solved fields to out (.npz). edit = (file, old,
+    new): the solver reads a copy of the case with that one text changed, the wrong entry a gate must catch."""
     import numpy as np
 
     from ttfluid.solver.pimple import PimpleFoam, open_case
+    if edit:
+        with tempfile.TemporaryDirectory() as tmp:
+            _copy(case, Path(tmp) / "case")
+            f = Path(tmp) / "case" / edit[0]
+            assert f.read_text().count(edit[1]) == 1, f"{edit[0]} does not hold {edit[1]!r} once"
+            _rewrite(f, lambda t: t.replace(edit[1], edit[2]))
+            return solve(Path(tmp) / "case", out)
     s = open_case(case, backend="ell", dtype=np.float64, log=lambda *a, **k: None)
     s.run() if isinstance(s, PimpleFoam) else s.run(write=False)
     np.savez(out, **{f.name: np.asarray(f.internal) for f in s.fields()})
@@ -302,6 +313,14 @@ def grade(work, res, timeout=7200):
     return res
 
 
+def arm(work, rel, edit):
+    """One tutorial's bar a' with one entry changed on the solver's side only: {field: distance}. It must fail."""
+    import numpy as np
+    d = Path(work).resolve() / "tight" / rel
+    solve(d, d / "arm.npz", edit)
+    return distance(d / "arm.npz", last_time(d), list(np.load(d / "arm.npz")))
+
+
 def table(res):
     """Markdown: the count per solver, then one line per tutorial."""
     n = Counter((r["solver"], r["status"]) for r in res.values())
@@ -322,11 +341,13 @@ def table(res):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("command", choices=("build", "load", "grade", "one", "solve"))
+    ap.add_argument("command", choices=("build", "load", "grade", "arm", "one", "solve"))
     ap.add_argument("work", help="working directory (build, load) or a case (one)")
     ap.add_argument("--json", help="write every tutorial's record here")
     ap.add_argument("--md", help="write the table here")
     ap.add_argument("--npz", help="solve: where the fields go")
+    ap.add_argument("--tutorial", help="arm: the tutorial, as the table names it")
+    ap.add_argument("--edit", nargs=3, metavar=("FILE", "OLD", "NEW"), help="arm: the one text the solver reads changed")
     a = ap.parse_args(argv)
     if a.command == "build":
         return build(a.work)
@@ -334,6 +355,10 @@ def main(argv=None):
         return one(a.work)
     if a.command == "solve":
         return solve(a.work, a.npz)
+    if a.command == "arm":
+        e = arm(a.work, a.tutorial, a.edit)
+        print(" ".join(f"{k} {v:.1e}" for k, v in e.items()), "PASS" if all(v <= BAR for v in e.values()) else "FAIL")
+        return
     res = load(a.work) if a.command == "load" else grade(a.work, json.loads(Path(a.json).read_text()))
     if a.json:
         Path(a.json).write_text(json.dumps(res, indent=1, sort_keys=True))

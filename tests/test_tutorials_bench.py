@@ -1,0 +1,76 @@
+"""bench/tutorials.py: the pieces that need neither docker nor a built tutorial tree."""
+import shutil
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "bench"))
+import tutorials  # noqa: E402
+
+
+def _tree(tmp_path):
+    """Two tutorials of solvers on the list, one of another solver, one with setups; an Allrun above the first."""
+    for rel, app in (("a/x", "simpleFoam"), ("a/y", "icoFoam"), ("b", "potentialFoam"), ("c/setups.orig/common", "pisoFoam")):
+        (tmp_path / rel / "system").mkdir(parents=True)
+        (tmp_path / rel / "system/controlDict").write_text(f"application {app};\n")
+    for s in ("s1", "s2"):
+        (tmp_path / "c/setups.orig" / s / "system").mkdir(parents=True)
+    (tmp_path / "a/Allrun").write_text("")
+    return tmp_path
+
+
+def test_tutorials_are_the_listed_solvers_and_a_setup_counts_once_each(tmp_path):
+    T = _tree(tmp_path)
+    assert tutorials.tutorials(T) == {"a/x": "simpleFoam", "a/y": "icoFoam", "c/setups.orig/s1": "pisoFoam",
+                                      "c/setups.orig/s2": "pisoFoam"}
+    assert tutorials.allrun_root(T, "a/x") == T / "a" and tutorials.allrun_root(T, "c/setups.orig/s1") == T / "c/setups.orig/s1"
+    assert tutorials.built_dir(T, "c/setups.orig/s1") == T / "c/setups.orig/s1"
+    (T / "c/results/s1/system").mkdir(parents=True)
+    (T / "c/results/s1/system/controlDict").write_text("application pisoFoam;\n")
+    assert tutorials.built_dir(T, "c/setups.orig/s1") == T / "c/results/s1"
+
+
+def test_tight_copy_changes_the_solves_the_count_and_the_start_only(tmp_path):
+    state = tmp_path / "281"
+    shutil.copytree(ROOT / "cases/pitzDaily/0", state)
+    (state / "marker").write_text("")
+    d = tmp_path / "tight"
+    tutorials.tighten(ROOT / "cases/pitzDaily", state, d, ranks=2)
+    solution, control = (d / "system/fvSolution").read_text(), tutorials.supported.control(d)
+    assert "relTol 0;" in solution and "tolerance 1e-10;" in solution and "residualControlOff" in solution
+    assert "relTol          0.1" not in solution and (d / "0/marker").exists()
+    assert [control[k][0] for k in ("startTime", "endTime", "writeInterval")] == ["0", str(tutorials.STEPS), str(tutorials.STEPS)]
+    assert "numberOfSubdomains 2;" in (d / "system/decomposeParDict.tut").read_text()
+    for f in ("system/fvSchemes", "constant/transportProperties"):      # nothing else differs
+        assert (d / f).read_text() == (ROOT / "cases/pitzDaily" / f).read_text()
+    assert "relTol          0.1" in (ROOT / "cases/pitzDaily/system/fvSolution").read_text()
+
+
+def test_shipped_copy_is_capped(tmp_path, monkeypatch):
+    monkeypatch.setattr(tutorials, "CAP", 100)
+    tutorials.shipped(ROOT / "cases/pitzDaily", tmp_path / "s")
+    assert tutorials._times(tmp_path / "s")[1] == 100.0
+
+
+def test_distance_is_by_vector_magnitude_and_takes_a_uniform_field(tmp_path):
+    a, b = np.zeros((4, 3)), np.zeros((4, 3))
+    b[:, 0] = 2.0
+    a[:] = b
+    a[1] = (2.0, 3e-3, 4e-3)
+    np.savez(tmp_path / "a.npz", U=a, p=np.full(4, 1.0))
+    np.savez(tmp_path / "b.npz", U=b, p=np.array([1.0 + 1e-9]))
+    e = tutorials.distance(tmp_path / "a.npz", tmp_path / "b.npz", ["U", "p"])
+    assert e["U"] == pytest.approx(5e-3 / 2.0) and e["p"] == pytest.approx(1e-9, rel=1e-6)
+
+
+def test_table_counts_per_solver():
+    res = {"t/a": {"status": "LOADS", "solver": "simpleFoam", "cells": 10, "detail": "SimpleFoam", "grade": "PASS",
+                   "vs_openfoam": {"U": 1e-9}, "self": {"U": 1e-10}},
+           "t/b": {"status": "REFUSED", "solver": "simpleFoam", "detail": "f | k | v", "entries": [["f", "k", "v"]] * 2},
+           "t/c": {"status": "CRASHES", "solver": "icoFoam", "detail": "ValueError: x"}}
+    t = tutorials.table(res)
+    assert "| simpleFoam | 2 | 1 | 1 | 0 | 0 |" in t and "| all | 3 | 1 | 1 | 0 | 1 |" in t
+    assert "| t/b | simpleFoam | REFUSED |  | f / k / v (+1 more) |" in t and "PASS U 1.0e-09 (1e-10)" in t
