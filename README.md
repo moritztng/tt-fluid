@@ -191,10 +191,10 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
   its tolerance is tight: the host solver is a Jacobi-preconditioned PCG.
 - Otherwise incompressible flow. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
-- Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme and a fixed time step, PIMPLE
-  with any number of outer correctors and equation relaxation. Graded against OpenFOAM with laminar flow, k-omega SST
-  and LES with the Smagorinsky, WALE, kEqn or dynamicKEqn (filter `simple`) model (delta `cubeRootVol`). Not yet on the device: `adjustTimeStep yes`
-  (the CPU solver follows it, the device refuses it), other LES models and deltas. The transient solvers refuse field
+- Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme, PIMPLE with any number of
+  outer correctors and equation relaxation, and in pimpleFoam a fixed time step or `adjustTimeStep yes` with `maxCo`. Graded against OpenFOAM with laminar flow, k-omega SST
+  and LES with the Smagorinsky, WALE, kEqn or dynamicKEqn (filter `simple`) model (delta `cubeRootVol`). Not yet on the device: other LES models and deltas,
+  and starting an adjustable-step run from a saved state. The transient solvers refuse field
   relaxation of p, MRF zones and porous zones. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
 - Free surface: interFoam with two incompressible phases, laminar, on a fixed mesh and with a fixed time step on the
   device (`MULESCorr yes`, one alpha sub-cycle, the momentum predictor on or off, one outer corrector; alpha by
