@@ -12,7 +12,7 @@ from .foamio import read_dict
 # convection schemes by the rank of the transported field; limitedLinear and linearUpwind take an argument (below)
 DIV = {"vector": ("upwind", "linear", "linearUpwind", "linearUpwindV"),
        "scalar": ("upwind", "linear", "linearUpwind", "limitedLinear")}
-GRAD = ("Gauss linear", "cellLimited Gauss linear 1")      # the limited one on a named field only, never as default
+GRAD = ("Gauss linear", "cellLimited Gauss linear <k>")    # the limited one (0 < k <= 1) on a named field only
 # the non-orthogonal correction of a laplacian (after `Gauss linear`) and of an snGrad; <psi> in [0, 1]
 SNGRAD = ("corrected", "uncorrected", "orthogonal", "limited corrected <psi>", "limited <psi>")
 LAPLACIAN = tuple(f"Gauss linear {s}" for s in SNGRAD)
@@ -62,6 +62,15 @@ def fv_options(case):
             for name, d in read_dict(Path(case) / f).items():
                 if isinstance(d, dict) and "type" in d and active(d):
                     yield f, name, d["type"][0], d
+
+
+def _cell_limited(words):
+    """True for `cellLimited Gauss linear <k>` with 0 < k <= 1 (k = 0 divides by zero in OpenFOAM too)."""
+    m = re.fullmatch(r"cellLimited Gauss linear (\S+)", words)
+    try:
+        return bool(m) and 0.0 < float(m.group(1)) <= 1.0
+    except ValueError:
+        return False
 
 
 def sngrad_limit(tokens):
@@ -133,9 +142,10 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
             bad(f"ddtSchemes {key}", v, "steadyState")
     for key, v in S.get("gradSchemes", {}).items():
         w, named = _words(v), re.fullmatch(r"grad\(\w+\)", key)
-        if w not in (GRAD if named else GRAD[:1]):
+        limited = named and _cell_limited(w)
+        if w != GRAD[0] and not limited:
             bad(f"gradSchemes {key}", v, " | ".join(GRAD) if named else GRAD[0])
-        elif w == GRAD[1] and backend != "ell":
+        elif limited and backend != "ell":
             bad(f"gradSchemes {key}", v, "Gauss linear on the face backend")
     divs = S.get("divSchemes", {})
     for i, name in enumerate(transported):

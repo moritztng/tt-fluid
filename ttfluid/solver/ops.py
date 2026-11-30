@@ -166,6 +166,14 @@ class FaceMatrix:
 # ELL (device) backend
 # =================================================================================================================
 
+def _widen(maxD, minD, k):
+    """cellLimitedGrad with k < 1: the allowed band grows by (1/k - 1) (max - min) on both sides; k = 1 leaves it."""
+    if k == 1:
+        return maxD, minD
+    d = (maxD - minD) * (1.0 / k - 1.0)
+    return maxD + d, minD - d
+
+
 def add_source(M, x):
     """M.source += x. A matrix with no explicit part yet (a laplacian without a non-orthogonal correction) still has
     the host zeros it was created with, and a traced x cannot be added into those in place."""
@@ -196,7 +204,7 @@ class EllOps:
         self.cnbr = np.where(e.nbr < e.nCells, e.nbr, np.arange(e.nCells, dtype=e.nbr.dtype)[:, None])
         self.device = None        # a device.DeviceSpmv: the pressure solve's SpMV runs on it, and with
         self.device_all = False   # device_all every linear solve's SpMV (U, k, omega BiCGStab too)
-        self.grad_limit = set()   # fields whose grad is cellLimited Gauss linear 1 (fvSchemes gradSchemes)
+        self.grad_limit = {}      # field -> k of its `cellLimited Gauss linear <k>` gradient (fvSchemes gradSchemes)
         self.lap_limit = {}       # field name -> coefficient of its `limited corrected` laplacian (None: corrected)
         self.sn_limit = {}        # the same for its snGrad (snGradSchemes)
 
@@ -362,19 +370,19 @@ class EllOps:
         return g, gb
 
     def _cell_limited(self, field, g):
-        """cellLimited<minmod> Gauss linear 1 (cellLimitedGrad::calcGrad): per cell and component, the extrapolation to
+        """cellLimited<minmod> Gauss linear k (cellLimitedGrad::calcGrad): per cell and component, the extrapolation to
         every face centre may not leave [min, max] of the cell, its face neighbours and its patch values."""
         x = field.internal
         bvd = {k: b.value for k, b in field.bc.items()}
         if hasattr(x, "space") or hasattr(g, "space"):
-            return self._cell_limited_traced(x, g, bvd)
+            return self._cell_limited_traced(x, g, bvd, field.name)
         gh = self.ghosts(bvd, x)
         out = np.empty(g.shape, g.dtype)
         for r in self._rows():
-            out[r] = self._cell_limited_rows(x, g, self._bslots_rows(gh, r), r)
+            out[r] = self._cell_limited_rows(x, g, self._bslots_rows(gh, r), r, field.name)
         return out
 
-    def _cell_limited_traced(self, x, g, bvd):
+    def _cell_limited_traced(self, x, g, bvd, field_name):
         e = self.e
         xo = x[self.cnbr]
         xs = np.broadcast_to(x[:, None], xo.shape)
@@ -382,6 +390,7 @@ class EllOps:
         nb = np.where(_b(e.internal, xo), xo, np.where(_b(e.boundary, bv), bv, xs))
         maxD = self.rowmax(nb, x) - x
         minD = self.rowmin(nb, x) - x
+        maxD, minD = _widen(maxD, minD, self.grad_limit[field_name])
         if x.ndim == 1:
             ext = _dot(e.dlim, g[:, None, :])
         else:
@@ -394,7 +403,7 @@ class EllOps:
         lim = self.rowmin(r, np.ones_like(x))
         return g * lim[:, None] if x.ndim == 1 else g * lim[:, None, :]
 
-    def _cell_limited_rows(self, x, g, bv, r):
+    def _cell_limited_rows(self, x, g, bv, r, field_name):
         """_cell_limited on host rows r: the same operations in the same order, one block of slot temporaries."""
         e = self.e
         cn = self.cnbr[r]
@@ -406,6 +415,7 @@ class EllOps:
         del xo
         maxD = self.rowmax(nb, xr) - xr
         minD = self.rowmin(nb, xr) - xr
+        maxD, minD = _widen(maxD, minD, self.grad_limit[field_name])
         del nb
         if x.ndim == 1:
             ext = _dot(dlim, gr[:, None, :])

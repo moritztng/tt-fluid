@@ -161,7 +161,7 @@ with `ruff` and a full-history `gitleaks` scan.
 - Boundary conditions: fixedValue, uniformFixedValue, zeroGradient, fixedGradient, inletOutlet, noSlip, slip,
   symmetry, symmetryPlane, empty, calculated, and the kqR, omega, nutk and nutUSpalding wall functions. Cyclic and wedge
   patches are not supported yet.
-- Schemes: `Gauss linear` gradients (`cellLimited Gauss linear 1` on a named field), `upwind`, `linear`,
+- Schemes: `Gauss linear` gradients (`cellLimited Gauss linear <k>` on a named field), `upwind`, `linear`,
   `linearUpwind`, `linearUpwindV` and `limitedLinear` convection, `Gauss linear` laplacians and snGrad with the
   `corrected`, `uncorrected`, `orthogonal` and `limited corrected <psi>` treatment of non-orthogonality and
   `nNonOrthogonalCorrectors`. On a card so far: `corrected` and `limited corrected`; the others are checked against
