@@ -27,7 +27,9 @@ class RhoSimpleFoam(SimpleFoam):
             raise NotImplementedError("rhoSimpleFoam runs on backend='ell'")
         # p_offset: the pressure field holds p - p_offset (a gauge pressure), which keeps single precision's digits
         # for the variation instead of the level. The thermo and the pressure work add it back.
-        self.p_offset = float(kw.pop("p_offset", 0.0))
+        # Single precision holds it less the case's level by default (device_level); double precision absolute.
+        single = np.dtype(kw.get("dtype", np.float64)) != np.float64
+        self.p_offset = float(kw.pop("p_offset", self.device_level(case) if single else 0.0))
         super().__init__(case, **kw)
         self.thermo.he.flux = self.thermo.T.flux
         if self.turb is not None:      # EddyDiffusivity: Prt of the RAS dictionary, the wall function's own
@@ -93,6 +95,15 @@ class RhoSimpleFoam(SimpleFoam):
     def _thermo_p(self):
         """The thermodynamic pressure field: the solved one here."""
         return self.p
+
+    @staticmethod
+    def device_level(case):
+        """The pressure level a float32 solver of this case holds its pressures less: the mean of 0/p."""
+        return float(np.mean(np.asarray(read_field(Path(case) / "0/p")["internal"], np.float64)))
+
+    def state_levels(self, state=None):
+        """What a device state's pressures lack against this solver's (resident.program.apply_state)."""
+        return {"p": self.device_level(self.case.path) - self.p_offset}
 
     def _thermo_rho(self):
         """thermo.rho() where the pressure corrector asks for it: psi p of the new pressure (hePsiThermo), or the
@@ -242,14 +253,8 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
     from the mass the domain started with."""
     pressure = "p_rgh"
     restart_rho = False      # its createFields.H never reads 0/rho
-    device = False           # the device program of this solver is not graded: float32 is refused until it is
 
     def __init__(self, case, **kw):
-        if not self.device and np.dtype(kw.get("dtype", np.float64)) != np.float64:
-            raise NotImplementedError("buoyantSimpleFoam: the float64 host solver only, the device program is not built")
-        if np.dtype(kw.get("dtype", np.float64)) != np.float64 and "p_offset" not in kw:
-            # single precision holds p and p_rgh less the case's pressure level: the flow is driven by about 1 Pa of 1e5
-            kw["p_offset"] = self.device_level(case)
         super().__init__(case, **kw)
         m, ops, th = self.mesh, self.ops, self.thermo
         g = np.asarray([float(t) for t in read_dict(self.case.path / "constant/g")["value"] if t not in "()"])
@@ -273,16 +278,25 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         if self.pref is not None:      # setReference to the value p_rgh has in pRefCell
             hot[int(np.argmax(self.pref[0]))] = 1.0
         self._hot = hot
+        # A closed volume's pressure climbs with its temperature (more than 1000 Pa in buoyantCavity) while p_rgh
+        # spans about 1 Pa and only its gradient acts. Single precision keeps that span: p_rgh is held less its
+        # reference-cell value and never receives the climb, which p alone carries.
+        self.level = self.p_offset != 0 and self.pref is not None
+        if self.level:
+            p = self.p
+            a = float(np.sum(hot * p.internal))
+            p.internal = p.internal - a
+            for b in p.bc.values():
+                b.value = b.value - a
 
-    @staticmethod
-    def device_level(case):
-        """The pressure level a float32 solver of this case holds p and p_rgh less: the mean of 0/p."""
-        return float(np.mean(np.asarray(read_field(Path(case) / "0/p")["internal"], np.float64)))
-
-    def state_levels(self):
-        """What a device state's pressures lack against this solver's (resident.program.apply_state)."""
-        d = self.device_level(self.case.path) - self.p_offset
-        return {"p_rgh": d, "p": d}
+    def state_levels(self, state):
+        """In a closed volume the state's p_rgh also lacks the climb its p carries: p - rho gh - p_rgh in the
+        reference cell."""
+        d = super().state_levels()["p"]
+        c = int(np.argmax(self._hot))
+        climb = 0.0 if self.level or self.pref is None else float(
+            np.float64(state["p"][c]) - np.float64(state["rho"][c]) * np.float64(self.gh[c]) - np.float64(state["p_rgh"][c]))
+        return {"p_rgh": d + climb, "p": d}
 
     def _thermo_p(self):
         p = VolField.read(self.mesh, self.case.path / "0/p")
@@ -356,8 +370,9 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         U.internal[:, ~m.solutionD] = 0.0
         U.correct_bc()
         self._set_p()
-        if self.pref is not None:      # closed volume: the level that holds the initial mass, then p_rgh follows
+        if self.pref is not None:      # closed volume: the level that holds the initial mass
             V, pt = m.V, th.p
             shift = (self.initialMass - np.sum(th.psi * (pt.internal + self.p_offset) * V)) / np.sum(th.psi * V)
             self._set_p(shift)
-            self._set_p_rgh()
+            if not self.level:         # p_rgh follows, as in OpenFOAM
+                self._set_p_rgh()

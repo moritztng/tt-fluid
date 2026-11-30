@@ -164,3 +164,46 @@ def test_emulator_models(tmp_path, monkeypatch, model):
     assert {k for k in history[-1] if not k.startswith("its") and k != "outer"} == set(last)
     for k, v in last.items():
         assert history[-1][k] == pytest.approx(v, rel=1e-5)
+
+
+@pytest.mark.parametrize("cycle", [True, False])
+def test_emulator_transonic_pressure_takes_the_multigrid_cycle(tmp_path, monkeypatch, cycle):
+    """squareBend's transonic pressure equation is not symmetric, so it is solved by BiCGStab; preconditioned by the
+    program's multigrid cycle it needs a dozen iterations on the first step, with Jacobi (the arm) 73."""
+    from ttfluid.resident import krylov
+    if not cycle:
+        plain = krylov.pbicgstab
+        monkeypatch.setattr(krylov, "pbicgstab", lambda A, x, b, c, M=None: plain(A, x, b, c))
+    monkeypatch.setattr(sys, "argv", sys.argv[:1])
+    with pytest.raises(SystemExit):
+        cli.main(["check", str(Path(__file__).parent / "data" / "squareBend"), "-n", "1", "--out", str(tmp_path / "r.jsonl"),
+                  "--", "--ref", str(tmp_path / "ref.pkl")])
+    history, _ = pickle.load(open(tmp_path / "ref.pkl", "rb"))
+    its = history[-1]["its4"]      # solves in order: U x 3, e, p, epsilon, k
+    assert its <= 20 if cycle else its > 50
+
+
+@pytest.mark.parametrize("arm", [None, "buoyancy"])
+def test_emulator_buoyant_cavity_follows_the_host_solver(tmp_path, monkeypatch, arm):
+    """buoyantSimpleFoam's device program (single precision, pressure held less its level) against the float64 host
+    solver: three iterations of the coarse buoyantCavity, initial residuals equal to 1e-3. Without the buoyancy flux
+    (the arm) p_rgh's residual is far off."""
+    import numpy as np
+    from ttfluid.solver import rho_simple
+    from ttfluid.solver.pimple import open_case
+    case = Path(__file__).parent / "data" / "buoyantCavity"
+    host = open_case(case, backend="ell", log=lambda *a, **k: None)
+    want = [{k: float(np.max(v)) for k, v in host.iterate().items()} for _ in range(3)]
+    if arm:
+        init = rho_simple.BuoyantSimpleFoam.__init__
+
+        def no_buoyancy(self, *a, **kw):
+            init(self, *a, **kw)
+            self.ghf = self.ghf * 0
+        monkeypatch.setattr(rho_simple.BuoyantSimpleFoam, "__init__", no_buoyancy)
+    monkeypatch.setattr(sys, "argv", sys.argv[:1])
+    with pytest.raises(SystemExit):
+        cli.main(["check", str(case), "-n", "3", "--out", str(tmp_path / "r.jsonl"), "--", "--ref", str(tmp_path / "ref.pkl")])
+    history, _ = pickle.load(open(tmp_path / "ref.pkl", "rb"))
+    off = max(abs(history[i][k] / want[i][k] - 1) for i in range(3) for k in ("h", "p_rgh", "omega", "k"))
+    assert off > 0.1 if arm else off < 1e-3, off
