@@ -121,7 +121,14 @@ class KLowReWallFunction(FixedValue):
 
 class TurbulentIntensityKineticEnergyInlet(FixedValue):
     """turbulentIntensityKineticEnergyInlet on a patch where every face flows in: k = 1.5 (intensity |U|)^2 of the
-    patch velocity, set by KOmegaSST at construction (it holds that the patch is an inlet)."""
+    patch velocity. Set by the model at construction where that velocity is constant; where it moves (`source`: a
+    mass flow rate inlet) the file's value stands until the k matrix is built, as OpenFOAM's updateCoeffs has it."""
+    source = None      # the velocity's patch condition when it changes between iterations
+
+    def update_coeffs(self):
+        if self.source is not None:
+            Up = self.source.value
+            self.value = (1.5 * float(self.entry["intensity"]) ** 2) * (Up[:, 0] ** 2 + Up[:, 1] ** 2 + Up[:, 2] ** 2)
 
 
 class TurbulentMixingLengthFrequencyInlet(FixedValue):
@@ -129,12 +136,24 @@ class TurbulentMixingLengthFrequencyInlet(FixedValue):
     the patch k, set by KOmegaSST at construction."""
 
 
+class TurbulentMixingLengthDissipationRateInlet(FixedValue):
+    """turbulentMixingLengthDissipationRateInlet on a patch where every face flows in: epsilon = Cmu^0.75 k^1.5 / L
+    of the patch k; at construction beside a constant k, at every update of epsilon's patches beside a moving one."""
+    source = None      # (k's patch condition, Cmu^0.75) when k's value changes between iterations
+
+    def update_coeffs(self):
+        if self.source is not None:
+            kb, Cmu75 = self.source
+            self.value = (Cmu75 / float(self.entry["mixingLength"])) * kb.value ** 1.5
+
+
 REGISTRY = {"omegaWallFunction": OmegaWallFunction, "epsilonWallFunction": EpsilonWallFunction,
             "nutkWallFunction": NutkWallFunction, "nutUWallFunction": NutUWallFunction,
             "nutUSpaldingWallFunction": NutUSpaldingWallFunction, "nutLowReWallFunction": NutLowReWallFunction,
             "kLowReWallFunction": KLowReWallFunction,
             "turbulentIntensityKineticEnergyInlet": TurbulentIntensityKineticEnergyInlet,
-            "turbulentMixingLengthFrequencyInlet": TurbulentMixingLengthFrequencyInlet}
+            "turbulentMixingLengthFrequencyInlet": TurbulentMixingLengthFrequencyInlet,
+            "turbulentMixingLengthDissipationRateInlet": TurbulentMixingLengthDissipationRateInlet}
 
 
 # ---- geometry helpers (exact transcriptions) ------------------------------------------------------------------------
@@ -652,13 +671,26 @@ class RAS:
                 if not U.bc[n].fixes_value or ((Up * Sf).sum(axis=1) >= 0).any():
                     raise NotImplementedError(f"turbulentIntensityKineticEnergyInlet on patch {n}: implemented for "
                                               "a fixed velocity that flows in on every face")
-                b.value = 1.5 * float(b.entry["intensity"]) ** 2 * (Up * Up).sum(axis=1)
+                if getattr(U.bc[n], "mass", False):      # the velocity follows the density: updated with the k matrix
+                    b.source = U.bc[n]
+                else:
+                    b.value = 1.5 * float(b.entry["intensity"]) ** 2 * (Up * Up).sum(axis=1)
         for n, b in (self.omega.bc.items() if hasattr(self, "omega") else ()):
             if isinstance(b, TurbulentMixingLengthFrequencyInlet):
                 if not isinstance(self.k.bc[n], FixedValue) or isinstance(self.k.bc[n], KLowReWallFunction):
                     raise NotImplementedError(f"turbulentMixingLengthFrequencyInlet on patch {n}: implemented beside "
                                               "a fixed k on the same patch")
                 b.value = np.sqrt(self.k.bc[n].value) / (self.Cmu25 * float(b.entry["mixingLength"]))
+        for n, b in (self.epsilon.bc.items() if hasattr(self, "epsilon") else ()):
+            if isinstance(b, TurbulentMixingLengthDissipationRateInlet):
+                kb = self.k.bc[n]
+                if not isinstance(kb, FixedValue) or isinstance(kb, KLowReWallFunction):
+                    raise NotImplementedError(f"turbulentMixingLengthDissipationRateInlet on patch {n}: implemented "
+                                              "beside a fixed k on the same patch")
+                if getattr(kb, "source", None) is not None:
+                    b.source = (kb, self.Cmu ** 0.75)
+                else:
+                    b.value = self.Cmu ** 0.75 * kb.value ** 1.5 / float(b.entry["mixingLength"])
 
     @classmethod
     def names(cls):
@@ -1018,6 +1050,7 @@ class KEpsilon(RAS):
     """Standard k-epsilon (RAS/kEpsilon/kEpsilon.C, default coefficients) with epsilonWallFunction (stepwise
     blending, no lowReCorrection: the log-law value in every wall cell)."""
     solves = ("epsilon", "k")
+    compressible = True
     C1, C2, C3 = 1.44, 1.92, 0.0
     sigmak, sigmaEps = 1.0, 1.3
 
@@ -1041,12 +1074,14 @@ class KEpsilon(RAS):
     def _eq(self, phi, f, sigma):
         """The transport of f with diffusivity nut / sigma + nu."""
         nut = self.nut
-        return self.transport(phi, f, nut.internal / sigma + self.nu,
-                              {n: b.value / sigma + self.nu for n, b in nut.bc.items()})
+        return self.transport(phi, f, nut.internal / sigma + self.nuc(),
+                              {n: b.value / sigma + self.nub(n) for n, b in nut.bc.items()})
 
     def correct(self, phi, solver):
         ops, k, epsilon = self.ops, self.k, self.epsilon
-        divU = ops.surface_integrate(phi)
+        rhow = self.rhow
+        # the volumetric flux's divergence; a compressible solver's phi is the mass flux
+        divU = ops.surface_integrate(phi if self.fluid is None else ops.per(phi, ops.interp(self.fluid.rho, self.fluid.rho_b)))
         gU, _ = ops.grad(self.U)
         GbyNu = _gbynu0(gU)
         G = self.nut.internal * GbyNu
@@ -1054,9 +1089,9 @@ class KEpsilon(RAS):
                          lambda w, y, k, sk: w * self.Cmu75 * (k * sk) / (self.kappa * y))
 
         eq = self._eq(phi, epsilon, self.sigmaEps)
-        add_source(eq, ops.V * ((self.C1 * self.Cmu) * GbyNu * k.internal))
-        eq += ops.SuSp(((2.0 / 3.0) * self.C1 - self.C3) * divU, epsilon)
-        eq += ops.Sp(self.C2 * epsilon.internal / k.internal, epsilon)
+        add_source(eq, ops.V * rhow((self.C1 * self.Cmu) * GbyNu * k.internal))
+        eq += ops.SuSp(rhow(((2.0 / 3.0) * self.C1 - self.C3) * divU), epsilon)
+        eq += ops.Sp(rhow(self.C2 * epsilon.internal / k.internal), epsilon)
         eq.relax(self.relax["epsilon"])
         for n in self.ewf:   # boundaryManipulate: epsilonWallFunction::manipulateMatrix
             eq.setValues(self.mesh.patch[n].faceCells)
@@ -1065,9 +1100,9 @@ class KEpsilon(RAS):
         self.bound(epsilon, self.epsilonMin)
 
         eq = self._eq(phi, k, self.sigmak)
-        add_source(eq, ops.V * G)
-        eq += ops.SuSp((2.0 / 3.0) * divU, k)
-        eq += ops.Sp(epsilon.internal / k.internal, k)
+        add_source(eq, ops.V * rhow(G))
+        eq += ops.SuSp(rhow((2.0 / 3.0) * divU), k)
+        eq += ops.Sp(rhow(epsilon.internal / k.internal), k)
         eq.relax(self.relax["k"])
         res["k"] = solver(eq, "k")
         k.correct_bc()
@@ -1107,6 +1142,8 @@ def _cos_third_acos(x, steps=5):
 class RealizableKE(KEpsilon):
     """Realizable k-epsilon (RAS/realizableKE/realizableKE.C, default coefficients): Cmu is a function of the strain
     and rotation rates, the epsilon source is C1 |S| epsilon with C1 from eta = |S| k / epsilon."""
+    compressible = False      # its own correct() is the incompressible form
+
     A0, C2 = 4.0, 1.9
     sigmak, sigmaEps = 1.0, 1.2
 
