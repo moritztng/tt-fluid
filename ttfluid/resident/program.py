@@ -73,12 +73,14 @@ class TracedOps(EllOps):
     def rowmin(self, s, init):
         return self._fold(np.minimum, init, s, 0) if isinstance(s, T) else super().rowmin(s, init)
 
-    def krylov(self, symmetric):
+    def krylov(self, symmetric, elliptic=False):
+        levels = getattr(self, "amg_levels", None)              # an empty SALevels (--amg-depth 0) is falsy
         if symmetric:
             kind, f = "pcg", krylov.pcg
-            if getattr(self, "amg_levels", None) is not None:   # an empty SALevels (--amg-depth 0) is falsy
-                levels = self.amg_levels
+            if levels is not None:
                 f = lambda A, x, b, c: krylov.amg_pcg(A, x, b, c, levels)
+        elif elliptic and levels is not None:                   # a transonic pressure equation
+            kind, f = "pbicgstab", lambda A, x, b, c: krylov.pbicgstab(A, x, b, c, krylov.cycle(A, levels).vcycle)
         elif krylov.TSOLVE == "jacobi":
             kind, f = "jacobi", lambda A, x, b, c: krylov.smooth_jacobi_multi([A], [x], [b], c)[0]
         elif krylov.TSOLVE == "mr":
