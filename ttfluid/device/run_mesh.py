@@ -187,6 +187,8 @@ ap.add_argument("--hre", type=int, default=0, help="G > 0: a halo whose last gat
                 "instead of held in its slot (fewer finest halos live at once, more halo sends; Machine(hre=G))")
 ap.add_argument("--forces", default=None, metavar="FUNC", help="Cd/Cl of each outer iteration's incoming state in the history (result keys Cd_in, Cl_in), from the controlDict function FUNC (ttfluid.solver.forces.coeff_hook)")
 ap.add_argument("--phase", action="store_true", help="per-SIMPLE-phase device cycles (program.PHASES markers, CFD_PHASE): result key phase")
+ap.add_argument("--phase-levels", action="store_true", help="--phase with the multigrid cycle's coarse levels as phases p_l1, p_l2, p_l3 "
+                "(--amg-kind matched with --amg-shape; the markers split blocks, so compare the sum with a --phase run)")
 ap.add_argument("--cap", type=int, default=32, help="as run_vm.py: scratch cap, live one-tile values per fused run")
 ap.add_argument("--lsplit", type=int, default=0, help="1: a vector that holds an L1 colour across a Krylov loop it is not used in is parked in DRAM "
                 "for the loop, so the loop's own vectors take the colour (Machine(lsplit)); 2: also a colour holder the loop touches less often than "
@@ -278,6 +280,7 @@ with ST("imports"):
     import ttfluid.solver.simple, ttfluid.resident.machine, ttfluid.resident.memu, ttfluid.resident.program  # noqa: E401,E402
 from ttfluid.solver.pimple import open_case as SimpleFoam  # noqa: E402
 from ttfluid.solver.ell import slot_order  # noqa: E402
+from ttfluid.device.clock import clock_suspect  # noqa: E402
 from ttfluid.resident.machine import Machine  # noqa: E402
 if a.owner:
     import ttfluid.resident.machine
@@ -324,6 +327,9 @@ t0 = time.time()
 LOWER = {k: getattr(a, k) for k in ("what", "n", "case", "mesh", "layout", "tiles", "l1", "red2", "strips", "fuse", "redm", "sched",
                                     "hoist", "jointred", "fold1", "fusepart", "gsplit", "wplace", "bcast", "cg1", "page", "tabstream",
                                     "bgather", "bscal", "bjoint", "cap")}
+if a.phase_levels:
+    a.phase = True
+    LOWER["phase_levels"] = True
 if a.phase:
     LOWER["phase"] = True
 if a.tsort:   # images and --save files from before the flag have unsorted tables, so 0 stays out of LOWER
@@ -438,7 +444,7 @@ else:
                     prog = synth(s, a.n)
                 elif a.amg:
                     assert a.layout == "rcb", "--amg: rcb (the owner below is Machine's rcb)"
-                    prog = build(s, a.n, phase=a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
+                    prog = build(s, a.n, phase=2 if a.phase_levels else a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
                                  amg_stack=a.amg_stack, amg_lag=a.amg_lag, amg_lag_warm=a.amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
                                  amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=VSHAPE)
                 else:
@@ -1445,6 +1451,9 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
         home_out = home_out.reshape(K * P, HPG, 1024)
         dev_state = E.state_from_arena(o[:, 1024:].reshape(K * P, nv, 1024).view(np.float32), home_out)
     amax = max(c["max"] or 0 for c in clks) or 1000
+    suspect = clock_suspect(ticks, walls, amax)
+    if suspect:
+        print("WARNING: " + suspect, flush=True)
     h = hdr.astype(np.int64)
     for w in (48, 50, 51, 52, 53, 54, 56):   # MESH_ACC's carry word is w + 400
         h[:, w] += h[:, w + 400] << 32
@@ -1452,7 +1461,7 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
     gws = sorted(gtab)
     res = dict(jointred=a.jointred, cg1=a.cg1, fold1=a.fold1, fusepart=a.fusepart, gsplit=a.gsplit, wplace=a.wplace, bcast=a.bcast, ring=a.ring, page=a.page, nwin=a.nwin, sched=a.sched, dedup=a.dedup, tsort=a.tsort, bpatch=a.bpatch, bgts=a.bgts, tgts=a.tgts, tpat=a.tpat, dshare=a.dshare, pshare=a.pshare, sprefetch=a.sprefetch, usolve=a.usolve, tsolve=a.tsolve, ucad=a.ucad, uomega=a.uomega, gtile=a.gtile, amg=a.amg, amg_kind=a.amg_kind, amg_shape=a.amg_shape, amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, hoist=a.hoist, tabstream=a.tabstream, state_in=a.state_in, gcache=a.gcache, icache=a.icache, red2=m.red2, redm=m.redm, fuse=a.fuse, what=a.what, n=a.n, chips=umd, mesh=[R, C], K=K, layout=a.layout, T=m.T, l1_vec=a.l1, ndram=m.ndram, narrow=a.narrow, case=a.case,
                plan=info, sizes=E.sizes(), l1=l1, cores=P, pack=a.pack, rows=nrow, walls=walls, ticks=ticks,
-               ms_device=[max(t) / amax / 1e3 for t in ticks], aiclk=clks,
+               ms_device=[max(t) / amax / 1e3 for t in ticks], aiclk=clks, aiclk_suspect=suspect,
                same_history_all_chips=bool(all(np.array_equal(hist_all[0, :nrow], hist_all[k, :nrow]) for k in range(K))),
                all_cores_done=bool(np.all(hdr[:, 18] == 0xB0DE0000)),
                abort=dict(cores=int(np.sum(hdr[:, 34] != 0)),

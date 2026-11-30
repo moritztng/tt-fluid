@@ -96,6 +96,25 @@ def test_arms_fail(tmp_path, ref, arm, monkeypatch, ops):
         assert s.alpha.internal.min() < -1e-6 or s.alpha.internal.max() > 1 + 1e-6
 
 
+def _predictor_on(case):
+    f = case / "system" / "fvSolution"
+    f.write_text(re.sub(r"\n    U\n", '\n    "(U|UFinal)"\n', f.read_text().replace("momentumPredictor   no", "momentumPredictor   yes")))
+    return case
+
+
+@BACKENDS
+def test_momentum_predictor(tmp_path, ref, ops):
+    """momentumPredictor yes against OpenFOAM run the same way; with the predictor skipped it must fail."""
+    case = _predictor_on(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"))
+    s = InterFoam(case, log=lambda *a: None, backend=ops)
+    assert s.momentumPredictor
+    for e in _errors(s, ref, ("mp/0.2005", "mp/0.201", "mp/0.2015")):
+        assert max(e.values()) < BAR, e
+    s = InterFoam(case, log=lambda *a: None, backend=ops)
+    s.momentumPredictor = False
+    assert next(_errors(s, ref, ("mp/0.2005",)))["U"] > 1e-5
+
+
 def test_adjustable_run_to_openfoam_state(tmp_path):
     """The tutorial's own time stepping (maxCo 1, maxAlphaCo 1, steps fitted to the write time) from rest to
     t = 0.2 s lands on OpenFOAM's state: the front has reached the obstacle."""
@@ -158,27 +177,31 @@ def test_alpha_equation_on_the_cell_centric_backend(tmp_path):
     assert maxrel(broken.alpha.internal, f.alpha.internal) > 1e-4
 
 
-@pytest.mark.parametrize("arm", [None, "compress", "limit"])
+@pytest.mark.parametrize("arm", [None, "compress", "limit", "predictor"])
 def test_device_program_on_the_emulator(tmp_path, ref, arm):
     """The traced program in fp32 on the emulator of the chip (16 cores), two time steps from OpenFOAM's state at
-    t = 0.2 s against OpenFOAM in fp64, solves to 1e-7. Without the compression flux or the limiter it must fail."""
+    t = 0.2 s against OpenFOAM in fp64, solves to 1e-7. Without the compression flux or the limiter it must fail.
+    "predictor" is the same check with momentumPredictor yes, against OpenFOAM run that way."""
     from ttfluid.resident.machine import Machine
     from ttfluid.resident.memu import MachineEmu
     from ttfluid.resident.program import build
     case = _case(tmp_path, 0.0005, DATA / "damBreak_t0.2")
+    if arm == "predictor":
+        _predictor_on(case)
     f = case / "system" / "fvSolution"
     f.write_text(f.read_text().replace("1e-14", "1e-7"))
     s = open_case(case, log=lambda *a: None, backend="ell", dtype=np.float32)
-    if arm:
+    key, on = ("mp/0.201/", True) if arm == "predictor" else ("0.201/", arm is None)
+    if not on:
         setattr(s, arm, False)
     me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
     me.run()
     st = me.state()
-    err = {n: maxrel(np.asarray(st[n], float).reshape(ref[f"0.201/{n}"].shape), ref[f"0.201/{n}"])
+    err = {n: maxrel(np.asarray(st[n], float).reshape(ref[key + n].shape), ref[key + n])
            for n in ("alpha.water", "U", "p_rgh")}
     print(arm, err)
     a = np.asarray(st["alpha.water"], float)
-    if arm is None:
+    if on:
         assert err["alpha.water"] < 5e-5 and err["U"] < 2e-3 and err["p_rgh"] < 1e-3, err
         assert -1e-6 <= a.min() and a.max() <= 1 + 1e-6
         # those errors are the 1e-7 solves: the fp64 solver at the same tolerance sits much closer to the fp32 program
@@ -190,6 +213,51 @@ def test_device_program_on_the_emulator(tmp_path, ref, arm):
         assert fp32["alpha.water"] < 3e-6 and fp32["U"] < 3e-5 and fp32["p_rgh"] < 3e-5, fp32
     else:
         assert err["alpha.water"] > 1e-2, err
+
+
+SCHEMES, SOLUTION = "system/fvSchemes", "system/fvSolution"
+REFUSED = {     # one edit to the shipped case -> the entry InterFoam must refuse it by, and the census verdict
+    "alpha scheme": (SCHEMES, r"Gauss vanLeer", "Gauss MUSCL", "divSchemes div(phi,alpha)", "Gauss MUSCL"),
+    "compression scheme": (SCHEMES, r"div\(phirb,alpha\) Gauss linear", "div(phirb,alpha) Gauss upwind",
+                           "divSchemes div(phirb,alpha)", "Gauss upwind"),
+    "momentum scheme": (SCHEMES, r"linearUpwind grad\(U\)", "limitedLinearV 1", "divSchemes div(rhoPhi,U)", "Gauss limitedLinearV 1"),
+    "laplacian": (SCHEMES, r"Gauss linear corrected", "Gauss linear uncorrected", "laplacianSchemes default", "Gauss linear uncorrected"),
+    "snGrad": (SCHEMES, r"default(\s+)corrected", r"default\1uncorrected", "snGradSchemes default", "uncorrected"),
+    "grad": (SCHEMES, r"default(\s+)Gauss linear;", r"default\1cellLimited Gauss linear 1;", "gradSchemes default", "cellLimited Gauss linear 1"),
+    "interpolation": (SCHEMES, r"default(\s+)linear;", r"default\1cubic;", "interpolationSchemes default", "cubic"),
+    "ddt": (SCHEMES, r"default(\s+)Euler", r"default\1localEuler", "ddtSchemes default", "localEuler"),
+    "sub-cycles": (SOLUTION, r"nAlphaSubCycles\s+1", "nAlphaSubCycles 2", "solvers alpha nAlphaSubCycles", "2"),
+    "explicit MULES": (SOLUTION, r"MULESCorr\s+yes", "MULESCorr no", "solvers alpha MULESCorr", "no"),
+    "outer correctors": (SOLUTION, r"nOuterCorrectors\s+1", "nOuterCorrectors 2", "PIMPLE nOuterCorrectors", "2"),
+    "non-orthogonal correctors": (SOLUTION, r"nNonOrthogonalCorrectors\s+0", "nNonOrthogonalCorrectors 1",
+                                  "PIMPLE nNonOrthogonalCorrectors", "1"),
+    "phase model": ("constant/transportProperties", r"transportModel(\s+)Newtonian", r"transportModel\1CrossPowerLaw",
+                    "water transportModel", "CrossPowerLaw"),
+}
+
+
+@pytest.mark.parametrize("what", REFUSED)
+def test_what_is_not_implemented_is_refused_by_name(tmp_path, what):
+    """interFoam reads nothing past: a scheme or switch it does not implement refuses the case naming file, key and
+    value, and the case checker gives the same entry as its verdict."""
+    from ttfluid.solver.supported import Refused
+    from ttfluid.tools import tutorial_census as tc
+    file, pattern, repl, key, value = REFUSED[what]
+    case = tmp_path / "damBreak"
+    shutil.copytree(ROOT / "cases" / "damBreak", case)
+    text, n = re.subn(pattern, repl, (case / file).read_text(), count=1)
+    assert n == 1
+    (case / file).write_text(text)
+    with pytest.raises(Refused) as e:
+        open_case(case)
+    assert [x[:3] for x in e.value.entries] == [(file, key, value)]
+    assert tc.census(case)["unsupported"] == [f"scheme: {key} {value}"]
+
+
+def test_the_case_checker_passes_the_shipped_case():
+    from ttfluid.tools import tutorial_census as tc
+    r = tc.census(ROOT / "cases" / "damBreak")
+    assert r["solver"] == "interFoam" and r["unsupported"] == [] and r["verdict"] == "PASS"
 
 
 def test_a_turbulent_case_is_refused(tmp_path):
