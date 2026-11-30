@@ -405,6 +405,35 @@ def test_turbulent_inlet_on_the_device_program(pitz_les_stock, seed, ok):
     assert (same and inlet < 1e-5 and u < 2e-3) == ok and (ok or inlet > 1e-2)
 
 
+def test_the_tutorial_from_a_saved_state(pitz_les_stock):
+    """The tutorial as shipped (turbulentInlet, backward, fieldAverage, kEqn) on the emulator of the device program:
+    one step, save, one step against two steps. The generator's integers, the old level, the means and the count of
+    steps all come along. A second run that starts its random numbers again is the control."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+
+    f = pitz_les_stock / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+
+    def run(n, start=None):
+        s = PimpleFoam(str(pitz_les_stock), backend="ell", dtype=np.float32, **QUIET)
+        me = MachineEmu(Machine(build(s, n, start=start), s.mesh, 16, log=lambda *a: None))
+        me.run()
+        return me.state()
+
+    whole, half = run(2), run(1)
+    again = run(1, half)
+    names = [n for n in whole if n != "phi" and np.asarray(whole[n]).dtype.kind == "f"]
+    assert any(n.startswith("U.inlet.rng") for n in names) and "steps" in names and "UMean" in names
+    err = {n: maxrel(np.asarray(again[n], float), np.asarray(whole[n], float)) for n in names}
+    worst = max(err, key=err.get)
+    lost = run(1, {n: v for n, v in half.items() if ".rng" not in n})
+    bad = float(np.abs(np.asarray(lost["U.inlet"], float) - np.asarray(whole["U.inlet"], float)).max())
+    print(worst, err[worst], bad)
+    assert err[worst] < 1e-5 and bad > 1e-2
+
+
 def test_turbulent_inlet_with_a_ras_model_is_refused(pitz_transient):
     f = pitz_transient / "0" / "U"
     text = f.read_text()
