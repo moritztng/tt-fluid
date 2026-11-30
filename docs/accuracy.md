@@ -631,9 +631,17 @@ eConst, 160 times smaller than under hConst's level, hence its larger relative r
 outlet's waveTransmissive with Euler's weights (p 6.5e-4), the fields before the old level without their density
 (U 7.3e-5), the second step's kinetic energy before the old one taken as the run's first K instead of the first
 step's first outer corrector's (e 1.0e-4), the inlet drawn once before the first step as pimpleFoam does
-(U 3.5e-3), limitedLinear for LUST (e 3.8e-3) and hConst for eConst (e off by its level). Two limits: the first
-step of a run is Euler, as OpenFOAM's is without old-time files; a start from a state that carries them (`U_0`,
-`rho_0`, ...), where OpenFOAM takes backward at once, is refused.
+(U 3.5e-3), limitedLinear for LUST (e 3.8e-3) and hConst for eConst (e off by its level). The first step of such a run is Euler, as OpenFOAM's is without old-time files.
+
+A run continued from a state that carries them (the tutorial's own run stopped at 0.002 s, with `U_0`, `rho_0`,
+`p_0`, `k_0`, `phi_0` and `uniform/time`) is backward from its first step. Two steps: U 3.6e-12, p 7.9e-13,
+e 1.5e-11, rho 2.0e-13, k 1.5e-12, bar 1e-10. What OpenFOAM does there, each found by measurement: the energy has
+no file, yet it is backward at once, with both older levels the start value (the thermo model makes them where p
+has them); K's older levels are made from U's (createK.H), and its old level is then the start's, not the first
+outer corrector's as on a fresh start. Arms that fail: a first step that ignores the files (e 9.8e-3), K's old
+level from the first corrector (e 5.0e-4), the energy before the old level as zero (e 0.44). A state with the
+files but without `uniform/time`, or with one of them missing, is refused: OpenFOAM takes those differently. On
+the device this start is refused too.
 
 As a device program in single precision on the emulator (the same state with backward, eConst and LUST, a fixed
 inlet since turbulentInlet draws other numbers on a device), three steps against the float64 host solver: U 1.4e-6
