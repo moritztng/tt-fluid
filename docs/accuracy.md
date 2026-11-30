@@ -313,7 +313,8 @@ done
 ```
 
 `--means` prints the window means of both runs with their batch errors and no grade: the band of section 3 is measured
-on the motorbike and does not carry over to another case.
+on the motorbike and does not carry over to another case. Once a case has a band of its own, `--band N` grades Cd against
+max(N, 2 sigma) counts and exits 1 on a fail.
 
 The device run was split into checkpointed segments on two chips; a second chip run with different segment lengths
 is bitwise identical to it through iteration 3199, so restarts are exact.
@@ -380,6 +381,9 @@ in double precision. Error is the largest difference over the internal field div
 reproduces OpenFOAM's time steps to below 1e-9 in alpha.water, U and p_rgh, with face loops and with the cell-centric
 operators the device program is traced from (`tests/test_interfoam.py`). The controls fail the same test: without
 interface compression alpha is 3.4e-2 off, without the MULES limiter 4.1e-2, with sigma = 0 the velocity 2.4e-3.
+With `momentumPredictor yes` in both codes the steps agree to 1e-10 (U), and skipping the predictor then is 2.5e-4 off.
+The chip rows below ran the tutorial's setting, predictor off. With the predictor on the chip is within 1.3e-6 (U) of the
+fp64 solver run with the predictor at the chip's solve tolerance, and 3.9e-4 from the one without it.
 
 **The device program.** Two steps from OpenFOAM's t = 0.2 s state (dt 0.0005 s, solves to 1e-7), one Blackhole chip
 of a Galaxy, fp32:
@@ -427,15 +431,23 @@ on the same mesh and step:
 | steps | alpha.water | U | p_rgh | device time, one Blackhole chip (n=3, aiclk 1350) |
 |---|---|---|---|---|
 | 5 | 2.2e-4 | 5.5e-2 | 2.4e-4 | 411.9 ms |
-| 15 | 5.8e-5 | 8.5e-3 | 1.2e-4 | 1003.2 ms, 66.9 ms a step |
-| 600 | not compared yet | | | 38,579.9 ms, 64.3 ms a step |
+| 15 | 5.8e-5 | 8.5e-3 | 1.3e-4 | 986.1 ms, 65.7 ms a step |
+| 600 | 8.7e-3 | 2.5e-1 | 3.6e-3 | 38,579.9 ms, 64.3 ms a step |
 
 U is relative to OpenFOAM's largest velocity, which is 0.064 m/s after 5 steps and 0.083 m/s after 15: the flow is
 starting from rest, so the velocity is small against the pressure (2,900 Pa) it is corrected from. No bar was set for
 this table before it was measured, and the share of the solve tolerance in the U column (the first two pressure
 correctors stop at a relative 0.05 in both codes, with different preconditioners) has not been separated from fp32.
-As a control, the chip's field after 5 steps is 0.37 from OpenFOAM's after 15. After 600 steps alpha is within 4.2e-6
-of [0, 1] and the water volume within 2.8e-6 of the initial one. With Jacobi-preconditioned PCG instead of the
+As a control, the chip's field after 5 steps is 0.37 from OpenFOAM's after 15. The 5 and 600 step rows were timed on a
+build that took 1003.2 ms for the 15 steps.
+
+After 600 steps (t = 0.012 s, the column's foot has started to move) no cell's alpha is more than 0.01 from
+OpenFOAM's, the mean difference is 7.8e-7 and the water volume agrees to 2.8e-6; on the chip alpha stays within 4.2e-6
+of [0, 1]. The velocity does not agree everywhere: in the water it is within 0.7 % of the largest water velocity and
+the rms difference over all cells is 1.0 % of the rms velocity, but in 40 air cells at the foot of the column, where
+the air is pushed out along the floor at 0.47 m/s, it is off by more than 10 % of that (worst cell 23 %). Against
+OpenFOAM's state 100 steps earlier the same chip field is 0.78 off in alpha and 0.62 in U. Whether the air jet's
+difference is fp32 or the solve tolerance is not separated, as above. With Jacobi-preconditioned PCG instead of the
 multigrid the same 15 steps take 5,931 ms (395 ms a step).
 
 Not graded: any other interFoam case, turbulence with interFoam, the adjustable time step on the device.
@@ -526,3 +538,26 @@ iterations with a residual of 2.9e-10.
 The gate fails when it should: without the work of gravity in the energy equation h is off by more than 1e-5,
 without the buoyancy flux U is off by more than 1e-3. A velocity corrector that takes the flux of the unrelaxed
 pressure reads 4.2e-3 in U.
+
+## 9. Solver tolerances below single precision
+
+Shipped cases often ask a linear solve for more than fp32 holds: `tolerance 1e-8; relTol 0` on PBiCGStab (the bump2D
+tutorial), or a fixed iteration count with `tolerance 0` (the HPC cavity). In fp64 that costs iterations. In fp32 the
+residual stops at the rounding error of `b - A x`, and a BiCGStab that keeps going divides by dot products that are
+noise around zero: pitzDaily with bump2D's entry went NaN at iteration 202.
+
+A Krylov solve now also ends when its normalised residual is under
+
+    eps (sum|d x| + sum|b|) / normFactor / 256
+
+with `d` the matrix diagonal, `x` the starting field and `eps` the machine epsilon of the arithmetic, and it ends on a
+BiCGStab denominator that is exactly zero. The first factor is about where the true residual stops; the 1/256 is there
+because x still improves for some ten iterations after the residual the solver tracks has passed that point.
+
+Measured on 36 systems taken from fp32 runs of pitzDaily and bump2D (U, k and omega at four stages of each run),
+against the float64 solution of the same matrix: x at the exit is within 1.3 times the error of the best iterate the
+solve ever had (3.3 times at 1/64). Of 330 solves started from perturbed fields, 329 reach the exit and one ends on
+the zero denominator, at its best iterate. A tolerance the arithmetic can reach is met exactly as before. In fp64 the
+exit sits near 1e-18 and no case reaches it.
+
+`--floor 0` on `ttfluid run` gives the solvers without the exit; an image lowered before this change is that program.

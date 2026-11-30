@@ -57,6 +57,21 @@ On a p300 board this splits the cells over both chips and exchanges halos over t
 differs from the one-chip run in the low bits, because fp32 sums are taken in a different order (see
 [accuracy.md](accuracy.md)).
 
+### Several small cases on one chip
+
+A 12,000 cell case does not need a whole chip. `--cores N` lowers the case for N cores, and `--pack J` runs J copies
+at once, each on its own block of N cores:
+
+```bash
+ttfluid run cases/pitzDaily -n 1000 --arch bh12 --chips 1 --write out/pitz -- --cores 6 --pack 20
+```
+
+Every copy has its own state, its own row in the result file and its own written case (`out/pitz.c0` to
+`out/pitz.c19`). On a Galaxy Blackhole chip, twenty copies of OpenFOAM's k-epsilon pitzDaily on 6 cores each take
+7.2 s to their convergence stop, the same as one copy alone on 6 cores, and every copy ends in the same state as that
+single run. The copies are the same case for now, and a core has to hold about 2,000 cells or fewer: pitzDaily on
+4 cores is refused.
+
 ## Part 2: HPC_motorbike Small on a QuietBox 2
 
 This is the largest case in the README's cost table. It needs a host with about 60 GB of free RAM for the one-time lowering

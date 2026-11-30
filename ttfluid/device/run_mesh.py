@@ -59,6 +59,9 @@ ap.add_argument("--sc-cores", default="0", help="--solve-census: comma list of g
 ap.add_argument("--cores", type=int, default=None, help="lower for this many cores per chip instead of the --arch grid's, so a small "
                 "case reaches a big case's cells per core (and its T). On a device: one chip only, and the count must fill a "
                 "sub-rectangle of the grid (15 on Blackhole runs on its 5 x 3 corner)")
+ap.add_argument("--pack", type=int, default=1, help="with --cores on a device: this many copies of the case at once on one chip, "
+                "copy j on the j-th tile of the grid that the --cores rectangle cuts (12 cores on a Galaxy Blackhole: up to 10 "
+                "rows of 12). Each copy has its own state, history and result row (.cJ); the kernels and constants are shared")
 ap.add_argument("--l1", default=None)
 ap.add_argument("--ring", type=int, default=4, help="as run_vm.py: pages in the DRAM reader and writer rings")
 ap.add_argument("--l1-bytes", type=int, default=None, help="CB bytes per core the auto placement may use (default: per --arch)")
@@ -133,6 +136,9 @@ ap.add_argument("--tsolve", default="bicgstab", choices=["bicgstab", "jacobi", "
                 help="single-component asymmetric k/omega solve: bicgstab (default), jacobi (smoothSolver), mr (GMRES(1))")
 ap.add_argument("--ucad", type=int, default=1, help="exit-test cadence for --usolve jacobi3 / --tsolve jacobi (sweeps per true-residual check)")
 ap.add_argument("--uomega", type=float, default=1.0, help="Jacobi relaxation weight for --usolve jacobi3 / --tsolve jacobi (1.0 = undamped)")
+ap.add_argument("--floor", type=int, default=1, choices=[0, 1],
+                help="1: a Krylov solve ends at the rounding floor of its system and on a zero denominator (docs/accuracy.md); "
+                     "0: the solvers without it, for an image lowered before the flag")
 ap.add_argument("--usolve-break", type=int, default=0, help="1: broken-arm gate toggle (corrupts Uy slot-0 gather in off_matvec_multi; must FAIL)")
 ap.add_argument("--amg", action="store_true", help="p PCG preconditioned by smoothed aggregation (ttfluid.resident.sa), aggregates on the K x 72 global cores; "
                 "the coarse levels are chip-local (sa.setup chip_cores): only the fine level exchanges between chips")
@@ -184,6 +190,8 @@ ap.add_argument("--hre", type=int, default=0, help="G > 0: a halo whose last gat
                 "instead of held in its slot (fewer finest halos live at once, more halo sends; Machine(hre=G))")
 ap.add_argument("--forces", default=None, metavar="FUNC", help="Cd/Cl of each outer iteration's incoming state in the history (result keys Cd_in, Cl_in), from the controlDict function FUNC (ttfluid.solver.forces.coeff_hook)")
 ap.add_argument("--phase", action="store_true", help="per-SIMPLE-phase device cycles (program.PHASES markers, CFD_PHASE): result key phase")
+ap.add_argument("--phase-levels", action="store_true", help="--phase with the multigrid cycle's coarse levels as phases p_l1, p_l2, p_l3 "
+                "(--amg-kind matched with --amg-shape; the markers split blocks, so compare the sum with a --phase run)")
 ap.add_argument("--cap", type=int, default=32, help="as run_vm.py: scratch cap, live one-tile values per fused run")
 ap.add_argument("--lsplit", type=int, default=0, help="1: a vector that holds an L1 colour across a Krylov loop it is not used in is parked in DRAM "
                 "for the loop, so the loop's own vectors take the colour (Machine(lsplit)); 2: also a colour holder the loop touches less often than "
@@ -259,7 +267,11 @@ if a.cores:
     w = max((w for w in range(1, GRID[0] + 1) if a.cores % w == 0 and a.cores // w <= GRID[1]), default=0)
     assert (w and K == 1) or a.plan or a.emuonly or a.solve_census or a.images or a.preflight or a.cx, \
         "--cores %d on a device: one chip, and a sub-rectangle of its %dx%d grid" % (a.cores, GRID[0], GRID[1])
+    NX = GRID[0] // w if w else 1   # --pack: copies of the rectangle in a row of the grid, PACK_MAX whole copies in all
+    PACK_MAX = NX * (GRID[1] // (a.cores // w)) if w else 1
     GRID = (w, a.cores // w) if w else GRID
+assert a.pack == 1 or (a.cores and a.pack <= PACK_MAX and a.runs == 1 and not (a.cases or a.legs or a.from_images or a.l1_check)), \
+    "--pack: with --cores, one run from a lowering, at most %s copies of this rectangle on the grid" % (PACK_MAX if a.cores else "-")
 P = a.cores or P
 PP = -(-P // 4) * 4   # one chip's partials padded to 16 B (vm_brisc.cpp PP): P = 110 on BH, 72 on WH (unchanged)
 import ttfluid.resident.encode  # noqa: E402
@@ -307,6 +319,8 @@ ttfluid.resident.trace.FIELD_MAJOR = bool(a.hlate)
 ttfluid.resident.krylov.CG1 = bool(a.cg1)
 ttfluid.resident.krylov.BJOINT = bool(a.bjoint)
 ttfluid.resident.krylov.USOLVE = a.usolve
+if not a.floor:
+    ttfluid.solver.linsolve.FLOOR = 0.0
 ttfluid.resident.krylov.TSOLVE = a.tsolve
 ttfluid.resident.krylov.UCAD = a.ucad
 ttfluid.resident.krylov.UOMEGA = a.uomega
@@ -318,10 +332,15 @@ t0 = time.time()
 LOWER = {k: getattr(a, k) for k in ("what", "n", "case", "mesh", "layout", "tiles", "l1", "red2", "strips", "fuse", "redm", "sched",
                                     "hoist", "jointred", "fold1", "fusepart", "gsplit", "wplace", "bcast", "cg1", "page", "tabstream",
                                     "bgather", "bscal", "bjoint", "cap")}
+if a.phase_levels:
+    a.phase = True
+    LOWER["phase_levels"] = True
 if a.phase:
     LOWER["phase"] = True
 if a.tsort:   # images and --save files from before the flag have unsorted tables, so 0 stays out of LOWER
     LOWER["tsort"] = 1
+if a.floor:   # likewise: an image from before the flag is the program of --floor 0
+    LOWER["floor"] = 1
 # flags added since: in LOWER only when not at their default, so an image or --save without them still matches
 LOWER.update({k: getattr(a, k) for k in ("cse", "dedup", "narrow", "amg", "amg_kind", "amg_shape", "amg_stack", "amg_vec", "ptiles", "lsched", "sliced", "amg_smoothed", "amg_lag",
                                          "amg_lag_warm", "amg_depth", "amg_min_core", "amg_global", "amg_chunk", "hlate", "hre", "gtile", "vpre", "vpost", "vcoarse", "vgamma", "forces", "pseg", "lsplit", "span", "hpack", "gsmin", "gbatch", "order", "span_homes", "tdefer", "kfold", "kfold_broken", "deadpass", "deadpass_broken", "usolve", "tsolve", "ucad", "uomega", "usolve_break") if getattr(a, k) != ap.get_default(k)})
@@ -388,6 +407,8 @@ else:
         with open(a.load, "rb") as f:
             saved, prog, m, E = pickle.load(f)
         saved = {**{k: ap.get_default(k) for k in LOWER}, **saved}   # a key added since the --save had its default
+        if "floor" in LOWER:
+            saved.setdefault("floor", 0)   # except this one: a --save from before --floor is the program of --floor 0
         assert saved == LOWER, ("--load: lowering flags differ from the --save", {k: (saved[k], LOWER[k]) for k in LOWER if saved[k] != LOWER[k]})
         print("loaded %s in %.1f s" % (a.load, time.time() - t0), flush=True)
     elif a.mcache and os.path.exists(a.mcache):
@@ -432,7 +453,7 @@ else:
                     prog = synth(s, a.n)
                 elif a.amg:
                     assert a.layout == "rcb", "--amg: rcb (the owner below is Machine's rcb)"
-                    prog = build(s, a.n, phase=a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
+                    prog = build(s, a.n, phase=2 if a.phase_levels else a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
                                  amg_stack=a.amg_stack, amg_lag=a.amg_lag, amg_lag_warm=a.amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
                                  amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=VSHAPE)
                 else:
@@ -443,7 +464,7 @@ else:
         if a.cache:   # the stage's key: every flag, file, environment variable and source file the trace reads (lower/cache.py)
             from ttfluid.lower import cache as lcache
             TRACE_FLAGS = ("what", "n", "layout", "mesh", "strips", "arch", "cores", "phase", "amg", "amg_kind", "amg_shape", "amg_smoothed", "amg_stack", "amg_lag", "amg_lag_warm",
-                           "amg_global", "amg_depth", "amg_min_core", "amg_chunk", "vpre", "vpost", "vcoarse", "vgamma", "jointred", "cg1", "bjoint", "hlate", "usolve", "tsolve", "ucad", "uomega", "usolve_break")
+                           "amg_global", "amg_depth", "amg_min_core", "amg_chunk", "vpre", "vpost", "vcoarse", "vgamma", "jointred", "cg1", "bjoint", "hlate", "usolve", "tsolve", "ucad", "uomega", "usolve_break", "floor")
             with ST("cache key"):
                 key = dict({k: getattr(a, k) for k in TRACE_FLAGS}, ell_order=ELL_ORDER,
                            case=lcache.tree_digest(a.case),
@@ -856,12 +877,21 @@ gsz = md.compute_with_storage_grid_size()
 # it on the arch grid's corner, the same logical cores as on the smaller board
 assert gsz.x >= GRID[0] and gsz.y >= GRID[1], ((gsz.x, gsz.y), GRID, "--arch names the wrong grid")
 gsz = ttnn.CoreCoord(*GRID)
-cores = [(i % gsz.x, i // gsz.x) for i in range(P)]
-grid = ttnn.CoreRangeSet([ttnn.CoreRange(ttnn.CoreCoord(0, 0), ttnn.CoreCoord(gsz.x - 1, gsz.y - 1))])
 phys = lambda x, y: md.worker_core_from_logical_core(ttnn.CoreCoord(x, y))
-xy = [phys(*c) for c in cores]
-xyw = [int(q.x) | int(q.y) << 16 for q in xy]
-p0, p1 = xy[0], phys(gsz.x - 1, gsz.y - 1)
+
+
+def tile(j):
+    """Copy j's cores: logical coordinates, core range, physical coordinate words and the multicast corners."""
+    ox, oy = (j % NX * gsz.x, j // NX * gsz.y) if j else (0, 0)
+    cs = [(ox + i % gsz.x, oy + i // gsz.x) for i in range(P)]
+    q = [phys(*c) for c in cs]
+    return dict(cores=cs, grid=ttnn.CoreRange(ttnn.CoreCoord(*cs[0]), ttnn.CoreCoord(*cs[-1])),
+                xyw=[int(v.x) | int(v.y) << 16 for v in q], p0=q[0], p1=q[-1])
+
+
+TILES = [tile(j) for j in range(a.pack)]
+cores, xyw, p0, p1 = (TILES[0][k] for k in ("cores", "xyw", "p0", "p1"))
+grid = ttnn.CoreRangeSet([t["grid"] for t in TILES])   # CBs and semaphores: every core that runs a copy
 node = {rc: md.get_fabric_node_id(ttnn.MeshCoordinate(*rc)) for rc in cells} if FAB else {}
 
 # the gateway tables now that core coordinates are known
@@ -1059,6 +1089,10 @@ else:
     if E.tab_stream:
         blob.reshape(K * P, TBP * 1024)[:, :E.tab_blob.shape[1]] = E.tab_blob
     t_blob = to_dev(blob)
+    for t in TILES[1:]:   # --pack: a copy's own mutable tensors
+        t.update(arena=to_dev(arena), hist=to_dev(np.zeros((K * H, 16), np.uint32)), home=to_dev(home),
+                 out=to_dev(np.zeros((K * P, 1024 + nv * 1024), np.uint32)))
+TILES[0].update(arena=t_arena, hist=t_hist, home=t_home, out=t_out)
 defs = [("CFD_PROF", "1")] * a.prof + [("CFD_STOP", str(a.stop))] * bool(a.stop) + [("CFD_CP", str(m.cpages)), ("CFD_MESH", str(K)), ("CFD_NSH", str(NSH)), ("CFD_SYNCB", str(SYNCB)), ("CFD_GB", str(GB)), ("CFD_RB", str(RB)), ("CFD_CONS", str(E0 + 512))] + ([("CFD_RED2", "1")] if m.red2 else []) + \
        ([("CFD_GW_MULTI", str(GW_PLANS)), ("CFD_MGW", str(MGW))] if GW_PLANS > 1 else []) + \
        ([("CFD_TABSTREAM", str(CB_TS))] if a.tabstream else []) + ([("CFD_WIDE", "1")] if ttfluid.resident.encode.WIDE else []) + ([("CFD_BSCAL", "1")] if a.bscal else []) + ([("CFD_OS", str(a.os))] if a.os else []) + \
@@ -1066,9 +1100,9 @@ defs = [("CFD_PROF", "1")] * a.prof + [("CFD_STOP", str(a.stop))] * bool(a.stop)
        ([("CFD_DPT", str(m.dp_tile))] if getattr(m, "dp_tile", None) is not None else [])
 
 
-def kd(src, ct, cfg, rt=None, crt=None):
+def kd(src, ct, cfg, rt=None, crt=None, rng=None):
     k = ttnn.KernelDescriptor(kernel_source=str(DEV / src), source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
-                              core_ranges=grid, compile_time_args=list(ct), config=cfg)
+                              core_ranges=ttnn.CoreRangeSet([rng or TILES[0]["grid"]]), compile_time_args=list(ct), config=cfg)
     if rt is not None:
         k.runtime_args = rt
     if crt is not None:
@@ -1110,8 +1144,15 @@ for t in (t_const, t_home, t_c):
     nacc += ttnn.TensorAccessorArgs(t).get_compile_time_args()
 nacc += [cbytes, a.nwin, NMAX] + ttnn.TensorAccessorArgs(t_n).get_compile_time_args() + [nfull, CB_GC, a.gcache]
 nacc += ttnn.TensorAccessorArgs(t_blob).get_compile_time_args()   # CFD_TABSTREAM: after the gather cache args
-common = [t.buffer_address() for t in (t_arena, t_c, t_b, t_n, t_tab, t_const, t_hist, t_out)] + \
-         [int(p0.x), int(p0.y), int(p1.x), int(p1.y), H, a.limit] + xyw + [t_home.buffer_address(), t_blob.buffer_address()]
+
+
+def common_args(t):
+    return [x.buffer_address() for x in (t["arena"], t_c, t_b, t_n, t_tab, t_const, t["hist"], t["out"])] + \
+           [int(t["p0"].x), int(t["p0"].y), int(t["p1"].x), int(t["p1"].y), H, a.limit] + t["xyw"] + \
+           [t["home"].buffer_address(), t_blob.buffer_address()]
+
+
+common = common_args(TILES[0])   # main() repoints its arena and home between runs; the copies of --pack run once
 # The B agent runs on BRISC with NoC 1 (multicast acks are reliable there, see run_vm.py --swap): on WH NCRISC
 # executes from a 16 KB IRAM, which the fabric sender code overflows. The N agent runs on NCRISC with NoC 0.
 _bn, _nn = (ttnn.NOC.NOC_1, ttnn.NOC.NOC_0) if a.bnoc == 1 else (ttnn.NOC.NOC_0, ttnn.NOC.NOC_1)
@@ -1128,40 +1169,44 @@ def chip_program(rc):
     # semaphores and CBs first: setup_fabric_connection appends the connection's own semaphores to the program
     prog.semaphores = [ttnn.SemaphoreDescriptor(id=i, core_ranges=grid, initial_value=0) for i in (0, 1)]
     prog.cbs = cbs
-    rt, nrt = ttnn.RuntimeArgs(), ttnn.RuntimeArgs()
     tail = [run_tag[0], k, c, C, r, R] + [pid_at[cells[q]] for q in range(K)]
-    rows = {}
-    for i, (x, y) in enumerate(cores):
-        g = k * P + i
-        args = [i, int(E.tab_halo[g]) | (1 << 31 if NPL > 1 else 0), tab_gw[g]] + tail
-        if i == 0:
-            for d in range(4):
-                nb = (r + DIRS[d][0], c + DIRS[d][1])
-                if nb in node:
-                    args += list(ttnn.setup_fabric_connection(node[rc], node[nb], a.rlink, prog, ttnn.CoreCoord(x, y)))
-        if g in gtab:
-            peer_chip = chip(gtab[g]["peer"])
-            nb = cells[place[peer_chip]]
-            args += list(ttnn.setup_fabric_connection(node[rc], node[nb], LINKS[gtab[g]["lane"]], prog, ttnn.CoreCoord(x, y)))
-        rows[(x, y)] = args
-        nrt[x][y] = [i, int(E.tab_halo[g]) | (1 << 31 if NPL > 1 else 0), TBP]
-    width = max(len(v) for v in rows.values())
-    for (x, y), v in rows.items():
-        rt[x][y] = v + [0] * (width - len(v))
-    brisc = kd("vm_brisc.cpp", [CB_V, CB_CC, CB_BC_, CB_NC_, CB_TAB, CB_HALO, CB_SYNC, CB_STAGE, CB_CB, CB_BC, CB_BN,
-                                CB_NB, CB_DONE, CB_HDR, nv, P, cbytes, bbytes, nbytes, tbytes, hmax] + acc,
-               BCFG, rt=rt, crt=common)
-    ncrisc = kd("vm_ncrisc.cpp", [CB_V, CB_NC_, CB_TAB, CB_HALO, CB_SYNC, CB_NC, CB_CN, CB_NB, CB_BN, CB_HDR, hmax, P,
-                                 CB_IN, CB_RS, m.T, m.hpages, RING] + nacc,
-                NCFG, rt=nrt, crt=common)
     cc = ttnn.ComputeConfigDescriptor(math_fidelity=ttnn.MathFidelity.HiFi4, fp32_dest_acc_en=True, math_approx_mode=False)
     um = [ttnn.UnpackToDestMode.Default] * NCB
     um[CB_V] = ttnn.UnpackToDestMode.UnpackToDestFp32
     um[CB_IN] = ttnn.UnpackToDestMode.UnpackToDestFp32
     cc.unpack_to_dest_mode = um
-    comp = kd("vm_compute.cpp", [CB_V, CB_CC, CB_TOK, CB_CB, CB_BC, CB_CN, CB_NC, CB_DONE, CB_HDR, nv, CB_SYNC, CB_IN,
-                                 CB_OUT, a.page], cc, crt=[a.limit])
-    prog.kernels = [brisc, ncrisc, comp]
+    kernels = []
+    for j, t in enumerate(TILES):
+        rt, nrt = ttnn.RuntimeArgs(), ttnn.RuntimeArgs()
+        rows = {}
+        for i, (x, y) in enumerate(t["cores"]):
+            g = k * P + i
+            args = [i, int(E.tab_halo[g]) | (1 << 31 if NPL > 1 else 0), tab_gw[g]] + tail
+            if i == 0:
+                for d in range(4):
+                    nb = (r + DIRS[d][0], c + DIRS[d][1])
+                    if nb in node:
+                        args += list(ttnn.setup_fabric_connection(node[rc], node[nb], a.rlink, prog, ttnn.CoreCoord(x, y)))
+            if g in gtab:
+                peer_chip = chip(gtab[g]["peer"])
+                nb = cells[place[peer_chip]]
+                args += list(ttnn.setup_fabric_connection(node[rc], node[nb], LINKS[gtab[g]["lane"]], prog, ttnn.CoreCoord(x, y)))
+            rows[(x, y)] = args
+            nrt[x][y] = [i, int(E.tab_halo[g]) | (1 << 31 if NPL > 1 else 0), TBP]
+        width = max(len(v) for v in rows.values())
+        for (x, y), v in rows.items():
+            rt[x][y] = v + [0] * (width - len(v))
+        crt = common if j == 0 else common_args(t)
+        kernels += [
+            kd("vm_brisc.cpp", [CB_V, CB_CC, CB_BC_, CB_NC_, CB_TAB, CB_HALO, CB_SYNC, CB_STAGE, CB_CB, CB_BC, CB_BN,
+                                CB_NB, CB_DONE, CB_HDR, nv, P, cbytes, bbytes, nbytes, tbytes, hmax] + acc,
+               BCFG, rt=rt, crt=crt, rng=t["grid"]),
+            kd("vm_ncrisc.cpp", [CB_V, CB_NC_, CB_TAB, CB_HALO, CB_SYNC, CB_NC, CB_CN, CB_NB, CB_BN, CB_HDR, hmax, P,
+                                 CB_IN, CB_RS, m.T, m.hpages, RING] + nacc,
+               NCFG, rt=nrt, crt=crt, rng=t["grid"]),
+            kd("vm_compute.cpp", [CB_V, CB_CC, CB_TOK, CB_CB, CB_BC, CB_CN, CB_NC, CB_DONE, CB_HDR, nv, CB_SYNC, CB_IN,
+                                  CB_OUT, a.page], cc, crt=[a.limit], rng=t["grid"])]
+    prog.kernels = kernels
     return prog
 
 
@@ -1198,7 +1243,8 @@ class Aiclk:
 
 def main():
     global t_home, t_arena
-    io = [t_arena, t_c, t_b, t_n, t_tab, t_const, t_hist, t_out, t_home, t_blob]
+    io = [t_arena, t_c, t_b, t_n, t_tab, t_const, t_hist, t_out, t_home, t_blob] + \
+         [t[k] for t in TILES[1:] for k in ("arena", "hist", "out", "home")]
     walls, ticks, clks = [], [], []
     o = None
     assert not a.legs or IMG is not None, "--legs: with --from-images"
@@ -1265,7 +1311,11 @@ def main():
     finally:
         if rep_ex is not None:
             rep_ex.shutdown(wait=True)
-    if not a.cases:
+    if a.pack > 1:   # one row, state and written case per copy
+        for j, t in enumerate(TILES):
+            oj = from_dev(t["out"], np.uint32).reshape(K * P, -1)
+            report(oj, walls, [core0_ticks(oj)], clks, None, ".c%d" % j, from_dev(t["hist"], np.uint32), home=from_dev(t["home"], np.float32))
+    elif not a.cases:
         report(o, walls, ticks, clks, rows_all if a.legs else None, "")
 
 
@@ -1385,7 +1435,10 @@ def mesh_np(h, dt):   # a multi-device HOST tensor back in block order (from_dev
     return x.reshape(K, -1, *x.shape[1:])[list(place)].reshape(x.shape)
 
 
-def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None):
+_WRITER = []
+
+
+def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, home=None):
     hdr = o[:, :1024]
     hist_all = from_dev(t_hist, np.uint32) if hist is None else hist
     hist_all = hist_all.reshape(K, H, 16)
@@ -1403,7 +1456,7 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None):
         print("state: %d of %d home pages read, ranges %s" % (sum(h - l for l, h in pr), HPG, pr), flush=True)
         stamp("state downloaded")
     else:
-        home_out = from_dev(t_home, np.float32)
+        home_out = from_dev(t_home, np.float32) if home is None else home
         home_out = home_out.reshape(K * P, HPG, 1024)
         dev_state = E.state_from_arena(o[:, 1024:].reshape(K * P, nv, 1024).view(np.float32), home_out)
     amax = max(c["max"] or 0 for c in clks) or 1000
@@ -1416,7 +1469,7 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None):
     root = [k * P for k in range(K)]
     gws = sorted(gtab)
     res = dict(jointred=a.jointred, cg1=a.cg1, fold1=a.fold1, fusepart=a.fusepart, gsplit=a.gsplit, wplace=a.wplace, bcast=a.bcast, ring=a.ring, page=a.page, nwin=a.nwin, sched=a.sched, dedup=a.dedup, tsort=a.tsort, bpatch=a.bpatch, bgts=a.bgts, tgts=a.tgts, tpat=a.tpat, dshare=a.dshare, pshare=a.pshare, sprefetch=a.sprefetch, usolve=a.usolve, tsolve=a.tsolve, ucad=a.ucad, uomega=a.uomega, gtile=a.gtile, amg=a.amg, amg_kind=a.amg_kind, amg_shape=a.amg_shape, amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, hoist=a.hoist, tabstream=a.tabstream, state_in=a.state_in, gcache=a.gcache, icache=a.icache, red2=m.red2, redm=m.redm, fuse=a.fuse, what=a.what, n=a.n, chips=umd, mesh=[R, C], K=K, layout=a.layout, T=m.T, l1_vec=a.l1, ndram=m.ndram, narrow=a.narrow, case=a.case,
-               plan=info, sizes=E.sizes(), l1=l1, rows=nrow, walls=walls, ticks=ticks,
+               plan=info, sizes=E.sizes(), l1=l1, cores=P, pack=a.pack, rows=nrow, walls=walls, ticks=ticks,
                ms_device=[max(t) / amax / 1e3 for t in ticks], aiclk=clks, aiclk_suspect=suspect,
                same_history_all_chips=bool(all(np.array_equal(hist_all[0, :nrow], hist_all[k, :nrow]) for k in range(K))),
                all_cores_done=bool(np.all(hdr[:, 18] == 0xB0DE0000)),
@@ -1472,12 +1525,14 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None):
     if a.write and a.what == "case" and not res["abort"]["cores"]:
         import shutil
         from ttfluid.resident.program import apply_state
-        out = Path(a.write)
+        out = Path(a.write + (tag if a.pack > 1 else ""))
         if not out.exists():
             out.mkdir(parents=True)
             for d in ("0", "constant", "system"):
                 shutil.copytree(Path(a.case) / d, out / d)
-        s2 = SimpleFoam(a.case, backend="ell", dtype=np.float64, log=lambda *x: None, ell_order=ELL_ORDER)
+        if not _WRITER:   # one host solver writes every copy of --pack: apply_state replaces all it writes
+            _WRITER.append(SimpleFoam(a.case, backend="ell", dtype=np.float64, log=lambda *x: None, ell_order=ELL_ORDER))
+        s2 = _WRITER[0]
         apply_state(s2, {kk: np.asarray(v, np.float64) for kk, v in dev_state.items()}, nrow)
         s2.write(out)
         res["written"] = f"{out}/{nrow}"

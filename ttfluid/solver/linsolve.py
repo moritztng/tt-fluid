@@ -53,8 +53,21 @@ def vsmall(dtype):
     return 1e-300 if np.dtype(dtype) == np.float64 else 1e-37
 
 
-def _converged(r, r0, c):
-    return r < c.tolerance or (c.relTol > 0 and r < c.relTol * r0)
+FLOOR = 2.0 ** -8   # 0: no floor exit and no zero-denominator guard (the solvers as they were before)
+
+
+def floor(d, x, b, nf, eps):
+    """The residual below which a solve has nothing left to gain in its precision. Rounding leaves b - A x no smaller
+    than about eps (sum|d x| + sum|b|) / normFactor; x still improves for some ten iterations after the recursive
+    residual passes that, so the exit sits at 1/256 of it. There x is as close to the float64 solution as its best
+    iterate was (within 1.3x on 36 systems of pitzDaily and bump2D; at 1/64 it is 3.3x). Past it a BiCGStab divides
+    by r0.v or t.t, which are rounding noise around zero: shipped entries such as `tolerance 1e-8; relTol 0` or a
+    fixed iteration count ask for exactly that in single precision."""
+    return FLOOR * eps * (np.abs(d * x) + np.abs(b)).sum() / nf
+
+
+def _converged(r, r0, c, floor=0.0):
+    return r < max(c.tolerance, floor) or (c.relTol > 0 and r < c.relTol * r0)
 
 
 def pcg(A, x, b, c, symmetric_check=True):
@@ -66,6 +79,7 @@ def pcg(A, x, b, c, symmetric_check=True):
     res, it = r0, 0
     if c.minIter <= 0 and _converged(res, r0, c):
         return Perf(r0, res, 0)
+    fl = floor(A.d, x, b, nf, np.finfo(x.dtype).eps)
     rD = 1.0 / A.d
     rho_old, p = None, None
     while it < c.maxIter:
@@ -79,7 +93,7 @@ def pcg(A, x, b, c, symmetric_check=True):
         rho_old = rho
         it += 1
         res = np.abs(r).sum() / nf
-        if it >= c.minIter and _converged(res, r0, c):
+        if it >= c.minIter and _converged(res, r0, c, fl):
             break
     return Perf(r0, res, it)
 
@@ -93,6 +107,7 @@ def pbicgstab(A, x, b, c):
     res, it = r0n, 0
     if c.minIter <= 0 and _converged(res, r0n, c):
         return Perf(r0n, res, 0)
+    fl = floor(A.d, x, b, nf, np.finfo(x.dtype).eps)
     rD = 1.0 / A.d
     r0 = r.copy()
     rho = alpha = omega = 1.0
@@ -110,11 +125,13 @@ def pbicgstab(A, x, b, c):
             p = r + beta * (p - omega * v)
         y = rD * p
         v = A(y)
-        alpha = rho / (r0 @ v)
+        r0v = r0 @ v
+        # a zero r0.v or t.t ends the solve after this pass, which then moves x by the omega step alone (or not at all)
+        alpha = rho / r0v if r0v != 0 or not FLOOR else 0.0
         s = r - alpha * v
         it += 1
         res = np.abs(s).sum() / nf
-        if it >= c.minIter and _converged(res, r0n, c):
+        if it >= c.minIter and _converged(res, r0n, c, fl):
             x += alpha * y
             r = s
             break
@@ -125,7 +142,9 @@ def pbicgstab(A, x, b, c):
         x += alpha * y + omega * z
         r = s - omega * t
         res = np.abs(r).sum() / nf
-        if it >= c.minIter and _converged(res, r0n, c):
+        if it >= c.minIter and _converged(res, r0n, c, fl):
+            break
+        if FLOOR and (r0v == 0 or not tt > 0):
             break
     return Perf(r0n, res, it)
 
