@@ -469,7 +469,7 @@ else:
         import ttfluid.resident.machine
         if a.cache:   # the stage's key: every flag, file, environment variable and source file the trace reads (lower/cache.py)
             from ttfluid.lower import cache as lcache
-            TRACE_FLAGS = ("what", "n", "layout", "mesh", "strips", "blocks", "arch", "cores", "phase", "amg", "amg_kind", "amg_shape", "amg_smoothed", "amg_stack", "amg_lag", "amg_lag_warm",
+            TRACE_FLAGS = ("what", "n", "layout", "mesh", "strips", "blocks", "arch", "cores", "phase", "phase_levels", "amg", "amg_kind", "amg_shape", "amg_smoothed", "amg_stack", "amg_lag", "amg_lag_warm",
                            "amg_global", "amg_depth", "amg_min_core", "amg_chunk", "vpre", "vpost", "vcoarse", "vgamma", "jointred", "cg1", "bjoint", "hlate", "usolve", "tsolve", "ucad", "uomega", "usolve_break", "floor")
             with ST("cache key"):
                 key = dict({k: getattr(a, k) for k in TRACE_FLAGS}, ell_order=ELL_ORDER,
