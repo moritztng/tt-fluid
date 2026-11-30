@@ -686,7 +686,9 @@ class EllOps:
         if x.ndim == 2:
             from .fields import VolField
             sq = lambda v: v[..., 0] ** 2 + v[..., 1] ** 2 + v[..., 2] ** 2
-            vec, field = field, VolField("magSqr", self.mesh, sq(x), {".*": {"type": "fixedValue", "value": 0.0}})
+            vec = field
+            field = VolField("magSqr", self.mesh, np.zeros(self.e.nCells, self.dtype), {".*": {"type": "fixedValue", "value": 0.0}})
+            field.internal = sq(x)      # assigned, not passed: the constructor would turn a traced array into numbers
             for n, b in field.bc.items():
                 b.value = sq(vec.bc[n].value)
             x = field.internal

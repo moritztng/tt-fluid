@@ -51,6 +51,28 @@ def test_a_wrong_buoyancy_term_fails_the_bar(arm, field, least):
     assert err[field] > least, err
 
 
+def _three(monkeypatch, **kw):
+    monkeypatch.setattr(rho_simple.BuoyantSimpleFoam, "device", True)
+    s = open_case(CASE, backend="ell", log=lambda *a, **k: None, **kw)
+    for _ in range(3):
+        s.iterate()
+    return {"U": np.asarray(s.U.internal, float), "T": np.asarray(s.thermo.T.internal, float),
+            "p_rgh": np.asarray(s.p.internal, float) + s.p_offset}
+
+
+def test_single_precision_needs_the_gauge_pressure(monkeypatch):
+    """p and p_rgh held less the case's level (the float32 default) follow float64; held absolute, float32 loses the
+    1 Pa that drives the flow under the 1e5 Pa level. In float64 the two forms agree to the pressure solve's floor."""
+    ref = _three(monkeypatch)
+    err = lambda got: {n: np.abs(got[n] - r).max() / (np.ptp(r) if n != "U" else np.abs(r).max()) for n, r in ref.items()}
+    gauge64 = err(_three(monkeypatch, p_offset=1e5))
+    assert max(gauge64.values()) < 1e-5, gauge64
+    gauge32 = err(_three(monkeypatch, dtype=np.float32))
+    assert max(gauge32.values()) < 5e-2, gauge32
+    absolute32 = err(_three(monkeypatch, dtype=np.float32, p_offset=0.0))
+    assert absolute32["U"] > 1, absolute32
+
+
 def test_the_device_precision_is_refused_by_name():
     with pytest.raises(NotImplementedError, match="float64 host solver only"):
         open_case(CASE, backend="ell", dtype=np.float32, log=lambda *a, **k: None)
