@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ttfluid.solver import rho_simple
+from ttfluid.solver import forces, rho_simple
 from ttfluid.solver.foamio import read_field
 from ttfluid.solver.pimple import open_case
 
@@ -51,3 +51,18 @@ def test_one_iteration_matches_openfoam():
 def test_a_wrong_energy_equation_fails_the_bar(monkeypatch, arm, field, least):
     err = _step(arm, monkeypatch)
     assert err[field] > least, err
+
+
+def _coeffs(s):
+    return forces.solver_coeffs(s, ["aerofoil"], (0.25, 0, 0), magUInf=250.0, lRef=1.0, Aref=1.0, rhoInf=1.1663)
+
+
+def test_force_coefficients_of_a_state_match_openfoam():
+    """forceCoeffs of OpenFOAM's iteration-20 fields (rhoSimpleFoam -postProcess, `rho rho`): Cd to 1e-9 relative.
+    Cl is zero by symmetry there (OpenFOAM: -1.3e-14). Without the wall shear stress the drag is 13 % off."""
+    s = open_case(CASE, backend="ell", log=lambda *a, **k: None)
+    c = _coeffs(s)
+    assert c["Cd"] == pytest.approx(1.7103069899660813e-03, rel=1e-9)
+    assert abs(c["Cl"]) < 1e-11
+    s.thermo.mu_b = {k: 0.0 * v for k, v in s.thermo.mu_b.items()}
+    assert abs(_coeffs(s)["Cd"] / 1.7103069899660813e-03 - 1) > 0.01
