@@ -249,9 +249,9 @@ def sn_grad(case):
     """The surface-normal gradient scheme of a case, one of TRANSIENT_SNGRAD, or None when its laplacianSchemes and
     snGradSchemes entries do not all name the same implemented one."""
     S = schemes(case)
-    names = {_words(v) for v in S.get("snGradSchemes", {}).values()}
-    for v in S.get("laplacianSchemes", {}).values():
-        w = _words(v)
+    named = lambda sec: [w for w in map(_words, S.get(sec, {}).values()) if w != "none"]    # `default none`: per term
+    names = set(named("snGradSchemes"))
+    for w in named("laplacianSchemes"):
         names.add(w[len("Gauss linear "):] if w.startswith("Gauss linear ") else w)
     names = names or {"corrected"}
     return names.pop() if len(names) == 1 and names <= set(TRANSIENT_SNGRAD) else None
@@ -396,6 +396,8 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
         for sec, ok in (("laplacianSchemes", lap if sn is None else [f"Gauss linear {sn}"]),
                         ("snGradSchemes", TRANSIENT_SNGRAD if sn is None else [sn]), ("interpolationSchemes", INTERPOLATION)):
             for key, v in S.get(sec, {}).items():
+                if key == "default" and _words(v) == "none" and sec != "interpolationSchemes":
+                    continue        # every term then needs its own entry: checked per field below
                 if _words(v) not in ok or (sn is None and sec != "interpolationSchemes"):
                     bad(f"{sec} {key}", v, " | ".join(ok) + ("" if sn or sec == "interpolationSchemes" else
                                                               ", the same one in laplacianSchemes and snGradSchemes"))
@@ -406,14 +408,14 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
                     continue        # every term then needs its own entry: checked per field below
                 if not (_words(v) in ok if sec == "interpolationSchemes" else _corrected(_words(v), sec == "laplacianSchemes")):
                     bad(f"{sec} {key}", v, " | ".join(ok))
-        for name in transported + ("p",):
-            try:
-                correction(S, name)
-            except ValueError as e:
-                if str(e).startswith("laplacianSchemes:"):
-                    bad(f"laplacianSchemes laplacian(*,{name})", str(e).split(": ", 1)[1], "one scheme per field")
-                elif str(e) == "none":      # `default none` and no entry for this field's laplacian or snGrad
-                    bad(f"laplacianSchemes / snGradSchemes for {name}", "none", "an entry for the field")
+    for name in transported + ("p",):
+        try:
+            correction(S, name)
+        except ValueError as e:
+            if str(e).startswith("laplacianSchemes:") and not transient:    # a transient case names one scheme throughout
+                bad(f"laplacianSchemes laplacian(*,{name})", str(e).split(": ", 1)[1], "one scheme per field")
+            elif str(e) == "none":      # `default none` and no entry for this field's laplacian or snGrad
+                bad(f"laplacianSchemes / snGradSchemes for {name}", "none", "an entry for the field")
     if turbulence:
         wd = S.get("wallDist", {})
         if _words(wd.get("method", "meshWave")) != "meshWave":
