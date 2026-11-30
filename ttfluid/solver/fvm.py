@@ -265,8 +265,9 @@ def upwind_weights(phi):
     return (phi >= 0).astype(float)
 
 
-def limited_linear_weights(psi, phi, k=1.0):
-    """limitedLinear(k) TVD weights (NVDTVD r, limiter max(min(2r/k, 1), 0))."""
+def limited_weights(psi, phi, limiter):
+    """Owner weights of a limited scheme (limitedScheme::weights): limiter(r) of the way from upwind to linear, r the
+    NVD/TVD ratio 2 d.grad(psi)_upwind / (psi_N - psi_P) - 1."""
     mesh = psi.mesh
     o, n = mesh.owner[:mesh.nInternalFaces], mesh.neighbour
     x = psi.internal
@@ -280,12 +281,17 @@ def limited_linear_weights(psi, phi, k=1.0):
         # e.g. everywhere in a uniform field, where OpenFOAM's limiter is 1 (linear), not 0 (upwind)
         fsign = lambda a: np.where(a >= 0, 1.0, -1.0)
         r = np.where(big, 2 * 1000 * fsign(gradcf) * fsign(gradf) - 1, 2 * (gradcf / gradf) - 1)
-    lim = np.maximum(np.minimum(2.0 / max(k, SMALL) * r, 1.0), 0.0)
+    lim = limiter(r)
     return lim * mesh.weights + (1 - lim) * upwind_weights(phi)
 
 
 # schemes that add the upwind cell's gradient correction (LUST takes a quarter of it)
 LINEAR_UPWIND = ("linearUpwind", "linearUpwindV", "LUST")
+
+
+def limited_linear_weights(psi, phi, k=1.0):
+    """limitedLinear(k): limiter max(min(2r/k, 1), 0)."""
+    return limited_weights(psi, phi, lambda r: np.maximum(np.minimum(2.0 / max(k, SMALL) * r, 1.0), 0.0))
 
 
 def div(phi, phib, psi, scheme, bounded=True):
