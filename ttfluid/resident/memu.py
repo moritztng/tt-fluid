@@ -468,8 +468,7 @@ class MachineEmu:
                 D[u[2]] = UN[u[1]](D[u[2]]).astype(F)
             elif k == "fold":
                 x = D[u[1]]
-                x = x.reshape(m.P, 32, 32)
-                sm = x.max((1, 2)) if u[2:] == ("max",) else x.sum(1, dtype=F).sum(1, dtype=F)   # columns, then rows
+                sm = x.reshape(m.P, 32, 32).sum(1, dtype=F).sum(1, dtype=F)   # columns, then rows
                 y = np.full((m.P, LANES), np.nan, F)
                 y[:, 0] = sm
                 D[u[1]] = y

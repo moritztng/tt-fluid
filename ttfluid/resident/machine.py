@@ -1972,34 +1972,6 @@ class Machine:
             self.pre[r] = np.ones(sp.n, self.F)      # preloaded; padding lanes are 0 by the scatter
         return self.masks[sp.name]
 
-    def _lower_max(self, mir, x):
-        """The maximum of register x over every element, as a scalar every core holds. A core takes the maximum of its
-        own lanes (padding lanes at the lowest float), the cores exchange these as they exchange partial sums, and
-        each takes the maximum over the tile it received. That tile's unused lanes are zero, so the cores exchange a
-        one beside the value and the ones mark the lanes that count."""
-        LOW = float(np.finfo(np.float32).min)
-        anchor = ("ld", self.nslot - 1, "__anchor__")
-        masked = [("ld", 0, x), ("ld", 1, self._mask(self.space[x])), ("fill", 2, LOW), ("op", "where", 0, 1, 0, 2)]
-        part = self._tmp(SCALAR)
-        if self.is_vec(x) and self.T > 1:     # lane by lane over the tiles first, one fold at the end
-            acc = self._tmp(SCALAR)
-            mir.append(("blk", [anchor, ("fill", 0, LOW)], [(0, acc)]))
-            mir.append(("blk", masked + [("ld", 1, acc), ("op", "max", 0, 0, 1)], [(0, acc)]))
-            mir.append(("blk", [("ld", 0, acc), ("fold", 0, "max")], [(0, part)]))
-        else:
-            mir.append(("blk", masked + [("fold", 0, "max")], [(0, part)]))
-        ones = self._tmp(SCALAR)
-        mir.append(("blk", [anchor, ("fill", 0, 1.0)], [(0, ones)]))
-        for scope in ((1, 2) if self.red2 else (None,)):   # as for sums: this chip's cores, then the chips
-            valid, got = self.fold[2 if scope == 2 else 0], self.fold[(2 if scope == 2 else 0) + (3 if self.joint_red else 1)]
-            tail = () if scope is None else (scope,)
-            mir.append(("red", valid, ones) + tail)
-            mir.append(("red", got, part) + tail)
-            part = self._tmp(SCALAR)
-            mir.append(("blk", [("ld", 0, got), ("ld", 1, valid), ("fill", 2, LOW), ("op", "where", 0, 1, 0, 2),
-                                ("fold", 0, "max")], [(0, part)]))
-        return part
-
     # ---- IR -> MIR
     def _lower(self):
         code = self.code
@@ -2080,9 +2052,9 @@ class Machine:
             elif op == "reduce":
                 # joint_red: up to three adjacent independent sums leave in one cross-core reduction ('red2')
                 group = [ins]
-                while self.joint_red and ins[2] == "sum" and len(group) < 3 and idx + len(group) < len(code):
+                while self.joint_red and len(group) < 3 and idx + len(group) < len(code):
                     nxt = code[idx + len(group)]
-                    if nxt[0] != "reduce" or nxt[2] != "sum" or any(nxt[3] == g[1] for g in group):
+                    if nxt[0] != "reduce" or any(nxt[3] == g[1] for g in group):
                         break
                     group.append(nxt)
                 pair = len(group) > 1
@@ -2091,9 +2063,6 @@ class Machine:
                 self.nred += 1
                 folds = self.fold[3 * k:3 * k + 3] if self.joint_red else [self.fold[k]]
                 parts, tmps = [], []
-                if ins[2] == "max":
-                    tmps = [self._lower_max(mir, ins[3])]
-                    group = []
                 for g in group:
                     assert g[2] == "sum", g
                     x = g[3]
@@ -2117,9 +2086,7 @@ class Machine:
                     mir.append(("blk", partial, [(0, part)]))
                     parts.append(part)
                     tmps.append(self._tmp(SCALAR))
-                if not group:
-                    group = [ins]
-                elif pair:
+                if pair:
                     mir.append(("red2",) + tuple(x for f, p in zip(folds, parts) for x in (f, p)))
                 elif self.red2:   # scope 1: this chip's partials; scope 2: the K chip sums
                     mir.append(("red", folds[0], parts[0], 1))
@@ -2129,9 +2096,8 @@ class Machine:
                     tmps = [self._tmp(SCALAR)]
                 else:
                     mir.append(("red", folds[0], parts[0]))
-                if parts:
-                    mir.append(("blk", [u for i in range(len(group)) for u in (("ld", i, folds[i]), ("fold", i))],
-                                [(i, tmps[i]) for i in range(len(group))]))
+                mir.append(("blk", [u for i in range(len(group)) for u in (("ld", i, folds[i]), ("fold", i))],
+                            [(i, tmps[i]) for i in range(len(group))]))
                 for g, tmp in zip(group, tmps):
                     if self.bcast_run:   # the broadcast opens the next fused run: its consumers share the block
                         run.append(("bcast", g[1], tmp))
