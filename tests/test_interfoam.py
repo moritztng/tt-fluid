@@ -155,3 +155,30 @@ def test_alpha_equation_on_the_cell_centric_backend(tmp_path):
     m = f.mesh
     assert all(np.abs(e.ops.patch_flux(ea, p.name) - fa.b[p.name]).max() < 1e-14 for p in m.patches if p.name in fa.b)
     assert maxrel(broken.alpha.internal, f.alpha.internal) > 1e-4
+
+
+@pytest.mark.parametrize("arm", [None, "compress", "limit"])
+def test_device_program_on_the_emulator(tmp_path, ref, arm):
+    """The traced program in fp32 on the emulator of the chip (16 cores), two time steps from OpenFOAM's state at
+    t = 0.2 s against OpenFOAM in fp64, solves to 1e-7. Without the compression flux or the limiter it must fail."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+    case = _case(tmp_path, 0.0005, DATA / "damBreak_t0.2")
+    f = case / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    s = InterFoam(case, log=lambda *a: None, ops=lambda m: EllOps(m, np.float32))
+    if arm:
+        setattr(s, arm, False)
+    me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    st = me.state()
+    err = {n: maxrel(np.asarray(st[n], float).reshape(ref[f"0.201/{n}"].shape), ref[f"0.201/{n}"])
+           for n in ("alpha.water", "U", "p_rgh")}
+    print(arm, err)
+    a = np.asarray(st["alpha.water"], float)
+    if arm is None:
+        assert err["alpha.water"] < 5e-5 and err["U"] < 2e-3 and err["p_rgh"] < 1e-3, err
+        assert -1e-6 <= a.min() and a.max() <= 1 + 1e-6
+    else:
+        assert err["alpha.water"] > 1e-2, err

@@ -6,8 +6,8 @@ density and viscosity from it, and runs PISO on p_rgh = p - rho g.h with the buo
 the faces.
 
 WORK IN PROGRESS: written on the ops interface and checked against OpenFOAM v2412 on the face backend and on the
-cell-centric backend in fp64. Not yet traced for the device. It still carries its own step(); the loop moves onto
-PimpleFoam's next.
+cell-centric backend in fp64; the step traces into the device program and runs on the fp32 emulator. It still
+carries its own step(); the loop moves onto PimpleFoam's next.
 """
 
 import numpy as np
@@ -112,7 +112,7 @@ def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0
 
 
 class InterFoam:
-    """interFoam, laminar, static mesh, on the face backend or the cell-centric one (ops=EllOps), both fp64 so far."""
+    """interFoam, laminar, static mesh, on the face backend or the cell-centric one (ops=EllOps)."""
 
     def __init__(self, case, start="0", log=print, ops=FaceOps):
         self.case = c = Case(case)
@@ -168,6 +168,15 @@ class InterFoam:
         self.limit, self.compress = True, True          # the failing arms switch these off
         self.time, self.t = 0, _scalar(c.control.get("startTime"), 0.0)
         self.mixture()
+
+    # ---- what the device program (resident/program.py build) asks of a solver -------------------------------------
+    turb, ddt, phase_hook = None, "Euler", None
+
+    def fields(self):
+        return [self.U, self.p_rgh, self.alpha]
+
+    def iterate(self):
+        return self.step()
 
     # ---- the mixture -----------------------------------------------------------------------------------------
     def _alpha_b(self):
