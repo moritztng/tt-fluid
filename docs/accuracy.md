@@ -543,6 +543,7 @@ Wave patches (`waveVelocity`, `waveAlpha`), three steps from OpenFOAM's state, h
 | Boussinesq solitary wave as the crest enters, 100 x 30 cells | 6.9e-12 | read as Grimshaw: U 0.17 |
 | Grimshaw solitary wave, 3D 70 x 4 x 8 cells with an open top whose faces reverse (2 correctors; 3 correctors 4.5e-13, 2 outer correctors 1.5e-12) | under 1e-9 on 3 steps | read as Boussinesq: fails; top reading phi: 3.4e-6 |
 | McCowan solitary wave, same mesh | 2.1e-12 | read as Grimshaw: fails |
+| cnoidal wave at 12 s, 150 x 14 cells (during the ramp 1.9e-11; elliptic parameter 0.99789999999994516 as in OpenFOAM's log) | 2.9e-12 | read as StokesI: fails |
 | StokesI on the tutorial's own mesh (37,500 cells), from 0.97 s | alpha 5.4e-12, p_rgh 5.5e-12, U 1.2e-9, phi 3.2e-9 (OpenFOAM against itself 9.8e-10): no verdict | both frozen: U 1.7e-2 |
 
 The inlet model is recomputed whenever the time index changes, and alpha sub-cycling changes it: with three sub-cycles the inlet
@@ -555,8 +556,9 @@ bar by a factor of three in phi; two OpenFOAM runs of that step that differ only
 expansion parameter alone (0.0775691930568 for the tutorial, OpenFOAM's log to 14 digits). The open top of the Grimshaw and McCowan tutorials is a totalPressure patch that names rhoPhi as its flux. Only the alpha
 equation writes rhoPhi, so the faces that count as inflow stand through the pressure correctors of an outer corrector while phi
 changes under them; the patch reads the flux its entry names and multiplies the dynamic term by the density's patch value. McCowan's
-level and constants come from Newton iterations OpenFOAM stops at a residual of 1e-5, repeated here loop for loop. Three wave models of the
-tutorials are refused by name (cnoidal, streamFunction, irregularMultiDirectional), and the device program refuses wave patches (the model's time and the measured water level are not
+level and constants come from Newton iterations OpenFOAM stops at a residual of 1e-5, repeated here loop for loop. The cnoidal model's elliptic parameter is the best of
+OpenFOAM's scan in steps of 1e-4, its elliptic functions the same arithmetic-geometric mean loops. Two wave models of the
+tutorials are refused by name (streamFunction, irregularMultiDirectional), and the device program refuses wave patches (the model's time and the measured water level are not
 traced yet): these rows are host fp64 only.
 
 None of these has run on a chip yet.
