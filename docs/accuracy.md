@@ -402,7 +402,8 @@ integral of alpha up the left wall, in % of the initial column height 0.292 m. V
 | 1 | 2000 | (no floor crossing) | (none) | | +7.225 | 0.9857184 | +0.00529 | 2.51e-02 | -2.5e-09, 3.8e-06 |
 
 The bar is 0.5 % of L for the front and 0.1 % for the retained volume up to 0.45 s; the chip is at 0.001 % and
-0.046 %. The front reaches the obstacle (x = 0.292 m) at 0.2 s, so after that the floor front only tests the water
+0.046 %. The fp64 numpy solver with interface compression off fails both bars in the same run (front 1.06 % of L off
+at 0.2 s, volume 0.93 % at 0.45 s). The front reaches the obstacle (x = 0.292 m) at 0.2 s, so after that the floor front only tests the water
 held against it; the depth and the volume carry the comparison from there. The volume falls below 1 after 0.3 s
 because water leaves through the open top, in OpenFOAM too. After the splash (about 0.5 s) the flow is chaotic and
 fp32 and fp64 runs separate cell by cell: at 1 s the mean alpha difference is 2.5e-2 and the wall depth 7 % off, while

@@ -198,3 +198,18 @@ def test_a_turbulent_case_is_refused(tmp_path):
     f.write_text(re.sub(r"simulationType\s+laminar;", "simulationType RAS;\nRAS { RASModel kOmegaSST; }", f.read_text()))
     with pytest.raises(NotImplementedError, match="kOmegaSST"):
         open_case(case)
+
+
+def test_local_time_stepping_and_a_moving_mesh_are_refused(tmp_path):
+    case = _case(tmp_path, 0.001)
+    open_case(case, log=lambda *a: None)
+    f = case / "system" / "fvSchemes"
+    text = f.read_text()
+    f.write_text(re.sub(r"(ddtSchemes\s*\{\s*default\s+)Euler", r"\1localEuler", text))
+    with pytest.raises(NotImplementedError, match="localEuler"):
+        open_case(case)
+    f.write_text(text)
+    (case / "constant" / "dynamicMeshDict").write_text("FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\n")
+    with pytest.raises(NotImplementedError, match="moving mesh"):
+        open_case(case)
+
