@@ -370,7 +370,7 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     adjust = getattr(solver, "adjust", False)
     if adjust:
         # adjustTimeStep: the time step is carried like the step counter. The Courant number is a maximum over all
-        # cells (machine._lower_max). The step before the old one equals the step the last iteration took.
+        # cells (Machine._expand_extrema). The step before the old one equals the step the last iteration took.
         DT, AT = krylov.Var(one * float(solver.deltaT)), krylov.Var(one * float(getattr(solver, "averaged_time", 0.0)))
     tr.label(OUTER)
     if adjust:

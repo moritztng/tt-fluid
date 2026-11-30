@@ -60,6 +60,41 @@ def test_emulator_cavity_time_steps(tmp_path, monkeypatch):
         assert np.abs(np.asarray(state[name], float) - ref).max() / np.abs(ref).max() < bar, name
 
 
+@pytest.mark.parametrize("chips", ["1", "2"])
+def test_emulator_max_reduction(tmp_path, monkeypatch, chips):
+    """A maximum and a minimum over all cells in the device program, which lowers them to gathers, elementwise max and
+    one sum. Two cavity steps report max(u), max(u - 2) (every value negative, so a lane left at zero would win) and
+    min(u); each must equal the same reduction of the returned state bit for bit. The controls: the three differ
+    from one another, from the mean and from every single-cell value a broken selection could return at the ends of
+    the vector."""
+    import numpy as np
+
+    from ttfluid.solver import pimple
+
+    orig = pimple.PimpleFoam.iterate
+
+    def iterate(self):
+        res = orig(self)
+        u = self.U.internal[:, 0]
+        if hasattr(u, "tr"):
+            res.update(umax=u.max(), nmax=(u - 2.0).max(), umin=u.min())
+        return res
+
+    monkeypatch.setattr(pimple.PimpleFoam, "iterate", iterate)
+    monkeypatch.setattr(sys, "argv", sys.argv[:1])
+    case = str(Path(__file__).resolve().parents[1] / "cases" / "cavity")
+    with pytest.raises(SystemExit):
+        cli.main(["check", case, "-n", "2", "--chips", chips, "--out", str(tmp_path / "r.jsonl"), "--",
+                  "--ref", str(tmp_path / "ref.pkl")])
+    history, state = pickle.load(open(tmp_path / "ref.pkl", "rb"))
+    u = np.asarray(state["U"], np.float32)[:, 0]
+    want = {"umax": u.max(), "nmax": (u - np.float32(2)).max(), "umin": u.min()}
+    got = {k: np.float32(history[-1][k]) for k in want}
+    assert got == want, (got, want)
+    assert want["nmax"] < 0 < want["umax"] and want["umin"] < 0
+    assert not {float(v) for v in want.values()} & {float(u[0]), float(u[-1]), float(u.mean()), 0.0}
+
+
 def test_emulator_adjustable_time_step(tmp_path, monkeypatch):
     """pimpleFoam with adjustTimeStep on the emulator: the device program carries the time step and takes the Courant
     number as a maximum over all cells. Three steps of pitzDaily k-omega SST at maxCo 0.5 against the fp32 host
