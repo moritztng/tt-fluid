@@ -1085,6 +1085,13 @@ class KOmegaSST(RAS):
                                                                      self.b1 * F2 * np.sqrt(S2))
         self.nut_patches(lambda n: self.a1 * kb[n] / np.maximum(self.a1 * ob[n], self.b1 * F2_b[n] * np.sqrt(S2_b[n])))
 
+    def _gbynu(self, GbyNu0, F23, S2, om):
+        return np.minimum(GbyNu0, (self.c1 / self.a1) * self.betaStar * om
+                          * np.maximum(self.a1 * om, self.b1 * F23 * np.sqrt(S2)))
+
+    def _epsilon_by_k(self, F1, gU, om):
+        return self.betaStar * om
+
     # ---- kOmegaSSTBase::correct ------------------------------------------------------------------------------------
     def correct(self, phi, solver):
         m = self.mesh
@@ -1117,8 +1124,7 @@ class KOmegaSST(RAS):
         gamma = F1 * (self.gamma1 - self.gamma2) + self.gamma2
         beta = F1 * (self.beta1 - self.beta2) + self.beta2
         om = omega.internal
-        GbyNu = np.minimum(GbyNu0, (self.c1 / self.a1) * self.betaStar * om
-                           * np.maximum(self.a1 * om, self.b1 * F23 * np.sqrt(S2)))
+        GbyNu = self._gbynu(GbyNu0, F23, S2, om)
         aO = F1 * (self.alphaOmega1 - self.alphaOmega2) + self.alphaOmega2
         aO_b = {n: v * (self.alphaOmega1 - self.alphaOmega2) + self.alphaOmega2 for n, v in F1_b.items()}
         D = aO * nut.internal + nu
@@ -1146,7 +1152,7 @@ class KOmegaSST(RAS):
         eq = self.transport(phi, k, D, D_b)
         add_source(eq, ops.V * rhow(np.minimum(G, (self.c1 * self.betaStar) * k.internal * om)))
         eq += ops.SuSp(rhow((2.0 / 3.0) * divU), k)
-        eq += ops.Sp(rhow(self.betaStar * om), k)
+        eq += ops.Sp(rhow(self._epsilon_by_k(F1, gU, om)), k)
         eq.relax(self.relax["k"])
         self.res_k = solver(eq, "k")
         k.correct_bc()
@@ -1330,6 +1336,9 @@ class SpalartAllmaras(RAS):
         self.nut.internal[:] = nt.internal * self.fv1(nt.internal)[1]
         self.nut_patches(lambda n: nt.bc[n].value * self.fv1(nt.bc[n].value)[1])
 
+    def _dTilda(self, chi, fv1, gU):
+        return self.y
+
     def correct(self, phi, solver):
         ops, nt, nu = self.ops, self.nuTilda, self.nu
         x = nt.internal
@@ -1337,7 +1346,8 @@ class SpalartAllmaras(RAS):
         gU, _ = ops.grad(self.U)
         w = gU - np.swapaxes(gU, -1, -2)                       # 2 skew(grad U)
         Omega = np.sqrt(0.5 * (w * w).sum(axis=(-1, -2)))      # sqrt(2) |skew(grad U)|
-        kd2 = (self.kappa * self.y) ** 2
+        d = self._dTilda(chi, fv1, gU)
+        kd2 = (self.kappa * d) ** 2
         fv2 = 1.0 - chi / (1.0 + chi * fv1)
         Stilda = np.maximum(Omega + fv2 * x / kd2, self.Cs * Omega)
         r = np.minimum(x / (np.maximum(Stilda, self._small()) * kd2), 10.0)
@@ -1349,7 +1359,7 @@ class SpalartAllmaras(RAS):
 
         eq = self.transport(phi, nt, (x + nu) / self.sigmaNut, {n: (b.value + nu) / self.sigmaNut for n, b in nt.bc.items()})
         add_source(eq, ops.V * ((self.Cb2 / self.sigmaNut) * _dot(gn, gn) + self.Cb1 * Stilda * x))
-        eq += ops.Sp(self.Cw1 * fw * x / (self.y * self.y), nt)
+        eq += ops.Sp(self.Cw1 * fw * x / (d * d), nt)
         eq.relax(self.relax["nuTilda"])
         res = {"nuTilda": solver(eq, "nuTilda")}
         nt.correct_bc()
@@ -1358,7 +1368,7 @@ class SpalartAllmaras(RAS):
         return res
 
 
-# ---- LES ----------------------------------------------------------------------------------------------------------
+# ---- LES & DES ----------------------------------------------------------------------------------------------------
 
 def _les_dict(case_dir):
     from . import foamio
@@ -1382,6 +1392,126 @@ def cube_root_vol_delta(mesh, les):
     return coeff * np.sqrt(mesh.V / span)
 
 
+def max_delta_xyz(mesh, les):
+    """LES delta `maxDeltaxyz`: deltaCoeff * max over a cell's faces of |n_f . (Cf - C)|, default deltaCoeff 2."""
+    coeff = _entry_scalar(les.get("maxDeltaxyzCoeffs", {}), "deltaCoeff", 2.0)
+    Sf = mesh.allSf
+    n = Sf / np.sqrt((Sf * Sf).sum(axis=1, keepdims=True))
+    dmax = np.zeros(mesh.nCells)
+    own = mesh.owner
+    np.maximum.at(dmax, own, np.abs(((mesh.allCf - mesh.C[own]) * n).sum(axis=1)))
+    nI = mesh.nInternalFaces
+    if nI:
+        nei = mesh.neighbour
+        np.maximum.at(dmax, nei, np.abs(((mesh.allCf[:nI] - mesh.C[nei]) * n[:nI]).sum(axis=1)))
+    return coeff * dmax
+
+
+def les_delta(mesh, les):
+    """LES length scale delta: cubeRootVol, maxDeltaxyz, or maxDeltaxyzCubeRoot."""
+    kind = _words(les.get("delta", "cubeRootVol"))
+    if kind == "cubeRootVol":
+        return cube_root_vol_delta(mesh, les)
+    if kind == "maxDeltaxyz":
+        return max_delta_xyz(mesh, les)
+    if kind == "maxDeltaxyzCubeRoot":
+        sub = les.get("maxDeltaxyzCubeRootCoeffs", {})
+        return np.maximum(max_delta_xyz(mesh, sub), cube_root_vol_delta(mesh, sub))
+    raise NotImplementedError(f"LES delta {kind} (implemented: cubeRootVol, maxDeltaxyz, maxDeltaxyzCubeRoot)")
+
+
+def _ddes_fd(nu_eff, gU, y, kappa, Cd1, Cd2, small):
+    """DDES shielding function fd = 1 - tanh((Cd1 * rd)^Cd2) with rd = min(nuEff / (max(|grad U|, SMALL) (kappa y)^2), 10).
+    Capping the tanh argument at 20 is bit-identical to uncapped tanh in fp64 (tanh(20) == 1.0) and keeps SFPU tanh safe."""
+    mag_gU = np.sqrt((gU * gU).sum(axis=(-1, -2)))
+    rd = np.minimum(nu_eff / (np.maximum(mag_gU, small) * (kappa * y) ** 2), 10.0)
+    x = Cd1 * rd
+    p = x * x * x if Cd2 == 3.0 else np.power(x, Cd2)
+    return 1.0 - np.tanh(np.minimum(p, 20.0))
+
+
+def _switch(entry, key, default):
+    v = entry.get(key)
+    if v is None:
+        return default
+    return _words(v).lower() in ("true", "yes", "on", "1")
+
+
+class SpalartAllmarasDDES(SpalartAllmaras):
+    """Spalart-Allmaras DDES (DES/SpalartAllmarasDDES/SpalartAllmarasDDES.C, standard shielding, lowReCorrection on,
+    useSigma off, ft2 off): overrides the SA length scale y with dTilda = max(y - fd * max(y - psi * CDES * delta, 0), SMALL)."""
+
+    ddes_fd_scale = 1.0   # accuracy control: 0 forces fd = 0 (pure RANS SA)
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        les = _les_dict(a[3])
+        c = les.get("SpalartAllmarasDDESCoeffs", {})
+        shielding = _words(c.get("shielding", "standard"))
+        if shielding != "standard":
+            raise NotImplementedError(f"SpalartAllmarasDDES shielding {shielding} (implemented: standard)")
+        if _switch(c, "useSigma", False):
+            raise NotImplementedError("SpalartAllmarasDDES useSigma true (implemented: false)")
+        if not _switch(c, "lowReCorrection", True):
+            raise NotImplementedError("SpalartAllmarasDDES lowReCorrection false (implemented: true)")
+        if _switch(c, "ft2", False):
+            raise NotImplementedError("SpalartAllmarasDDES ft2 true (implemented: false)")
+        self.CDES = _entry_scalar(c, "CDES", 0.65)
+        self.Cd1 = _entry_scalar(c, "Cd1", 8.0)
+        self.Cd2 = _entry_scalar(c, "Cd2", 3.0)
+        self.fwStar = _entry_scalar(c, "fwStar", 0.424)
+        self.delta = les_delta(self.mesh, les)
+
+    def validate(self, dtype):
+        super().validate(dtype)
+        self.delta = self.delta.astype(dtype)
+
+    def _dTilda(self, chi, fv1, gU):
+        fv2 = 1.0 - chi / (1.0 + chi * fv1)
+        psi_c = self.Cb1 / (self.Cw1 * self.kappa ** 2 * self.fwStar)
+        psi = np.sqrt(np.minimum(100.0, (1.0 - psi_c * fv2) / np.maximum(self._small(), fv1)))
+        lLES = psi * (self.CDES * self.delta)
+        lRAS = self.y
+        fd = self.ddes_fd_scale * _ddes_fd(self.nut.internal + self.nu, gU, lRAS, self.kappa, self.Cd1, self.Cd2, self._small())
+        return np.maximum(lRAS - fd * np.maximum(lRAS - lLES, 0.0), self._small())
+
+
+class KOmegaSSTDDES(KOmegaSST):
+    """k-omega SST DDES (DES/kOmegaSSTDDES/kOmegaSSTDDES.C, useSigma off): unlimited GbyNu in the omega equation,
+    and k destruction epsilonByk = sqrt(k) / dTilda with dTilda = max(lRAS - fd * max(lRAS - CDES * delta, 0), SMALL)."""
+
+    compressible = False
+    ddes_fd_scale = 1.0   # accuracy control: 0 forces fd = 0 (RANS length scale)
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        les = _les_dict(a[3])
+        c = les.get("kOmegaSSTDDESCoeffs", {})
+        if _switch(c, "useSigma", False):
+            raise NotImplementedError("kOmegaSSTDDES useSigma true (implemented: false)")
+        self.CDESkom = _entry_scalar(c, "CDESkom", 0.82)
+        self.CDESkeps = _entry_scalar(c, "CDESkeps", 0.60)
+        self.Cd1 = _entry_scalar(c, "Cd1", 20.0)
+        self.Cd2 = _entry_scalar(c, "Cd2", 3.0)
+        self.delta = les_delta(self.mesh, les)
+
+    def validate(self, dtype):
+        super().validate(dtype)
+        self.delta = self.delta.astype(dtype)
+
+    def _gbynu(self, GbyNu0, F23, S2, om):
+        return GbyNu0
+
+    def _epsilon_by_k(self, F1, gU, om):
+        CDES = F1 * self.CDESkom + (1.0 - F1) * self.CDESkeps
+        sk = np.sqrt(self.k.internal)
+        lRAS = sk / (self.betaStar * om)
+        lLES = CDES * self.delta
+        fd = self.ddes_fd_scale * _ddes_fd(self.nut.internal + self.nuc(), gU, self.y, self.kappa, self.Cd1, self.Cd2, self._small())
+        dTilda = np.maximum(lRAS - fd * np.maximum(lRAS - lLES, 0.0), self._small())
+        return sk / dTilda
+
+
 class LESEddyViscosity(RAS):
     """An algebraic LES model: no transport equation, nut = Ck delta sqrt(k) with k a function of grad U."""
 
@@ -1395,12 +1525,10 @@ class LESEddyViscosity(RAS):
         self.ops = ops or FaceOps(mesh)
         self.div, self.relax = div, relax
         les = _les_dict(case_dir)
-        if _words(les.get("delta", "cubeRootVol")) != "cubeRootVol":
-            raise NotImplementedError(f"LES delta {_words(les['delta'])} (implemented: cubeRootVol)")
         c = les.get(self.name + "Coeffs", {})
         for key, default in self.coeffs.items():
             setattr(self, key, _entry_scalar(c, key, default))
-        self.delta = cube_root_vol_delta(mesh, les)
+        self.delta = les_delta(mesh, les)
         for n in self.names():
             f = VolField.read(mesh, Path(case_dir) / str(time) / n, registry=REGISTRY)
             f.name = n
@@ -1560,6 +1688,7 @@ class DynamicKEqn(KEqn):
         super().correctNut(Ck)
 
 
-LES = {"Smagorinsky": Smagorinsky, "WALE": WALE, "kEqn": KEqn, "dynamicKEqn": DynamicKEqn}
+LES = {"Smagorinsky": Smagorinsky, "WALE": WALE, "kEqn": KEqn, "dynamicKEqn": DynamicKEqn,
+       "SpalartAllmarasDDES": SpalartAllmarasDDES, "kOmegaSSTDDES": KOmegaSSTDDES}
 MODELS = {"kOmegaSST": KOmegaSST, "kEpsilon": KEpsilon, "realizableKE": RealizableKE, "SpalartAllmaras": SpalartAllmaras}
 MODELS.update(LES)

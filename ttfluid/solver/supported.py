@@ -52,7 +52,8 @@ APPLICATIONS = ("simpleFoam",) + TRANSIENT + COMPRESSIBLE + VOF
 INTERPOLATION = ("linear",)
 # the fields each turbulence model convects, beside U (laminar: none)
 TRANSPORTED = {"kOmegaSST": ("k", "omega"), "kEpsilon": ("k", "epsilon"), "realizableKE": ("k", "epsilon"),
-               "SpalartAllmaras": ("nuTilda",), "Smagorinsky": (), "WALE": (), "kEqn": ("k",), "dynamicKEqn": ("k",)}
+               "SpalartAllmaras": ("nuTilda",), "Smagorinsky": (), "WALE": (), "kEqn": ("k",), "dynamicKEqn": ("k",),
+               "SpalartAllmarasDDES": ("nuTilda",), "kOmegaSSTDDES": ("k", "omega")}
 FVOPTIONS = ("velocityDampingConstraint", "explicitPorositySource")
 FVOPTIONS_COMPRESSIBLE = ("limitTemperature",)
 FVOPTIONS_INCOMPRESSIBLE = ("meanVelocityForce",)
