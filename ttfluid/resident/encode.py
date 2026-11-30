@@ -725,6 +725,7 @@ class Encoded:
             elif op == "out":
                 if ins[1] not in self.out_names:
                     self.out_names.append(ins[1])
+                assert len(self.out_names) <= 15, "a history row holds 15 outputs (vm_brisc B_OUT, word 15 is the row count)"
                 b(W(B_OUT, 1 if ins[1] == "outer" else 0), phys[ins[2]], self.out_names.index(ins[1]))
             elif op == "label":
                 for s in S.values():

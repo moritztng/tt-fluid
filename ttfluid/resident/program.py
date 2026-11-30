@@ -27,6 +27,7 @@ class TracedOps(EllOps):
         self.__dict__.update(ops.__dict__)
         self.tr, self.pspace = tr, pspace
         self.perfs, self._bsl = [], {}     # _bsl: each patch's (cells, slots, positions) for bslots
+        self.reported = lambda: True       # build(): is the solve being traced one the history row reports?
 
     def ddt(self, field, rDeltaT, old, c=1.0):
         if isinstance(rDeltaT, T):
@@ -99,7 +100,8 @@ class TracedOps(EllOps):
 
         def run(A, x, b, c):
             perf = f(A, x, b, c)
-            self.perfs.append((kind, perf))
+            if self.reported():
+                self.perfs.append((kind, perf))
             return perf
         return run
 
@@ -121,7 +123,7 @@ class TracedOps(EllOps):
 
         def run_multi(As, xs, bs, c):
             perfs = fn(As, xs, bs, c)
-            for p in perfs:
+            for p in perfs if self.reported() else ():
                 self.perfs.append((mode, p))
             return perfs
         return run_multi
@@ -344,6 +346,8 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     for name, get, put, sp in holders:
         put(wrap(name, get(), sp))
 
+    # PIMPLE with several outer correctors: a history row has 15 values, so it carries the final corrector's solves
+    tops.reported = lambda: getattr(solver, "final", True)
     solver.ops = tops
     if solver.turb is not None:
         solver.turb.ops = tops
