@@ -47,8 +47,9 @@ TRANSPORTED = {"kOmegaSST": ("k", "omega"), "kEpsilon": ("k", "epsilon"), "reali
                "SpalartAllmaras": ("nuTilda",), "Smagorinsky": (), "WALE": (), "kEqn": ("k",), "dynamicKEqn": ("k",)}
 FVOPTIONS = ("velocityDampingConstraint", "explicitPorositySource")      # a transient case: the first only
 FVOPTIONS_COMPRESSIBLE = ("limitTemperature",)
+FVOPTIONS_SIMPLE = ("meanVelocityForce",)                                # simpleFoam alone
 FVOPTION_SELECTION = {"velocityDampingConstraint": ("all",), "explicitPorositySource": ("cellZone",),
-                      "limitTemperature": ("all",)}
+                      "limitTemperature": ("all",), "meanVelocityForce": ("all", "cellZone")}
 FVOPTION_FILES = ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints")
 # controlDict function objects by what they do to a run. The solver computes the first kinds itself; the second kinds
 # change the solution or end the run, so a case with one is refused; any other kind only writes output and is skipped
@@ -271,11 +272,15 @@ def _same(value, want):
 
 
 def start_time(case):
-    """The fields are read from 0/: a case that states another start (startFrom startTime, startTime 0.5) is refused."""
+    """The fields are read from 0/ and the mesh from constant/polyMesh: a case that states another start (startTime
+    0.5, or latestTime beside a later time directory) is refused."""
     c = control(case)
-    start = _words(c.get("startTime", "0"))
-    if _words(c.get("startFrom", "startTime")) == "startTime" and float(start) != 0.0:
+    start, mode = _words(c.get("startTime", "0")), _words(c.get("startFrom", "startTime"))
+    if mode == "startTime" and float(start) != 0.0:
         return [("system/controlDict", "startTime", start, "0 (the fields are read from 0/)")]
+    later = [d.name for d in Path(case).iterdir() if d.is_dir() and re.fullmatch(r"[\d.eE+-]+", d.name) and float(d.name) > 0]
+    if mode == "latestTime" and later:
+        return [("system/controlDict", "startFrom", f"latestTime with {max(later, key=float)}/", "a start from 0/")]
     return []
 
 
@@ -443,7 +448,7 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     for f, name, typ, d in fv_options(case):
         c = d.get(f"{typ}Coeffs", d)
         mode = _words(c.get("selectionMode", d.get("selectionMode", "all")))
-        known = FVOPTIONS[:1] if transient else FVOPTIONS + (FVOPTIONS_COMPRESSIBLE if compressible else ())
+        known = FVOPTIONS[:1] if transient else FVOPTIONS + (FVOPTIONS_COMPRESSIBLE if compressible else FVOPTIONS_SIMPLE)
         if typ not in known:
             out.append((f, f"{name} type", typ, " | ".join(known)))
         elif mode not in FVOPTION_SELECTION[typ]:

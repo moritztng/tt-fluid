@@ -61,8 +61,8 @@ ENTRIES = [
     (SOLUTION, "tolerance       1e-06;\n        relTol          0.1;", "minIter 2; maxIter 2;", "solvers p maxIter 2 with minIter 2"),
     (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 0; momentumPredictor no;", "SIMPLE momentumPredictor no"),
     (SOLUTION, "nNonOrthogonalCorrectors 0;", "nNonOrthogonalCorrectors 0; frozenFlow yes;", "SIMPLE frozenFlow yes"),
-    ("system/fvOptions", None, OPTION % "momentumSource { type meanVelocityForce; selectionMode all; fields (U); Ubar (10 0 0); }",
-     "momentumSource type meanVelocityForce"),
+    ("system/fvOptions", None, OPTION % "momentumSource { type vectorSemiImplicitSource; selectionMode all; fields (U); }",
+     "momentumSource type vectorSemiImplicitSource"),
     ("constant/fvOptions", None, OPTION % "porosity1 { type explicitPorositySource; explicitPorositySourceCoeffs { selectionMode all; } }",
      "porosity1 selectionMode all"),
     ("system/fvOptions", None, OPTION % "limitU { type velocityDampingConstraint; selectionMode cellZone; cellZone z; UMax 100; }",
@@ -122,7 +122,7 @@ def test_supported_cases_are_not_refused(case):
 def test_what_openfoam_does_not_apply_is_not_refused(tmp_path):
     """An fvOption switched off, a divergence scheme found through `default`, and schemes of terms the solver never
     builds (div(phi,epsilon) with k-omega SST) are all fine, as they are in OpenFOAM."""
-    case = _case(tmp_path, "system/fvOptions", None, OPTION % "off { type meanVelocityForce; active no; }")
+    case = _case(tmp_path, "system/fvOptions", None, OPTION % "off { type vectorSemiImplicitSource; active no; }")
     f = case / SCHEMES
     f.write_text(f.read_text().replace("default         none;", "default bounded Gauss upwind;")
                  .replace("div(phi,k)      $turbulence;", "").replace("div(phi,epsilon) $turbulence;", "div(phi,epsilon) Gauss LUST grad(epsilon);"))
@@ -321,3 +321,7 @@ def test_a_start_time_other_than_zero_is_refused(tmp_path):
     f = case / "system/controlDict"
     f.write_text(f.read_text().replace("startTime       0.5;", "startTime       0;"))
     assert [e for e in refusals(case) if e[0] == "system/controlDict"] == []
+    f.write_text(f.read_text().replace("startFrom       startTime;", "startFrom       latestTime;"))
+    assert [e for e in refusals(case) if e[0] == "system/controlDict"] == []          # 0/ alone: the latest is the start
+    (case / "0.005").mkdir()
+    assert ("system/controlDict", "startFrom", "latestTime with 0.005/") in [e[:3] for e in refusals(case)]

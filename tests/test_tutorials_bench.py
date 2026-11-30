@@ -80,6 +80,12 @@ def test_a_case_that_starts_later_is_copied_with_its_start_as_zero(tmp_path):
     tutorials.tighten(src, src / "0", tmp_path / "t")
     assert not (tmp_path / "t/0/marker").exists() and [d.name for d in tutorials._time_dirs(tmp_path / "t")] == ["0"]
     assert not (src / "0/marker").exists() and (src / "0.5/marker").exists()         # the built case is left as it is
+    f.write_text(f.read_text().replace("startFrom       startTime;", "startFrom       latestTime;").replace("startTime       0.5;", "startTime       0;"))
+    tutorials.shipped(src, tmp_path / "l")                   # latestTime: the same directory is the start
+    assert (tmp_path / "l/0/marker").exists() and tutorials._times(tmp_path / "l")[:2] == [0.0, pytest.approx(0.1)]
+    (src / "0.5/polyMesh").mkdir()                           # a mesh of its own in the start directory: left, and refused
+    tutorials.shipped(src, tmp_path / "m")
+    assert (tmp_path / "m/0.5").exists() and tutorials.supported.start_time(tmp_path / "m")
 
 
 def test_distance_of_a_zero_field_is_absolute_and_a_pinned_pressure_is_compared_up_to_its_level(tmp_path):
