@@ -1,0 +1,301 @@
+"""Which OpenFOAM cases the reference solver takes as they are, and what stops the others.
+
+    python -m ttfluid.tools.tutorial_census TUTORIALS [--json out.json] [--solver simpleFoam]
+
+TUTORIALS is a tree of case directories (OpenFOAM's tutorials/, or one case). Every directory with a
+system/controlDict is a case. Per case the census records what it uses (solver, turbulence model, patch types,
+boundary conditions, fvOptions, schemes, mesh utilities of its Allrun) and a verdict:
+
+    PASS              ttfluid.solver.simple.SimpleFoam constructed from the directory, on the backend the device
+                      program is traced from (ell, fp32)
+    <kind>: <name>    the first feature the solver does not have, kinds in the order of CHECKS
+    mesh: <tools>     nothing unsupported was found, but the directory has no constant/polyMesh or no 0/ yet: the
+                      case's Allrun builds them with the OpenFOAM tools named
+    load: <error>     nothing unsupported was found and the solver still raised: a feature this census does not know
+
+A case is only PASS when the solver really loaded it. `unsupported` lists every unsupported feature of a case, not
+just the first, so the gaps table can say how many cases one feature alone unblocks.
+"""
+import argparse
+import json
+import re
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+
+from ttfluid.solver import fields, foamio, turbulence
+
+CHECKS = ("solver", "model", "patch", "bc", "fvOption", "scheme")
+SOLVERS = {"simpleFoam"}
+MODELS = {"laminar", "RAS kOmegaSST"}
+PATCHES = {"patch", "wall", "empty", "symmetry"}
+DIV = {"upwind", "linear", "linearUpwind", "linearUpwindV", "limitedLinear"}
+GRAD = {"Gauss linear", "cellLimited Gauss linear 1"}
+LAPLACIAN = {"Gauss linear corrected", "Gauss linear limited corrected 1", "Gauss linear limited 1"}
+SNGRAD = {"corrected", "limited corrected 1", "limited 1"}
+FVOPTIONS = {"velocityDampingConstraint"}
+# fields SimpleFoam reads, by model; a boundary condition on any other file in 0/ is never constructed
+FIELDS = {"laminar": ("U", "p"), "RAS kOmegaSST": ("U", "p", "k", "omega", "nut")}
+
+PATCH_WORDS = PATCHES | {"symmetryPlane", "wedge", "cyclic", "cyclicAMI", "cyclicACMI", "cyclicSlip", "cyclicPeriodicAMI",
+                         "processor", "processorCyclic", "mappedPatch", "mappedWall", "overset", "nonuniformTransformCyclic"}
+MESH_TOOLS = ("blockMesh", "snappyHexMesh", "extrudeMesh", "extrude2DMesh", "mirrorMesh", "transformPoints", "topoSet",
+              "createPatch", "createBaffles", "refineMesh", "refineHexMesh", "refineWallLayer", "subsetMesh",
+              "mergeMeshes", "stitchMesh", "splitMeshRegions", "foamyHexMesh", "PDRblockMesh", "makeFaMesh",
+              "fluentMeshToFoam", "fluent3DMeshToFoam", "gmshToFoam", "ideasUnvToFoam", "cfx4ToFoam", "star4ToFoam",
+              "ansysToFoam", "polyDualMesh", "rotateMesh", "m4", "restore0Dir", "potentialFoam", "mapFields",
+              "mapFieldsPar", "setFields", "setExprFields", "applyBoundaryLayer", "changeDictionary")
+_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+_TYPE = re.compile(r"\btype\s+([A-Za-z_][\w:]*)\s*;")
+
+
+def _text(path):
+    return _COMMENT.sub("", path.read_text(errors="replace")) if path.is_file() else ""
+
+
+def _first(case, *names):
+    return next((case / n for n in names if (case / n).exists()), None)
+
+
+def _block(text, name):
+    """Body of the first `name { ... }` in text, braces balanced."""
+    m = re.search(rf"\b{name}\s*\{{", text)
+    if not m:
+        return ""
+    depth, i = 1, m.end()
+    while i < len(text) and depth:
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        i += 1
+    return text[m.end():i - 1]
+
+
+def _model(case):
+    f = _first(case, "constant/turbulenceProperties", "constant/momentumTransport")
+    f = f or next(iter(sorted(case.glob("constant/*/turbulenceProperties"))), None)     # multi-region: first region
+    if f is None:
+        return "laminar"
+    try:        # the solver's reader follows #include and $macros (RASModel $RASturbModel;)
+        d = foamio.read_dict(f)
+        sim = d.get("simulationType", ["RAS"])[0]
+        sub = d.get(sim) if isinstance(d.get(sim), dict) else d
+        model = (sub.get(f"{sim}Model") or sub.get("model") or ["?"])[0]
+    except Exception:  # noqa: BLE001 - a dictionary the reader rejects is still counted, by pattern
+        t = _text(f)
+        sim = re.search(r"\bsimulationType\s+(\w+)", t)
+        sim = sim.group(1) if sim else "RAS"
+        m = re.search(r"\b(?:RASModel|LESModel|model)\s+(\w+)\s*;", _block(t, sim) or t)
+        model = m.group(1) if m else "?"
+    return sim if sim == "laminar" else f"{sim} {model}"
+
+
+def _bcs(path):
+    """{boundary condition type} of one field file, through the solver's own reader when it can read the file."""
+    try:
+        b = foamio.read_field(path)["boundary"]
+        return {e["type"] if isinstance(e["type"], str) else e["type"][0] for e in b.values() if "type" in e}
+    except Exception:  # noqa: BLE001 - any file the reader rejects is still counted, by pattern
+        return set(_TYPE.findall(_block(_text(path), "boundaryField")))
+
+
+def _schemes(case):
+    """{section: {key: scheme}} of system/fvSchemes, the scheme as its words joined by one space."""
+    t, out = _text(case / "system/fvSchemes"), {}
+    for sec in ("ddt", "grad", "div", "laplacian", "interpolation", "snGrad"):
+        body = re.sub(r"\{[^{}]*\}", "", _block(t, sec + "Schemes"))
+        d = {k: " ".join(v.split()) for k, v in re.findall(r"^\s*(\S+)\s+([^;{}]+);", body, re.M)}
+        out[sec] = {k: d.get(v[1:], v) if v.startswith("$") else v for k, v in d.items()}     # div(phi,k) $turbulence;
+    return out
+
+
+def _div_name(scheme):
+    """'bounded Gauss linearUpwind grad(U)' -> 'linearUpwind'."""
+    w = [x for x in scheme.split() if x not in ("bounded", "Gauss")]
+    return w[0] if w else scheme
+
+
+def _fvoptions(case):
+    out = set()
+    for f in ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints",
+              "system/fvModels", "constant/fvModels"):
+        body = _text(case / f)
+        body = body[body.find("}") + 1:] if "FoamFile" in body else body
+        depth = 0
+        for tok in re.findall(r"[{}]|\btype\s+[\w:]+\s*;", body):     # the type of each top-level entry
+            if tok in "{}":
+                depth += 1 if tok == "{" else -1
+            elif depth == 1:
+                out.add(tok.split()[1].rstrip(";"))
+    if re.search(r"\bcellZone\b", _text(case / "constant/MRFProperties")):
+        out.add("MRF")
+    if (case / "constant/porosityProperties").exists():
+        out.add("porosity")
+    if (case / "constant/dynamicMeshDict").exists():
+        out.add("dynamicMesh")
+    return out
+
+
+def _patches(case):
+    b = case / "constant/polyMesh/boundary"
+    if b.exists():
+        return set(_TYPE.findall(_text(b)))
+    out = set()
+    for f in ("system/blockMeshDict", "constant/polyMesh/blockMeshDict", "system/blockMeshDict.m4",
+              "system/createPatchDict", "system/createBafflesDict", "system/snappyHexMeshDict", "system/extrudeMeshDict"):
+        out |= set(_TYPE.findall(_text(case / f))) & PATCH_WORDS
+    if (case / "system/snappyHexMeshDict").exists():
+        out.add("wall")
+    return out
+
+
+def _mesh_tools(case):
+    t = "".join(_text(case / f) for f in ("Allrun", "Allrun.pre", "Allrun-parallel", "Allrun-serial"))
+    t = re.sub(r"^\s*#.*$", "", t, flags=re.M)
+    tools = [w for w in MESH_TOOLS if re.search(rf"(?<![\w.-]){w}(?![\w.-])", t)]
+    if not tools and _first(case, "system/blockMeshDict", "constant/polyMesh/blockMeshDict"):
+        tools = ["blockMesh"]          # foamRunTutorials: blockMesh, then the application
+    return tools
+
+
+def features(case):
+    """What a case directory uses, read from its dictionaries only."""
+    case = Path(case)
+    app = re.search(r"^\s*application\s+(\w+)\s*;", _text(case / "system/controlDict"), re.M)
+    zero = _first(case, "0", "0.orig", "0.org", "0_orig")
+    files = sorted(f for f in [*zero.iterdir(), *zero.glob("*/*")] if f.is_file()) if zero else []    # 0/<region>/T
+    bcs = {str(f.relative_to(zero)): sorted(_bcs(f)) for f in files}
+    north = re.search(r"\bnNonOrthogonalCorrectors\s+(\d+)", _text(case / "system/fvSolution"))
+    return {"solver": app.group(1) if app else "none", "model": _model(case), "patches": sorted(_patches(case)),
+            "bcs": bcs, "fvOptions": sorted(_fvoptions(case)), "schemes": _schemes(case),
+            "nNonOrthogonalCorrectors": int(north.group(1)) if north else 0, "mesh_tools": _mesh_tools(case)}
+
+
+def unsupported(f):
+    """[(kind, name)] of every feature in f the reference solver lacks, in the order of CHECKS."""
+    out = []
+    if f["solver"] not in SOLVERS:
+        out.append(("solver", f["solver"]))
+    if f["model"] not in MODELS:
+        out.append(("model", f["model"]))
+    out += [("patch", p) for p in f["patches"] if p not in PATCHES]
+    known = set(fields.REGISTRY) | {"empty"}
+    seen = set()
+    for name in FIELDS.get(f["model"], ("U", "p")):
+        ok = known | (set(turbulence.REGISTRY) if name not in ("U", "p") else set())
+        seen |= {t for t in f["bcs"].get(name, ()) if t not in ok and t not in PATCH_WORDS}
+    out += [("bc", t) for t in sorted(seen)]
+    out += [("fvOption", o) for o in f["fvOptions"] if o not in FVOPTIONS]
+    s = f["schemes"]
+    if s["ddt"].get("default", "steadyState") != "steadyState":
+        out.append(("scheme", "ddt " + s["ddt"]["default"]))
+    div = {_div_name(v) for k, v in s["div"].items() if re.fullmatch(r"div\(phi,(U|k|omega)\)", k) or k == "default"}
+    out += [("scheme", "div " + d) for d in sorted(div - DIV - {"none"})]
+    for sec, ok in (("grad", GRAD), ("laplacian", LAPLACIAN), ("snGrad", SNGRAD)):
+        out += [("scheme", f"{sec} {v}") for v in sorted(set(s[sec].values()) - ok - {"none"})]     # default none;
+    if f["nNonOrthogonalCorrectors"]:
+        out.append(("scheme", "nNonOrthogonalCorrectors"))
+    return out
+
+
+def census(case):
+    """One case: its features, every unsupported one, and the verdict (see the module docstring)."""
+    case = Path(case)
+    f = features(case)
+    bad = unsupported(f)
+    r = dict(f, unsupported=[f"{k}: {n}" for k, n in bad])
+    if bad:
+        r["verdict"] = r["unsupported"][0]
+    elif not (case / "constant/polyMesh/boundary").exists() or not (case / "0").is_dir():
+        r["verdict"] = "mesh: " + "+".join(f["mesh_tools"] or ["?"])
+    else:
+        from ttfluid.solver.simple import SimpleFoam
+        try:
+            SimpleFoam(case, turbulence=f["model"] != "laminar", backend="ell", dtype=np.float32,     # as the device
+                       log=lambda *a, **k: None)
+            r["verdict"] = "PASS"
+        except Exception as e:  # noqa: BLE001 - whatever the solver raises is the finding
+            r["verdict"] = f"load: {type(e).__name__}: {str(e)[:120]}"
+    return r
+
+
+def find_cases(root):
+    root = Path(root)
+    return sorted(p.parent.parent for p in root.rglob("system/controlDict"))
+
+
+def run(root):
+    root = Path(root)
+    return {str(c.relative_to(root)) if c != root else c.name: census(c) for c in find_cases(root)}
+
+
+def usage(results):
+    """Counters of cases per solver, model, patch type, boundary condition, fvOption and scheme."""
+    c = {k: Counter() for k in ("solver", "model", "patch", "bc", "fvOption", "ddt", "div", "grad", "laplacian",
+                                "mesh_tool")}
+    for r in results.values():
+        c["solver"][r["solver"]] += 1
+        c["model"][r["model"]] += 1
+        c["patch"].update(r["patches"])
+        c["bc"].update({t for ts in r["bcs"].values() for t in ts})
+        c["fvOption"].update(r["fvOptions"])
+        c["mesh_tool"].update(r["mesh_tools"])
+        s = r["schemes"]
+        c["ddt"].update({s["ddt"].get("default", "none")})
+        c["div"].update({_div_name(v) for v in s["div"].values()})
+        c["grad"].update(set(s["grad"].values()))
+        c["laplacian"].update(set(s["laplacian"].values()))
+    return c
+
+
+def gaps(results, solver):
+    """[(feature, cases it alone blocks, cases it blocks at all)] over the cases of one solver, most unblocking first."""
+    alone, any_ = Counter(), Counter()
+    for r in results.values():
+        if r["solver"] == solver:
+            any_.update(r["unsupported"])
+            if len(r["unsupported"]) == 1:
+                alone[r["unsupported"][0]] += 1
+    return sorted(((k, alone[k], n) for k, n in any_.items()), key=lambda x: (-x[1], -x[2], x[0]))
+
+
+def plan(results, solver):
+    """Greedy order to add features in: [(feature, cases it completes, cases complete so far)]. Each step takes the
+    feature that completes the most cases of the solver, ties to the one more cases need."""
+    todo = [set(r["unsupported"]) for r in results.values() if r["solver"] == solver]
+    done, steps = sum(not t for t in todo), []
+    todo = [t for t in todo if t]
+    while todo:
+        need = Counter(f for t in todo for f in t)
+        f = max(sorted(need), key=lambda f: (sum(t == {f} for t in todo), need[f]))
+        todo = [t - {f} for t in todo]
+        done += sum(not t for t in todo)
+        steps.append((f, sum(not t for t in todo), done))
+        todo = [t for t in todo if t]
+    return steps
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("tutorials")
+    ap.add_argument("--json", help="write every case's record here")
+    ap.add_argument("--solver", default="simpleFoam", help="solver whose cases are listed one by one")
+    a = ap.parse_args(argv)
+    res = run(a.tutorials)
+    if a.json:
+        Path(a.json).write_text(json.dumps(res, indent=1, sort_keys=True))
+    mine = {k: r for k, r in res.items() if r["solver"] == a.solver}
+    for k, r in mine.items():
+        print(f"{r['verdict']:<44} {k}")
+    n = sum(r["verdict"] == "PASS" for r in mine.values())
+    clean = sum(not r["unsupported"] for r in mine.values())
+    print(f"\n{n} of {len(mine)} {a.solver} cases load today ({clean} use nothing unsupported; {len(res)} cases in all)")
+    print("\nfeature                                  alone  any")
+    for k, one, n_any in gaps(res, a.solver):
+        print(f"{k:<40} {one:>5} {n_any:>4}")
+    print("\nadd in this order                        completes  total")
+    for k, new, total in plan(res, a.solver):
+        print(f"{k:<40} {new:>9} {total:>6}")
+
+
+if __name__ == "__main__":
+    main()
