@@ -561,13 +561,15 @@ def _clock(row):
     return {"aiclk": [min(c["min"] for c in row["aiclk"]), max(c["max"] for c in row["aiclk"])]}
 
 
-def chip(work, rel, r, chips=1, arch="bh12", timeout=3600, nodes=None, edit=None, runner=()):
+def chip(work, rel, r, chips=1, arch="bh12", timeout=3600, nodes=None, edit=None, runner=(), steps=STEPS):
     """Bar b for one tutorial (DECISIONS tut T21): the tight copy bar a' grades (OpenFOAM's end state, every solve
     at TIGHT, STEPS steps) on `chips` chips against OpenFOAM's serial run of it, every field inside BAR_CHIP, verdict
     by `self` as bar a's. Adds `chip` {field: distance}, `chip_moved` (OpenFOAM's last step from the start state:
     what a chip that did nothing would read), `chip_grade` and `chip_run` (chips, the clock read during the run, a
     digest of the fields). edit = (file, old, new): the chip reads a copy with that text changed, the arm. runner:
-    flags for the device runner (a case whose code does not fit in L1: --page 32 --nwin 2560), kept in `chip_run`."""
+    flags for the device runner (a case whose code does not fit in L1: --page 32 --nwin 2560), kept in `chip_run`.
+    steps other than STEPS (T25, a leg that saturates in STEPS steps): the chip runs that many steps and is graded
+    against the float64 solver at the same count (every solve converged), under keys `chip<steps>`."""
     import numpy as np
     d = Path(work).resolve() / "tight" / rel
     ref = last_time(d) if d.exists() else None
@@ -588,18 +590,22 @@ def chip(work, rel, r, chips=1, arch="bh12", timeout=3600, nodes=None, edit=None
         _rewrite(f, lambda t: t.replace(edit[1], edit[2]))
     if not chips:
         return r
-    row, why = _device(case, out, STEPS, chips, arch, timeout, nodes, runner)
+    key = ("chip_arm" if edit else "chip") + ("" if steps == STEPS else str(steps))
+    row, why = _device(case, out, steps, chips, arch, timeout, nodes, runner)
     if why:
-        r["chip_grade"] = why
+        r[key + "_grade"] = why
         return r
     names, _ = written(ref, list(np.load(d / "ours.npz")))
+    if steps != STEPS:     # the float64 solver at the device's count is the reference; OpenFOAM wrote only STEPS
+        out.mkdir(parents=True, exist_ok=True)
+        ref = out / f"fp64_{steps}.npz"
+        solve(d, ref, steps=steps, converge=True)
     e = distance(row["written"], ref, names)
-    r["chip_moved"] = distance(d / "0", ref, names)
-    key = "chip_arm" if edit else "chip"
+    r[key.replace("_arm", "") + "_moved"] = distance(d / "0", ref, names)
     r[key] = e
-    r[key + "_grade"] = verdict(e, r.get("self"), BAR_CHIP)
+    r[key + "_grade"] = verdict(e, r.get("self") if steps == STEPS else dict.fromkeys(names, 0.0), BAR_CHIP)
     digest = hashlib.sha256(b"".join(np.ascontiguousarray(_field(row["written"], n)).tobytes() for n in names)).hexdigest()[:12]
-    r[key + "_run"] = dict(_clock(row), chips=chips, steps=STEPS, digest=digest, start="tight", runner=" ".join(runner))
+    r[key + "_run"] = dict(_clock(row), chips=chips, steps=steps, digest=digest, start="tight", runner=" ".join(runner))
     return r
 
 
@@ -736,7 +742,7 @@ def main(argv=None):
     ap.add_argument("--json", nargs="+", help="every tutorial's record: written to the first file, read from all")
     ap.add_argument("--md", help="write the table here")
     ap.add_argument("--npz", help="solve: where the fields go")
-    ap.add_argument("--steps", type=int, help="solve: this many steps instead of the case's endTime")
+    ap.add_argument("--steps", type=int, help="solve: this many steps instead of the case's endTime; chip: this many steps against the float64 solver (T25)")
     ap.add_argument("--converge", action="store_true", help="solve: linear solves end on their tolerance, not on maxIter")
     ap.add_argument("--tutorial", help="arm, chip: the tutorial, as the table names it")
     ap.add_argument("--chips", type=int, default=1, help="chip: how many chips the case runs on; 0 prepares the float64 side only")
@@ -757,7 +763,7 @@ def main(argv=None):
     if a.command in ("chip", "quantity"):
         res = records(a.json)
         if a.command == "chip":
-            r = chip(a.work, a.tutorial, res[a.tutorial], a.chips, nodes=a.sysfs_nodes, edit=a.edit, runner=a.runner.split())
+            r = chip(a.work, a.tutorial, res[a.tutorial], a.chips, nodes=a.sysfs_nodes, edit=a.edit, runner=a.runner.split(), steps=a.steps or STEPS)
         else:
             r = quantity(a.work, a.tutorial, res[a.tutorial], a.chips, nodes=a.sysfs_nodes)
         Path(a.json[0]).write_text(json.dumps(res, indent=1, sort_keys=True))
