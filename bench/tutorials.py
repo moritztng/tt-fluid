@@ -539,7 +539,7 @@ def arm(work, rel, edit):
     return distance(d / "arm.npz", last_time(d), list(np.load(d / "arm.npz")))
 
 
-def _device(case, out, n, chips, arch, timeout, nodes):
+def _device(case, out, n, chips, arch, timeout, nodes, runner=()):
     """`ttfluid run` of case for at most n steps on `chips` chips, written under out: (its result row, None) or
     ({}, why it failed)."""
     out.mkdir(parents=True, exist_ok=True)
@@ -548,7 +548,7 @@ def _device(case, out, n, chips, arch, timeout, nodes):
     rows.unlink(missing_ok=True)
     p = subprocess.run([sys.executable, "-m", "ttfluid", "run", str(case), "-n", str(n), "--arch", arch, "--chips",
                         str(chips), "--no-check", "--out", str(rows), "--write", str(fields)]
-                       + (["--", "--sysfs-nodes", nodes] if nodes else []), capture_output=True, text=True,
+                       + ["--", *(["--sysfs-nodes", nodes] if nodes else []), *runner], capture_output=True, text=True,
                        timeout=timeout, cwd=Path(__file__).resolve().parents[1])
     (out / f"k{chips}.log").write_text(p.stdout + p.stderr)
     row = json.loads(rows.read_text().splitlines()[-1]) if rows.exists() else {}
@@ -561,12 +561,13 @@ def _clock(row):
     return {"aiclk": [min(c["min"] for c in row["aiclk"]), max(c["max"] for c in row["aiclk"])]}
 
 
-def chip(work, rel, r, chips=1, arch="bh12", timeout=3600, nodes=None, edit=None):
+def chip(work, rel, r, chips=1, arch="bh12", timeout=3600, nodes=None, edit=None, runner=()):
     """Bar b for one tutorial (DECISIONS tut T21): the tight copy bar a' grades (OpenFOAM's end state, every solve
     at TIGHT, STEPS steps) on `chips` chips against OpenFOAM's serial run of it, every field inside BAR_CHIP, verdict
     by `self` as bar a's. Adds `chip` {field: distance}, `chip_moved` (OpenFOAM's last step from the start state:
     what a chip that did nothing would read), `chip_grade` and `chip_run` (chips, the clock read during the run, a
-    digest of the fields). edit = (file, old, new): the chip reads a copy with that text changed, the arm."""
+    digest of the fields). edit = (file, old, new): the chip reads a copy with that text changed, the arm. runner:
+    flags for the device runner (a case whose code does not fit in L1: --page 32 --nwin 2560), kept in `chip_run`."""
     import numpy as np
     d = Path(work).resolve() / "tight" / rel
     ref = last_time(d) if d.exists() else None
@@ -587,7 +588,7 @@ def chip(work, rel, r, chips=1, arch="bh12", timeout=3600, nodes=None, edit=None
         _rewrite(f, lambda t: t.replace(edit[1], edit[2]))
     if not chips:
         return r
-    row, why = _device(case, out, STEPS, chips, arch, timeout, nodes)
+    row, why = _device(case, out, STEPS, chips, arch, timeout, nodes, runner)
     if why:
         r["chip_grade"] = why
         return r
@@ -598,7 +599,7 @@ def chip(work, rel, r, chips=1, arch="bh12", timeout=3600, nodes=None, edit=None
     r[key] = e
     r[key + "_grade"] = verdict(e, r.get("self"), BAR_CHIP)
     digest = hashlib.sha256(b"".join(np.ascontiguousarray(_field(row["written"], n)).tobytes() for n in names)).hexdigest()[:12]
-    r[key + "_run"] = dict(_clock(row), chips=chips, steps=STEPS, digest=digest, start="tight")
+    r[key + "_run"] = dict(_clock(row), chips=chips, steps=STEPS, digest=digest, start="tight", runner=" ".join(runner))
     return r
 
 
@@ -740,6 +741,7 @@ def main(argv=None):
     ap.add_argument("--tutorial", help="arm, chip: the tutorial, as the table names it")
     ap.add_argument("--chips", type=int, default=1, help="chip: how many chips the case runs on; 0 prepares the float64 side only")
     ap.add_argument("--sysfs-nodes", help="chip: the /sys/class/tenstorrent node of each visible chip, comma list")
+    ap.add_argument("--runner", default="", help="chip: device runner flags, one string (\"--page 32 --nwin 2560\")")
     ap.add_argument("--edit", nargs=3, metavar=("FILE", "OLD", "NEW"), help="arm, chip: the one text the solver (or the chip) reads changed")
     a = ap.parse_args(argv)
     if a.command == "build":
@@ -755,7 +757,7 @@ def main(argv=None):
     if a.command in ("chip", "quantity"):
         res = records(a.json)
         if a.command == "chip":
-            r = chip(a.work, a.tutorial, res[a.tutorial], a.chips, nodes=a.sysfs_nodes, edit=a.edit)
+            r = chip(a.work, a.tutorial, res[a.tutorial], a.chips, nodes=a.sysfs_nodes, edit=a.edit, runner=a.runner.split())
         else:
             r = quantity(a.work, a.tutorial, res[a.tutorial], a.chips, nodes=a.sysfs_nodes)
         Path(a.json[0]).write_text(json.dumps(res, indent=1, sort_keys=True))
