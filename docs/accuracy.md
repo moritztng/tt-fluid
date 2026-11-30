@@ -297,6 +297,10 @@ rounding: icoFoam on the cavity tutorial 2.1e-14 (Euler and backward), pisoFoam 
 pitzDaily 6.3e-13. These are tests (`tests/test_transient.py`, bar 1e-9), and so are their controls: with the old-time
 velocity dropped from the time derivative the same step is 0.43 off, and it fails.
 
+The backward scheme in the device program, on the emulator in fp32: the cavity after 5 steps is 1.9e-6 from
+OpenFOAM's backward run (bar 5e-6), and the same program with Euler is 2.5e-2 from it, which fails. It has not run on
+a chip yet.
+
 On one Blackhole chip (fp32):
 
 | case | compared at | error | bar |

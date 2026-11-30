@@ -27,6 +27,17 @@ class TracedOps(EllOps):
         self.tr, self.pspace = tr, pspace
         self.perfs, self._bsl = [], {}     # _bsl: each patch's (cells, slots, positions) for bslots
 
+    def ddt(self, field, rDeltaT, old, c=1.0):
+        if not isinstance(c, T):
+            return super().ddt(field, rDeltaT, old, c)
+        # backward's coefficient is a traced scalar (it changes after the first step), and a scalar cannot give a
+        # host array its space: the volumes go in as a constant over the cells first
+        sp = field.internal.space
+        V = T(self.tr, sp, np.array(self.tr.const(np.asarray(rDeltaT * self.V, self.tr.dtype), sp), object))
+        M = super().ddt(field, rDeltaT, old, 0.0)
+        M.diag = M.diag + c * V
+        return M
+
     # slot folds: the k-th step of a fold over ELL slots is tagged slotfold[result] = k, so the Machine can run slot k
     # only over the cells that have a k-th face (a lane prefix of each core under --sliced), the rest being padding,
     # which every fold here already treats as neutral (0 to a sum, the init or the cell's own value to a min / max)
@@ -286,6 +297,16 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
             holders.append((f"{f.name}.{k}", (lambda b=b: b.value), (lambda v, b=b: setattr(b, "value", v)),
                             pspace[k]))
     holders.append(("phi", lambda: solver.phi, lambda v: setattr(solver, "phi", v), cells))
+    if getattr(solver, "ddt", None) == "backward":
+        # the level before the old one: fields, U's patch values, flux
+        x00, U00b, _ = solver.old_old()
+        for n in x00:
+            holders.append((f"{n}_00", (lambda n=n: solver.old[0][n]), (lambda v, n=n: solver.old[0].__setitem__(n, v)),
+                            cells))
+        for k in U00b:
+            holders.append((f"U_00.{k}", (lambda k=k: solver.old[1][k]), (lambda v, k=k: solver.old[1].__setitem__(k, v)),
+                            pspace[k]))
+        holders.append(("phi_00", lambda: solver.old[2], lambda v: solver.old.__setitem__(2, v), cells))
     for name, get, put, sp in holders:
         put(wrap(name, get(), sp))
 
@@ -308,6 +329,10 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         # the counter starts at -warm: the first warm + 1 solves all recompute (the transient), then one in amg_lag
         tops.amg_levels.lag = (amg_lag, krylov.Var(one * float(-amg_lag_warm)), store)
     tr.label(OUTER)
+    if getattr(solver, "ddt", None) == "backward":
+        # the first step of a run is Euler: the second-order part is weighted by min(steps done, 1). A run started
+        # from a saved state takes one Euler step too.
+        solver.w00 = np.minimum(IT.t, 1.0)
     res = solver.iterate()
     if phase:
         solver.phase_hook("tail")

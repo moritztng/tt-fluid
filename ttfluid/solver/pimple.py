@@ -32,16 +32,26 @@ class PimpleFoam(SimpleFoam):
         self.deltaT = _scalar(self.case.control["deltaT"])
         self.deltaT0 = GREAT             # backward's first step is Euler (backwardDdtScheme::deltaT0_)
         self.t = _scalar(self.case.control.get("startTime"), 0.0)
-        self.old = None                  # (U, U patch values, phi) of the step before the last one, for backward
+        self.old = None                  # [fields, U patch values, phi] of the step before the last one, for backward
+        self.w00 = 0.0                   # 0 until that level exists (the first step is Euler), then 1
 
     def _ddt_coeffs(self):
-        """(coefft, coefft0, coefft00) of backward at the current pair of time steps; Euler is (1, 1, 0)."""
-        if self.ddt == "Euler" or self.old is None:
+        """(coefft, coefft0, coefft00) of backward at the current pair of time steps; Euler is (1, 1, 0). w00 scales
+        the second-order part, so the device program holds one scalar instead of branching on the step number."""
+        if self.ddt == "Euler":
             return 1.0, 1.0, 0.0
-        dt, dt0 = self.deltaT, self.deltaT0
-        c = 1.0 + dt / (dt + dt0)
-        c00 = dt * dt / (dt0 * (dt + dt0))
+        dt, dt0 = self.deltaT, self.deltaT if self.deltaT0 == GREAT else self.deltaT0
+        c00 = self.w00 * (dt * dt / (dt0 * (dt + dt0)))
+        c = 1.0 + self.w00 * (dt / (dt + dt0))
         return c, c + c00, c00
+
+    def old_old(self):
+        """The level before the old one. Before the first step it is a copy of the fields, weighted by w00 = 0."""
+        if self.old is None:
+            fields = [self.U] + ([self.turb.k, self.turb.omega] if self.turb is not None else [])
+            self.old = [{f.name: f.internal.copy() for f in fields}, {k: b.value.copy() for k, b in self.U.bc.items()},
+                        self.phi]
+        return self.old
 
     def step(self):
         ops, U, turb = self.ops, self.U, self.turb
@@ -56,8 +66,8 @@ class PimpleFoam(SimpleFoam):
         phiCorr0 = phi0 - ops.flux(x0["U"], U0b)
         coupling = ops.ddt_coupling(phiCorr0, phi0, U)
         old, phiCorr = {n: c0 * x for n, x in x0.items()}, c0 * phiCorr0
-        if c00:
-            x00, U00b, phi00 = self.old
+        if self.ddt == "backward":
+            x00, U00b, phi00 = self.old_old()
             old = {n: x - c00 * x00[n] for n, x in old.items()}
             phiCorr = phiCorr - c00 * (phi00 - ops.flux(x00["U"], U00b))
         ddt_corr = coupling * rDeltaT * phiCorr
@@ -82,7 +92,7 @@ class PimpleFoam(SimpleFoam):
             if turb is not None and final:
                 self._phase("turb_asm")
                 res["omega"], res["k"] = turb.correct(self.phi, self._solve_turb)
-        self.old = (x0, U0b, phi0)
+        self.old, self.w00 = [x0, U0b, phi0], 1.0
         self.deltaT0 = self.deltaT
         self.t += self.deltaT
         self.time += 1
