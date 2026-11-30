@@ -144,6 +144,7 @@ All notable changes to this project are documented here. The format follows
 - `ttfluid.tools.tutorial_census` named k-epsilon, realizable k-epsilon and Spalart-Allmaras cases as unsupported
   although the solver runs them. It now takes its list of models from the solver. When a case is refused at load, the
   verdict shows the entry that was refused instead of the case path.
+  icoFoam, pisoFoam and pimpleFoam cases and the LES models are checked the same way.
 
 ## [0.1.0] - 2026-10-19
 

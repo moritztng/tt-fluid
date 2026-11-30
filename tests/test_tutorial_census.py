@@ -36,8 +36,25 @@ def test_no_turbulence_model_of_the_solver_is_named_missing(case, model):
     assert r["verdict"] == "PASS" or (model == "SpalartAllmaras" and r["verdict"].startswith("load: Refused: system/fvSchemes: divSchemes div(phi,nuTilda) none"))
 
 
+def test_a_transient_les_case_is_not_named_missing(case):
+    """pisoFoam with Smagorinsky and Euler: nothing the pattern check names (the solver's own load judges the rest)."""
+    _sub(case / "system/controlDict", r"application\s+simpleFoam", "application pisoFoam")
+    _sub(case / "system/fvSchemes", r"default(\s+)steadyState", r"default\1Euler")
+    (case / "constant/turbulenceProperties").write_text(
+        "FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\n"
+        "simulationType LES;\nLES { LESModel Smagorinsky; turbulence on; delta cubeRootVol; }\n")
+    f = tc.features(case)
+    assert f["solver"] == "pisoFoam" and f["model"] == "LES Smagorinsky"
+    assert [u for u in tc.unsupported(f) if u[0] in ("solver", "model", "scheme")] == []
+    _sub(case / "system/fvSchemes", r"default(\s+)Euler", r"default\1CrankNicolson 0.9")
+    assert ("scheme", "ddt CrankNicolson 0.9") in tc.unsupported(tc.features(case))
+    _sub(case / "system/controlDict", r"application\s+pisoFoam", "application simpleFoam")
+    _sub(case / "system/fvSchemes", r"default(\s+)CrankNicolson 0.9", r"default\1Euler")
+    assert ("scheme", "ddt Euler") in tc.unsupported(tc.features(case))
+
+
 BREAK = {       # one edit to the passing case -> the verdict it must turn into
-    "solver": ("system/controlDict", r"application\s+simpleFoam", "application pimpleFoam", "solver: pimpleFoam"),
+    "solver": ("system/controlDict", r"application\s+simpleFoam", "application rhoSimpleFoam", "solver: rhoSimpleFoam"),
     "model": ("constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", r"RASModel\1LRR", "model: RAS LRR"),
     "patch": ("constant/polyMesh/boundary", r"type(\s+)patch;", r"type\1cyclicAMI;", "patch: cyclicAMI"),
     "bc": ("0/U", r"type(\s+)fixedValue;", r"type\1codedFixedValue;", "bc: codedFixedValue"),
