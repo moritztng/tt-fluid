@@ -1,0 +1,283 @@
+"""interFoam against OpenFOAM v2412 on the damBreak tutorial, every linear solve to 1e-14, on the face backend and on
+the cell-centric one (fp64): single time steps from rest and from OpenFOAM's own state at t = 0.2 s, and the arms that
+must fail."""
+import re
+import shutil
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from ttfluid.solver import inter
+from ttfluid.solver.inter import InterFoam
+from ttfluid.solver.ops import EllOps
+from ttfluid.solver.pimple import open_case
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = Path(__file__).parent / "data"
+BAR = 1e-9
+
+
+def maxrel(x, ref):
+    return np.abs(x - ref).max() / np.abs(ref).max()
+
+
+@pytest.fixture(scope="module")
+def ref():
+    return np.load(DATA / "damBreak_v2412.npz")
+
+
+def _case(tmp_path, deltaT, state=None):
+    case = tmp_path / "damBreak"
+    shutil.copytree(ROOT / "cases" / "damBreak", case)
+    shutil.copy(DATA / "fvSolution.damBreak.tight", case / "system" / "fvSolution")
+    ctl = case / "system" / "controlDict"
+    s = re.sub(r"adjustTimeStep\s+yes", "adjustTimeStep no", ctl.read_text())
+    ctl.write_text(re.sub(r"deltaT\s+\S+;", f"deltaT {deltaT};", s, count=1))
+    for f in (state.iterdir() if state else ()):
+        shutil.copy(f, case / "0" / f.name)
+    return case
+
+
+def _phi(s):
+    """The flux on the internal faces in face order, whichever backend holds it."""
+    if s.ops.name == "face":
+        return s.phi.i
+    e = s.ops.e
+    own = e.internal & (e.side > 0)
+    out = np.empty(s.mesh.nInternalFaces)
+    out[e.face[own]] = s.phi[own]
+    return out
+
+
+def _errors(s, ref, times):
+    for t in times:
+        s.step()
+        yield {"alpha": maxrel(s.alpha.internal, ref[f"{t}/alpha.water"]), "U": maxrel(s.U.internal, ref[f"{t}/U"]),
+               "p_rgh": maxrel(s.p_rgh.internal, ref[f"{t}/p_rgh"]), "phi": maxrel(_phi(s), ref[f"{t}/phi"])}
+
+
+BACKENDS = pytest.mark.parametrize("ops", ["face", "ell"])
+
+
+@BACKENDS
+def test_steps_from_rest(tmp_path, ref, ops):
+    s = InterFoam(_case(tmp_path, 0.001), log=lambda *a: None, backend=ops)
+    for e in _errors(s, ref, ("0.001", "0.002", "0.003")):
+        assert max(e.values()) < BAR, e
+
+
+@BACKENDS
+def test_steps_from_openfoam_state(tmp_path, ref, ops):
+    """From t = 0.2 s the front is moving along the floor: the limiter, the compression flux, surface tension and the
+    open top are all active."""
+    s = InterFoam(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), log=lambda *a: None, backend=ops)
+    for e in _errors(s, ref, ("0.2005", "0.201", "0.2015")):
+        assert max(e.values()) < BAR, e
+        assert -1e-6 <= s.alpha.internal.min() and s.alpha.internal.max() <= 1 + 1e-6
+
+
+@BACKENDS
+@pytest.mark.parametrize("arm", ["compress", "limit", "sigma", "top"])
+def test_arms_fail(tmp_path, ref, arm, monkeypatch, ops):
+    """Without the compression flux, without the limiter, without surface tension, and with the open top's velocity
+    condition not counted as value-fixing, the same step is off by orders more than the bar."""
+    if arm == "top":
+        from ttfluid.solver.fields import PressureInletOutletVelocity
+        monkeypatch.setattr(PressureInletOutletVelocity, "fixes_value", False)
+    s = InterFoam(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), log=lambda *a: None, backend=ops)
+    if arm == "sigma":
+        s.sigma = 0.0
+    elif arm != "top":
+        setattr(s, arm, False)
+    e = next(_errors(s, ref, ("0.2005",)))
+    assert max(e.values()) > 1e3 * BAR, e
+    if arm == "limit":      # the unlimited flux leaves [0, 1] in one step
+        assert s.alpha.internal.min() < -1e-6 or s.alpha.internal.max() > 1 + 1e-6
+
+
+def _predictor_on(case):
+    f = case / "system" / "fvSolution"
+    f.write_text(re.sub(r"\n    U\n", '\n    "(U|UFinal)"\n', f.read_text().replace("momentumPredictor   no", "momentumPredictor   yes")))
+    return case
+
+
+@BACKENDS
+def test_momentum_predictor(tmp_path, ref, ops):
+    """momentumPredictor yes against OpenFOAM run the same way; with the predictor skipped it must fail."""
+    case = _predictor_on(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"))
+    s = InterFoam(case, log=lambda *a: None, backend=ops)
+    assert s.momentumPredictor
+    for e in _errors(s, ref, ("mp/0.2005", "mp/0.201", "mp/0.2015")):
+        assert max(e.values()) < BAR, e
+    s = InterFoam(case, log=lambda *a: None, backend=ops)
+    s.momentumPredictor = False
+    assert next(_errors(s, ref, ("mp/0.2005",)))["U"] > 1e-5
+
+
+def test_adjustable_run_to_openfoam_state(tmp_path):
+    """The tutorial's own time stepping (maxCo 1, maxAlphaCo 1, steps fitted to the write time) from rest to
+    t = 0.2 s lands on OpenFOAM's state: the front has reached the obstacle."""
+    from ttfluid.solver.foamio import read_field
+    case = tmp_path / "damBreak"
+    shutil.copytree(ROOT / "cases" / "damBreak", case)
+    shutil.copy(DATA / "fvSolution.damBreak.tight", case / "system" / "fvSolution")
+    ctl = case / "system" / "controlDict"
+    ctl.write_text(re.sub(r"writeInterval\s+\S+;", "writeInterval 0.2;", ctl.read_text()))
+    s = InterFoam(case, log=lambda *a: None)
+    s.run(end=0.2)
+    assert s.time == 78 and abs(s.t - 0.2) < 1e-12
+    for f in (s.alpha, s.U, s.p_rgh):
+        want = np.asarray(read_field(DATA / "damBreak_t0.2" / f.name)["internal"], float)
+        assert maxrel(f.internal, want) < 1e-7, f.name
+
+
+def test_cell_centric_limiter_is_the_face_limiter(tmp_path, monkeypatch):
+    """mules_limit_ell (gather + per-slot arithmetic + row sum, the device form) gives the lambda of the face loop
+    on every face, from both of its sides, in steps where the limiter cuts fluxes."""
+    s = InterFoam(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), log=lambda *a: None)
+    m, eo, face = s.mesh, EllOps(s.mesh), inter.mules_limit
+    e = eo.e
+    seen = {"cut": 0, "worst": 0.0, "calls": 0}
+
+    def slots(surf, bkeys):
+        g = np.concatenate([np.broadcast_to(surf.b[k], (m.patch[k].size,)) for k in bkeys])
+        f = np.where(e.face >= 0, e.face, 0)
+        return np.where(e.internal, e.side * surf.i[f], np.where(e.boundary, g[np.where(e.face < 0, -1 - e.face, 0)], 0.0))
+
+    def both(mesh, rDeltaT, psi, phi_b, corr, n_iter):
+        lam = face(mesh, rDeltaT, psi, phi_b, corr, n_iter)
+        keys = [p.name for p in m.patches if p.name in psi.bc]
+        got = inter.mules_limit_ell(eo, rDeltaT, psi.internal, {k: psi.bc[k].value for k in keys},
+                                    {k: psi.bc[k].fixes_value for k in keys}, slots(inter.Surf(0.0 * corr.i, phi_b), keys),
+                                    slots(corr, keys), n_iter)
+        want = np.where(e.internal, lam.i[np.where(e.face >= 0, e.face, 0)], slots(inter.Surf(0.0 * lam.i, lam.b), keys))
+        seen["worst"] = max(seen["worst"], np.abs(np.where(e.mask, got - want, 0.0)).max())
+        seen["cut"] += int((lam.i < 0.999).sum())
+        seen["calls"] += 1
+        return lam
+
+    monkeypatch.setattr(inter, "mules_limit", both)
+    for _ in range(3):
+        s.step()
+    assert seen["calls"] == 6 and seen["cut"] > 20, seen
+    assert seen["worst"] < 1e-12, seen
+
+
+def test_alpha_equation_on_the_cell_centric_backend(tmp_path):
+    """One alpha equation (predictor, two MULES correctors, curvature) on the ell backend against the face backend,
+    from OpenFOAM's state at t = 0.2 s; with the compression flux off on one side the two must part."""
+    case = _case(tmp_path, 0.0005, DATA / "damBreak_t0.2")
+    f, e, broken = (InterFoam(case, log=lambda *a: None, backend=o) for o in ("face", "ell", "ell"))
+    broken.compress = False
+    fa, ea, _ = (s.alpha_step(1.0 / s.deltaT) for s in (f, e, broken))
+    assert maxrel(e.alpha.internal, f.alpha.internal) < 1e-12 and maxrel(e.K, f.K) < 1e-6
+    m = f.mesh
+    assert all(np.abs(e.ops.patch_flux(ea, p.name) - fa.b[p.name]).max() < 1e-14 for p in m.patches if p.name in fa.b)
+    assert maxrel(broken.alpha.internal, f.alpha.internal) > 1e-4
+
+
+@pytest.mark.parametrize("arm", [None, "compress", "limit", "predictor"])
+def test_device_program_on_the_emulator(tmp_path, ref, arm):
+    """The traced program in fp32 on the emulator of the chip (16 cores), two time steps from OpenFOAM's state at
+    t = 0.2 s against OpenFOAM in fp64, solves to 1e-7. Without the compression flux or the limiter it must fail.
+    "predictor" is the same check with momentumPredictor yes, against OpenFOAM run that way."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+    case = _case(tmp_path, 0.0005, DATA / "damBreak_t0.2")
+    if arm == "predictor":
+        _predictor_on(case)
+    f = case / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    s = open_case(case, log=lambda *a: None, backend="ell", dtype=np.float32)
+    key, on = ("mp/0.201/", True) if arm == "predictor" else ("0.201/", arm is None)
+    if not on:
+        setattr(s, arm, False)
+    me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    st = me.state()
+    err = {n: maxrel(np.asarray(st[n], float).reshape(ref[key + n].shape), ref[key + n])
+           for n in ("alpha.water", "U", "p_rgh")}
+    print(arm, err)
+    a = np.asarray(st["alpha.water"], float)
+    if on:
+        assert err["alpha.water"] < 5e-5 and err["U"] < 2e-3 and err["p_rgh"] < 1e-3, err
+        assert -1e-6 <= a.min() and a.max() <= 1 + 1e-6
+        # those errors are the 1e-7 solves: the fp64 solver at the same tolerance sits much closer to the fp32 program
+        d = InterFoam(case, log=lambda *a: None, backend="ell")
+        d.step(), d.step()
+        fp32 = {x.name: maxrel(np.asarray(st[x.name], float).reshape(x.internal.shape), x.internal)
+                for x in (d.alpha, d.U, d.p_rgh)}
+        print(fp32)
+        assert fp32["alpha.water"] < 3e-6 and fp32["U"] < 3e-5 and fp32["p_rgh"] < 3e-5, fp32
+    else:
+        assert err["alpha.water"] > 1e-2, err
+
+
+SCHEMES, SOLUTION = "system/fvSchemes", "system/fvSolution"
+REFUSED = {     # one edit to the shipped case -> the entry InterFoam must refuse it by, and the census verdict
+    "alpha scheme": (SCHEMES, r"Gauss vanLeer", "Gauss MUSCL", "divSchemes div(phi,alpha)", "Gauss MUSCL"),
+    "compression scheme": (SCHEMES, r"div\(phirb,alpha\) Gauss linear", "div(phirb,alpha) Gauss upwind",
+                           "divSchemes div(phirb,alpha)", "Gauss upwind"),
+    "momentum scheme": (SCHEMES, r"linearUpwind grad\(U\)", "limitedLinearV 1", "divSchemes div(rhoPhi,U)", "Gauss limitedLinearV 1"),
+    "laplacian": (SCHEMES, r"Gauss linear corrected", "Gauss linear uncorrected", "laplacianSchemes default", "Gauss linear uncorrected"),
+    "snGrad": (SCHEMES, r"default(\s+)corrected", r"default\1uncorrected", "snGradSchemes default", "uncorrected"),
+    "grad": (SCHEMES, r"default(\s+)Gauss linear;", r"default\1cellLimited Gauss linear 1;", "gradSchemes default", "cellLimited Gauss linear 1"),
+    "interpolation": (SCHEMES, r"default(\s+)linear;", r"default\1cubic;", "interpolationSchemes default", "cubic"),
+    "ddt": (SCHEMES, r"default(\s+)Euler", r"default\1localEuler", "ddtSchemes default", "localEuler"),
+    "sub-cycles": (SOLUTION, r"nAlphaSubCycles\s+1", "nAlphaSubCycles 2", "solvers alpha nAlphaSubCycles", "2"),
+    "explicit MULES": (SOLUTION, r"MULESCorr\s+yes", "MULESCorr no", "solvers alpha MULESCorr", "no"),
+    "outer correctors": (SOLUTION, r"nOuterCorrectors\s+1", "nOuterCorrectors 2", "PIMPLE nOuterCorrectors", "2"),
+    "non-orthogonal correctors": (SOLUTION, r"nNonOrthogonalCorrectors\s+0", "nNonOrthogonalCorrectors 1",
+                                  "PIMPLE nNonOrthogonalCorrectors", "1"),
+    "phase model": ("constant/transportProperties", r"transportModel(\s+)Newtonian", r"transportModel\1CrossPowerLaw",
+                    "water transportModel", "CrossPowerLaw"),
+}
+
+
+@pytest.mark.parametrize("what", REFUSED)
+def test_what_is_not_implemented_is_refused_by_name(tmp_path, what):
+    """interFoam reads nothing past: a scheme or switch it does not implement refuses the case naming file, key and
+    value, and the case checker gives the same entry as its verdict."""
+    from ttfluid.solver.supported import Refused
+    from ttfluid.tools import tutorial_census as tc
+    file, pattern, repl, key, value = REFUSED[what]
+    case = tmp_path / "damBreak"
+    shutil.copytree(ROOT / "cases" / "damBreak", case)
+    text, n = re.subn(pattern, repl, (case / file).read_text(), count=1)
+    assert n == 1
+    (case / file).write_text(text)
+    with pytest.raises(Refused) as e:
+        open_case(case)
+    assert [x[:3] for x in e.value.entries] == [(file, key, value)]
+    assert tc.census(case)["unsupported"] == [f"scheme: {key} {value}"]
+
+
+def test_the_case_checker_passes_the_shipped_case():
+    from ttfluid.tools import tutorial_census as tc
+    r = tc.census(ROOT / "cases" / "damBreak")
+    assert r["solver"] == "interFoam" and r["unsupported"] == [] and r["verdict"] == "PASS"
+
+
+def test_a_turbulent_case_is_refused(tmp_path):
+    case = _case(tmp_path, 0.001)
+    f = case / "constant" / "turbulenceProperties"
+    f.write_text(re.sub(r"simulationType\s+laminar;", "simulationType RAS;\nRAS { RASModel kOmegaSST; }", f.read_text()))
+    with pytest.raises(NotImplementedError, match="kOmegaSST"):
+        open_case(case)
+
+
+def test_local_time_stepping_and_a_moving_mesh_are_refused(tmp_path):
+    case = _case(tmp_path, 0.001)
+    open_case(case, log=lambda *a: None)
+    f = case / "system" / "fvSchemes"
+    text = f.read_text()
+    f.write_text(re.sub(r"(ddtSchemes\s*\{\s*default\s+)Euler", r"\1localEuler", text))
+    with pytest.raises(NotImplementedError, match="localEuler"):
+        open_case(case)
+    f.write_text(text)
+    (case / "constant" / "dynamicMeshDict").write_text("FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\n")
+    with pytest.raises(NotImplementedError, match="moving mesh"):
+        open_case(case)
+

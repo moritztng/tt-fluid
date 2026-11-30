@@ -129,11 +129,12 @@ class FixedFluxPressure(FixedGradient):
         if self.constrained:        # the file's value is not re-evaluated before the first pressure equation
             super().evaluate()
 
-    def set_flux_gradient(self, phiHbyA, U, rAU):
-        """(phiHbyA - Sf . U) / (|Sf| rAU) on the patch: zero wherever the velocity condition fixes HbyA's value."""
+    def set_flux_gradient(self, phiHbyA, U, rAU, rho=1.0):
+        """(phiHbyA - rho Sf . U) / (|Sf| rho rAU) on the patch: zero wherever the velocity condition fixes HbyA's
+        value. rho: the patch density when phiHbyA is a mass flux."""
         self.constrained = True
-        phiU = (self.patch.Sf * U.bc[self.patch.name].value).sum(axis=1)
-        self.gradient = (phiHbyA - phiU) / (self.patch.magSf * rAU[self.patch.faceCells])
+        phiU = rho * (self.patch.Sf * U.bc[self.patch.name].value).sum(axis=1)
+        self.gradient = (phiHbyA - phiU) / (self.patch.magSf * (rho * rAU[self.patch.faceCells]))
 
     def relax(self, prev, alpha):
         """GeometricField::relax assigns the patch value too: the file's value fades over the iterations."""
@@ -169,6 +170,29 @@ class Calculated(BC):
     valueBoundaryCoeffs = gradientInternalCoeffs = gradientBoundaryCoeffs = valueInternalCoeffs
 
 
+def symmetry_normal(patch):
+    """The normal a slip or symmetry condition reflects in: the face normals, and on a symmetryPlane patch the one
+    normal of the plane (symmetryPlanePolyPatch::n, the normalised sum of the face area vectors)."""
+    if patch.type != "symmetryPlane":
+        return patch.nf
+    n = patch.Sf.sum(axis=0)
+    return np.broadcast_to(n / np.linalg.norm(n), patch.nf.shape)
+
+
+def symmetry_grad(patch, T):
+    """The gradient tensor of a vector at a symmetry or symmetryPlane patch, before gaussGrad corrects its normal
+    part. OpenFOAM gives every field a constraint patch field on a constraint patch, also the calculated field
+    grad(U): the patch value is (T + R T R) / 2 with R = I - 2 n n, T the cell's gradient. Other patches: T."""
+    if patch.type not in ("symmetry", "symmetryPlane"):
+        return T
+    n = symmetry_normal(patch).astype(patch.nf.dtype)
+    nT = n[:, 0, None] * T[:, 0, :] + n[:, 1, None] * T[:, 1, :] + n[:, 2, None] * T[:, 2, :]
+    Tn = T[:, :, 0] * n[:, 0, None] + T[:, :, 1] * n[:, 1, None] + T[:, :, 2] * n[:, 2, None]
+    nTn = nT[:, 0] * n[:, 0] + nT[:, 1] * n[:, 1] + nT[:, 2] * n[:, 2]
+    return (T - n[:, :, None] * nT[:, None, :] - Tn[:, :, None] * n[:, None, :]
+            + (2.0 * nTn)[:, None, None] * (n[:, :, None] * n[:, None, :]))
+
+
 class SlipVector(BC):
     """slip on a vector (basicSymmetry through transformFvPatchField): the patch keeps the tangential part of the
     cell value, snGrad = (transform(I - 2 n n, U_i) - U_i) deltaCoeffs / 2 = -n (n . U_i) deltaCoeffs, and the matrix
@@ -179,8 +203,8 @@ class SlipVector(BC):
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
-        self.n = patch.nf
-        self.diag = np.abs(patch.nf)
+        self.n = symmetry_normal(patch)
+        self.diag = np.abs(self.n)
         self.evaluate()
 
     def _normal(self):
@@ -227,6 +251,7 @@ class InletOutlet(BC):
     zero and is refreshed from the current flux by update_coeffs() (when the field's matrix is built, see
     update_coeffs below, or where the solver asks, as kOmegaSST does for omega) and by an evaluate() that no update
     preceded. Anything between (grad(k) in the next iteration) sees the fraction of the last refresh."""
+    fixes_value = True    # mixedFvPatchField::fixesValue(): ddtCorr's coupling is zero here, MULES counts the patch value
 
     fixes_value = True    # mixedFvPatchField::fixesValue()
     ref_key = "inletValue"
@@ -411,6 +436,7 @@ class PressureInletOutletVelocity(BC):
     valueFraction = neg(phi) (I - n n)): zeroGradient where the flux leaves; where it enters the tangential part is
     fixed to zero and the normal part is zeroGradient. The matrix takes the fixed part implicitly through
     snGradTransformDiag = sqrt(1 - n_i^2) per component. A tangentialVelocity entry is refused."""
+    fixes_value = True    # directionMixedFvPatchField::fixesValue(), though assignable: ddtCorr's coupling is zero here
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
@@ -454,9 +480,31 @@ class PressureInletOutletVelocity(BC):
         return self._ones(0.0) if w is None else self.snGrad() + self._dc() * (w * self.sq) * self.internal()
 
 
+class FixedMean(FixedValue):
+    """fixedMean with meanValue 0: the cell values shifted so that their area average over the patch is the mean
+    (fixedMeanFvPatchField::updateCoeffs, its additive branch). OpenFOAM recomputes it when the field's equation is
+    built (update_coeffs, called by the first term of the pressure equation) and nowhere else."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        mean = np.unique(np.asarray(entry.get("meanValue", np.nan), float))
+        if field.width != 1 or mean.size != 1 or abs(mean[0]) > 1e-15:
+            raise NotImplementedError(f"fixedMean on patch {patch.name}: meanValue {entry.get('meanValue')!r}; "
+                                      "only a scalar field with meanValue 0 is implemented")
+        self.mean = float(mean[0])
+
+    def update_coeffs(self):
+        x, a = self.internal(), self.patch.magSf
+        self.value = x + (self.mean - (a * x).sum() / a.sum())
+
+    def relax(self, prev, alpha):
+        self.value = prev + alpha * (self.value - prev)
+
 REGISTRY = {
+    "fixedMean": FixedMean,
     "slip": slip,
     "symmetry": slip,          # symmetryFvPatchField and slipFvPatchField are both basicSymmetryFvPatchField
+    "symmetryPlane": slip,     # the same with the one normal of the plane (symmetry_normal)
     "inletOutlet": InletOutlet,
     "outletInlet": OutletInlet,
     "fixedFluxPressure": FixedFluxPressure,
@@ -526,8 +574,9 @@ def _entry(entries, p, width=1):
     if p.parts:      # a merged run: the members' common entry, their values concatenated face by face
         es = [_entry(entries, q, width) for q in p.parts]
         e = dict(es[0])
-        if "value" in e:
-            e["value"] = np.concatenate([np.broadcast_to(np.asarray(x["value"], float),
+        for key in ("value", "gradient"):
+            if e.get(key) is not None and not isinstance(e[key], str):
+                e[key] = np.concatenate([np.broadcast_to(np.asarray(x[key], float),
                                                          (q.size,) if width == 1 else (q.size, width))
                                          for x, q in zip(es, p.parts)])
         return e
@@ -535,7 +584,7 @@ def _entry(entries, p, width=1):
 
 
 def _canon(e):
-    return tuple(sorted((k, repr(v)) for k, v in e.items() if k != "value"))
+    return tuple(sorted((k, repr(v)) for k, v in e.items() if k not in ("value", "gradient") or isinstance(v, str)))
 
 
 def group_runs(mesh, entries):

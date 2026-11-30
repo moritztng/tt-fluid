@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ttfluid.solver import porosity
+from ttfluid.solver import fields, porosity
 from ttfluid.solver.simple import SimpleFoam
 
 DATA = Path(__file__).parent / "data"
@@ -122,6 +122,34 @@ def test_porous_zone_k_epsilon(tmp_path):
 def test_k_epsilon_without_the_zone_fails(tmp_path, monkeypatch):
     _no_zone(monkeypatch)
     assert ke_worst(tmp_path) > 1e-3
+
+
+UNIFORM = ("type            surfaceNormalFixedValue;\n        refValue        uniform 1.2;",
+           "type uniformNormalFixedValue; uniformValue constant 1.2;")
+
+
+def test_uniform_normal_inlet(tmp_path, ref):
+    """The air intake as uniformNormalFixedValue: OpenFOAM's fields are the surfaceNormalFixedValue ones bit for bit
+    (~/flx/bc/ref/carPorU against carPor), so the shipped reference serves."""
+    case = make(tmp_path, "shipped")
+    f = case / "0/U"
+    assert UNIFORM[0] in f.read_text()
+    f.write_text(f.read_text().replace(*UNIFORM))
+    assert worst(case, ref, "shipped") < 1e-9
+
+
+def test_uniform_normal_inlet_along_x_fails(tmp_path, ref, monkeypatch):
+    """The value along a fixed axis instead of the face normal."""
+    init = fields.NormalFixedValue.__init__
+
+    def along_x(self, field, patch, entry):
+        init(self, field, patch, entry)
+        self.value = np.abs(self.value).sum(axis=1, keepdims=True) * np.array([1.0, 0, 0])
+    monkeypatch.setattr(fields.NormalFixedValue, "__init__", along_x)
+    case = make(tmp_path, "shipped")
+    f = case / "0/U"
+    f.write_text(f.read_text().replace(*UNIFORM))
+    assert worst(case, ref, "shipped", its=(1,)) > 1e-3
 
 
 def test_unknown_source_is_refused(tmp_path):
