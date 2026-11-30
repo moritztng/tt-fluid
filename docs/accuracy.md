@@ -650,7 +650,14 @@ depth at the left wall is 0.3 % low by 0.45 s and alpha overshoots to 1 + 8.8e-4
 In the device program, fp32 on the emulator, two steps from the 0.2 s state against the fp64 solver: alpha.water
 4.1e-7, U 1.4e-6, p_rgh 3.2e-6, k 4.6e-7, epsilon 3.6e-7, nut 9.3e-7. Built as `density uniform`, U is 1.2e-3 off.
 
-Not graded: other turbulence models with interFoam, the adjustable time step on the device, k-epsilon interFoam on a chip.
+On one Blackhole chip, the same two steps: against the emulator alpha.water 4.8e-7, U 9.8e-7, p_rgh 3.8e-6, k 3.8e-7,
+epsilon 5.0e-7, nut 6.3e-7 (bar 1e-5); against the fp64 solver 7.1e-7, 4.6e-7, 2.2e-6, 5.2e-7, 5.1e-7, 7.9e-7. Graded
+against the fp64 solver read as `density uniform`, the same chip fields fail (U 1.2e-3, k 3.5e-2). The tutorial from
+rest on the chip at a fixed step of 0.0005 s (the device has no adjustable step), against OpenFOAM at the same step:
+front within 0.0098 % of the tank length and volume within 0.0031 % at 0.1 s and 0.45 s, 900 steps in 9.7 s of
+device time.
+
+Not graded: other turbulence models with interFoam, the adjustable time step on the device.
 
 ## 7. Compressible flow against OpenFOAM v2412 (rhoSimpleFoam, aerofoilNACA0012)
 
