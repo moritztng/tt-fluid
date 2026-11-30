@@ -27,9 +27,35 @@ def test_shipped_case_loads(case):
     assert r["solver"] == "simpleFoam" and r["model"] == "RAS kOmegaSST"
 
 
+@pytest.mark.parametrize("model", ["kEpsilon", "realizableKE", "SpalartAllmaras"])
+def test_no_turbulence_model_of_the_solver_is_named_missing(case, model):
+    _sub(case / "constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", rf"RASModel\1{model}")
+    r = tc.census(case)
+    assert r["model"] == f"RAS {model}" and r["unsupported"] == []
+    # the case has no div(phi,nuTilda) scheme, which the solver's own load reports
+    assert r["verdict"] == "PASS" or (model == "SpalartAllmaras" and r["verdict"].startswith("load: Refused: system/fvSchemes: divSchemes div(phi,nuTilda) none"))
+
+
+def test_a_transient_les_case_is_not_named_missing(case):
+    """pisoFoam with Smagorinsky and Euler: nothing the pattern check names (the solver's own load judges the rest)."""
+    _sub(case / "system/controlDict", r"application\s+simpleFoam", "application pisoFoam")
+    _sub(case / "system/fvSchemes", r"default(\s+)steadyState", r"default\1Euler")
+    (case / "constant/turbulenceProperties").write_text(
+        "FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\n"
+        "simulationType LES;\nLES { LESModel Smagorinsky; turbulence on; delta cubeRootVol; }\n")
+    f = tc.features(case)
+    assert f["solver"] == "pisoFoam" and f["model"] == "LES Smagorinsky"
+    assert [u for u in tc.unsupported(f) if u[0] in ("solver", "model", "scheme")] == []
+    _sub(case / "system/fvSchemes", r"default(\s+)Euler", r"default\1CrankNicolson 0.9")
+    assert ("scheme", "ddt CrankNicolson 0.9") in tc.unsupported(tc.features(case))
+    _sub(case / "system/controlDict", r"application\s+pisoFoam", "application simpleFoam")
+    _sub(case / "system/fvSchemes", r"default(\s+)CrankNicolson 0.9", r"default\1Euler")
+    assert ("scheme", "ddt Euler") in tc.unsupported(tc.features(case))
+
+
 BREAK = {       # one edit to the passing case -> the verdict it must turn into
-    "solver": ("system/controlDict", r"application\s+simpleFoam", "application pimpleFoam", "solver: pimpleFoam"),
-    "model": ("constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", r"RASModel\1kOmegaSSTLM", "model: RAS kOmegaSSTLM"),
+    "solver": ("system/controlDict", r"application\s+simpleFoam", "application rhoSimpleFoam", "solver: rhoSimpleFoam"),
+    "model": ("constant/turbulenceProperties", r"RASModel(\s+)kOmegaSST", r"RASModel\1LRR", "model: RAS LRR"),
     "patch": ("constant/polyMesh/boundary", r"type(\s+)patch;", r"type\1cyclicAMI;", "patch: cyclicAMI"),
     "bc": ("0/U", r"type(\s+)fixedValue;", r"type\1codedFixedValue;", "bc: codedFixedValue"),
     "scheme": ("system/fvSchemes", r"linearUpwind grad\(U\)", "LUST grad(U)", "scheme: div LUST"),
@@ -74,9 +100,31 @@ def test_a_feature_the_census_misses_still_fails_the_load(case, monkeypatch):
     assert tc.census(case)["verdict"].startswith("load: ")
 
 
+CAVITY = PITZ.parent / "cavity"
+
+
+def test_a_transient_case_is_listed_and_loaded_by_its_own_solver(tmp_path, capsys):
+    """The shipped icoFoam case gets a verdict line, and the load is PimpleFoam's: without its PISO block it fails."""
+    case = Path(shutil.copytree(CAVITY, tmp_path / "cavity"))
+    tc.main([str(case)])
+    assert capsys.readouterr().out.startswith("PASS")       # its `Gauss linear orthogonal` laplacian is the solver's
+    _sub(case / "system/fvSchemes", r"Gauss linear orthogonal", "Gauss linear limited corrected 1")
+    assert tc.census(case)["verdict"] == "scheme: laplacian Gauss linear limited corrected 1"
+    _sub(case / "system/fvSchemes", r"Gauss linear limited corrected 1", "Gauss linear orthogonal")
+    _sub(case / "system/fvSolution", r"\bPISO\b", "SIMPLE")
+    assert tc.census(case)["verdict"].startswith("load: ")
+
+
+def test_one_case_is_listed_whatever_its_solver(case, capsys):
+    _sub(case / "system/controlDict", r"application\s+simpleFoam", "application rhoSimpleFoam")
+    tc.main([str(case)])
+    assert capsys.readouterr().out.startswith("solver: rhoSimpleFoam")
+
+
 def test_gaps_counts_what_one_feature_alone_unblocks():
     res = {"a": {"solver": "simpleFoam", "unsupported": ["model: RAS kEpsilon"]},
            "b": {"solver": "simpleFoam", "unsupported": ["model: RAS kEpsilon", "patch: cyclic"]},
            "c": {"solver": "pimpleFoam", "unsupported": ["solver: pimpleFoam"]}}
-    assert tc.gaps(res, "simpleFoam") == [("model: RAS kEpsilon", 1, 2), ("patch: cyclic", 0, 1)]
-    assert tc.plan(res, "simpleFoam") == [("model: RAS kEpsilon", 1, 1), ("patch: cyclic", 1, 2)]
+    res = {k: r for k, r in res.items() if r["solver"] == "simpleFoam"}
+    assert tc.gaps(res) == [("model: RAS kEpsilon", 1, 2), ("patch: cyclic", 0, 1)]
+    assert tc.plan(res) == [("model: RAS kEpsilon", 1, 1), ("patch: cyclic", 1, 2)]

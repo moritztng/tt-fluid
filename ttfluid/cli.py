@@ -1,4 +1,4 @@
-"""ttfluid: run an OpenFOAM simpleFoam case on Tenstorrent chips, or on the CPU emulator of the same program.
+"""ttfluid: run an OpenFOAM simpleFoam, icoFoam, pisoFoam or pimpleFoam case on Tenstorrent chips, or on the CPU emulator of the same program.
 
     ttfluid run CASE [-n ITERS] [--arch bh|bh12|wh] [--chips K] [--write DIR] [-- RUNNER FLAGS]
     ttfluid check CASE [-n ITERS] [--arch bh|bh12|wh] [--chips K]
@@ -91,7 +91,7 @@ def main(argv=None):
     for name, help_ in (("run", "run a case on Tenstorrent chips"), ("check", "run a case on the CPU emulator only")):
         p = sub.add_parser(name, help=help_)
         p.add_argument("case", help="OpenFOAM case directory (constant/polyMesh, 0/, system/)")
-        p.add_argument("-n", "--iterations", type=int, default=100, help="SIMPLE iterations, at most (residualControl "
+        p.add_argument("-n", "--iterations", type=int, default=100, help="SIMPLE iterations or time steps, at most (residualControl "
                        "in fvSolution can stop earlier)")
         p.add_argument("--arch", default="bh", choices=["bh", "bh12", "wh"], help="bh: Blackhole 11x10 (p150 / p300); bh12: Blackhole 12x10 (Galaxy); wh: Wormhole")
         p.add_argument("--chips", type=int, default=1, choices=[1, 2, 4, 8, 16, 32])

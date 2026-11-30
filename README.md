@@ -3,11 +3,14 @@
 [![CI](https://github.com/moritztng/tt-fluid/actions/workflows/ci.yml/badge.svg)](https://github.com/moritztng/tt-fluid/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-**tt-fluid runs OpenFOAM's steady incompressible solver (simpleFoam with k-omega SST, k-epsilon or Spalart-Allmaras
-turbulence) entirely on Tenstorrent chips.** It reads an ordinary OpenFOAM case directory and runs every SIMPLE
-iteration on the device: momentum assembly, the turbulence model, all four linear solves and the flux correction. It
-writes the fields back as OpenFOAM time directories. OpenFOAM is not needed at run time. The same program also runs on a
-CPU emulator, which needs no hardware and follows the device closely but not bit for bit.
+**tt-fluid runs OpenFOAM's incompressible solvers entirely on Tenstorrent chips: simpleFoam for steady flow and
+icoFoam, pisoFoam and pimpleFoam for transient flow, laminar or with a turbulence model (k-omega SST, k-epsilon or
+Spalart-Allmaras; LES for the transient solvers).** It
+reads an ordinary OpenFOAM case directory and runs every iteration or time step on the device: momentum assembly, the
+turbulence model, all linear solves and the flux correction. The solver is the one `application` names in
+`system/controlDict`. It writes the fields back as OpenFOAM time directories.
+OpenFOAM is not needed at run time. The same program also runs on a CPU emulator, which needs no hardware and follows the
+device closely but not bit for bit.
 
 On the OpenFOAM HPC benchmark's motorbike case (HPC_motorbike Small: 8.66 M cells, 800 SIMPLE iterations), a
 32-chip Tenstorrent Blackhole Galaxy runs 16 cases at once in 334 s, **$0.047 per case**. An 8x H100 SXM server running
@@ -157,8 +160,13 @@ with `ruff` and a full-history `gitleaks` scan.
 
 ## Limitations
 
-- Steady incompressible flow only (simpleFoam). Turbulence models on the device: k-omega SST, k-epsilon,
+- Incompressible flow only. Steady: simpleFoam. Turbulence models on the device: k-omega SST, k-epsilon,
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
+- Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme and a fixed time step, PIMPLE
+  with any number of outer correctors and equation relaxation. Graded against OpenFOAM with laminar flow, k-omega SST
+  and LES with the Smagorinsky, WALE or kEqn model (delta `cubeRootVol`). Not yet on the device: `adjustTimeStep yes`
+  (the CPU solver follows it, the device refuses it), other LES models and deltas. The transient solvers refuse field
+  relaxation of p, MRF zones and porous zones. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
 - Boundary conditions: fixedValue, uniformFixedValue, surfaceNormalFixedValue, uniformNormalFixedValue (both without a
   ramp), zeroGradient, fixedGradient, totalPressure (incompressible form), inletOutlet, pressureInletOutletVelocity,
   flowRateInletVelocity (constant volumetric rate, uniform profile), freestream, freestreamVelocity,

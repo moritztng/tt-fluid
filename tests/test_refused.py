@@ -149,6 +149,70 @@ def test_function_objects_that_only_write_are_skipped_by_name(tmp_path):
         SimpleFoam(case, backend="ell", log=lines.append)
 
 
+def _cavity(tmp_path, file, old, new):
+    import shutil
+    case = tmp_path / "cavity"
+    shutil.copytree(REPO / "cases" / "cavity", case)
+    f = case / file
+    assert old in f.read_text(), (file, old)
+    f.write_text(f.read_text().replace(old, new, 1))
+    return case
+
+
+TRANSIENT_ENTRIES = [
+    (SCHEMES, "Euler;", "CrankNicolson 0.9;", "ddtSchemes default CrankNicolson 0.9"),
+    (SCHEMES, "Euler;", "steadyState;", "ddtSchemes default steadyState"),
+    (SCHEMES, "default         orthogonal;", "default         corrected;", "laplacianSchemes default Gauss linear orthogonal"),
+    (SCHEMES, "Gauss linear orthogonal;", "Gauss linear limited 0.5;", "laplacianSchemes default Gauss linear limited 0.5"),
+    ("system/fvSolution", "PISO\n", "relaxationFactors { fields { p 0.3; } }\nPISO\n", "relaxationFactors fields p 0.3"),
+    ("system/fvSolution", "PISO\n{", "PISO\n{ turbOnFinalIterOnly no;", "PISO turbOnFinalIterOnly no"),
+]
+
+
+@pytest.mark.parametrize("entry", TRANSIENT_ENTRIES, ids=[e[3] for e in TRANSIENT_ENTRIES])
+def test_transient_case_is_refused_by_name(tmp_path, entry):
+    """The supported sets follow the application: icoFoam takes Euler or backward and refuses steadyState, and a case
+    whose laplacian and snGrad schemes do not name the same implemented form is refused."""
+    from ttfluid.solver.pimple import open_case
+    file, old, new, named = entry
+    with pytest.raises(NotImplementedError, match=re.escape(f"{file}: {named}")):
+        open_case(_cavity(tmp_path, file, old, new), backend="ell")
+
+
+def test_transient_tutorial_and_backward_are_not_refused(tmp_path):
+    from ttfluid.solver.supported import refusals
+    assert refusals(REPO / "cases" / "cavity") == []
+    assert refusals(_cavity(tmp_path, SCHEMES, "Euler;", "backward;")) == []
+
+
+def test_field_average_is_read_in_a_transient_case_and_must_resolve(tmp_path):
+    """fieldAverage is computed by the transient solvers, so its entry has to resolve there; simpleFoam leaves it
+    out by name like any other object that only writes."""
+    from ttfluid.solver import supported
+    fo = "avg { type fieldAverage; fields ( U { mean on; prime2Mean %s; base time; } ); }"
+    case = _cavity(tmp_path, "system/controlDict", "writeCompression", "functions { %s }\nwriteCompression" % (fo % "off"))
+    run, skipped, refused = supported.function_objects(supported.control(case))
+    assert list(run) == ["avg"] and not skipped and not refused
+    f = case / "system/controlDict"
+    f.write_text(f.read_text().replace("prime2Mean off", "prime2Mean $missing"))
+    assert [r[:3] for r in supported.refusals(case)] == [("system/controlDict", "functions avg", "undefined variable $missing")]
+    f.write_text(re.sub(r"application\s+icoFoam", "application simpleFoam", f.read_text()))
+    assert supported.function_objects(supported.control(case)) == ({}, [("avg", "fieldAverage")], [])
+
+
+def test_orthogonal_schemes_drop_the_correction_and_use_the_cell_distance(tmp_path):
+    """`orthogonal` is solved as stated: on pitzDaily's non-orthogonal mesh the coefficient is 1 / |d| and the
+    correction vectors are zero, where `corrected` has 1 / (n . d) and a correction."""
+    import numpy as np
+    case = _case(tmp_path, SCHEMES, "default         Gauss linear corrected;", "default Gauss linear orthogonal;")
+    f = case / SCHEMES
+    f.write_text(f.read_text().replace("default         corrected;", "default orthogonal;"))
+    m, ref = SimpleFoam(case, backend="ell").mesh, SimpleFoam(REPO / "cases" / "pitzDaily", backend="ell").mesh
+    assert np.array_equal(m.nonOrthDeltaCoeffs, 1.0 / np.linalg.norm(m.delta, axis=1))
+    assert not m.nonOrthCorrectionVectors.any() and ref.nonOrthCorrectionVectors.any()
+    assert np.abs(ref.nonOrthDeltaCoeffs / m.nonOrthDeltaCoeffs - 1).max() > 1e-3
+
+
 @pytest.mark.parametrize("model", ["kEpsilon", "realizableKE", "SpalartAllmaras", "laminar"])
 def test_each_model_refuses_by_its_own_fields(tmp_path, model):
     """A model's own transported fields are checked and no other's: vanLeer on each is refused by name, and with it

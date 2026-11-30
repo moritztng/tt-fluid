@@ -3,11 +3,12 @@
     python -m ttfluid.tools.tutorial_census TUTORIALS [--json out.json] [--solver simpleFoam]
 
 TUTORIALS is a tree of case directories (OpenFOAM's tutorials/, or one case). Every directory with a
-system/controlDict is a case. Per case the census records what it uses (solver, turbulence model, patch types,
+system/controlDict is a case. The cases of the solvers tt-fluid runs are listed one by one (`--solver` for one
+solver's only); a single case is listed whatever its solver. Per case the census records what it uses (solver, turbulence model, patch types,
 boundary conditions, fvOptions, schemes, mesh utilities of its Allrun) and a verdict:
 
-    PASS              ttfluid.solver.simple.SimpleFoam constructed from the directory, on the backend the device
-                      program is traced from (ell, fp32)
+    PASS              the solver of the case's application (ttfluid.solver.pimple.open_case) constructed from the
+                      directory, on the backend the device program is traced from (ell, fp32)
     <kind>: <name>    the first feature the solver does not have, kinds in the order of CHECKS
     mesh: <tools>     nothing unsupported was found, but the directory has no constant/polyMesh or no 0/ yet: the
                       case's Allrun builds them with the OpenFOAM tools named
@@ -24,19 +25,21 @@ from pathlib import Path
 
 import numpy as np
 
-from ttfluid.solver import fields, foamio, turbulence
+from ttfluid.solver import fields, foamio, supported, turbulence
 
 CHECKS = ("solver", "model", "patch", "bc", "fvOption", "scheme")
-SOLVERS = {"simpleFoam"}
-MODELS = {"laminar"} | {f"RAS {m}" for m in turbulence.MODELS}
+SOLVERS = {"simpleFoam", *supported.TRANSIENT}
 PATCHES = {"patch", "wall", "empty", "symmetry", "cyclic"}
-DIV = {"upwind", "linear", "linearUpwind", "linearUpwindV", "limitedLinear"}
-GRAD = {"Gauss linear", "cellLimited Gauss linear 1"}
-LAPLACIAN = {"Gauss linear corrected", "Gauss linear limited corrected 1", "Gauss linear limited 1"}
-SNGRAD = {"corrected", "limited corrected 1", "limited 1"}
-FVOPTIONS = {"velocityDampingConstraint", "explicitPorositySource", "MRF"}
+# the schemes and fvOptions are the solver's own lists, so the pattern check cannot drift from what the load accepts
+DIV = {d for rank in supported.DIV.values() for d in rank}
+GRAD = set(supported.GRAD)
+SNGRAD = set(supported.SNGRAD)
+LAPLACIAN = {f"Gauss linear {x}" for x in SNGRAD}
+FVOPTIONS = {*supported.FVOPTIONS, "MRF"}
 # fields SimpleFoam reads, by model; a boundary condition on any other file in 0/ is never constructed
-FIELDS = {"laminar": ("U", "p"), **{f"RAS {m}": ("U", "p", *c.names()) for m, c in turbulence.MODELS.items()}}
+FIELDS = {"laminar": ("U", "p")} | {f"{'LES' if n in turbulence.LES else 'RAS'} {n}": ("U", "p") + m.names()
+                                    for n, m in turbulence.MODELS.items()}
+MODELS = set(FIELDS)
 
 PATCH_WORDS = PATCHES | {"symmetryPlane", "wedge", "cyclic", "cyclicAMI", "cyclicACMI", "cyclicSlip", "cyclicPeriodicAMI",
                          "processor", "processorCyclic", "mappedPatch", "mappedWall", "overset", "nonuniformTransformCyclic"}
@@ -186,8 +189,9 @@ def unsupported(f):
     out += [("bc", t) for t in sorted(seen)]
     out += [("fvOption", o) for o in f["fvOptions"] if o not in FVOPTIONS]
     s = f["schemes"]
-    if s["ddt"].get("default", "steadyState") != "steadyState":
-        out.append(("scheme", "ddt " + s["ddt"]["default"]))
+    ddt = s["ddt"].get("default", "steadyState")
+    if ddt not in supported.DDT[f["solver"] in supported.TRANSIENT]:
+        out.append(("scheme", "ddt " + ddt))
     div = {_div_name(v) for k, v in s["div"].items() if re.fullmatch(r"div\(phi,(U|k|omega)\)", k) or k == "default"}
     out += [("scheme", "div " + d) for d in sorted(div - DIV - {"none"})]
     for sec, ok in (("grad", GRAD), ("laplacian", LAPLACIAN), ("snGrad", SNGRAD)):
@@ -208,14 +212,15 @@ def census(case):
     elif not (case / "constant/polyMesh/boundary").exists() or not (case / "0").is_dir():
         r["verdict"] = "mesh: " + "+".join(f["mesh_tools"] or ["?"])
     else:
-        from ttfluid.solver.simple import SimpleFoam
+        from ttfluid.solver.pimple import open_case
         try:
-            SimpleFoam(case, turbulence=f["model"] != "laminar", backend="ell", dtype=np.float32,     # as the device
+            open_case(case, turbulence=f["model"] != "laminar", backend="ell", dtype=np.float32,     # as the device
                        log=lambda *a, **k: None)
             r["verdict"] = "PASS"
         except Exception as e:  # noqa: BLE001 - whatever the solver raises is the finding
-            what = " ".join(map(str, e.entries[0][:3])) if getattr(e, "entries", None) else str(e)[:120]
-            r["verdict"] = f"load: {type(e).__name__}: {what}"
+            lines = str(e).split("\n")      # a refusal lists what it found under a line that names the case
+            why = " ".join(" ".join(lines[1:] or lines).split())
+            r["verdict"] = f"load: {type(e).__name__}: {why[:120]}"
     return r
 
 
@@ -248,21 +253,20 @@ def usage(results):
     return c
 
 
-def gaps(results, solver):
-    """[(feature, cases it alone blocks, cases it blocks at all)] over the cases of one solver, most unblocking first."""
+def gaps(results):
+    """[(feature, cases it alone blocks, cases it blocks at all)] over the cases given, most unblocking first."""
     alone, any_ = Counter(), Counter()
     for r in results.values():
-        if r["solver"] == solver:
-            any_.update(r["unsupported"])
-            if len(r["unsupported"]) == 1:
-                alone[r["unsupported"][0]] += 1
+        any_.update(r["unsupported"])
+        if len(r["unsupported"]) == 1:
+            alone[r["unsupported"][0]] += 1
     return sorted(((k, alone[k], n) for k, n in any_.items()), key=lambda x: (-x[1], -x[2], x[0]))
 
 
-def plan(results, solver):
+def plan(results):
     """Greedy order to add features in: [(feature, cases it completes, cases complete so far)]. Each step takes the
-    feature that completes the most cases of the solver, ties to the one more cases need."""
-    todo = [set(r["unsupported"]) for r in results.values() if r["solver"] == solver]
+    feature that completes the most of the cases given, ties to the one more cases need."""
+    todo = [set(r["unsupported"]) for r in results.values()]
     done, steps = sum(not t for t in todo), []
     todo = [t for t in todo if t]
     while todo:
@@ -279,22 +283,24 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("tutorials")
     ap.add_argument("--json", help="write every case's record here")
-    ap.add_argument("--solver", default="simpleFoam", help="solver whose cases are listed one by one")
+    ap.add_argument("--solver", help="list the cases of this solver only (default: every solver tt-fluid runs)")
     a = ap.parse_args(argv)
     res = run(a.tutorials)
     if a.json:
         Path(a.json).write_text(json.dumps(res, indent=1, sort_keys=True))
-    mine = {k: r for k, r in res.items() if r["solver"] == a.solver}
+    solvers = {a.solver} if a.solver else SOLVERS
+    mine = {k: r for k, r in res.items() if r["solver"] in solvers or len(res) == 1}
+    name = a.solver or "/".join(sorted(SOLVERS))
     for k, r in mine.items():
         print(f"{r['verdict']:<44} {k}")
     n = sum(r["verdict"] == "PASS" for r in mine.values())
     clean = sum(not r["unsupported"] for r in mine.values())
-    print(f"\n{n} of {len(mine)} {a.solver} cases load today ({clean} use nothing unsupported; {len(res)} cases in all)")
+    print(f"\n{n} of {len(mine)} {name} cases load today ({clean} use nothing unsupported; {len(res)} cases in all)")
     print("\nfeature                                  alone  any")
-    for k, one, n_any in gaps(res, a.solver):
+    for k, one, n_any in gaps(mine):
         print(f"{k:<40} {one:>5} {n_any:>4}")
     print("\nadd in this order                        completes  total")
-    for k, new, total in plan(res, a.solver):
+    for k, new, total in plan(mine):
         print(f"{k:<40} {new:>9} {total:>6}")
 
 

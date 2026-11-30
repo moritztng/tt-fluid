@@ -31,6 +31,35 @@ def test_emulator_pitzdaily(tmp_path, monkeypatch, chips):
     assert all(state[n].dtype.kind == "f" for n in state if hasattr(state[n], "dtype"))
 
 
+def test_emulator_cavity_time_steps(tmp_path, monkeypatch):
+    """icoFoam on the emulator against the fp32 host solver, three time steps of the cavity tutorial. Both sides solve
+    to 1e-7 with relTol 0: at the tutorial's relTol 0.05 the two stop on different iterates and differ at 4e-3 in U,
+    which is solver tolerance and not arithmetic, and which this bar would fail."""
+    import re
+    import shutil
+
+    import numpy as np
+
+    from ttfluid.solver.pimple import PimpleFoam
+
+    case = tmp_path / "cavity"
+    shutil.copytree(Path(__file__).resolve().parents[1] / "cases" / "cavity", case)
+    f = case / "system" / "fvSolution"
+    text = re.sub(r"tolerance\s+[^;]+;", "tolerance 1e-7;", f.read_text())
+    f.write_text(re.sub(r"relTol\s+[^;]+;", "relTol 0;", text))
+    monkeypatch.setattr(sys, "argv", sys.argv[:1])
+    with pytest.raises(SystemExit):
+        cli.main(["check", str(case), "-n", "3", "--out", str(tmp_path / "r.jsonl"), "--", "--ref", str(tmp_path / "ref.pkl")])
+    history, state = pickle.load(open(tmp_path / "ref.pkl", "rb"))
+    assert len(history) == 3
+    host = PimpleFoam(str(case), backend="ell", dtype=np.float32, log=lambda *a, **k: None)
+    for _ in range(3):
+        host.step()
+    for name, field, bar in (("U", host.U, 2e-6), ("p", host.p, 5e-6)):
+        ref = np.asarray(field.internal, float)
+        assert np.abs(np.asarray(state[name], float) - ref).max() / np.abs(ref).max() < bar, name
+
+
 # initial residuals of the last iteration on one chip: 2 iterations from OpenFOAM's iteration-1 fields for the RAS
 # models, 3 from the tutorial's 0/ for laminar
 LAST_MODEL = {"kEpsilon": (2, {"U": 0.21006041765213013, "p": 0.23029622435569763, "epsilon": 0.11481098085641861,
