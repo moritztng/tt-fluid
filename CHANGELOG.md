@@ -23,8 +23,10 @@ All notable changes to this project are documented here. The format follows
   aerofoilNACA0012 from OpenFOAM v2412's own state reads OpenFOAM to 1.1e-11 in fp64 (bar 1e-9), a wrong turbulent
   Prandtl number or a missing pressure-work term fails it, and force coefficients of a fixed state match
   forceCoeffs to 1e-9. On one Blackhole chip the case runs 3000 iterations in 25 s and ends with Cd 3.70376e-4
-  against OpenFOAM's 3.70349e-4 at the same count. `transonic`, `consistent`, other thermophysical models and other
+  against OpenFOAM's 3.70349e-4 at the same count; at 1,024,000 cells 100 iterations take 14.1 s. `transonic`, `consistent`, other thermophysical models and other
   turbulence models with a variable density are refused by name.
+- `run_mesh` warns, and writes `aiclk_suspect` to its json, when the cores ticked faster than the clock it sampled:
+  the sampler then read another chip's sysfs node and `--sysfs-nodes` is needed.
 - A linearUpwind scheme uses the gradient scheme it names, also when that is not the scheme of `grad(field)` (the
   aerofoil case names `limited` for the energy while `grad(e)` is the default).
 - LES Smagorinsky (delta `cubeRootVol`) in the host reference solver for pisoFoam and pimpleFoam: two steps on
