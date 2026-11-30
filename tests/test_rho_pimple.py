@@ -142,3 +142,19 @@ def test_aerofoil_steps_match_openfoam(tmp_path, n):
 def test_aerofoil_with_a_wrong_term_fails_the_bar(tmp_path, arm, field):
     err = _naca(tmp_path, 1, arm)
     assert err[field] > 10 * NACA_BAR, err
+
+
+def test_the_support_check_names_what_the_solver_refuses(tmp_path):
+    """The census and `refusals` read the same list as the constructor: a case as shipped has none, and
+    `consistent yes` is named (it is refused by RhoPimpleFoam too)."""
+    import shutil
+    from ttfluid.solver import supported
+    assert supported.rho_pimple_refusals(CASE) == []
+    case = tmp_path / "cavity"
+    shutil.copytree(CASE, case)
+    t = (case / "system/fvSolution").read_text()
+    assert "nCorrectors" in t
+    (case / "system/fvSolution").write_text(t.replace("nCorrectors", "consistent yes;\n    nCorrectors", 1))
+    assert [r[1:3] for r in supported.rho_pimple_refusals(case)] == [("PIMPLE consistent", "yes")]
+    with pytest.raises(NotImplementedError, match="consistent"):
+        open_case(case, backend="ell", log=lambda *a, **k: None)
