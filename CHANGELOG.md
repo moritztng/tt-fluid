@@ -71,7 +71,10 @@ All notable changes to this project are documented here. The format follows
   where the flow is smooth, so they are computed as moments about the cell value: two steps read OpenFOAM v2412 to
   U and p 1e-9 and nut 3.4e-6 in fp64, and the traced program run in fp64 reads the host solver to 3.4e-6 (kEqn in
   its place fails both). In fp32 the coefficients are ill-conditioned right after an impulsive start, so the model
-  is graded on time-averaged profiles, not per cell; that grade is not done yet.
+  is graded on time-averaged profiles, not per cell (`bench/profilegrade.py`): the tutorial as shipped, 50,000 time
+  steps on one chip, has its mean velocity and Reynolds-stress profiles within 1.78 batch errors of OpenFOAM v2412
+  at the 95th percentile (bar 3; two OpenFOAM runs that differ by 1e-6 in the start field read 2.12, OpenFOAM with
+  k-omega SST 17.8).
 - Boundary condition turbulentInlet for U with an LES model. In double precision the
   random numbers are OpenFOAM's own, so the tutorial as shipped (turbulentInlet, inletOutlet, dynamicKEqn, k from
   zero) reads OpenFOAM v2412 after two steps to U 2.0e-13, p 9.9e-13, k 2.8e-11 and nut 1.7e-10, with the inlet
@@ -172,7 +175,10 @@ All notable changes to this project are documented here. The format follows
   U 9.8e-6 and nut 1.1e-4 from OpenFOAM (bar 5e-4, 67.3 ms per time step), and 4e-2 from the one-corrector run. Field relaxation of p and `turbOnFinalIterOnly no` are refused.
 - `adjustTimeStep yes` in the CPU solver for pimpleFoam, Euler and backward (icoFoam and pisoFoam ignore the key, as
   in OpenFOAM): twelve steps on pitzDaily follow OpenFOAM's time to 2e-12 and its fields to 1.3e-10. The device
-  program refuses it by name: the Courant number is a maximum over the cells and the device reduces by sums.
+  program runs it too: the Courant number's maximum over the cells is taken with gathers and elementwise maxima, and
+  the time step is a value the program carries. On one chip, 100 steps of pitzDaily with SST are U 9.8e-6 and nut
+  1.5e-4 from OpenFOAM's 100th adjustable step (bar 5e-4) and the 100th time step is OpenFOAM's to 9e-7; 22.8 ms per
+  time step. A run with an adjustable step cannot start from a saved state on the device yet.
 - controlDict's `fieldAverage` of U and p (mean and prime2Mean, base time, no window) in the CPU solver's transient
   runs, as `solver.means`: three steps against the UMean, UPrime2Mean, pMean and pPrime2Mean OpenFOAM v2412 writes,
   1e-9. The device program carries the means as state and returns them with the fields. On one chip, 100 steps of
@@ -181,8 +187,7 @@ All notable changes to this project are documented here. The format follows
   the time directory yet.
 - In icoFoam, pisoFoam and pimpleFoam the laplacian and snGrad schemes are `corrected` or `orthogonal`, the same one
   in every entry; a mix is refused (simpleFoam takes them per field, above). The refusal list follows the
-  application: the transient solvers take Euler or backward and refuse steadyState, and the device program refuses
-  `adjustTimeStep yes`.
+  application: the transient solvers take Euler or backward and refuse steadyState.
 - Transient solvers on the device: icoFoam, pisoFoam and pimpleFoam (PISO correctors, ddtCorr, one outer corrector,
   laminar or k-omega SST, Euler or backward). On one Blackhole chip against OpenFOAM v2412: the
   cavity tutorial at t = 0.5 s to 1.9e-6, pitzDaily with SST after 100 steps to 2.7e-4, and the HPC lid-driven cavity

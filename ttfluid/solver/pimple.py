@@ -97,7 +97,8 @@ class PimpleFoam(SimpleFoam):
         the second-order part, so the device program holds one scalar instead of branching on the step number."""
         if self.ddt == "Euler":
             return 1.0, 1.0, 0.0
-        dt, dt0 = self.deltaT, self.deltaT if self.deltaT0 == GREAT else self.deltaT0
+        dt = self.deltaT
+        dt0 = dt if not hasattr(self.deltaT0, "tr") and self.deltaT0 == GREAT else self.deltaT0
         c00 = self.w00 * (dt * dt / (dt0 * (dt + dt0)))
         c = 1.0 + self.w00 * (dt / (dt + dt0))
         return c, c + c00, c00
@@ -112,18 +113,26 @@ class PimpleFoam(SimpleFoam):
 
     def courant(self):
         """CourantNo.H: 0.5 max(sum over a cell's faces of |phi| / V) deltaT."""
+        return self._half_max_rate() * self.deltaT
+
+    def _half_max_rate(self):
         phi, ops = self.phi, self.ops
         mag = ops.surface(np.abs(phi.i), {k: np.abs(v) for k, v in phi.b.items()}) if hasattr(phi, "b") else np.abs(phi)
-        return 0.5 * float(np.max(ops.surface_integrate(mag))) * self.deltaT
+        return 0.5 * ops.surface_integrate(mag).max()
+
+    first = None    # 1 before the first step of a run and 0 after it; the device program sets its traced form
 
     def set_deltaT(self):
-        """The time step of the coming step from the Courant number of the current flux."""
-        if self.time == 0:                                   # setInitialDeltaT.H
-            co = self.courant()
-            if co > SMALL:
-                self.deltaT = min(self.maxCo * self.deltaT / co, min(self.deltaT, self.maxDeltaT))
-        f = self.maxCo / (self.courant() + SMALL)            # setDeltaT.H
-        self.deltaT = min(min(min(f, 1.0 + 0.1 * f), 1.2) * self.deltaT, self.maxDeltaT)
+        """The time step of the coming step from the Courant number of the current flux. Written as arithmetic
+        (no branch on a value), so the device program traces the same lines."""
+        first = float(self.time == 0) if self.first is None else self.first
+        rate, dt = self._half_max_rate(), self.deltaT
+        co = rate * dt                                       # setInitialDeltaT.H: before the first step only
+        cut = np.where(co > SMALL, np.minimum(self.maxCo * dt / np.maximum(co, SMALL), np.minimum(dt, self.maxDeltaT)), dt)
+        dt = first * cut + (1.0 - first) * dt
+        f = self.maxCo / (rate * dt + SMALL)                 # setDeltaT.H
+        dt = np.minimum(np.minimum(np.minimum(f, 1.0 + 0.1 * f), 1.2) * dt, self.maxDeltaT)
+        self.deltaT = dt if hasattr(dt, "tr") else float(dt)
 
     def _ddt(self, f, rDeltaT, old, c):
         """fvm::ddt(f): c f / deltaT against `old`, the old levels with their coefficients folded in."""
