@@ -168,8 +168,10 @@ with `ruff` and a full-history `gitleaks` scan.
   and constant or Sutherland transport, energy in e or h, laminar, k-omega SST or k-epsilon, with or without the
   `transonic` and `consistent` switches. Graded on the tutorials aerofoilNACA0012 (Mach 0.72) and squareBend, see
   [docs/accuracy.md](docs/accuracy.md) section 7. squareBend's pieces (the transonic pressure equation, SIMPLEC, a
-  mass-flow inlet, k-epsilon with a variable density, heRhoThermo, Sutherland) run in the host solver and not yet
-  on the device. squareBend as shipped (`relTol 0.1`) diverges on the host: give k and epsilon their own
+  mass-flow inlet, k-epsilon with a variable density, heRhoThermo, Sutherland) run in the host solver and on the
+  device: one chip takes its 112,000 cells through the tutorial's 156 iterations in 7.6 s, 0.04 % to 0.22 % rms
+  from OpenFOAM's fields (pressure drop +0.43 %). squareBend as shipped (`relTol 0.1`) diverges with Krylov
+  transport solves: on the device pass `--tsolve jacobi`, on the host give k and epsilon their own
   entry with `relTol 1e-6`, `tolerance 1e-12` and `maxIter 20000` in its `system/fvSolution`; U, e and p can stay as
   shipped. In fp32 the solver
   holds the pressure less the case's level, so its digits go to the variation: the aerofoil then meets its

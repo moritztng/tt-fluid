@@ -40,7 +40,9 @@ All notable changes to this project are documented here. The format follows
   for SIMPLEC, a pressure equation without the convection of p, a per-face inlet velocity or a wrong Sutherland
   temperature each fail it (`tests/test_square_bend.py`). On the tutorial's 112,000-cell mesh the first 12 iterations
   agree to 1.6e-9. As shipped (`relTol 0.1`) the host run diverges; it needs `relTol 1e-6` (docs/accuracy.md
-  section 7). Not on the device yet.
+  section 7). On one chip the 112,000 cells run the tutorial's 156 iterations in fp32, 0.009 % to 0.04 % rms
+  from OpenFOAM's fields with that edit (14.2 s) and 0.04 % to 0.22 % with the case untouched and `--tsolve jacobi`
+  (7.6 s).
 
 ### Changed
 - A linear solve asked for more than single precision holds ends at the rounding floor of its system instead of

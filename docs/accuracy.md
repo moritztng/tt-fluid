@@ -559,8 +559,23 @@ iterations 100 and 156), and the mass flow through the outlet is within 0.012 % 
 fields differ from OpenFOAM's shipped run by 0.1 % to 0.5 % rms of their scale (U 9.8e-4, p 3.1e-3, T 9.0e-4,
 k 4.6e-3). At iteration 156, where OpenFOAM meets the case's residualControl, they differ by 0.01 % to 0.05 % rms
 (U 1.7e-4, p 5.4e-4, T 8.9e-5, rho 2.9e-4, k 3.6e-4, epsilon 3.2e-4; largest anywhere 2.0e-3, in epsilon), and the
-host's residuals (U 6.8e-5, e 2.7e-4, p 4.5e-5) are at OpenFOAM's (Uz 9.8e-5, e 3.3e-4, p 4.6e-5). The case does not
-run on the device yet.
+host's residuals (U 6.8e-5, e 2.7e-4, p 4.5e-5) are at OpenFOAM's (Uz 9.8e-5, e 3.3e-4, p 4.6e-5). 
+
+**squareBend on the device.** One Blackhole chip runs the tutorial's 112,000 cells in fp32 for the same 156
+iterations (host=anx-glx chip=30 sha=1c6ff28 aiclk=1350, the transonic pressure equation solved by BiCGStab with the
+program's multigrid cycle). With k and epsilon at `relTol 1e-6` and U, e and p as shipped (n=156, 14.2 s, digest
+fafb8110d267b0e5) the fields at 156 differ from OpenFOAM's shipped run by 0.009 % to 0.04 % rms of their scale
+(U 1.2e-4, p 3.6e-4, T 9.0e-5, k 3.0e-4, epsilon 2.2e-4, nut 3.5e-4; largest anywhere 1.4e-3, in nut), and the
+pressure drop is 58,087 Pa against OpenFOAM's 58,120 Pa (-0.06 %). With the case's fvSolution untouched and
+`--tsolve jacobi` (n=156, 7.6 s, digest 8020ccef4fc12020) they differ by 0.04 % to 0.22 % rms (U 6.0e-4, p 2.2e-3,
+T 4.3e-4, k 1.7e-3, epsilon 1.5e-3, nut 1.2e-3; largest 8.6e-3, in epsilon) and the drop is 58,368 Pa (+0.43 %).
+The outlet mass flow is within 0.012 % of OpenFOAM's in both. Both chip states are as near to OpenFOAM as the
+fp64 host's with the same solves (above). There is no band to pass here: OpenFOAM's own drop still moves 2.7 %
+over its last 56 iterations, so these are distances and not a verdict. Over the first three iterations, where
+every solve stops at `relTol 0.1`, chip and fp32 emulator take different iteration counts and their fields differ
+by up to 2.5 % of scale; the 156-iteration states above are what is compared with OpenFOAM. What fails: the
+shipped tolerances with Krylov transport solves diverge at iteration 24 (host, above); that arm was not run on the
+chip.
 
 ### rhoPimpleFoam (host solver)
 
