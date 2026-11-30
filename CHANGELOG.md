@@ -51,6 +51,12 @@ All notable changes to this project are documented here. The format follows
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Fixed
+- HPC_motorbike Small on one chip pair with the default stack (`--pseg 4 --l1 3 --lsplit 1 --span-homes 1
+  --tabdense 530`) refused to lower, about 1.8 kB a core over its L1 budget, since inletOutlet stores its inflow
+  fraction between iterations. A step's outputs (a solve's iteration count and residual) are now written where their
+  values are final instead of at the end of the step, so the three U solves' counts no longer hold one-tile registers
+  through the pressure solve's multigrid setup. The stack lowers again with its flags unchanged (250 tiles, 133 of
+  them one-tile, from 253 and 136); `tests/test_stack_census.py` fails when that count grows.
 - `ttfluid.tools.tutorial_census` counted a tutorial with a `setups.orig` directory (bump2D, turbulentFlatPlate) as
   one case read from `common` alone, which has no turbulence model. It now counts one case per setup, each read as
   the tutorial's Allrun assembles it.
