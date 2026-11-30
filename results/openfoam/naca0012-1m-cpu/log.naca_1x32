@@ -9,15 +9,15 @@ Build  : _45e7c4a0-20241224 OPENFOAM=2412 version=2412
 Arch   : "LSB;label=32;scalar=64"
 Exec   : rhoSimpleFoam -parallel
 Date   : Nov 30 2026
-Time   : 08:44:59
-Host   : 28f007bb1515
-PID    : 243
+Time   : 10:41:13
+Host   : 39c1d5181647
+PID    : 241
 I/O    : uncollated
 Case   : /r/c0
 nProcs : 32
 Hosts  :
 (
-    (28f007bb1515 32)
+    (39c1d5181647 32)
 )
 Pstream initialized with:
     floatTransfer      : false
@@ -115,7 +115,7 @@ pressureControl: p max 18792448
 pressureControl: p min -2777204
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0039270511, Final residual = 4.1675749e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 1, Final residual = 0.08212592, No Iterations 1
-ExecutionTime = 1.32 s  ClockTime = 1 s
+ExecutionTime = 1.32 s  ClockTime = 2 s
 
 Time = 2
 
@@ -130,7 +130,7 @@ pressureControl: p max 2217018.7
 pressureControl: p min -267075.7
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00088249304, Final residual = 2.0556415e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.16848848, Final residual = 0.0075192002, No Iterations 1
-ExecutionTime = 2.13 s  ClockTime = 2 s
+ExecutionTime = 2.09 s  ClockTime = 2 s
 
 Time = 3
 
@@ -144,7 +144,7 @@ time step continuity errors : sum local = 0.064571687, global = 0.0073928332, cu
 pressureControl: p max 779417.75
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00088535018, Final residual = 8.5598849e-06, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.089042763, Final residual = 0.0041307778, No Iterations 1
-ExecutionTime = 3.1 s  ClockTime = 3 s
+ExecutionTime = 2.99 s  ClockTime = 3 s
 
 Time = 4
 
@@ -158,7 +158,7 @@ time step continuity errors : sum local = 0.053396371, global = -0.0055396791, c
 pressureControl: p min -48886.337
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0010772486, Final residual = 5.3813474e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.061197894, Final residual = 0.0029879837, No Iterations 1
-ExecutionTime = 3.9 s  ClockTime = 3 s
+ExecutionTime = 3.73 s  ClockTime = 4 s
 
 Time = 5
 
@@ -172,7 +172,7 @@ time step continuity errors : sum local = 0.043745844, global = -0.0050068144, c
 pressureControl: p min -350361.08
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00070849374, Final residual = 7.475473e-06, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.049436, Final residual = 0.0025563741, No Iterations 1
-ExecutionTime = 5.04 s  ClockTime = 5 s
+ExecutionTime = 4.76 s  ClockTime = 5 s
 
 Time = 6
 
@@ -187,7 +187,7 @@ pressureControl: p max 228139.98
 pressureControl: p min -46551.64
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00061349644, Final residual = 2.7126015e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.044884533, Final residual = 0.0023007097, No Iterations 1
-ExecutionTime = 6.05 s  ClockTime = 6 s
+ExecutionTime = 5.67 s  ClockTime = 6 s
 
 Time = 7
 
@@ -201,7 +201,7 @@ time step continuity errors : sum local = 0.047521757, global = 0.005327926, cum
 pressureControl: p max 606204.01
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00057046798, Final residual = 1.4420259e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.045151915, Final residual = 0.0023562446, No Iterations 1
-ExecutionTime = 7.05 s  ClockTime = 7 s
+ExecutionTime = 6.58 s  ClockTime = 7 s
 
 Time = 8
 
@@ -215,7 +215,7 @@ time step continuity errors : sum local = 0.045741392, global = 0.005153256, cum
 pressureControl: p max 342959.75
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00053008514, Final residual = 2.8655247e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.048890176, Final residual = 0.0026296117, No Iterations 1
-ExecutionTime = 8.22 s  ClockTime = 8 s
+ExecutionTime = 7.63 s  ClockTime = 8 s
 
 Time = 9
 
@@ -229,7 +229,7 @@ time step continuity errors : sum local = 0.046428462, global = -0.0048501435, c
 pressureControl: p min -50834.352
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00053875085, Final residual = 4.0746641e-06, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.056339716, Final residual = 0.0026937293, No Iterations 1
-ExecutionTime = 9.17 s  ClockTime = 9 s
+ExecutionTime = 8.49 s  ClockTime = 9 s
 
 Time = 10
 
@@ -243,7 +243,7 @@ time step continuity errors : sum local = 0.042162957, global = -0.0047513899, c
 pressureControl: p min -269225.13
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00058422835, Final residual = 8.4514584e-06, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.067489957, Final residual = 0.0023433626, No Iterations 1
-ExecutionTime = 10.39 s  ClockTime = 10 s
+ExecutionTime = 9.62 s  ClockTime = 10 s
 
 Time = 11
 
@@ -258,7 +258,7 @@ pressureControl: p max 265011.49
 pressureControl: p min -29022.528
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00069945521, Final residual = 6.2677824e-06, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.067994451, Final residual = 0.0020944868, No Iterations 1
-ExecutionTime = 11.39 s  ClockTime = 11 s
+ExecutionTime = 10.57 s  ClockTime = 11 s
 
 Time = 12
 
@@ -272,7 +272,7 @@ time step continuity errors : sum local = 0.046121919, global = 0.0051936922, cu
 pressureControl: p max 621525.97
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0011221352, Final residual = 8.0142895e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.059052773, Final residual = 0.0020629134, No Iterations 1
-ExecutionTime = 12.47 s  ClockTime = 12 s
+ExecutionTime = 11.58 s  ClockTime = 12 s
 
 Time = 13
 
@@ -286,7 +286,7 @@ time step continuity errors : sum local = 0.044511803, global = -0.005123628, cu
 pressureControl: p max 306894.52
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.001930557, Final residual = 0.00012834376, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.048341826, Final residual = 0.0019062697, No Iterations 1
-ExecutionTime = 13.61 s  ClockTime = 13 s
+ExecutionTime = 12.62 s  ClockTime = 13 s
 
 Time = 14
 
@@ -300,7 +300,7 @@ time step continuity errors : sum local = 0.044706236, global = -0.0047803267, c
 pressureControl: p min -102279.69
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0027386239, Final residual = 0.00017043613, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.03783919, Final residual = 0.001583198, No Iterations 1
-ExecutionTime = 14.61 s  ClockTime = 14 s
+ExecutionTime = 13.52 s  ClockTime = 14 s
 
 Time = 15
 
@@ -314,7 +314,7 @@ time step continuity errors : sum local = 0.042020089, global = -0.0046977237, c
 pressureControl: p min -224691.82
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00314536, Final residual = 0.00020460251, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.029318133, Final residual = 0.0012479469, No Iterations 1
-ExecutionTime = 15.84 s  ClockTime = 15 s
+ExecutionTime = 14.62 s  ClockTime = 15 s
 
 Time = 16
 
@@ -329,7 +329,7 @@ pressureControl: p max 315350.76
 pressureControl: p min -10428.699
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0030640475, Final residual = 0.00019935099, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.022714693, Final residual = 0.00096537664, No Iterations 1
-ExecutionTime = 16.82 s  ClockTime = 16 s
+ExecutionTime = 15.52 s  ClockTime = 16 s
 
 Time = 17
 
@@ -343,7 +343,7 @@ time step continuity errors : sum local = 0.04514611, global = 0.0050759954, cum
 pressureControl: p max 562101.2
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0026886658, Final residual = 0.00017717519, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.017539608, Final residual = 0.00074185026, No Iterations 1
-ExecutionTime = 17.98 s  ClockTime = 17 s
+ExecutionTime = 16.57 s  ClockTime = 17 s
 
 Time = 18
 
@@ -357,7 +357,7 @@ time step continuity errors : sum local = 0.042857161, global = -0.0048084492, c
 pressureControl: p max 288626.24
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.002188233, Final residual = 0.00015247005, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.013280774, Final residual = 0.00056235923, No Iterations 1
-ExecutionTime = 19.07 s  ClockTime = 19 s
+ExecutionTime = 17.56 s  ClockTime = 18 s
 
 Time = 19
 
@@ -371,7 +371,7 @@ time step continuity errors : sum local = 0.041324206, global = -0.0045272097, c
 pressureControl: p min -147996.46
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0017779624, Final residual = 0.00012521219, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0099731073, Final residual = 0.0004237882, No Iterations 1
-ExecutionTime = 20.14 s  ClockTime = 20 s
+ExecutionTime = 18.54 s  ClockTime = 19 s
 
 Time = 20
 
@@ -385,7 +385,7 @@ time step continuity errors : sum local = 0.040995697, global = -0.0045546924, c
 pressureControl: p min -173831.33
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00147071, Final residual = 9.3141404e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0077199457, Final residual = 0.00032351116, No Iterations 1
-ExecutionTime = 21.35 s  ClockTime = 21 s
+ExecutionTime = 19.65 s  ClockTime = 20 s
 
 Time = 21
 
@@ -400,7 +400,7 @@ pressureControl: p max 392077.68
 pressureControl: p min 5439.9669
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0012621315, Final residual = 7.4902464e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0060648165, Final residual = 0.00024699787, No Iterations 1
-ExecutionTime = 22.33 s  ClockTime = 22 s
+ExecutionTime = 20.55 s  ClockTime = 21 s
 
 Time = 22
 
@@ -414,7 +414,7 @@ time step continuity errors : sum local = 0.04471132, global = 0.0050328657, cum
 pressureControl: p max 510282.63
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0011015933, Final residual = 6.4749484e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0046522421, Final residual = 0.00018352633, No Iterations 1
-ExecutionTime = 23.53 s  ClockTime = 23 s
+ExecutionTime = 21.64 s  ClockTime = 22 s
 
 Time = 23
 
@@ -428,7 +428,7 @@ time step continuity errors : sum local = 0.042012059, global = -0.0045227929, c
 pressureControl: p max 263512.27
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00095921683, Final residual = 5.3756918e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0035081117, Final residual = 0.00013706798, No Iterations 1
-ExecutionTime = 24.57 s  ClockTime = 24 s
+ExecutionTime = 22.63 s  ClockTime = 23 s
 
 Time = 24
 
@@ -442,7 +442,7 @@ time step continuity errors : sum local = 0.038871615, global = -0.0043367624, c
 pressureControl: p min -191460.48
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00083725078, Final residual = 4.3182913e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0030858189, Final residual = 0.00011902006, No Iterations 1
-ExecutionTime = 25.69 s  ClockTime = 25 s
+ExecutionTime = 23.69 s  ClockTime = 24 s
 
 Time = 25
 
@@ -456,7 +456,7 @@ time step continuity errors : sum local = 0.039353371, global = -0.0043505765, c
 pressureControl: p min -119865.25
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00075432078, Final residual = 3.4123348e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0028171774, Final residual = 0.00010483478, No Iterations 1
-ExecutionTime = 26.9 s  ClockTime = 26 s
+ExecutionTime = 24.81 s  ClockTime = 25 s
 
 Time = 26
 
@@ -470,7 +470,7 @@ time step continuity errors : sum local = 0.043721743, global = 0.0045919931, cu
 pressureControl: p max 544701.19
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00071021045, Final residual = 2.872364e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0026008194, Final residual = 9.4034143e-05, No Iterations 1
-ExecutionTime = 27.9 s  ClockTime = 27 s
+ExecutionTime = 25.72 s  ClockTime = 26 s
 
 Time = 27
 
@@ -484,7 +484,7 @@ time step continuity errors : sum local = 0.044351783, global = 0.0049754131, cu
 pressureControl: p max 455434.89
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0006745243, Final residual = 2.6700796e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0024706324, Final residual = 8.8221083e-05, No Iterations 1
-ExecutionTime = 29.1 s  ClockTime = 29 s
+ExecutionTime = 26.86 s  ClockTime = 27 s
 
 Time = 28
 
@@ -498,7 +498,7 @@ time step continuity errors : sum local = 0.042515354, global = -0.0044167471, c
 pressureControl: p max 225844.01
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00062509743, Final residual = 2.4297641e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0023196529, Final residual = 8.153799e-05, No Iterations 1
-ExecutionTime = 30.09 s  ClockTime = 30 s
+ExecutionTime = 27.77 s  ClockTime = 28 s
 
 Time = 29
 
@@ -512,7 +512,7 @@ time step continuity errors : sum local = 0.037899396, global = -0.0042365984, c
 pressureControl: p min -219253.39
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00058287057, Final residual = 2.2400032e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0021506442, Final residual = 7.5649363e-05, No Iterations 1
-ExecutionTime = 31.29 s  ClockTime = 31 s
+ExecutionTime = 28.9 s  ClockTime = 29 s
 
 Time = 30
 
@@ -527,7 +527,7 @@ pressureControl: p max 261779.54
 pressureControl: p min -69852.704
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00055501796, Final residual = 2.0851015e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0019142563, Final residual = 6.8239675e-05, No Iterations 1
-ExecutionTime = 32.43 s  ClockTime = 32 s
+ExecutionTime = 29.94 s  ClockTime = 30 s
 
 Time = 31
 
@@ -541,7 +541,7 @@ time step continuity errors : sum local = 0.046129766, global = 0.0050028422, cu
 pressureControl: p max 645402.24
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00053964519, Final residual = 1.9837265e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0017143569, Final residual = 6.1505255e-05, No Iterations 1
-ExecutionTime = 33.46 s  ClockTime = 33 s
+ExecutionTime = 30.91 s  ClockTime = 31 s
 
 Time = 32
 
@@ -555,7 +555,7 @@ time step continuity errors : sum local = 0.044120928, global = 0.0049237958, cu
 pressureControl: p max 355296.39
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0005160579, Final residual = 1.9004623e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0016808306, Final residual = 5.9191672e-05, No Iterations 1
-ExecutionTime = 34.72 s  ClockTime = 34 s
+ExecutionTime = 32.03 s  ClockTime = 32 s
 
 Time = 33
 
@@ -569,7 +569,7 @@ time step continuity errors : sum local = 0.042456162, global = -0.0043849486, c
 pressureControl: p max 202555.19
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00047852004, Final residual = 1.7840966e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0016032216, Final residual = 5.5986271e-05, No Iterations 1
-ExecutionTime = 35.75 s  ClockTime = 35 s
+ExecutionTime = 32.97 s  ClockTime = 33 s
 
 Time = 34
 
@@ -583,7 +583,7 @@ time step continuity errors : sum local = 0.037886746, global = -0.0042252488, c
 pressureControl: p min -213632.65
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00044527906, Final residual = 1.7368718e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0014988031, Final residual = 5.370075e-05, No Iterations 1
-ExecutionTime = 37.06 s  ClockTime = 37 s
+ExecutionTime = 34.12 s  ClockTime = 34 s
 
 Time = 35
 
@@ -598,7 +598,7 @@ pressureControl: p max 383817.84
 pressureControl: p min -33509.479
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00042339584, Final residual = 1.6952752e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0013672426, Final residual = 5.0186474e-05, No Iterations 1
-ExecutionTime = 38.17 s  ClockTime = 38 s
+ExecutionTime = 35.09 s  ClockTime = 35 s
 
 Time = 36
 
@@ -612,7 +612,7 @@ time step continuity errors : sum local = 0.046549637, global = 0.0051699042, cu
 pressureControl: p max 593493.46
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00040005536, Final residual = 1.6484423e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.001298043, Final residual = 4.8955299e-05, No Iterations 1
-ExecutionTime = 39.3 s  ClockTime = 39 s
+ExecutionTime = 36.1 s  ClockTime = 36 s
 
 Time = 37
 
@@ -626,7 +626,7 @@ time step continuity errors : sum local = 0.042614046, global = -0.0048846218, c
 pressureControl: p max 310944.49
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00032431703, Final residual = 1.4633449e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0013673087, Final residual = 5.0680439e-05, No Iterations 1
-ExecutionTime = 40.46 s  ClockTime = 40 s
+ExecutionTime = 37.16 s  ClockTime = 37 s
 
 Time = 38
 
@@ -640,7 +640,7 @@ time step continuity errors : sum local = 0.040095728, global = -0.004266823, cu
 pressureControl: p min -51790.782
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00030861856, Final residual = 1.3952466e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0013706284, Final residual = 5.1701563e-05, No Iterations 1
-ExecutionTime = 41.51 s  ClockTime = 41 s
+ExecutionTime = 38.1 s  ClockTime = 38 s
 
 Time = 39
 
@@ -655,7 +655,7 @@ pressureControl: p max 216804.94
 pressureControl: p min -189229.43
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0003124254, Final residual = 1.4212873e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.001312868, Final residual = 5.2868024e-05, No Iterations 1
-ExecutionTime = 42.74 s  ClockTime = 42 s
+ExecutionTime = 39.22 s  ClockTime = 40 s
 
 Time = 40
 
@@ -670,7 +670,7 @@ pressureControl: p max 578102.25
 pressureControl: p min 1036.4113
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00032351695, Final residual = 1.3628181e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0012858624, Final residual = 5.3835655e-05, No Iterations 1
-ExecutionTime = 43.75 s  ClockTime = 43 s
+ExecutionTime = 40.12 s  ClockTime = 40 s
 
 Time = 41
 
@@ -684,7 +684,7 @@ time step continuity errors : sum local = 0.04621246, global = 0.0051690188, cum
 pressureControl: p max 510203.29
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00031681817, Final residual = 1.2334723e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0014510364, Final residual = 5.9358602e-05, No Iterations 1
-ExecutionTime = 44.95 s  ClockTime = 44 s
+ExecutionTime = 41.23 s  ClockTime = 42 s
 
 Time = 42
 
@@ -698,7 +698,7 @@ time step continuity errors : sum local = 0.042658746, global = -0.004607399, cu
 pressureControl: p max 268192.72
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00032842456, Final residual = 1.2436743e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0015871357, Final residual = 6.5228911e-05, No Iterations 1
-ExecutionTime = 46.01 s  ClockTime = 46 s
+ExecutionTime = 42.2 s  ClockTime = 43 s
 
 Time = 43
 
@@ -712,7 +712,7 @@ time step continuity errors : sum local = 0.037755261, global = -0.0041683488, c
 pressureControl: p min -130520.99
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0003304838, Final residual = 1.2924897e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0016340369, Final residual = 7.0840166e-05, No Iterations 1
-ExecutionTime = 47.14 s  ClockTime = 47 s
+ExecutionTime = 43.23 s  ClockTime = 44 s
 
 Time = 44
 
@@ -727,7 +727,7 @@ pressureControl: p max 295882.26
 pressureControl: p min -113910.42
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0003370069, Final residual = 1.3458236e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0015328553, Final residual = 7.3424215e-05, No Iterations 1
-ExecutionTime = 48.36 s  ClockTime = 48 s
+ExecutionTime = 44.46 s  ClockTime = 45 s
 
 Time = 45
 
@@ -741,7 +741,7 @@ time step continuity errors : sum local = 0.045840952, global = 0.0048175178, cu
 pressureControl: p max 681531.85
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00033253727, Final residual = 1.3924868e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0014305493, Final residual = 7.2965574e-05, No Iterations 1
-ExecutionTime = 49.41 s  ClockTime = 49 s
+ExecutionTime = 45.46 s  ClockTime = 46 s
 
 Time = 46
 
@@ -755,7 +755,7 @@ time step continuity errors : sum local = 0.046013569, global = 0.0051392625, cu
 pressureControl: p max 399751.16
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00030484683, Final residual = 1.2417736e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0015494037, Final residual = 7.9896489e-05, No Iterations 1
-ExecutionTime = 50.64 s  ClockTime = 50 s
+ExecutionTime = 46.56 s  ClockTime = 47 s
 
 Time = 47
 
@@ -769,7 +769,7 @@ time step continuity errors : sum local = 0.041866278, global = -0.0043164966, c
 pressureControl: p max 217563.43
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00030766119, Final residual = 1.2459679e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0015354206, Final residual = 8.0888322e-05, No Iterations 1
-ExecutionTime = 51.62 s  ClockTime = 51 s
+ExecutionTime = 47.46 s  ClockTime = 48 s
 
 Time = 48
 
@@ -783,7 +783,7 @@ time step continuity errors : sum local = 0.035769527, global = -0.0039599007, c
 pressureControl: p min -149145.09
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00030469436, Final residual = 1.3076716e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0014259149, Final residual = 7.7701884e-05, No Iterations 1
-ExecutionTime = 52.84 s  ClockTime = 52 s
+ExecutionTime = 48.56 s  ClockTime = 49 s
 
 Time = 49
 
@@ -798,7 +798,7 @@ pressureControl: p max 445383.15
 pressureControl: p min -46603.349
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00028284283, Final residual = 1.2963867e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0012764685, Final residual = 6.9286371e-05, No Iterations 1
-ExecutionTime = 53.98 s  ClockTime = 53 s
+ExecutionTime = 49.61 s  ClockTime = 50 s
 
 Time = 50
 
@@ -812,7 +812,7 @@ time step continuity errors : sum local = 0.047430602, global = 0.0051685787, cu
 pressureControl: p max 603459.81
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0002718475, Final residual = 1.3598238e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0012668938, Final residual = 6.8250476e-05, No Iterations 1
-ExecutionTime = 55.1 s  ClockTime = 55 s
+ExecutionTime = 50.62 s  ClockTime = 51 s
 
 Time = 51
 
@@ -826,7 +826,7 @@ time step continuity errors : sum local = 0.045048512, global = -0.0052042664, c
 pressureControl: p max 327074.99
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00026512382, Final residual = 1.2777618e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0013294938, Final residual = 7.2485344e-05, No Iterations 1
-ExecutionTime = 56.27 s  ClockTime = 56 s
+ExecutionTime = 51.67 s  ClockTime = 52 s
 
 Time = 52
 
@@ -840,7 +840,7 @@ time step continuity errors : sum local = 0.040735895, global = -0.004274916, cu
 pressureControl: p min -37148.757
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0002543124, Final residual = 1.2659704e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.001275995, Final residual = 6.9840237e-05, No Iterations 1
-ExecutionTime = 57.31 s  ClockTime = 57 s
+ExecutionTime = 52.63 s  ClockTime = 53 s
 
 Time = 53
 
@@ -855,7 +855,7 @@ pressureControl: p max 287996.22
 pressureControl: p min -164437.04
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0002388831, Final residual = 1.2690005e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.001118226, Final residual = 6.2021589e-05, No Iterations 1
-ExecutionTime = 58.56 s  ClockTime = 58 s
+ExecutionTime = 53.8 s  ClockTime = 54 s
 
 Time = 54
 
@@ -870,7 +870,7 @@ pressureControl: p max 715654.25
 pressureControl: p min 3737.1613
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00024142088, Final residual = 1.3149817e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00096318628, Final residual = 5.5825739e-05, No Iterations 1
-ExecutionTime = 59.6 s  ClockTime = 59 s
+ExecutionTime = 54.75 s  ClockTime = 55 s
 
 Time = 55
 
@@ -884,7 +884,7 @@ time step continuity errors : sum local = 0.048321254, global = 0.0053837702, cu
 pressureControl: p max 491684.32
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00023378294, Final residual = 1.3619183e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0010955479, Final residual = 6.0791418e-05, No Iterations 1
-ExecutionTime = 60.81 s  ClockTime = 60 s
+ExecutionTime = 55.86 s  ClockTime = 56 s
 
 Time = 56
 
@@ -898,7 +898,7 @@ time step continuity errors : sum local = 0.045153544, global = -0.0048280773, c
 pressureControl: p max 250362.56
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00022684622, Final residual = 1.3442031e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0011261921, Final residual = 6.2421293e-05, No Iterations 1
-ExecutionTime = 61.85 s  ClockTime = 61 s
+ExecutionTime = 56.8 s  ClockTime = 57 s
 
 Time = 57
 
@@ -912,7 +912,7 @@ time step continuity errors : sum local = 0.037922391, global = -0.0041717819, c
 pressureControl: p min -120227.71
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00022108775, Final residual = 1.2882858e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0010748621, Final residual = 6.0726368e-05, No Iterations 1
-ExecutionTime = 63 s  ClockTime = 63 s
+ExecutionTime = 57.86 s  ClockTime = 58 s
 
 Time = 58
 
@@ -927,7 +927,7 @@ pressureControl: p max 428148.43
 pressureControl: p min -85015.163
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00022676196, Final residual = 1.2114809e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00092429858, Final residual = 5.4161434e-05, No Iterations 1
-ExecutionTime = 64.22 s  ClockTime = 64 s
+ExecutionTime = 58.95 s  ClockTime = 59 s
 
 Time = 59
 
@@ -941,7 +941,7 @@ time step continuity errors : sum local = 0.049720246, global = 0.0052638609, cu
 pressureControl: p max 643382.49
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00025008619, Final residual = 1.3264031e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00093835349, Final residual = 5.3929061e-05, No Iterations 1
-ExecutionTime = 65.28 s  ClockTime = 65 s
+ExecutionTime = 59.91 s  ClockTime = 60 s
 
 Time = 60
 
@@ -955,7 +955,7 @@ time step continuity errors : sum local = 0.047575318, global = 0.0052799806, cu
 pressureControl: p max 356352.93
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00023524548, Final residual = 1.2767329e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0010390634, Final residual = 5.850879e-05, No Iterations 1
-ExecutionTime = 66.47 s  ClockTime = 66 s
+ExecutionTime = 60.99 s  ClockTime = 61 s
 
 Time = 61
 
@@ -969,7 +969,7 @@ time step continuity errors : sum local = 0.043983886, global = -0.0045050521, c
 pressureControl: p max 206081.33
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00022198011, Final residual = 1.2614034e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0010429386, Final residual = 5.9967582e-05, No Iterations 1
-ExecutionTime = 67.44 s  ClockTime = 67 s
+ExecutionTime = 61.89 s  ClockTime = 62 s
 
 Time = 62
 
@@ -984,7 +984,7 @@ pressureControl: p max 261991.46
 pressureControl: p min -146677.21
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00021319574, Final residual = 1.2487971e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00095350495, Final residual = 5.6513567e-05, No Iterations 1
-ExecutionTime = 68.71 s  ClockTime = 68 s
+ExecutionTime = 63.05 s  ClockTime = 63 s
 
 Time = 63
 
@@ -999,7 +999,7 @@ pressureControl: p max 684595.85
 pressureControl: p min -18159.332
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00023069196, Final residual = 1.3111072e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0008354184, Final residual = 4.9363049e-05, No Iterations 1
-ExecutionTime = 69.75 s  ClockTime = 69 s
+ExecutionTime = 63.98 s  ClockTime = 64 s
 
 Time = 64
 
@@ -1013,7 +1013,7 @@ time step continuity errors : sum local = 0.050258333, global = 0.0055072607, cu
 pressureControl: p max 528974.8
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00021956328, Final residual = 1.2905775e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00097234709, Final residual = 5.6625369e-05, No Iterations 1
-ExecutionTime = 70.94 s  ClockTime = 70 s
+ExecutionTime = 65.06 s  ClockTime = 65 s
 
 Time = 65
 
@@ -1027,7 +1027,7 @@ time step continuity errors : sum local = 0.046940221, global = -0.0051766016, c
 pressureControl: p max 284827.19
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00020782374, Final residual = 1.2520585e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0010289123, Final residual = 6.0840379e-05, No Iterations 1
-ExecutionTime = 72.02 s  ClockTime = 72 s
+ExecutionTime = 66.04 s  ClockTime = 66 s
 
 Time = 66
 
@@ -1042,7 +1042,7 @@ pressureControl: p max 208236.68
 pressureControl: p min -111800.56
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0001996033, Final residual = 1.2162004e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0009985536, Final residual = 5.9599918e-05, No Iterations 1
-ExecutionTime = 73.11 s  ClockTime = 73 s
+ExecutionTime = 67.06 s  ClockTime = 67 s
 
 Time = 67
 
@@ -1057,7 +1057,7 @@ pressureControl: p max 429803.57
 pressureControl: p min -105430.96
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00021008742, Final residual = 1.2137228e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00083049039, Final residual = 4.9150482e-05, No Iterations 1
-ExecutionTime = 74.35 s  ClockTime = 74 s
+ExecutionTime = 68.19 s  ClockTime = 69 s
 
 Time = 68
 
@@ -1071,7 +1071,7 @@ time step continuity errors : sum local = 0.052044355, global = 0.0054100044, cu
 pressureControl: p max 656197.25
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00023352608, Final residual = 1.3773596e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0008734877, Final residual = 5.3126868e-05, No Iterations 1
-ExecutionTime = 75.39 s  ClockTime = 75 s
+ExecutionTime = 69.12 s  ClockTime = 69 s
 
 Time = 69
 
@@ -1085,7 +1085,7 @@ time step continuity errors : sum local = 0.050349661, global = 0.005567731, cum
 pressureControl: p max 373938.69
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0002053953, Final residual = 1.1896839e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00092358259, Final residual = 5.2640006e-05, No Iterations 1
-ExecutionTime = 76.58 s  ClockTime = 76 s
+ExecutionTime = 70.2 s  ClockTime = 71 s
 
 Time = 70
 
@@ -1099,7 +1099,7 @@ time step continuity errors : sum local = 0.045936761, global = -0.0046860149, c
 pressureControl: p max 215528.71
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00019094377, Final residual = 1.1036321e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00092568882, Final residual = 5.3616816e-05, No Iterations 1
-ExecutionTime = 77.57 s  ClockTime = 77 s
+ExecutionTime = 71.1 s  ClockTime = 71 s
 
 Time = 71
 
@@ -1114,7 +1114,7 @@ pressureControl: p max 250605.97
 pressureControl: p min -151214.52
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00018753696, Final residual = 1.1294908e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0008398011, Final residual = 4.7244676e-05, No Iterations 1
-ExecutionTime = 78.8 s  ClockTime = 78 s
+ExecutionTime = 72.21 s  ClockTime = 73 s
 
 Time = 72
 
@@ -1129,7 +1129,7 @@ pressureControl: p max 670187.63
 pressureControl: p min -28294.106
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00020758837, Final residual = 1.2552149e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00073892724, Final residual = 4.1163477e-05, No Iterations 1
-ExecutionTime = 79.87 s  ClockTime = 79 s
+ExecutionTime = 73.2 s  ClockTime = 74 s
 
 Time = 73
 
@@ -1143,7 +1143,7 @@ time step continuity errors : sum local = 0.053817017, global = 0.0058254506, cu
 pressureControl: p max 554379.74
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00018846395, Final residual = 1.2322867e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00083992896, Final residual = 4.6754128e-05, No Iterations 1
-ExecutionTime = 81.02 s  ClockTime = 81 s
+ExecutionTime = 74.24 s  ClockTime = 75 s
 
 Time = 74
 
@@ -1157,7 +1157,7 @@ time step continuity errors : sum local = 0.049339178, global = -0.0054883159, c
 pressureControl: p max 299635.17
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00017537971, Final residual = 1.1906757e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00087947477, Final residual = 4.9753495e-05, No Iterations 1
-ExecutionTime = 82.11 s  ClockTime = 82 s
+ExecutionTime = 75.25 s  ClockTime = 76 s
 
 Time = 75
 
@@ -1172,7 +1172,7 @@ pressureControl: p max 211299.54
 pressureControl: p min -119795.7
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00017187222, Final residual = 1.1668207e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00084928824, Final residual = 4.8036182e-05, No Iterations 1
-ExecutionTime = 83.18 s  ClockTime = 83 s
+ExecutionTime = 76.24 s  ClockTime = 77 s
 
 Time = 76
 
@@ -1187,7 +1187,7 @@ pressureControl: p max 437295.81
 pressureControl: p min -112897.48
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00018342283, Final residual = 1.2076052e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00068045239, Final residual = 3.8783987e-05, No Iterations 1
-ExecutionTime = 84.41 s  ClockTime = 84 s
+ExecutionTime = 77.34 s  ClockTime = 78 s
 
 Time = 77
 
@@ -1201,7 +1201,7 @@ time step continuity errors : sum local = 0.054514431, global = 0.0055993835, cu
 pressureControl: p max 656894.03
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00020872649, Final residual = 1.3410391e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00076825214, Final residual = 4.9264633e-05, No Iterations 1
-ExecutionTime = 85.43 s  ClockTime = 85 s
+ExecutionTime = 78.26 s  ClockTime = 79 s
 
 Time = 78
 
@@ -1215,7 +1215,7 @@ time step continuity errors : sum local = 0.052377845, global = 0.0057521495, cu
 pressureControl: p max 381474.38
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00017721125, Final residual = 1.1683339e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00076151842, Final residual = 4.3189324e-05, No Iterations 1
-ExecutionTime = 86.63 s  ClockTime = 86 s
+ExecutionTime = 79.32 s  ClockTime = 80 s
 
 Time = 79
 
@@ -1229,7 +1229,7 @@ time step continuity errors : sum local = 0.048006345, global = -0.0048736901, c
 pressureControl: p max 218251.89
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00016703929, Final residual = 1.1164818e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0007621805, Final residual = 4.3870893e-05, No Iterations 1
-ExecutionTime = 87.61 s  ClockTime = 87 s
+ExecutionTime = 80.22 s  ClockTime = 81 s
 
 Time = 80
 
@@ -1244,7 +1244,7 @@ pressureControl: p max 258082.78
 pressureControl: p min -169446.39
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00016797119, Final residual = 1.1552521e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00068149315, Final residual = 3.8572788e-05, No Iterations 1
-ExecutionTime = 88.83 s  ClockTime = 88 s
+ExecutionTime = 81.31 s  ClockTime = 82 s
 
 Time = 81
 
@@ -1259,7 +1259,7 @@ pressureControl: p max 683497.12
 pressureControl: p min -30439.627
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00018951679, Final residual = 1.218867e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00063180114, Final residual = 3.7757759e-05, No Iterations 1
-ExecutionTime = 89.9 s  ClockTime = 89 s
+ExecutionTime = 82.29 s  ClockTime = 83 s
 
 Time = 82
 
@@ -1273,7 +1273,7 @@ time step continuity errors : sum local = 0.056197978, global = 0.0060409629, cu
 pressureControl: p max 558879.79
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0001691043, Final residual = 1.1405138e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00070246187, Final residual = 3.9786012e-05, No Iterations 1
-ExecutionTime = 91.04 s  ClockTime = 91 s
+ExecutionTime = 83.34 s  ClockTime = 84 s
 
 Time = 83
 
@@ -1287,7 +1287,7 @@ time step continuity errors : sum local = 0.051451981, global = -0.0056793072, c
 pressureControl: p max 298453.75
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00016050682, Final residual = 1.0903948e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00074283344, Final residual = 4.2075857e-05, No Iterations 1
-ExecutionTime = 92.13 s  ClockTime = 92 s
+ExecutionTime = 84.31 s  ClockTime = 85 s
 
 Time = 84
 
@@ -1302,7 +1302,7 @@ pressureControl: p max 213906.23
 pressureControl: p min -142695.51
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00015803298, Final residual = 1.0739785e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00072666277, Final residual = 4.1276898e-05, No Iterations 1
-ExecutionTime = 93.2 s  ClockTime = 93 s
+ExecutionTime = 85.27 s  ClockTime = 86 s
 
 Time = 85
 
@@ -1317,7 +1317,7 @@ pressureControl: p max 456171.07
 pressureControl: p min -110429.8
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00016573965, Final residual = 1.0852268e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00058956396, Final residual = 3.283831e-05, No Iterations 1
-ExecutionTime = 94.4 s  ClockTime = 94 s
+ExecutionTime = 86.35 s  ClockTime = 87 s
 
 Time = 86
 
@@ -1331,7 +1331,7 @@ time step continuity errors : sum local = 0.0573139, global = 0.0058485394, cumu
 pressureControl: p max 653395.49
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0001881366, Final residual = 1.2688852e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00069006943, Final residual = 4.6125139e-05, No Iterations 1
-ExecutionTime = 95.42 s  ClockTime = 95 s
+ExecutionTime = 87.26 s  ClockTime = 88 s
 
 Time = 87
 
@@ -1345,7 +1345,7 @@ time step continuity errors : sum local = 0.054809995, global = 0.0059748612, cu
 pressureControl: p max 375771.59
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00015353446, Final residual = 1.0221135e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00066173633, Final residual = 3.7022645e-05, No Iterations 1
-ExecutionTime = 96.62 s  ClockTime = 96 s
+ExecutionTime = 88.36 s  ClockTime = 89 s
 
 Time = 88
 
@@ -1360,7 +1360,7 @@ pressureControl: p max 215291.98
 pressureControl: p min -12611.787
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00014481052, Final residual = 1.0132337e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00066335241, Final residual = 3.7442845e-05, No Iterations 1
-ExecutionTime = 97.6 s  ClockTime = 97 s
+ExecutionTime = 89.3 s  ClockTime = 90 s
 
 Time = 89
 
@@ -1375,7 +1375,7 @@ pressureControl: p max 283816.18
 pressureControl: p min -193745.53
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00014969635, Final residual = 1.0715108e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00057806793, Final residual = 3.1119117e-05, No Iterations 1
-ExecutionTime = 98.82 s  ClockTime = 98 s
+ExecutionTime = 90.42 s  ClockTime = 91 s
 
 Time = 90
 
@@ -1390,7 +1390,7 @@ pressureControl: p max 716405.29
 pressureControl: p min -26299.613
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00017290771, Final residual = 1.1741221e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00059384977, Final residual = 3.737378e-05, No Iterations 1
-ExecutionTime = 99.87 s  ClockTime = 99 s
+ExecutionTime = 91.38 s  ClockTime = 92 s
 
 Time = 91
 
@@ -1404,7 +1404,7 @@ time step continuity errors : sum local = 0.058950911, global = 0.0063042341, cu
 pressureControl: p max 546464.46
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00014613742, Final residual = 1.0311024e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00060346129, Final residual = 3.297692e-05, No Iterations 1
-ExecutionTime = 101.05 s  ClockTime = 101 s
+ExecutionTime = 92.42 s  ClockTime = 93 s
 
 Time = 92
 
@@ -1418,7 +1418,7 @@ time step continuity errors : sum local = 0.053259432, global = -0.0057639675, c
 pressureControl: p max 284786.71
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00014074421, Final residual = 1.0263716e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00064300951, Final residual = 3.6209562e-05, No Iterations 1
-ExecutionTime = 102.15 s  ClockTime = 102 s
+ExecutionTime = 93.41 s  ClockTime = 94 s
 
 Time = 93
 
@@ -1433,7 +1433,7 @@ pressureControl: p max 218169.72
 pressureControl: p min -172749.79
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00014304223, Final residual = 1.0417302e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00063552763, Final residual = 3.7040333e-05, No Iterations 1
-ExecutionTime = 103.28 s  ClockTime = 103 s
+ExecutionTime = 94.41 s  ClockTime = 95 s
 
 Time = 94
 
@@ -1448,7 +1448,7 @@ pressureControl: p max 486485.11
 pressureControl: p min -101144.62
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00014918461, Final residual = 1.0508284e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00053925018, Final residual = 3.0722357e-05, No Iterations 1
-ExecutionTime = 104.5 s  ClockTime = 104 s
+ExecutionTime = 95.49 s  ClockTime = 96 s
 
 Time = 95
 
@@ -1462,7 +1462,7 @@ time step continuity errors : sum local = 0.059142434, global = 0.0060025592, cu
 pressureControl: p max 644907.8
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0001647346, Final residual = 1.1596289e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00060840371, Final residual = 4.077411e-05, No Iterations 1
-ExecutionTime = 105.55 s  ClockTime = 105 s
+ExecutionTime = 96.42 s  ClockTime = 97 s
 
 Time = 96
 
@@ -1476,7 +1476,7 @@ time step continuity errors : sum local = 0.05622678, global = 0.006068698, cumu
 pressureControl: p max 363042.81
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00013448542, Final residual = 9.8761499e-06, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00058451455, Final residual = 3.2821864e-05, No Iterations 1
-ExecutionTime = 106.74 s  ClockTime = 106 s
+ExecutionTime = 97.52 s  ClockTime = 98 s
 
 Time = 97
 
@@ -1491,7 +1491,7 @@ pressureControl: p max 212196.11
 pressureControl: p min -59356.52
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.0001286062, Final residual = 9.7504109e-06, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00058934961, Final residual = 3.3095183e-05, No Iterations 1
-ExecutionTime = 107.74 s  ClockTime = 107 s
+ExecutionTime = 98.44 s  ClockTime = 99 s
 
 Time = 98
 
@@ -1506,7 +1506,7 @@ pressureControl: p max 324666.71
 pressureControl: p min -203945.48
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00013606123, Final residual = 1.0069578e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00051091162, Final residual = 2.8720467e-05, No Iterations 1
-ExecutionTime = 109.02 s  ClockTime = 109 s
+ExecutionTime = 99.56 s  ClockTime = 100 s
 
 Time = 99
 
@@ -1521,7 +1521,7 @@ pressureControl: p max 720914.89
 pressureControl: p min -17714.02
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00016039057, Final residual = 1.1410369e-05, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.0005542375, Final residual = 3.8423167e-05, No Iterations 1
-ExecutionTime = 110.06 s  ClockTime = 110 s
+ExecutionTime = 100.49 s  ClockTime = 101 s
 
 Time = 100
 
@@ -1535,7 +1535,7 @@ time step continuity errors : sum local = 0.059984387, global = 0.0063922616, cu
 pressureControl: p max 528201.6
 DILUPBiCGStab:  Solving for omega, Initial residual = 0.00012873512, Final residual = 9.5396473e-06, No Iterations 1
 DILUPBiCGStab:  Solving for k, Initial residual = 0.00051781985, Final residual = 2.8512281e-05, No Iterations 1
-ExecutionTime = 111.26 s  ClockTime = 111 s
+ExecutionTime = 101.54 s  ClockTime = 102 s
 
 End
 

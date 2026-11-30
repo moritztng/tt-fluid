@@ -1,2 +1,9 @@
 2026-11-30T08:30:00Z line open, paused: flx-scale-medref load1 18.70
 2026-11-30T08:31:15Z start load1 7.62 busy 2.5 after 75 s
+2026-11-30T10:06:10Z skip naca 8 x 4 rep 1: 1200 s does not fit before the line ends
+2026-11-30T10:06:10Z done cells=20 load1 65.15
+2026-11-30T10:06:11Z resumed: flx-scale-medref
+2026-11-30T10:37:04Z line open, paused: flx-scale-medref load1 17.34
+2026-11-30T10:37:59Z start load1 7.82 busy 0.1 after 55 s
+2026-11-30T10:56:12Z done cells=32 load1 32.57
+2026-11-30T10:56:13Z resumed: flx-scale-medref
