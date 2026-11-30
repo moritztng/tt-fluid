@@ -785,6 +785,9 @@ class VolField:
             if p.type in NO_BC:
                 continue
             e = _entry(entries, p, self.width)
+            if e["type"] not in reg:        # a condition tt-fluid does not have: refused by name, not a KeyError
+                from .supported import Refused
+                raise Refused(f"field {name}", [(name, f"patch {p.name} type", e["type"], "a condition tt-fluid implements")])
             self.bc[p.name] = reg[e["type"]](self, p, e)
         self.entries = entries
 
