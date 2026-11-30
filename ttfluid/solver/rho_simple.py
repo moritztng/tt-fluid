@@ -30,9 +30,6 @@ class RhoSimpleFoam(SimpleFoam):
         self.p_offset = float(kw.pop("p_offset", 0.0))
         super().__init__(case, **kw)
         self.thermo.he.flux = self.thermo.T.flux
-        for k, b in self.U.bc.items():      # flowRateInletVelocity massFlowRate reads the density's patch value
-            if getattr(b, "mass", False):
-                b.rho = lambda k=k: self.rho_b[k]
         if self.turb is not None:      # EddyDiffusivity: Prt of the RAS dictionary, the wall function's own
             from .turbulence import _ras_dict
             self.Prt = _scalar(_ras_dict(self.case.path).get("Prt", 1.0))
@@ -85,6 +82,12 @@ class RhoSimpleFoam(SimpleFoam):
                     self.rho_b[k] = np.concatenate([np.broadcast_to(np.asarray(
                         d["boundary"][n]["value"], dtype), (self.mesh.patch[k].size if len(parts) == 1 else s,))
                         for n, s in parts])
+
+        for k, b in self.U.bc.items():      # flowRateInletVelocity massFlowRate reads the density's patch value;
+            if getattr(b, "mass", False):   # without a value in the file its constructor evaluates it
+                b.rho = lambda k=k: self.rho_b[k]
+                if "value" not in b.entry:
+                    b.update_coeffs()
 
     def _thermo_p(self):
         """The thermodynamic pressure field: the solved one here."""
