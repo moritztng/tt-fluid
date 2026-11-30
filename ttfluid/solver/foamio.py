@@ -86,6 +86,12 @@ def raw_bytes(path):
     return gzip.decompress(gz.read_bytes()) if gz.exists() and not path.exists() else path.read_bytes()
 
 
+def exists(path):
+    """True when a case file is there, plain or as <name>.gz."""
+    path = Path(path)
+    return path.exists() or path.with_name(path.name + ".gz").exists()
+
+
 def read_points(path):
     raw = raw_bytes(path)
     head, body = _split_header(raw)
@@ -557,8 +563,9 @@ def _dimensions(tokens):
 
 
 def read_field(path):
-    """Read an ASCII or binary vol*Field. Returns dict(cls, dimensions, internal (array or scalar), boundary {patch: dict})."""
-    raw = Path(path).read_bytes()
+    """Read an ASCII or binary vol*Field, plain or <name>.gz. Returns dict(cls, dimensions, internal (array or scalar),
+    boundary {patch: dict})."""
+    raw = raw_bytes(path)
     head, body = _split_header(raw)
     blobs = None
     if head.get("format") == "binary":

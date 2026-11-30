@@ -1,4 +1,5 @@
-"""fvOptions meanVelocityForce in simpleFoam: the pressure gradient that holds the mean velocity of a cell zone."""
+"""fvOptions meanVelocityForce: the pressure gradient that holds the mean velocity of a cell zone, in simpleFoam and
+in pisoFoam and pimpleFoam; and what else fvOptions does to a transient momentum equation."""
 import shutil
 from pathlib import Path
 
@@ -61,3 +62,60 @@ def test_a_zone_the_mesh_does_not_have_is_named(tmp_path):
     _, make = _solver(tmp_path, "selectionMode cellZone; cellZone nowhere;")
     with pytest.raises(ValueError, match="nowhere"):
         make()
+
+
+DAMP = "limitU { type velocityDampingConstraint; selectionMode all; UMax 1; }\n"
+
+
+def _transient(tmp_path, application, options):
+    from ttfluid.solver.pimple import PimpleFoam
+    case = tmp_path / application
+    shutil.copytree(REPO / "cases" / "pitzDaily", case)
+    for f in (REPO / "tests/data/pitz_transient/system").iterdir():
+        shutil.copy(f, case / "system" / f.name)
+    f = case / "system/controlDict"
+    f.write_text(f.read_text().replace("pimpleFoam", application))
+    if application != "pimpleFoam":
+        f = case / "system/fvSolution"
+        f.write_text(f.read_text().replace("PIMPLE", "PISO"))
+    if options:
+        (case / "system/fvOptions").write_text(HEAD % ("ascii", "dictionary", "fvOptions") + options)
+    return PimpleFoam(case, backend="ell", dtype=np.float64, log=lambda *a, **k: None)
+
+
+@pytest.mark.parametrize("application", ["pisoFoam", "pimpleFoam"])
+def test_a_transient_step_holds_the_mean_velocity(tmp_path, application):
+    s = _transient(tmp_path, application, FORCE % "selectionMode all;")
+    for _ in range(2):
+        s.step()
+        assert _mean(s) == pytest.approx(10.0, rel=1e-12)
+    assert float(np.max(np.abs(s.gradP0))) != 0.0
+
+
+def test_a_transient_step_applies_the_velocity_damping(tmp_path):
+    """The inlet is 10 m/s and UMax 1: from the second step on (the first starts at rest) the constrained step is
+    another step. It was the same one, the constraint read and never applied."""
+    a, b = _transient(tmp_path / "a", "pimpleFoam", DAMP), _transient(tmp_path / "b", "pimpleFoam", "")
+    for s in (a, a, b, b):
+        s.step()
+    assert float(np.max(np.abs(a.U.internal - b.U.internal))) > 1e-3
+
+
+def test_icofoam_reads_no_fvoptions(tmp_path):
+    """OpenFOAM's icoFoam never opens the file, so a case that has one would run differently here."""
+    from ttfluid.solver.supported import Refused
+    with pytest.raises(Refused, match="no fvOption with icoFoam"):
+        _transient(tmp_path, "icoFoam", DAMP)
+
+
+def test_compressed_field_files_are_read(tmp_path):
+    """periodicPlaneChannel ships 0/U.gz: every field of 0/, a flux file too, is found plain or compressed."""
+    import gzip
+    case, make = _solver(tmp_path)
+    plain = make()
+    for f in (case / "0").iterdir():
+        (case / "0" / (f.name + ".gz")).write_bytes(gzip.compress(f.read_bytes()))
+        f.unlink()
+    packed = make()
+    assert [p.name for p in packed.mesh.patches] == [p.name for p in plain.mesh.patches]
+    assert np.array_equal(packed.U.internal, plain.U.internal) and np.array_equal(packed.turb.k.internal, plain.turb.k.internal)

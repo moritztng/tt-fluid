@@ -149,7 +149,7 @@ def case_mesh(case, merge_patches=True):
         from . import foamio
         from .fields import group_runs
         m.merge_patches(group_runs(m, [foamio.read_field(Path(case) / "0" / f)["boundary"]
-                                       for f in case_fields(case) + ("p_rgh", "T", "alphat") if (Path(case) / "0" / f).exists()]))
+                                       for f in case_fields(case) + ("p_rgh", "T", "alphat") if foamio.exists(Path(case) / "0" / f)]))
     return m
 
 
@@ -216,8 +216,8 @@ class SimpleFoam:
             self.turb.validate(dtype)
         # createPhi reads 0/phi when it exists (potentialFoam -writephi in motorBike's Allrun), else Sf & U_f
         phi0 = self.case.path / "0/phi"
-        if phi0.exists():
-            from . import foamio
+        from . import foamio
+        if foamio.exists(phi0):
             d = foamio.read_field(phi0)
             pv = {k: e["value"] for k, e in d["boundary"].items() if "value" in e}
             for new, parts in m.merged.items():
@@ -330,15 +330,24 @@ class SimpleFoam:
             add_source(UEqn, ((ops.V * mask) * (self.gradP0 + self.dGradP))[:, None] * flow)
         return UEqn
 
-    def _constrain_mean_force(self, UEqn):
-        """meanVelocityForce::constrain, on the relaxed matrix: 1 / A is kept for `_correct_mean_force` and the last
-        increment joins the gradient."""
-        self.mean_rA = 1.0 / UEqn.A()
-        self.gradP0, self.dGradP = self.gradP0 + self.dGradP, 0.0 * self.gradP0
+    def _constrain(self, UEqn):
+        """fvOptions.constrain(UEqn), on the relaxed matrix. velocityDampingConstraint: the diagonal grows where |U|
+        is over UMax. meanVelocityForce: 1 / A is kept for `_correct_mean_force` and the last increment joins the
+        gradient."""
+        for UMax, cV in self.damping:
+            M = getattr(UEqn, "M", UEqn)
+            U = self.U
+            magU = np.sqrt(U.internal[:, 0] ** 2 + U.internal[:, 1] ** 2 + U.internal[:, 2] ** 2)
+            M.diag = M.diag + cV * np.maximum(magU - UMax, 0.0)
+        if self.mean_force is not None:
+            self.mean_rA = 1.0 / UEqn.A()
+            self.gradP0, self.dGradP = self.gradP0 + self.dGradP, 0.0 * self.gradP0
 
     def _correct_mean_force(self):
         """meanVelocityForce::correct, after the momentum solve and after the pressure corrector: the increment of the
         gradient that takes the zone's mean velocity along Ubar to |Ubar|, and U moved by what it does through 1 / A."""
+        if self.mean_force is None:
+            return
         flow, magUbar, relaxation, mask, w = self.mean_force
         U, rA = self.U, self.mean_rA
         Ui = U.internal
@@ -477,23 +486,15 @@ class SimpleFoam:
         # --- momentum predictor (UEqn.H): div(phi,U) + turbulence->divDevSigma(U), relaxed, == -grad(p)
         UEqn = self.momentum(res)
         UEqn.relax(self.case.relax("U"))
-        for UMax, cV in self.damping:
-            M = getattr(UEqn, "M", UEqn)
-            U = self.U
-            magU = np.sqrt(U.internal[:, 0] ** 2 + U.internal[:, 1] ** 2 + U.internal[:, 2] ** 2)
-            M.diag = M.diag + cV * np.maximum(magU - UMax, 0.0)
         if self.mrf is not None:                                           # + MRF.DDt(U) = Omega x U in the zones
             c, Ui = self.mrf_cor, self.U.internal
             UEqn.source -= c[0] * Ui[:, 0:1] + c[1] * Ui[:, 1:2] + c[2] * Ui[:, 2:3]
-        if self.mean_force is not None:
-            self._constrain_mean_force(UEqn)
+        self._constrain(UEqn)
         self.solve_momentum(UEqn, res)
-        if self.mean_force is not None:
-            self._correct_mean_force()
+        self._correct_mean_force()
         # --- pressure correction (pEqn.H), SIMPLEC when consistent
         self.correct_pressure(UEqn, res)
-        if self.mean_force is not None:
-            self._correct_mean_force()
+        self._correct_mean_force()
 
         # --- turbulence
         if self.turb is not None:

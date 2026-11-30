@@ -9,7 +9,7 @@ import numpy as np
 
 from . import fvc, supported
 from .fields import REGISTRY, FixedFluxPressure, VolField
-from .foamio import read_dict, read_field
+from .foamio import exists, read_dict, read_field
 from .ops import add_source
 from .simple import SimpleFoam, _scalar
 from .thermo import Thermo
@@ -76,7 +76,7 @@ class RhoSimpleFoam(SimpleFoam):
         th.init()
         self.rho, self.rho_b = self._rho_th = th.rho()
         f = self.case.path / "0/rho"      # createFields.H: READ_IF_PRESENT, the relaxed density of a restart
-        if f.exists() and self.restart_rho:
+        if exists(f) and self.restart_rho:
             d = read_field(f)
             self.rho = np.broadcast_to(np.asarray(d["internal"], dtype), self.rho.shape).copy()
             for k, parts in {**{k: [(k, 0)] for k in self.rho_b}, **self.mesh.merged}.items():

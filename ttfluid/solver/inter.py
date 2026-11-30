@@ -131,13 +131,13 @@ class InterFoam(PimpleFoam):
         self.rho1, self.rho2 = (_scalar(c.transport[p]["rho"]) for p in ph)
         self.nu1, self.nu2 = (_scalar(c.transport[p]["nu"]) for p in ph)
         self.sigma = _scalar(c.transport["sigma"])
-        from .foamio import read_dict, read_field
+        from .foamio import exists, read_dict, read_field
         g = read_dict(c.path / "constant/g")["value"]
         self.g = np.array([float(x) for x in g if x not in ("(", ")")])
         self.gh = m.C @ self.g
         self.ghf = ops.face_scalar((m.Cf @ self.g)[:m.nInternalFaces], {p.name: p.Cf @ self.g for p in m.patches
                                                                          if p.type not in NO_BC})
-        if (t0 / "phi").exists():
+        if exists(t0 / "phi"):
             d = read_field(t0 / "phi")
             pv = {k: np.broadcast_to(np.asarray(e["value"], float), (m.patch[k].size,)).copy()
                   for k, e in d["boundary"].items() if "value" in e}

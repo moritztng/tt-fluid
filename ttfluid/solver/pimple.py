@@ -177,13 +177,16 @@ class PimpleFoam(SimpleFoam):
             self.before_momentum(rDeltaT)
             UEqn = self.momentum(res, stress=not ico)
             UEqn += ddt(U)
-            if not ico:
+            if not ico:                 # icoFoam has neither relaxation nor fvOptions
                 UEqn.relax(self.case.relax(Uname))
+                self._constrain(UEqn)
             if self.momentumPredictor:
                 self.solve_momentum(UEqn, res, Uname)
+                self._correct_mean_force()
             for corr in range(self.nCorr):
                 last = final and corr == self.nCorr - 1
                 self.correct_pressure(UEqn, res, ddt_corr, self.p.name + "Final" if last else self.p.name)
+                self._correct_mean_force()
             if turb is not None and final:
                 self._phase("turb_asm")
                 res.update(turb.correct(self.phi, self._solve_turb))
