@@ -37,10 +37,13 @@ All notable changes to this project are documented here. The format follows
 - `gradSchemes default cellLimited Gauss linear <k>`: every gradient of the case is limited, the pressure gradient
   included. Three laminar iterations on the sheared channel agree with OpenFOAM v2412 to 4e-13, and two k-omega SST
   iterations on pitzDaily with a symmetry patch to 1e-10 (the gradients of p, k and omega limited too); limiting the
-  velocity gradient alone fails against both runs. CPU reference solver; not yet run on a device.
+  velocity gradient alone fails against both runs. On one Blackhole chip three iterations of that pitzDaily case
+  follow the fp32 CPU solver to 1.6 % in the residuals; a converged run on a card has not been compared with OpenFOAM.
 - A gradient scheme under a name of its own (`limited cellLimited Gauss linear 1; grad(U) $limited;` with
   `linearUpwind limited`, as windAroundBuildings writes it) is read; before, the name itself was refused. linearUpwind
-  on a name whose scheme is not the field's own stays refused.
+  on a name whose scheme is not the field's own stays refused. The windAroundBuildings tutorial loads unmodified: two of
+  its iterations agree with OpenFOAM v2412 to 2e-10 on the CPU reference solver, and with the limiter read as plain
+  `Gauss linear` they fail.
 - `fixedMean` under `relaxationFactors { fields { p } }`: the patch value is relaxed with the cells, as OpenFOAM's
   `p.relax()` does. With p relaxed at 0.3 two iterations agree with OpenFOAM v2412 to 2e-10; with the patch left out
   of the relaxation the run is off by 7e-3. A field factor on any name but p is refused by name.
