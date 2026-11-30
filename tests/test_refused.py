@@ -192,8 +192,8 @@ def _cavity(tmp_path, file, old, new):
     case = tmp_path / "cavity"
     shutil.copytree(REPO / "cases" / "cavity", case)
     f = case / file
-    assert old in f.read_text(), (file, old)
-    f.write_text(f.read_text().replace(old, new, 1))
+    assert old is None or old in f.read_text(), (file, old)
+    f.write_text(new if old is None else f.read_text().replace(old, new, 1))      # old None: a file the case lacks
     return case
 
 
@@ -204,6 +204,10 @@ TRANSIENT_ENTRIES = [
     (SCHEMES, "Gauss linear orthogonal;", "Gauss linear limited 0.5;", "laplacianSchemes default Gauss linear limited 0.5"),
     ("system/fvSolution", "PISO\n", "relaxationFactors { fields { p 0.3; } }\nPISO\n", "relaxationFactors fields p 0.3"),
     ("system/fvSolution", "PISO\n{", "PISO\n{ turbOnFinalIterOnly no;", "PISO turbOnFinalIterOnly no"),
+    ("constant/fvOptions", None, "porous { type explicitPorositySource; selectionMode cellZone; cellZone z; }",
+     "porous type explicitPorositySource"),
+    ("constant/MRFProperties", None, "MRF1 { cellZone rotor; active yes; origin (0 0 0); axis (0 0 1); omega 10; }",
+     "MRF1 cellZone rotor"),
 ]
 
 

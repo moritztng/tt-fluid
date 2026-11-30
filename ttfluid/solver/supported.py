@@ -45,7 +45,7 @@ INTERPOLATION = ("linear",)
 # the fields each turbulence model convects, beside U (laminar: none)
 TRANSPORTED = {"kOmegaSST": ("k", "omega"), "kEpsilon": ("k", "epsilon"), "realizableKE": ("k", "epsilon"),
                "SpalartAllmaras": ("nuTilda",), "Smagorinsky": (), "WALE": (), "kEqn": ("k",), "dynamicKEqn": ("k",)}
-FVOPTIONS = ("velocityDampingConstraint", "explicitPorositySource")
+FVOPTIONS = ("velocityDampingConstraint", "explicitPorositySource")      # a transient case: the first only
 FVOPTIONS_COMPRESSIBLE = ("limitTemperature",)
 FVOPTION_SELECTION = {"velocityDampingConstraint": ("all",), "explicitPorositySource": ("cellZone",),
                       "limitTemperature": ("all",)}
@@ -423,11 +423,16 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     for f, name, typ, d in fv_options(case):
         c = d.get(f"{typ}Coeffs", d)
         mode = _words(c.get("selectionMode", d.get("selectionMode", "all")))
-        known = FVOPTIONS + (FVOPTIONS_COMPRESSIBLE if compressible else ())
+        known = FVOPTIONS[:1] if transient else FVOPTIONS + (FVOPTIONS_COMPRESSIBLE if compressible else ())
         if typ not in known:
             out.append((f, f"{name} type", typ, " | ".join(known)))
         elif mode not in FVOPTION_SELECTION[typ]:
             out.append((f, f"{name} selectionMode", mode, " | ".join(FVOPTION_SELECTION[typ])))
+
+    if transient and (case / "constant/MRFProperties").exists():      # the time derivative is not written in a rotating frame
+        out += [("constant/MRFProperties", f"{name} cellZone", _words(z["cellZone"]), f"no active zone with {app}")
+                for name, z in read_dict(case / "constant/MRFProperties").items()
+                if isinstance(z, dict) and "cellZone" in z and active(z)]
 
     if (case / "system/controlDict").exists():
         out += [("system/controlDict", *r) for r in function_objects(control(case))[2]]
