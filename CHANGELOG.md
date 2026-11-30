@@ -19,7 +19,8 @@ All notable changes to this project are documented here. The format follows
   device program traces it as it is (arithmetic on grad U, no solve). On one Blackhole chip, 100 steps of pitzDaily
   against OpenFOAM: U 2.0e-5, p 4.0e-5, nut 1.1e-5 (bar 5e-4), 21.4 ms per time step. pitzDaily is one cell thick,
   so this grades the model's arithmetic, not a resolved LES. WALE the same way on the host (1e-9 against OpenFOAM)
-  and on the emulator of the device program (nut 1.7e-4 after two steps); no chip run of WALE yet.
+  and on the emulator of the device program (nut 1.7e-4 after two steps); no chip run of WALE yet. kEqn, the
+  one-equation model with its transported k, likewise: host 9.2e-11 over five steps, emulator nut 8.5e-5 after two.
 - pimpleFoam with `nOuterCorrectors` above 1 and equation relaxation (`U`, `UFinal`): three outer correctors on
   pitzDaily read OpenFOAM v2412 to 1e-9 in fp64, and the device program runs them (emulator, U 1.1e-4 after two
   steps; one outer corrector is 0.10 off and fails). Field relaxation of p and `turbOnFinalIterOnly no` are refused.
