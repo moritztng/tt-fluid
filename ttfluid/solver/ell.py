@@ -36,6 +36,12 @@ class Ell:
         self.dtype = dtype
         nC, nInt = m.nCells, m.nInternalFaces
         o, n = m.owner[:nInt], m.neighbour
+        # cyclic pairs are faces nInt .. nInt + nCyc - 1: owner side on one patch, neighbour side on the other
+        cyc = getattr(m, "cyclic", [])
+        cat = lambda k, base=None: np.concatenate(([] if base is None else [base]) + [getattr(c, k) for c in cyc])
+        self.nInt, self.nCyc = nInt, sum(len(c.o) for c in cyc)
+        if cyc:
+            o, n, nInt = cat("o", o), cat("n", n), nInt + self.nCyc
         # boundary faces in patch order become ghost entries nC .. nC + nB - 1
         bcells, bslices, off = [], {}, nC
         for p in m.patches:
@@ -55,7 +61,8 @@ class Ell:
         fkey = np.where(face >= 0, face, nInt - 1 - face)   # face order within a row, ghosts after interior faces
         if order == "dir":
             gS = np.concatenate([p.Sf for p in m.patches]) if self.nGhost else np.zeros((0, 3))
-            out = np.concatenate([m.Sf[:nInt], -m.Sf[:nInt], gS])
+            out = np.concatenate([cat("SfO", m.Sf), -cat("SfN", m.Sf), gS]) if cyc else \
+                np.concatenate([m.Sf[:nInt], -m.Sf[:nInt], gS])
             d = np.argmax(np.abs(out), axis=1)
             fkey = (2 * d + (out[np.arange(len(d)), d] > 0)) * (nInt + self.nGhost + 1) + fkey
         order = np.lexsort((fkey, rows))
@@ -78,6 +85,18 @@ class Ell:
         del rows, other, face, side, fkey, order, slot
         self.boundary = self.mask & (self.face < 0)
         self.internal = self.mask & (self.face >= 0)
+        # inner: the mesh's own interior faces; cyclic: the pair faces (their per-side vectors in self.cy)
+        self.cyclic = self.mask & (self.face >= self.nInt) if cyc else None
+        self.inner = self.internal & ~self.cyclic if cyc else self.internal
+        self.cy = {k: cat(k) for k in ("SfO", "SfN", "corrO", "corrN", "dO", "dN", "dNinO", "dOinN", "deltaO",
+                                       "deltaN")} if cyc else {}
+        # a rotational pair turns what a slot gathers: rot = [(slots, matrix)], the owner side by R, the other by R^T
+        self.rot, off = [], self.nInt
+        for c in cyc:
+            if c.R is not None:
+                on = self.cyclic & (self.face >= off) & (self.face < off + len(c.o))
+                self.rot += [(on & (self.side > 0), c.R), (on & (self.side < 0), c.R.T)]
+            off += len(c.o)
         self.padding = float((~self.mask).sum()) / self.mask.size
 
         # per-slot geometry seen from the row cell; the ones used once or twice an iteration (w, corr, dself, dother,
@@ -88,21 +107,24 @@ class Ell:
         fi = self.face[self.internal]
         sgn = self.side[self.internal]
         gk = -1 - self.face[self.boundary]
+        r = slice(0, nC)
         Sf = np.zeros((nC, S, 3))
-        Sf[self.internal] = m.Sf[fi] * sgn[:, None]
+        Sf[self.inner] = m.Sf[self.face[self.inner]] * self.side[self.inner][:, None]
+        self._cyc(Sf, r, "SfO", "SfN", signed=True)
         Sf[self.boundary] = self._gS[gk]
         self.Sf = self._f(Sf)
         del Sf
+        self._weights = cat("weights", m.weights) if cyc else m.weights
         magSf = np.zeros((nC, S))
-        magSf[self.internal] = m.magSf[fi]
+        magSf[self.internal] = (cat("magSf", m.magSf) if cyc else m.magSf)[fi]
         magSf[self.boundary] = np.linalg.norm(self._gS[gk], axis=1)
         self.magSf = self._f(magSf)
         dc = np.zeros((nC, S))         # nonOrthDeltaCoeffs (internal) / patch deltaCoeffs (boundary)
-        dc[self.internal] = m.nonOrthDeltaCoeffs[fi]
+        dc[self.internal] = (cat("nonOrthDeltaCoeffs", m.nonOrthDeltaCoeffs) if cyc else m.nonOrthDeltaCoeffs)[fi]
         dc[self.boundary] = (np.concatenate([p.deltaCoeffs for p in m.patches]) if self.nGhost else np.zeros(0))[gk]
         self.dc = self._f(dc)
         wown = np.zeros((nC, S))
-        wown[self.internal] = m.weights[fi]
+        wown[self.internal] = self._weights[fi]
         self.wown = self._f(wown)
         del magSf, dc, wown, fi, sgn, gk
         self.ghost_nf = self._f(np.concatenate([p.nf for p in m.patches]) if self.nGhost else np.zeros((0, 3)))
@@ -116,6 +138,16 @@ class Ell:
         out[where] = vals
         return self._f(out)
 
+    def _cyc(self, out, r, kO, kN, signed=False):
+        """Fill the cyclic slots of rows r from the pair vectors: kO on the owner side, kN on the neighbour side,
+        signed: times the side, as an interior face's owner-oriented vector is."""
+        if self.cyclic is not None:
+            on = self.cyclic[r]
+            f, sd = self.face[r][on] - self.nInt, self.side[r][on][:, None]
+            v = np.where(sd > 0, self.cy[kO][f], self.cy[kN][f])
+            out[on] = v * sd if signed else v
+        return out
+
     def _rowcells(self, r, where):
         return np.nonzero(where)[0] + r.start
 
@@ -125,24 +157,25 @@ class Ell:
         I = self.internal
         fi, sgn = self.face[I], self.side[I]
         out = np.zeros(self.mask.shape)
-        out[I] = np.where(sgn > 0, self.mesh.weights[fi], 1.0 - self.mesh.weights[fi])
+        out[I] = np.where(sgn > 0, self._weights[fi], 1.0 - self._weights[fi])
         return self._f(out)
 
     # per-slot vectors of rows r (a slice), built from the mesh on access; the properties are all rows
     def slot_corr(self, r):
         """nonOrthCorrectionVectors, oriented from the row cell."""
-        I = self.internal[r]
-        return self._vslots(r, I, self.mesh.nonOrthCorrectionVectors[self.face[r][I]] * self.side[r][I][:, None])
+        I = self.inner[r]
+        return self._cyc(self._vslots(r, I, self.mesh.nonOrthCorrectionVectors[self.face[r][I]]
+                                      * self.side[r][I][:, None]), r, "corrO", "corrN", signed=True)
 
     def slot_dself(self, r):
         """linearUpwind displacement from the face centre to the row cell's centre."""
-        I, m = self.internal[r], self.mesh
-        return self._vslots(r, I, m.Cf[self.face[r][I]] - m.C[self._rowcells(r, I)])
+        I, m = self.inner[r], self.mesh
+        return self._cyc(self._vslots(r, I, m.Cf[self.face[r][I]] - m.C[self._rowcells(r, I)]), r, "dO", "dN")
 
     def slot_dother(self, r):
-        """... and to the other side's cell centre."""
-        I, m = self.internal[r], self.mesh
-        return self._vslots(r, I, m.Cf[self.face[r][I]] - m.C[self.nbr[r][I]])
+        """... and to the other side's cell centre (across a cyclic pair: in the row cell's frame)."""
+        I, m = self.inner[r], self.mesh
+        return self._cyc(self._vslots(r, I, m.Cf[self.face[r][I]] - m.C[self.nbr[r][I]]), r, "dNinO", "dOinN")
 
     def slot_dlim(self, r):
         """cellLimited extrapolation: face centre minus the row cell's centre, boundary faces too."""
@@ -152,8 +185,9 @@ class Ell:
         return d
 
     def slot_dCC(self, r):
-        I, m = self.internal[r], self.mesh
-        return self._vslots(r, I, m.C[self.nbr[r][I]] - m.C[self._rowcells(r, I)])
+        I, m = self.inner[r], self.mesh
+        return self._cyc(self._vslots(r, I, m.C[self.nbr[r][I]] - m.C[self._rowcells(r, I)]), r, "deltaO", "deltaN",
+                         signed=True)
 
     corr = property(lambda self: self.slot_corr(slice(0, self.nCells)))
     dself = property(lambda self: self.slot_dself(slice(0, self.nCells)))
