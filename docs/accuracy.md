@@ -487,8 +487,19 @@ rho 3.6e-15, k 1.1e-13, epsilon 7.8e-14, nut 2.5e-13, alphat 3.2e-13). The bar i
 Four wrong pieces fail it: SIMPLE's corrector for SIMPLEC, the pressure equation without the convection of p, an
 inlet velocity from each face's density, and a Sutherland temperature of 110.4 K for 116 K. The same comparison with
 `transonic no`, with and without `consistent`, and over the first two iterations from the tutorial's uniform start,
-reads 5e-13 or less. This is the host solver: the case is not yet graded on the device or on its full 112,000-cell
-mesh.
+reads 5e-13 or less.
+
+**squareBend, the tutorial's mesh.** On its own 112,000 cells, from the shipped start and at 1e-14 linear tolerances
+on both sides, the first 12 iterations agree with OpenFOAM to 1.6e-9 of each field's scale or better (worst: nut at
+iteration 2; 4.8e-11 at iteration 12).
+
+**squareBend as shipped needs a tighter relTol on the host.** The tutorial solves every equation with GAMG to
+`relTol 0.1`. The host solver uses Krylov methods, and a Krylov solve stopped that early leaves k negative where it
+is small (k spans four decades in this case): k is bounded from iteration 5 and the run diverges at iteration 24.
+`relTol 0.01` fails the same way. With `relTol 1e-6`, `tolerance 1e-12` and `maxIter 20000` in `system/fvSolution`
+the run converges as OpenFOAM's does: at iteration 100, where both are still converging (residual of e 3e-3), the
+fields differ from OpenFOAM's shipped run by 0.1 % to 0.5 % rms of their scale (U 9.8e-4, p 3.1e-3, T 9.0e-4,
+k 4.6e-3). The case does not run on the device yet.
 
 ## 8. Buoyant flow against OpenFOAM v2412 (buoyantSimpleFoam, buoyantCavity)
 

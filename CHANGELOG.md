@@ -11,7 +11,9 @@ All notable changes to this project are documented here. The format follows
   k-epsilon with a variable density, `turbulentMixingLengthDissipationRateInlet`, heRhoThermo and Sutherland
   transport. One iteration from OpenFOAM v2412's own state reads OpenFOAM to 3e-13 in fp64 (bar 1e-9), and SIMPLE
   for SIMPLEC, a pressure equation without the convection of p, a per-face inlet velocity or a wrong Sutherland
-  temperature each fail it (`tests/test_square_bend.py`). Not yet graded on the device.
+  temperature each fail it (`tests/test_square_bend.py`). On the tutorial's 112,000-cell mesh the first 12 iterations
+  agree to 1.6e-9. As shipped (`relTol 0.1`) the host run diverges; it needs `relTol 1e-6` (docs/accuracy.md
+  section 7). Not on the device yet.
 
 ### Changed
 - `inletOutlet` and `pressureInletOutletVelocity` patches now count as fixing their value in the flux correction of
