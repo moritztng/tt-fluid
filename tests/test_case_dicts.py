@@ -214,3 +214,15 @@ def test_a_coupled_solve_states_one_tolerance_per_component():
     assert _scalar(["(", "1e-05", "1e-05", "1e-05", ")"]) == 1e-5 and _scalar(["0.1"]) == 0.1 and _scalar(None, 2.0) == 2.0
     with pytest.raises(NotImplementedError, match="per component"):
         _scalar(["(", "1e-05", "1e-06", "1e-05", ")"])
+
+
+def test_include_case_tags(tmp_path):
+    """#include "<constant>/..." and `#remove ( a b )` (rhoPimpleFoam/RAS/annularThermalMixer)."""
+    (tmp_path / "constant").mkdir()
+    (tmp_path / "0").mkdir()
+    (tmp_path / "constant" / "caseSettings").write_text("val 42;\n")
+    f = tmp_path / "0" / "p"
+    f.write_text('#include "<constant>/caseSettings"\nx $val;\n#remove ( val )\n')
+    d = foamio.read_dict(f, case=tmp_path)
+    assert d["x"] == ["42"]
+
