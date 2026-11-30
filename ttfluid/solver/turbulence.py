@@ -968,8 +968,9 @@ class RealizableKE(KEpsilon):
 
     def _nut(self, g, k, epsilon):
         S2, S3, W2 = _rke_invariants(g)
-        W = (2.0 * np.sqrt(2.0)) * S3 / (np.sqrt(S2) * S2 + self._small())
-        As = np.sqrt(6.0) * _cos_third_acos(np.minimum(np.maximum(np.sqrt(6.0) * W, -1.0), 1.0))   # sqrt 6 cos(phis)
+        # Python floats, not np.float64 scalars: numpy 2 promotes a float32 array times np.float64 to float64
+        W = 8.0 ** 0.5 * S3 / (np.sqrt(S2) * S2 + self._small())
+        As = 6.0 ** 0.5 * _cos_third_acos(np.minimum(np.maximum(6.0 ** 0.5 * W, -1.0), 1.0))   # sqrt 6 cos(phis)
         Us = np.sqrt(S2 / 2.0 + W2)
         return 1.0 / (self.A0 + As * Us * k / epsilon) * (k * k) / epsilon
 
