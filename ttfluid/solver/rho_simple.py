@@ -273,6 +273,7 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         if self.pref is not None:      # setReference to the value p_rgh has in pRefCell
             hot[int(np.argmax(self.pref[0]))] = 1.0
         self._hot = hot
+        self.level = self.p_offset != 0      # a gauge pressure follows the level of a closed volume
 
     @staticmethod
     def device_level(case):
@@ -313,6 +314,17 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         pt.internal = p.internal + self.rho * self.gh + shift
         for k, b in pt.bc.items():
             b.value = p.bc[k].value + self.rho_b[k] * self.gh_b[k] + shift
+
+    def _add_level(self, a, fields=True):
+        """Moves `a` of the pressure from the solved field into the level. A closed volume's pressure climbs with its
+        temperature (hundreds of Pa in buoyantCavity) while p_rgh spans about 1 Pa: single precision keeps the
+        climb in the scalar."""
+        self.p_offset = self.thermo.p_offset = float(self.ops.dtype(self.p_offset + a))
+        if fields:
+            p = self.p
+            p.internal = p.internal - a
+            for b in p.bc.values():
+                b.value = b.value - a
 
     def solve_momentum(self, UEqn, res, name="U"):
         """momentumPredictor no: U comes from the pressure equation."""
@@ -355,9 +367,15 @@ class BuoyantSimpleFoam(RhoSimpleFoam):
         U.internal[:] = HbyA + rAU[:, None] * ops.reconstruct(phig - flux, rhorAUf)
         U.internal[:, ~m.solutionD] = 0.0
         U.correct_bc()
+        closed = self.pref is not None
+        if closed and self.level:      # p_rgh is held less its value in the reference cell
+            self._add_level(float(np.sum(self._hot * p.internal)))
         self._set_p()
-        if self.pref is not None:      # closed volume: the level that holds the initial mass, then p_rgh follows
+        if closed:      # closed volume: the level that holds the initial mass, then p_rgh follows
             V, pt = m.V, th.p
             shift = (self.initialMass - np.sum(th.psi * (pt.internal + self.p_offset) * V)) / np.sum(th.psi * V)
-            self._set_p(shift)
-            self._set_p_rgh()
+            if self.level:
+                self._add_level(float(shift), fields=False)
+            else:
+                self._set_p(shift)
+                self._set_p_rgh()
