@@ -378,7 +378,10 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     sol = read_dict(case / "system/fvSolution")
     if transient:
         alg = sol.get("PIMPLE" if app == "pimpleFoam" else "PISO", {})
-        if _words(alg.get("turbOnFinalIterOnly", "true")) not in _TRUE:
+        # the model is corrected once per time step: the same thing unless there are outer correctors and a model
+        from .simple import turbulence_model
+        if (_words(alg.get("turbOnFinalIterOnly", "true")) not in _TRUE and app == "pimpleFoam"
+                and int(_words(alg.get("nOuterCorrectors", "1"))) > 1 and turbulence_model(case) != "laminar"):
             out.append(("system/fvSolution", f"{'PIMPLE' if app == 'pimpleFoam' else 'PISO'} turbOnFinalIterOnly",
                         _words(alg["turbOnFinalIterOnly"]), "true"))
     # relaxationFactors: the equation factors are applied, and in simpleFoam the field factor of p (it relaxes no

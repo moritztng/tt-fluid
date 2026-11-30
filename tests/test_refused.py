@@ -203,7 +203,6 @@ TRANSIENT_ENTRIES = [
     (SCHEMES, "default         orthogonal;", "default         corrected;", "laplacianSchemes default Gauss linear orthogonal"),
     (SCHEMES, "Gauss linear orthogonal;", "Gauss linear limited 0.5;", "laplacianSchemes default Gauss linear limited 0.5"),
     ("system/fvSolution", "PISO\n", "relaxationFactors { fields { p 0.3; } }\nPISO\n", "relaxationFactors fields p 0.3"),
-    ("system/fvSolution", "PISO\n{", "PISO\n{ turbOnFinalIterOnly no;", "PISO turbOnFinalIterOnly no"),
     ("constant/fvOptions", None, "porous { type explicitPorositySource; selectionMode cellZone; cellZone z; }",
      "porous type explicitPorositySource"),
     ("constant/MRFProperties", None, "MRF1 { cellZone rotor; active yes; origin (0 0 0); axis (0 0 1); omega 10; }",
@@ -225,6 +224,20 @@ def test_transient_tutorial_and_backward_are_not_refused(tmp_path):
     from ttfluid.solver.supported import refusals
     assert refusals(REPO / "cases" / "cavity") == []
     assert refusals(_cavity(tmp_path, SCHEMES, "Euler;", "backward;")) == []
+
+
+def test_turb_on_final_iter_only_is_refused_only_where_it_changes_the_run(tmp_path):
+    """`turbOnFinalIterOnly no` corrects the turbulence model in every outer corrector. The solver corrects it once
+    per time step, which is the same run with one outer corrector or a laminar model (planarPoiseuille's form)."""
+    from ttfluid.solver.supported import refusals
+    case = _cavity(tmp_path, "system/controlDict", "icoFoam", "pimpleFoam")
+    named = lambda: [k for _, k, *_ in refusals(case) if "turbOnFinalIterOnly" in k]
+    sol, model = case / "system/fvSolution", case / "constant/turbulenceProperties"
+    text = sol.read_text()
+    for outer, ras, want in ((1, True, []), (2, False, []), (2, True, ["PIMPLE turbOnFinalIterOnly"])):
+        sol.write_text(text + f"\nPIMPLE {{ nOuterCorrectors {outer}; turbOnFinalIterOnly no; }}\n")
+        model.write_text("simulationType RAS;\nRAS { RASModel kEpsilon; turbulence on; }\n" if ras else "simulationType laminar;\n")
+        assert named() == want, (outer, ras)
 
 
 def test_field_average_is_read_in_a_transient_case_and_must_resolve(tmp_path):
