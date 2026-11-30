@@ -87,6 +87,10 @@ class FaceOps:
         i = m.nonOrthDeltaCoeffs * (x[n] - x[o]) + fvm.nonorth_correction(field, g)
         return Surf(i, {k: b.snGrad() for k, b in field.bc.items()})
 
+    def per(self, s, f):
+        """s / f of two face fields."""
+        return Surf(s.i / f.i, {k: v / f.b[k] for k, v in s.b.items()})
+
     def surface_integrate(self, s):
         return fvc.surface_integrate(self.mesh, s.i, s.b)
 
@@ -491,6 +495,10 @@ class EllOps:
             del c
             out[r] = np.where(e.boundary[r], self._bslots_rows(gb, r), np.where(e.internal[r], i, 0))
         return out
+
+    def per(self, s, f):
+        """s / f per slot; a row's unused slots, where both are 0, stay 0."""
+        return s / np.where(_b(self.e.mask, f), f, 1)
 
     def surface_integrate(self, s):
         return self.rowsum(s) / _b(self.e.V, s[:, 0])

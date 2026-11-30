@@ -66,3 +66,21 @@ def test_force_coefficients_of_a_state_match_openfoam():
     assert abs(c["Cl"]) < 1e-11
     s.thermo.mu_b = {k: 0.0 * v for k, v in s.thermo.mu_b.items()}
     assert abs(_coeffs(s)["Cd"] / 1.7103069899660813e-03 - 1) > 0.01
+
+
+def test_the_volumetric_flux_is_finite_on_a_mesh_with_unused_slots():
+    """A cell with fewer faces than the widest one has unused slots, where a mass flux and an interpolated density
+    are both 0. ops.per leaves them 0; the plain quotient is 0 / 0 there and the row sum is not finite."""
+    from ttfluid.solver.mesh import Mesh
+    from ttfluid.solver.ops import EllOps
+    ops = EllOps(Mesh(DATA / "pipeCyclic"))
+    assert ops.e.padding > 0.1
+    n = ops.e.nCells
+    rho = 1.0 + 0.1 * np.sin(np.arange(n))
+    U = np.stack([np.cos(np.arange(n)), np.zeros(n), np.ones(n)], 1)
+    rhof = ops.interp(rho)
+    phi = rhof * ops.flux(U, ops.cells_on(U))
+    got = ops.surface_integrate(ops.per(phi, rhof))
+    assert np.allclose(got, ops.surface_integrate(ops.flux(U, ops.cells_on(U))), rtol=0, atol=1e-12 * np.abs(got).max())
+    with np.errstate(invalid="ignore"):
+        assert not np.isfinite(ops.surface_integrate(phi / rhof)).all()
