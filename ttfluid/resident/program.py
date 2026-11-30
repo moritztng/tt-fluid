@@ -334,6 +334,11 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     for name, get, put, sp in holders:
         put(wrap(name, get(), sp))
 
+    for pname, b in solver.U.bc.items():
+        if hasattr(b, "start"):
+            # the patch value is a new random draw every time step; the traced program holds patch values as constants
+            raise NotImplementedError(f"{solver.case.path}: 0/U patch {pname} type turbulentInlet runs on the CPU "
+                                      "solver only; the device program has no random inlet yet")
     if getattr(solver, "adjust", False):
         # the Courant number is a maximum over all cells, and the Machine's cross-core reduction is a sum
         # (machine._lower, "reduce"); the time step would then be carried like the step counter (krylov.Var)

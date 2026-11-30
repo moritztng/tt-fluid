@@ -369,6 +369,55 @@ class FlowRateInletVelocity(FixedValue):
             self.updated = True
 
 
+class TurbulentInlet(FixedValue):
+    """turbulentInlet: once per time index the patch value moves a fraction alpha towards the reference plus uniform
+    noise, U = (1 - alpha) U + alpha (ref + rmsCorr (r - 0.5) fluctuationScale |ref|), rmsCorr =
+    sqrt(12 (2 alpha - alpha^2)) / alpha. The noise is OpenFOAM's Random (seed 0): a 48-bit linear congruential
+    generator from which every number in [0, 1) takes two 31-bit draws, three numbers a face in x, y, z order, so
+    the patch values are OpenFOAM's own on one process. The first update is at time index 0 (`start`), before the
+    first step. Vector fields only."""
+
+    def __init__(self, field, patch, entry):
+        super().__init__(field, patch, entry)
+        if field.width != 3:
+            raise NotImplementedError(f"turbulentInlet patch {patch.name} of {field.name}: vector fields only")
+        ref = entry.get("referenceField")
+        if ref is None:
+            raise ValueError(f"turbulentInlet patch {patch.name} of {field.name} has no referenceField")
+        self.ref = np.broadcast_to(np.asarray(ref, float), self.value.shape).copy()
+        num = lambda v: [float(x) for x in (v if isinstance(v, (list, tuple, np.ndarray)) else str(v).split())
+                         if _isnum(x) and str(x).strip("()")]
+        self.scale = np.asarray(num(entry["fluctuationScale"])).reshape(3)
+        self.alpha = num(entry.get("alpha", 0.1))[0]
+        self.state = (int(num(entry.get("seed", 0))[0]) << 16) + 0x330E
+        self.index = -1
+        if entry.get("value") is None:
+            self.value = self.ref.copy()
+
+    def _random(self):
+        x, out = self.state, np.empty(self.value.size)
+        for i in range(out.size):
+            x = (0x5DEECE66D * x + 0xB) & 0xFFFFFFFFFFFF
+            lo = x >> 17
+            x = (0x5DEECE66D * x + 0xB) & 0xFFFFFFFFFFFF
+            out[i] = (lo + (x >> 17) * 2.0 ** 31) / 2.0 ** 62
+        self.state = x
+        return out.reshape(self.value.shape)
+
+    def start(self):
+        self.update_coeffs()
+
+    def update_coeffs(self):
+        index = getattr(self.field, "time_index", 0)
+        if index == self.index:
+            return
+        self.index = index
+        a = self.alpha
+        rms = np.sqrt(12 * (2 * a - a * a)) / a
+        mag = np.sqrt((self.ref ** 2).sum(1))[:, None]
+        self.value = (1 - a) * self.value + a * (self.ref + rms * (self._random() - 0.5) * self.scale * mag)
+
+
 class TotalPressure(FixedValue):
     """totalPressure, incompressible (psi none, rho the kinematic default): p = p0 where the flux leaves and
     p0 - |U|^2 / 2 where it enters, U the velocity's patch value. A fixed value that OpenFOAM recomputes in
@@ -466,6 +515,7 @@ REGISTRY = {
     "pressureInletOutletVelocity": PressureInletOutletVelocity,
     "totalPressure": TotalPressure,
     "flowRateInletVelocity": FlowRateInletVelocity,
+    "turbulentInlet": TurbulentInlet,
     "surfaceNormalFixedValue": NormalFixedValue,
     "uniformNormalFixedValue": NormalFixedValue,
     "fixedValue": FixedValue,
