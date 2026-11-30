@@ -159,6 +159,7 @@ class InterFoam(PimpleFoam):
         hRef = _scalar(read_dict(c.path / "constant/hRef")["value"]) if (c.path / "constant/hRef").exists() else 0.0
         gmag = np.linalg.norm(self.g)
         ghRef = float(self.g @ np.abs(self.g)) / gmag * hRef if gmag > SMALL else 0.0
+        self.ghRef = ghRef
         self.gh = m.C @ self.g - ghRef
         self.ghf = ops.face_scalar((m.Cf @ self.g)[:m.nInternalFaces] - ghRef,
                                    {p.name: p.Cf @ self.g - ghRef for p in m.patches if p.type not in NO_BC})
@@ -231,6 +232,17 @@ class InterFoam(PimpleFoam):
 
     def fields(self):
         return [self.U, self.p_rgh, self.alpha] + (self.turb.fields() if self.turb is not None else [])
+
+    def forces(self, patches, CofR=(0.0, 0.0, 0.0)):
+        """The forces function object on `patches`: p = p_rgh + rho gh on the patch, and the stress rho (nu + nut)
+        dev2(grad U) with the mixture's density and viscosity there. Returns forces.forces' sums (Fp, Fv, Mp, Mv)."""
+        from types import SimpleNamespace as NS
+        from .forces import forces
+        m = self.mesh
+        rho = {k: self.rho.bc[k].value for k in patches}
+        p = NS(bc={k: NS(value=self.p_rgh.bc[k].value + rho[k] * (m.patch[k].Cf @ self.g - self.ghRef)) for k in patches})
+        nut = {k: self.turb.nut.bc[k].value if self.turb is not None else np.zeros(m.patch[k].size) for k in patches}
+        return forces(m, p, self.U, nut, {k: self._nu(k) for k in patches}, patches, CofR, rho=rho)
 
     # ---- the mixture -----------------------------------------------------------------------------------------
     def _alpha_b(self):

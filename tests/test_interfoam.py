@@ -431,6 +431,27 @@ def test_phase_mean_outlet_and_variable_height_inflow(tmp_path, arm):
     assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
 
 
+@pytest.mark.parametrize("arm", [None, "p_rgh for p", "laminar stress"])
+def test_forces_on_a_wall_of_the_two_phase_flow(tmp_path, arm):
+    """OpenFOAM's forces function object on lowerWall of the through flow (total, pressure, viscous per step in the
+    reference's `force`): p = p_rgh + rho gh and the stress of the mixture with the eddy viscosity. Either left out
+    misses the bar."""
+    ref = np.load(DATA / "damBreak_lts_outlet_v2412.npz")
+    s = InterFoam(_outlet_case(tmp_path), log=lambda *a: None, backend="ell")
+    worst = 0.0
+    for i, t in enumerate(("1.2", "2.2", "3.2")):
+        s.time_scale = lambda t=t: (setattr(s, "rDeltaT", ref[f"{t}/rDeltaT"]), s.rDeltaT)[1]
+        s.step()
+        if arm == "p_rgh for p":
+            s.g = 0.0 * s.g
+        elif arm == "laminar stress":
+            s.turb.nut.bc["lowerWall"].value[:] = 0.0
+        F = s.forces(["lowerWall"], (0.1, 0.0, 0.2))
+        want = ref["force"][i]
+        worst = max(worst, maxrel(F["Fp"], want[3:6]), maxrel(F["Fv"], want[6:9]), maxrel(F["Fp"] + F["Fv"], want[:3]))
+    assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
+
+
 def test_two_phase_transport_and_other_models_are_refused(tmp_path):
     from ttfluid.solver.supported import Refused
     case = _sst_case(tmp_path)
