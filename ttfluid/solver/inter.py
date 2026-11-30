@@ -385,6 +385,7 @@ class InterFoam(PimpleFoam):
             bar = ops.face_average(ops.interp(self.alpha.internal, self._alpha_b()))
             lo, hi = self.alphaSpread
             r = np.maximum(r, ((bar >= lo) & (bar <= hi)) * ops.sum_mag(self.phi) / ((2.0 * self.maxAlphaCo) * V))
+        self.raw_range = None if self.damp_w is not None else (float(r.min()), float(r.max()))   # untraced only
         if self.smoothing and self.smoothing_coeff < 1:
             r, self.smooth_sweeps = smooth(ops, r, self.smoothing_coeff, self.n_smooth)
         if self.damping_coeff < 1:      # damp_w: 0 in a run's first two steps, then 1 (the device program's counter)
@@ -392,6 +393,20 @@ class InterFoam(PimpleFoam):
             r = np.maximum(r, (w * (1.0 - self.damping_coeff)) * self.rDeltaT)
         self.rDeltaT = r
         return r
+
+    def smooth_bound(self, growth=4.0):
+        """Sweeps that take the rDeltaT smoothing to its end from any field whose largest value is at most `growth`
+        times this state's: a raised cell is its source's value / (1 + coeff) ** hops, and no cell is below
+        1 / maxDeltaT, so the wave dies after log(max / min) / log(1 + coeff) hops. The device program runs a fixed
+        count (a sweep past the end changes nothing); a run whose local Courant number grows past the allowance has
+        to be traced again from its later state."""
+        state, n = self.rDeltaT, self.n_smooth
+        self.n_smooth = 0
+        try:
+            InterFoam.time_scale(self)
+        finally:
+            self.rDeltaT, self.n_smooth = state, n
+        return int(np.ceil(np.log(growth * self.raw_range[1] * self.maxDeltaT) / np.log(1.0 + self.smoothing_coeff))) + 1
 
     def _fit_write(self):
         """Time::adjustDeltaT: a whole number of steps to the next write time, the step at most doubled or cut to a fifth."""

@@ -365,6 +365,8 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
                 holders.append((f"U.{pname}.rng{j}", (lambda b=b, j=j: b.small[j]),
                                 (lambda v, b=b, j=j: b.small.__setitem__(j, v)), pspace[pname]))
     damped = getattr(solver, "lts", False) and solver.damping_coeff < 1
+    if getattr(solver, "lts", False) and solver.smoothing and solver.smoothing_coeff < 1 and solver.n_smooth is None:
+        solver.n_smooth = solver.smooth_bound()   # a traced program has no data-dependent loop exit here
     counted = bool(getattr(solver, "averages", None)) or getattr(solver, "ddt", None) == "backward" or damped
     if counted:
         # the steps done over all runs: the weight of the means and backward's second-order part hang on it, and a

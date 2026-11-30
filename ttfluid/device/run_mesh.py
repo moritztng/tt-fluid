@@ -77,10 +77,11 @@ ap.add_argument("--red2", type=int, default=-1, help="two-stage reductions: -1 a
 ap.add_argument("--emuonly", action="store_true", help="CPU only: lower and emulate, print the last row")
 ap.add_argument("--devsim", action="store_true", help="with --emuonly: run the encoded streams through the protocol simulator "
                 "(ttfluid/resident/devsim.py, token depth 64) to catch a deadlock or a token count mismatch before the device does")
-ap.add_argument("--broken-arm", choices=["ddt-old", "no-compression", "no-limiter"],
+ap.add_argument("--broken-arm", choices=["ddt-old", "no-compression", "no-limiter", "no-sst", "no-smoothing"],
                 help="accuracy control, never a result: the program is traced with the old-time value dropped from every time "
                 "derivative (ddt-old), or interFoam without its interface-compression flux or without the MULES limiter, and "
-                "its fields must then FAIL the comparison with OpenFOAM")
+                "its fields must then FAIL the comparison with OpenFOAM; no-sst: a turbulent interFoam case traced laminar; "
+                "no-smoothing: a localEuler case without the smoothing of its local time step")
 ap.add_argument("--emu-check", action="store_true", help="memu checks every read against the register its tile holds (and wplace 2 overlaps)")
 ap.add_argument("--ref", help="emulator reference file: --emuonly writes it, a device run reads it instead of emulating, so the "
                 "emulator (minutes at 576+ cores) runs outside the chip locks and their bound")
@@ -445,6 +446,14 @@ else:
                 from ttfluid.solver.inter import InterFoam
                 setattr(InterFoam, {"no-compression": "compress", "no-limiter": "limit"}[a.broken_arm], False)
                 print(f"BROKEN ARM {a.broken_arm}: this run is a control and must fail its accuracy gate", flush=True)
+            if a.broken_arm == "no-smoothing":
+                from ttfluid.solver.inter import InterFoam
+                InterFoam.smoothing = False
+                print("BROKEN ARM no-smoothing: this run is a control and must fail its accuracy gate", flush=True)
+            if a.broken_arm == "no-sst":
+                import ttfluid.solver.inter as inter
+                inter.turbulence_model = lambda path: "laminar"
+                print("BROKEN ARM no-sst: this run is a control and must fail its accuracy gate", flush=True)
             with ST("case"):
                 s = SimpleFoam(a.case, backend="ell", dtype=np.float32, log=lambda *x: None,
                                ell_order=ELL_ORDER)
