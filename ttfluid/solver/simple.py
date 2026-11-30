@@ -146,7 +146,8 @@ class SimpleFoam:
         self.mesh = m = case_mesh(self.case.path, merge_patches)
         for q in m.patches:     # coupled patches whose faces do not match one to one need interpolation weights
             if q.type in ("cyclicAMI", "cyclicACMI", "cyclicSlip", "mixingPlane", "wedge"):
-                raise NotImplementedError(f"patch {q.name}: type {q.type} is not supported")
+                raise supported.Refused(self.case.path, [("constant/polyMesh/boundary", f"{q.name} type", q.type,
+                                                          "patch | wall | empty | symmetry | symmetryPlane | cyclic")])
         self.log = log
         self.matrix_hook = None
         self.ops = EllOps(m, dtype, ell_order, chunk=chunk) if backend == "ell" else FaceOps(m, dtype)

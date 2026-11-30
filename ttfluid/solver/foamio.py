@@ -293,12 +293,24 @@ def _expand_value(tokens, scope, ctx):
         m = _VAR.fullmatch(t) if t.startswith("$") else None
         if m:
             v = _lookup_tokens(scope, m.group(1), ctx)
-            if isinstance(v, FoamDict):
-                raise ValueError(f"{t}: a dictionary used as a value")
-            out.extend(v)
+            if isinstance(v, FoamDict):      # `U { $meanOnly; }` in a list: the dictionary's entries are merged in
+                if tokens[i + 1:i + 2] != [";"]:
+                    raise ValueError(f"{t}: a dictionary used as a value")
+                out.extend(_dict_tokens(v))
+                i += 1
+            else:
+                out.extend(v)
         else:
             out.append(_expand_string(t, scope, ctx) if "$" in t else t)
         i += 1
+    return out
+
+
+def _dict_tokens(d):
+    """A dictionary back as the tokens of its entries."""
+    out = []
+    for k, e in d.items():
+        out += [k, "{", *_dict_tokens(e), "}"] if isinstance(e, FoamDict) else [k, *e, ";"]
     return out
 
 

@@ -102,6 +102,14 @@ def test_verbatim_code_block():
     assert d["f"]["a"]["codeData"] == ["#{ int x; struct s { int y; }; #}"]
 
 
+def test_dictionary_named_in_a_list_entry_is_merged():
+    """`U { $meanOnly; }` inside a list (rhoSimpleFoam/gasMixing/injectorPipe): the entries of meanOnly, in place."""
+    d = foamio.parse_dict_text("meanOnly { mean on; base time; } fields ( U { $meanOnly; } p { $meanOnly; window 2; } );")
+    assert d["fields"] == "( U { mean on ; base time ; } p { mean on ; base time ; window 2 ; } )".split()
+    with pytest.raises(ValueError, match="dictionary used as a value"):
+        foamio.parse_dict_text("a { b 1; } c $a 2;")
+
+
 def test_refuses_other_turbulence_models(tmp_path):
     """A case that asks for a model tt-fluid does not implement is refused, not silently run as another one."""
     import shutil
