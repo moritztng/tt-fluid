@@ -184,6 +184,8 @@ ap.add_argument("--hre", type=int, default=0, help="G > 0: a halo whose last gat
                 "instead of held in its slot (fewer finest halos live at once, more halo sends; Machine(hre=G))")
 ap.add_argument("--forces", default=None, metavar="FUNC", help="Cd/Cl of each outer iteration's incoming state in the history (result keys Cd_in, Cl_in), from the controlDict function FUNC (ttfluid.solver.forces.coeff_hook)")
 ap.add_argument("--phase", action="store_true", help="per-SIMPLE-phase device cycles (program.PHASES markers, CFD_PHASE): result key phase")
+ap.add_argument("--phase-levels", action="store_true", help="--phase with the multigrid cycle's coarse levels as phases p_l1, p_l2, p_l3 "
+                "(--amg-kind matched with --amg-shape; the markers split blocks, so compare the sum with a --phase run)")
 ap.add_argument("--cap", type=int, default=32, help="as run_vm.py: scratch cap, live one-tile values per fused run")
 ap.add_argument("--lsplit", type=int, default=0, help="1: a vector that holds an L1 colour across a Krylov loop it is not used in is parked in DRAM "
                 "for the loop, so the loop's own vectors take the colour (Machine(lsplit)); 2: also a colour holder the loop touches less often than "
@@ -318,6 +320,9 @@ t0 = time.time()
 LOWER = {k: getattr(a, k) for k in ("what", "n", "case", "mesh", "layout", "tiles", "l1", "red2", "strips", "fuse", "redm", "sched",
                                     "hoist", "jointred", "fold1", "fusepart", "gsplit", "wplace", "bcast", "cg1", "page", "tabstream",
                                     "bgather", "bscal", "bjoint", "cap")}
+if a.phase_levels:
+    a.phase = True
+    LOWER["phase_levels"] = True
 if a.phase:
     LOWER["phase"] = True
 if a.tsort:   # images and --save files from before the flag have unsorted tables, so 0 stays out of LOWER
@@ -432,7 +437,7 @@ else:
                     prog = synth(s, a.n)
                 elif a.amg:
                     assert a.layout == "rcb", "--amg: rcb (the owner below is Machine's rcb)"
-                    prog = build(s, a.n, phase=a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
+                    prog = build(s, a.n, phase=2 if a.phase_levels else a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
                                  amg_stack=a.amg_stack, amg_lag=a.amg_lag, amg_lag_warm=a.amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
                                  amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=VSHAPE)
                 else:
