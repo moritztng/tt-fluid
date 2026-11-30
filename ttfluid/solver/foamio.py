@@ -383,8 +383,15 @@ def _parse_dict(tokens, i, scope=None, ctx=None):
                     continue
             tokens[i:i] = _include_tokens(p)
             continue
-        if t in ("#inputMode", "#remove"):
+        if t == "#inputMode":
             i += 2
+            continue
+        if t == "#remove":
+            i += 1
+            if tokens[i] == "(":
+                while tokens[i] != ")":
+                    i += 1
+            i += 1
             continue
         quoted = t.startswith('"')
         key = t.strip('"')
