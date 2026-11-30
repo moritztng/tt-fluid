@@ -131,6 +131,44 @@ def smooth(ops, r, coeff, sweeps=None, tol=0.01):
     return r, n
 
 
+def smooth_wave(mesh, r, coeff, tol=0.01):
+    """fvc::smooth as serial OpenFOAM runs it, face by face (FaceCellWave over smoothData): faces hold values too, a
+    face or a cell takes a new value only when it is more than `tol` above what it holds, and the faces and cells
+    of a level are visited in list order. A host-side reference of `smooth` (whose sweeps take the row maximum and
+    so end up to a few tolerances away): a Python loop, not for the solver's loop."""
+    nI, own, nei = mesh.nInternalFaces, mesh.owner.tolist(), mesh.neighbour.tolist()
+    ratio, up = 1.0 + coeff, 1.0 + tol
+    cells = [[] for _ in range(mesh.nCells)]     # primitiveMesh::calcCells: the faces a cell owns, then its others
+    for f, c in enumerate(own):
+        cells[c].append(f)
+    for f, c in enumerate(nei):
+        cells[c].append(f)
+    cv, fv = np.asarray(r, float).tolist(), [None] * len(own)
+    o, n = np.asarray(r, float)[mesh.owner[:nI]], np.asarray(r, float)[mesh.neighbour]
+    faces = np.nonzero((o > ratio * n) | (n > ratio * o))[0].tolist()
+    for f in faces:
+        fv[f] = max(cv[own[f]], cv[nei[f]])
+    marked = set(faces)
+    while faces:
+        changed, seen = [], set()
+        for f in faces:
+            v = fv[f]
+            for c in ((own[f], nei[f]) if f < nI else (own[f],)):
+                if cv[c] != v and (cv[c] < 1e-300 or v > up * ratio * cv[c]):
+                    cv[c] = v / ratio
+                    if c not in seen:
+                        seen.add(c); changed.append(c)
+        faces, marked = [], set()
+        for c in changed:
+            v = cv[c]
+            for f in cells[c]:
+                if fv[f] is None or (fv[f] != v and (fv[f] < 1e-300 or v > up * fv[f])):
+                    fv[f] = v
+                    if f not in marked:
+                        marked.add(f); faces.append(f)
+    return np.asarray(cv, dtype=np.asarray(r).dtype)
+
+
 class InterFoam(PimpleFoam):
     """interFoam, laminar, static mesh, on the face backend or the cell-centric one (backend="ell")."""
 

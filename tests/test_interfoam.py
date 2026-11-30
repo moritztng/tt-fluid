@@ -533,3 +533,17 @@ def test_local_time_stepping_with_alpha_spreading_and_a_moving_mesh_are_refused(
     (case / "constant" / "dynamicMeshDict").write_text("FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\n")
     with pytest.raises(NotImplementedError, match="moving mesh"):
         open_case(case)
+
+
+@pytest.mark.parametrize("tol", [0.01, 0.0])
+def test_literal_wave_is_openfoams_time_scale(tmp_path, tol):
+    """fvc::smooth replayed face by face (`smooth_wave`, the host reference of the sweeps): OpenFOAM's field of the
+    through flow's first step. On DTCHull's own mesh it is serial OpenFOAM's in every cell (4e-16) where the sweeps
+    end up to 1.4 % away. Without the propagation tolerance it is another field."""
+    from ttfluid.solver import inter
+    ref = np.load(DATA / "damBreak_lts_outlet_v2412.npz")
+    s = InterFoam(_outlet_case(tmp_path), log=lambda *a: None, backend="ell")
+    s.smoothing = False
+    raw = s.time_scale()
+    off = np.abs(inter.smooth_wave(s.mesh, raw, s.smoothing_coeff, tol) / ref["1.2/rDeltaT"] - 1.0).max()
+    assert (off < 1e-12) if tol else (off > 1e-4), off
