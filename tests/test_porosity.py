@@ -102,6 +102,28 @@ def test_broken_arms_fail(tmp_path, ref, monkeypatch, arm, variant):
     assert worst(make(tmp_path, variant), ref, variant, its=(1,)) > 1e-6
 
 
+def ke_worst(tmp_path):
+    """The turned zone under k-epsilon with wall functions (the tutorial's own model), OpenFOAM's iteration 2."""
+    case = make(tmp_path, "rotF")
+    for f in ("0/k", "0/epsilon", "0/nut", "constant/turbulenceProperties"):
+        shutil.copy(case / f"{f}.kEpsilon", case / f)
+    s = SimpleFoam(case, backend="ell", log=lambda *a, **k: None)
+    s.iterate()
+    s.iterate()
+    r = np.load(DATA / "simpleCarPorousKE_v2412.npz")
+    fields = {"U": s.U, "p": s.p, **{n: getattr(s.turb, n) for n in ("k", "epsilon", "nut")}}
+    return max(np.abs(f.internal - r[f"2/{n}"]).max() / np.abs(r[f"2/{n}"]).max() for n, f in fields.items())
+
+
+def test_porous_zone_k_epsilon(tmp_path):
+    assert ke_worst(tmp_path) < 1e-9
+
+
+def test_k_epsilon_without_the_zone_fails(tmp_path, monkeypatch):
+    _no_zone(monkeypatch)
+    assert ke_worst(tmp_path) > 1e-3
+
+
 def test_unknown_source_is_refused(tmp_path):
     case = make(tmp_path, "shipped")
     f = case / "system/fvOptions"
