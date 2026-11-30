@@ -85,9 +85,12 @@ class EpsilonWallFunction(OmegaWallFunction):
 
     def check_blending(self, patch, entry):
         blend, low = entry.get("blending"), str(entry.get("lowReCorrection", "false"))
-        if blend not in (None, "stepwise") or low not in ("false", "off", "no", "0"):
-            raise NotImplementedError(f"epsilonWallFunction on patch {patch.name}: blending {blend!r} "
-                                      f"lowReCorrection {low}; implemented: stepwise without lowReCorrection")
+        bad = [(k, v) for k, v, ok in (("blending", blend, blend in (None, "stepwise")),
+                                       ("lowReCorrection", low, low in ("false", "off", "no", "0"))) if not ok]
+        if bad:
+            from .supported import Refused
+            raise Refused(patch.name, [("0/epsilon", f"{patch.name} {k}", v, "stepwise blending without lowReCorrection")
+                                       for k, v in bad])
 
 
 class NutkWallFunction(FixedValue):
