@@ -245,3 +245,25 @@ def test_backward_on_the_device_program(cavity, scheme, ok):
     err = max(maxrel(np.asarray(st[f], float).reshape(ref[f"0.025/{f}"].shape), ref[f"0.025/{f}"]) for f in ("U", "p"))
     print(scheme, err)
     assert (err < 5e-6) == ok and (ok or err > 1e-3)
+
+
+@pytest.mark.parametrize("ck,ok", [(None, True), ("0.1", False)])
+def test_les_smagorinsky_on_the_device_program(pitz_les, ck, ok):
+    """The traced program (fp32, emulator) after 2 steps against OpenFOAM's nut: the model is arithmetic on grad U,
+    no solve. The same program with another Ck is the control."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+
+    f = pitz_les / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    if ck:
+        f = pitz_les / "constant" / "turbulenceProperties"
+        f.write_text(f.read_text().replace("delta           cubeRootVol;", "delta cubeRootVol; SmagorinskyCoeffs { Ck %s; }" % ck))
+    s = PimpleFoam(str(pitz_les), backend="ell", dtype=np.float32, **QUIET)
+    me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    ref = np.load(DATA / "pitz_les" / "step2_v2412.npz")["nut"]
+    err = maxrel(np.asarray(me.state()["nut"], float).reshape(ref.shape), ref)
+    print(ck, err)
+    assert (err < 5e-4) == ok and (ok or err > 1e-2)
