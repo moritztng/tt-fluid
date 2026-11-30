@@ -1,0 +1,8 @@
+# line 2 (10:37Z..11:04Z): the 1x32 cells of line 1 that ran beside two foreign cores (orchestrator note 08:52Z), again;
+# a cell 1 probe (100 its, case PCG); NACA with p on DIC-PCG (its GAMG takes 361 cycles an iteration); cell 1 on GAMG
+cav1M 1 32 3 15
+cav8M 1 32 3 70
+naca 1 32 3 135
+small100 1 32 1 420
+nacaP 1 32 1 400
+smallG100 1 32 1 420

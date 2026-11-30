@@ -137,7 +137,7 @@ def cpu_best(out, names):
 
 
 def cpu_server(r):
-    """Cases of 1 M to 8 M cells on a quiet CPU server against a Galaxy: (case, CPU row, Galaxy row) each. Both
+    """Cases of 1 M to 8.7 M cells on a quiet CPU server against a Galaxy: (case, CPU row, Galaxy row) each. Both
     sides are the time of the solver loop for the same number of steps, without mesh read or lowering."""
     r = Path(r)
     tt, of = r / "tenstorrent", r / "openfoam"
@@ -159,6 +159,11 @@ def cpu_server(r):
          {"naca": "", "nacaP": "; p on DIC-PCG, which takes half the time of the tutorial's GAMG on this mesh"}, 32,
          max(runs("naca0012-1m/P1M.jsonl", "ms_device")) / 1e3,
          "derived: one case on one chip measured, 32 chips assumed to run 32 such cases in the same time"),
+        ("simpleFoam, HPC_motorbike Small, 800 iterations from potentialFoam", "motorbike-small-cpu",
+         {"smallG": "; p on GAMG, which takes 0.72x the time of the case's PCG on 100 iterations"}, 16,
+         batch_wall(tt / "galaxy-blackhole", ("glx7c", "lock3", "lock5")),
+         "measured: 16 cases at once, one per pair of chips, first launch to last exit (startup and lowering included), "
+         "mean of 3 batches"),
     ]
     out = []
     for case, d, names, n, s, how in cells:
@@ -201,7 +206,7 @@ def main():
         print(f"| {s['name']} | {s['capex']:,.0f} | {s['kw']:.2f} | {s['usd_h']:.3f} | {s['cases']} | {s['s_batch']:.2f} | "
               f"{s['s_case']:.4f} | {s['usd_case']:.7f} | {s['galaxy_advantage']:.2f}x | {s['how']} |")
     big = cpu_server(a.results)
-    print("\nAgainst a CPU server (1 M to 8 M cells)\n")
+    print("\nAgainst a CPU server (1 M to 8.7 M cells)\n")
     print("| case | system | $/h | cases at once | solver time s | s/case | $/case | Galaxy per $ advantage | how |")
     print("|---|---|---|---|---|---|---|---|---|")
     for case, *pair in big:
