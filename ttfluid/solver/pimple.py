@@ -26,7 +26,8 @@ def field_averages(control, known=("U", "p")):
             on = lambda k: e.get(k, "off") in ("on", "yes", "true")
             if name not in known or e.get("base", "time") != "time" or "window" in e:
                 raise NotImplementedError(f"system/controlDict functions {fo}: fieldAverage of {name} with "
-                                          f"{' '.join(tok[i + 2:j])} (implemented: U and p, base time, no window)")
+                                          f"{' '.join(tok[i + 2:j])} (implemented: {' and '.join(known)}, base time, "
+                                          "no window)")
             out[name] = (on("mean"), on("prime2Mean"))
             i = j + 1
     return out
@@ -107,6 +108,13 @@ class PimpleFoam(SimpleFoam):
         f = self.maxCo / (self.courant() + SMALL)            # setDeltaT.H
         self.deltaT = min(min(min(f, 1.0 + 0.1 * f), 1.2) * self.deltaT, self.maxDeltaT)
 
+    def _ddt(self, f, rDeltaT, old, c):
+        """fvm::ddt(f): c f / deltaT against `old`, the old levels with their coefficients folded in."""
+        return self.ops.ddt(f, rDeltaT, old, c)
+
+    def before_momentum(self, rDeltaT):
+        """What an outer corrector transports before its momentum equation: nothing here, interFoam's alpha."""
+
     def step(self):
         ops, U, turb = self.ops, self.U, self.turb
         res = {}
@@ -127,7 +135,7 @@ class PimpleFoam(SimpleFoam):
             old = {n: x - c00 * x00[n] for n, x in old.items()}
             phiCorr = phiCorr - c00 * (phi00 - ops.flux(x00["U"], U00b))
         ddt_corr = coupling * rDeltaT * phiCorr
-        ddt = lambda f: ops.ddt(f, rDeltaT, old[f.name], c)
+        ddt = lambda f: self._ddt(f, rDeltaT, old[f.name], c)
         if turb is not None:
             turb.ddt = ddt
         ico = self.application == "icoFoam"
@@ -136,6 +144,7 @@ class PimpleFoam(SimpleFoam):
             final = outer == self.nOuter - 1
             Uname = "UFinal" if final and pimple else "U"
             self._phase("mom")
+            self.before_momentum(rDeltaT)
             UEqn = self.momentum(res, stress=not ico)
             UEqn += ddt(U)
             if not ico:
@@ -144,7 +153,7 @@ class PimpleFoam(SimpleFoam):
                 self.solve_momentum(UEqn, res, Uname)
             for corr in range(self.nCorr):
                 last = final and corr == self.nCorr - 1
-                self.correct_pressure(UEqn, res, ddt_corr, "pFinal" if last else "p")
+                self.correct_pressure(UEqn, res, ddt_corr, self.p.name + "Final" if last else self.p.name)
             if turb is not None and final:
                 self._phase("turb_asm")
                 res.update(turb.correct(self.phi, self._solve_turb))
