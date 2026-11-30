@@ -13,13 +13,66 @@ All notable changes to this project are documented here. The format follows
   does not implement, with one error naming every such entry by file, key and value. Before, a gradient scheme given
   as `default`, the laplacian, snGrad and interpolation schemes, `ddtSchemes`, `nNonOrthogonalCorrectors`,
   `momentumPredictor no`, a non-Newtonian `transportModel` and every fvOption other than `velocityDampingConstraint`
-  were read past and the case ran as something else. An fvOption with `active no` is now skipped, and a convection
+  were read past and the case ran as something else. A field relaxation factor (`relaxationFactors.fields`, or a
+  factor written flat) is refused too: only `equations` is applied, so such a case ran with its pressure unrelaxed. An fvOption with `active no` is now skipped, and a convection
   scheme is found through `divSchemes default` as in OpenFOAM.
 - `controlDict` function objects: the ones that only write output are skipped and named in one line, also when
   their own includes or variables do not resolve without an OpenFOAM installation (windAroundBuildings stopped
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
+### Fixed
+- k-omega SST beside a `slip`, `symmetry` or `zeroGradient` patch of `nut`: the patch value of nut is the cell's
+  value, as OpenFOAM's `correctBoundaryConditions` leaves it. tt-fluid computed it from the SST formula with the
+  patch's own strain rate, as on a calculated patch. On pitzDaily with its upper wall turned into a slip patch the
+  third iteration was off by 6e-2 in velocity and now agrees with OpenFOAM v2412 to 4e-11. HPC_motorbike is not affected: its
+  velocity slips on the sides and the roof, but its `nut` there is `calculated`, and the lowered Small image is
+  byte-identical with and without the change.
+- A `symmetry` patch gave a velocity gradient that differed from OpenFOAM's: on a symmetry patch OpenFOAM's `grad(U)`
+  carries a symmetry patch field, the tensor (T + R T R)/2 with R = I - 2nn, and tt-fluid used the cell's tensor as on
+  a plain patch. Velocity was off by 2.4e-3 from the second iteration on a 500-cell sheared channel; it now agrees to
+  4e-13. Cases without a symmetry patch are unchanged. `symmetryPlane`, listed as supported, was not readable as a
+  boundary condition and now is, with the one normal of the plane.
+
 ### Added
+- `gradSchemes default cellLimited Gauss linear <k>`: every gradient of the case is limited, the pressure gradient
+  included. Three laminar iterations on the sheared channel agree with OpenFOAM v2412 to 4e-13, and two k-omega SST
+  iterations on pitzDaily with a symmetry patch to 1e-10 (the gradients of p, k and omega limited too); limiting the
+  velocity gradient alone fails against both runs. On one Blackhole chip three iterations of that pitzDaily case
+  follow the fp32 CPU solver to 1.6 % in the residuals; a converged run on a card has not been compared with OpenFOAM.
+- A gradient scheme under a name of its own (`limited cellLimited Gauss linear 1; grad(U) $limited;` with
+  `linearUpwind limited`, as windAroundBuildings writes it) is read; before, the name itself was refused. linearUpwind
+  on a name whose scheme is not the field's own stays refused. The windAroundBuildings tutorial loads unmodified: two of
+  its iterations agree with OpenFOAM v2412 to 2e-10 on the CPU reference solver, and with the limiter read as plain
+  `Gauss linear` they fail.
+- `fixedMean` under `relaxationFactors { fields { p } }`: the patch value is relaxed with the cells, as OpenFOAM's
+  `p.relax()` does. With p relaxed at 0.3 two iterations agree with OpenFOAM v2412 to 2e-10; with the patch left out
+  of the relaxation the run is off by 7e-3. A field factor on any name but p is refused by name.
+- The limited and uncorrected laplacians, the symmetry patch, `ddtSchemes default Euler`, `kLowReWallFunction` and
+  the two turbulence inlets now sit in what the RAS models share, so k-epsilon, realizable k-epsilon and
+  Spalart-Allmaras take them as k-omega SST does. k-epsilon beside a symmetry patch with `limited corrected 0.33`
+  agrees with OpenFOAM v2412 to 6e-12 over two iterations; solved as plain `corrected` it is off by 7e-3.
+  `epsilonWallFunction` with a blending other than `stepwise`, or with `lowReCorrection`, is refused by name.
+- The conicalDiffuser dictionaries are read as written: a `$name` merge without a semicolon, stray semicolons, and
+  `laplacianSchemes default none` with one entry per field (a field with no entry is refused by name).
+- The boundary conditions of the HPC conicalDiffuser case: `fixedMean` for pressure (mean 0),
+  `turbulentIntensityKineticEnergyInlet`, `turbulentMixingLengthFrequencyInlet`, `kLowReWallFunction`,
+  `nutLowReWallFunction`, and `omegaWallFunction` read with `blending binomial2` or `binomial` with `n 2` (any other
+  blending is refused by name; before it was read past). All six together on pitzDaily agree with OpenFOAM v2412 to
+  5e-11 over two iterations, and each one replaced by the plain condition fails. CPU reference solver only so far.
+- `ddtSchemes default Euler` in a steady case: k and omega carry OpenFOAM's 1 / deltaT term (velocity and pressure
+  have no time derivative in simpleFoam). Two steps on pitzDaily with a slip wall agree with OpenFOAM v2412 to 1e-8;
+  without the term the same run fails. Not yet run on the device.
+- `limitedLinearV` convection of velocity (`div(phi,U) bounded Gauss limitedLinearV <k>`), on the ELL backend. Three
+  iterations on the sheared channel agree with OpenFOAM v2412 to 6e-13. Not yet run on the device.
+- The coefficient of a limited gradient: `cellLimited Gauss linear <k>` with 0 < k <= 1 on a named field (only 1 was
+  taken before). With `grad(U)` limited at 0.5 on the sheared channel, three iterations agree with OpenFOAM v2412 to
+  5e-13; solved with coefficient 1 the same run is off by 6e-2.
+- Laplacian and snGrad schemes `uncorrected`, `orthogonal`, `limited corrected <psi>` and its old spelling `limited
+  <psi>`, per field as `fvSchemes` states them, and `nNonOrthogonalCorrectors` in the pressure step. Against OpenFOAM
+  v2412 on a channel sheared by 40 and by 70 degrees, three iterations agree to 2e-12; the same case solved with the
+  full correction is off by 6e-2, with no corrector instead of two it fails as well. `limited corrected 0.33` has run
+  on a Blackhole chip (pitzDaily with a symmetry patch); the others on the CPU reference solver and, for one
+  corrector, the emulator.
 - A gzip-compressed mesh (`constant/polyMesh/points.gz` and the rest, as `writeCompression on` writes them and as
   the airFoil2D tutorial ships) is read directly. It had to be unpacked by hand before.
 - `Gauss LUST grad(U)` for the convection of U (0.75 linear, 0.25 linearUpwind), the scheme of OpenFOAM's LES
@@ -59,10 +112,10 @@ All notable changes to this project are documented here. The format follows
   the Smagorinsky case: UMean 2.3e-5, pMean 3.9e-6, UPrime2Mean 2.8e-5, pPrime2Mean 2.5e-4 from OpenFOAM's files
   (bar 5e-4), and the flow's final state is bit-equal to the run without averaging. The means are not written to
   the time directory yet.
-- `orthogonal` laplacian and snGrad schemes are solved as stated (1 / |d|, no non-orthogonal correction) when every
-  laplacianSchemes and snGradSchemes entry of the case names them; a mix is refused. The refusal list follows the
-  application: icoFoam, pisoFoam and pimpleFoam take Euler or backward and refuse steadyState, and the device
-  program refuses `adjustTimeStep yes`.
+- In icoFoam, pisoFoam and pimpleFoam the laplacian and snGrad schemes are `corrected` or `orthogonal`, the same one
+  in every entry; a mix is refused (simpleFoam takes them per field, above). The refusal list follows the
+  application: the transient solvers take Euler or backward and refuse steadyState, and the device program refuses
+  `adjustTimeStep yes`.
 - Transient solvers on the device: icoFoam, pisoFoam and pimpleFoam (PISO correctors, ddtCorr, one outer corrector,
   laminar or k-omega SST, Euler or backward). On one Blackhole chip against OpenFOAM v2412: the
   cavity tutorial at t = 0.5 s to 1.9e-6, pitzDaily with SST after 100 steps to 2.7e-4, and the HPC lid-driven cavity
