@@ -39,3 +39,17 @@ the 15 steps, clock samples, error against the converged OpenFOAM run, digest of
 
 The cost counts the time steps only, as the benchmark does (mesh, lowering and I/O excluded). A whole process, which
 loads the lowered case and runs it twice, takes 7.8 s. There is no GPU number for this case yet.
+
+`batch8M/`: the 8 M cell cavity as eight cases at once, each on four chips of the Galaxy, three batches of two runs
+each after a reset (48 runs, sha b4dc09a). `batch8M.grade` has one line per case and batch, `batch8M.status` the
+batch log.
+
+| | |
+|---|---|
+| device time for 15 steps | 3303.5 ms fastest, 3305.3 ms median, 3306.4 ms slowest |
+| per time step, slowest case | 0.2204 s |
+| final states | 24, one digest, the single case's (`H8M.jsonl`), so its grade holds for all: U 1.0e-3, p 7.2e-3 against converged OpenFOAM (bars 1.3e-3, 9.3e-3) |
+| AICLK during the runs | 1350 MHz in 47 runs, 1343 MHz in 1 |
+| cost | $9.2e-4 per 15-step run: 3.306 s at $8.04 per hour for the Galaxy, 8 cases at once |
+
+A whole process of this batch takes 19 to 20 s with eight sharing the host.
