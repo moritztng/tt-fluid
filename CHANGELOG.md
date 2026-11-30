@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- rhoPimpleFoam with `ddtSchemes backward`, thermo `eConst` and `Gauss LUST` on the energy (host solver): the
+  tutorial LES/pitzDaily runs with its own dictionaries and reads 2.6e-11 against OpenFOAM v2412 over three steps
+  (bar 1e-10). No device program with backward yet; a start from old-time files (`U_0`, ...) is refused.
 - The LES model kEqn under the compressible solvers (density in every term), graded with rhoPimpleFoam on
   LES/pitzDaily's mesh over two steps of three outer correctors (2e-12 against OpenFOAM v2412, bar 1e-10).
   A zeroGradient patch of alphat is read as one (it was taken for a wall function).
@@ -57,6 +60,8 @@ All notable changes to this project are documented here. The format follows
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Fixed
+- rhoPimpleFoam drew turbulentInlet's noise once before the first step, as pimpleFoam does; OpenFOAM's
+  rhoPimpleFoam draws first in the first step (inlet values 0.16 m/s off on LES/pitzDaily).
 - `ttfluid.tools.tutorial_census` counted a tutorial with a `setups.orig` directory (bump2D, turbulentFlatPlate) as
   one case read from `common` alone, which has no turbulence model. It now counts one case per setup, each read as
   the tutorial's Allrun assembles it.

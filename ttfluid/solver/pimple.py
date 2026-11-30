@@ -69,7 +69,8 @@ class PimpleFoam(SimpleFoam):
                 if hasattr(b, "start"):
                     if small:
                         b.use_small_random()
-                    b.start()
+                    if self.draws_at_start:
+                        b.start()
             if self.turb is not None:
                 self.turb.validate(self.U.internal.dtype)
         alg = self.case.solution[self.algorithm]
@@ -91,6 +92,8 @@ class PimpleFoam(SimpleFoam):
         self.maxCo, self.maxDeltaT = _scalar(ctl.get("maxCo"), 1.0), _scalar(ctl.get("maxDeltaT"), GREAT)
         self.old = None                  # [fields, U patch values, phi] of the step before the last one, for backward
         self.w00 = 0.0                   # 0 until that level exists (the first step is Euler), then 1
+
+    draws_at_start = True    # turbulentInlet's draw at time index 0 (see __init__)
 
     def _ddt_coeffs(self):
         """(coefft, coefft0, coefft00) of backward at the current pair of time steps; Euler is (1, 1, 0). w00 scales
@@ -141,9 +144,14 @@ class PimpleFoam(SimpleFoam):
         """The fields a step keeps the old level of."""
         return [self.U, *(self.turb.fields()[:-1] if self.turb is not None else ())]
 
-    def _old_flux(self, U0, U0b):
-        """The flux of the interpolated old velocity, which fvc::ddtCorr takes from the old flux."""
+    def _old_flux(self, U0, U0b, level=0):
+        """The flux of the interpolated old velocity, which fvc::ddtCorr takes from the old flux (level 1: of the
+        level before the old one)."""
         return self.ops.flux(U0, U0b)
+
+    def _level00(self, x00):
+        """A field of the level before the old one as `_ddt` wants it beside the old one."""
+        return x00
 
     def _ddt_coupling(self, phiCorr0, phi0):
         return self.ops.ddt_coupling(phiCorr0, phi0, self.U)
@@ -160,7 +168,7 @@ class PimpleFoam(SimpleFoam):
         if self.adjust:
             self.set_deltaT()
         rDeltaT = 1.0 / self.deltaT
-        c, c0, c00 = self._ddt_coeffs()
+        c, c0, c00 = self._c = self._ddt_coeffs()
         # the old-time level: every transported field, U's patch values and the flux
         x0 = {f.name: f.internal.copy() for f in self.transported()}
         U0b, phi0 = {k: b.value.copy() for k, b in U.bc.items()}, self.phi
@@ -171,8 +179,8 @@ class PimpleFoam(SimpleFoam):
         old, phiCorr = {n: c0 * x for n, x in x0.items()}, c0 * phiCorr0
         if self.ddt == "backward":
             x00, U00b, phi00 = self.old_old()
-            old = {n: x - c00 * x00[n] for n, x in old.items()}
-            phiCorr = phiCorr - c00 * (phi00 - ops.flux(x00["U"], U00b))
+            old = {n: x - c00 * self._level00(x00[n]) for n, x in old.items()}
+            phiCorr = phiCorr - c00 * (phi00 - self._old_flux(x00["U"], U00b, 1))
         ddt_corr = coupling * rDeltaT * phiCorr
         ddt = lambda f: self._ddt(f, rDeltaT, old[f.name], c)
         self.time_derivative = ddt
