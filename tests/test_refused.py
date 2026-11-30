@@ -28,8 +28,11 @@ ENTRIES = [
      "gradSchemes grad(U) cellLimited Gauss linear 1.5"),
     (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; grad(p) cellMDLimited Gauss linear 1;\n}\n\ndiv",
      "gradSchemes grad(p) cellMDLimited Gauss linear 1"),
-    (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; limited cellLimited Gauss linear 1;\n}\n\ndiv",
-     "gradSchemes limited cellLimited Gauss linear 1"),
+    (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; limited cellMDLimited Gauss linear 1;\n}\n\ndiv",
+     "gradSchemes limited cellMDLimited Gauss linear 1"),
+    (SCHEMES, ("default         Gauss linear;\n}\n\ndiv", "bounded Gauss linearUpwind grad(U);"),
+     ("default Gauss linear; limited cellLimited Gauss linear 1;\n}\n\ndiv", "bounded Gauss linearUpwind limited;"),
+     "divSchemes div(phi,U) bounded Gauss linearUpwind limited"),
     (SCHEMES, "default         Gauss linear;\n}\n\ndiv", "default Gauss linear; grad(U) cellLimited Gauss linear 1;\n}\n\ndiv",
      "gradSchemes grad(U) cellLimited Gauss linear 1", {"backend": "face"}),
     (SCHEMES, "bounded Gauss linearUpwind grad(U);", "bounded Gauss limitedLinearV;", "divSchemes div(phi,U) bounded Gauss limitedLinearV"),
@@ -130,6 +133,17 @@ def test_what_openfoam_does_not_apply_is_not_refused(tmp_path):
     s = SimpleFoam(case, backend="ell")
     assert s.case.div_scheme("div(phi,k)") == (True, "upwind") and s.damping == []
     assert s.case.div_scheme("div(phi,U)") == (True, "linearUpwind")
+
+
+def test_a_named_gradient_scheme_is_the_fields_own(tmp_path):
+    """windAroundBuildings' form: `limited cellLimited Gauss linear 1` is a name, grad(U) and linearUpwind both take
+    it. (The same name under linearUpwind while grad(U) stays `Gauss linear` is refused: the table above.)"""
+    case = _case(tmp_path, SCHEMES, "default         Gauss linear;\n}\n\ndiv",
+                 "default Gauss linear; limited cellLimited Gauss linear 1; grad(U) $limited; grad(k) $limited;\n}\n\ndiv")
+    f = case / SCHEMES
+    f.write_text(f.read_text().replace("linearUpwind grad(U);", "linearUpwind limited;"))
+    s = SimpleFoam(case, backend="ell")
+    assert s.ops.grad_limit == {"U": 1.0, "k": 1.0} and s.case.div_scheme("div(phi,U)") == (True, "linearUpwind")
 
 
 def test_laplacian_default_none_with_every_term_named(tmp_path):

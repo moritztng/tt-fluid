@@ -35,6 +35,9 @@ All notable changes to this project are documented here. The format follows
   included. Three laminar iterations on the sheared channel agree with OpenFOAM v2412 to 4e-13, and two k-omega SST
   iterations on pitzDaily with a symmetry patch to 1e-10 (the gradients of p, k and omega limited too); limiting the
   velocity gradient alone fails against both runs. CPU reference solver; not yet run on a device.
+- A gradient scheme under a name of its own (`limited cellLimited Gauss linear 1; grad(U) $limited;` with
+  `linearUpwind limited`, as windAroundBuildings writes it) is read; before, the name itself was refused. linearUpwind
+  on a name whose scheme is not the field's own stays refused.
 - `fixedMean` under `relaxationFactors { fields { p } }`: the patch value is relaxed with the cells, as OpenFOAM's
   `p.relax()` does. With p relaxed at 0.3 two iterations agree with OpenFOAM v2412 to 2e-10; with the patch left out
   of the relaxation the run is off by 7e-3. A field factor on any name but p is refused by name.
