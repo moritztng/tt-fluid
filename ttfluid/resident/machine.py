@@ -73,33 +73,55 @@ UNARY = ("neg", "abs", "sqrt", "tanh", "log", "exp")
 # =================================================================================================================
 # partition
 # =================================================================================================================
+def _strips(x, n, faces=None, part=None):
+    """Points into n equal strips along coordinate x (within each class of `part`, when given: every class has its own
+    cuts). With faces, cells that would join strips two apart are moved one strip up until none do: a strip thinner than
+    the mesh's coarsest cells (equal counts make the strip through the refinement thin) lets its two neighbours share
+    faces. With `part`, a face between two classes must join the same strip, so the lower cell of such a face rises too.
+    That bends each cut by one layer of cells where it meets a class boundary, so the counts stay near equal. Strips
+    only rise and are bounded, so this ends."""
+    strip = np.full(len(x), -1, np.int64)
+    for sel in ([np.arange(len(x))] if part is None else [np.nonzero(part == k)[0] for k in range(int(part.max()) + 1)]):
+        order = sel[np.argsort(x[sel], kind="stable")]
+        cut = [int(round(len(sel) * k / n)) for k in range(n + 1)]
+        for k in range(n):
+            strip[order[cut[k]:cut[k + 1]]] = k
+    if faces is not None:
+        fo, fn = np.asarray(faces[0]), np.asarray(faces[1])
+        while True:
+            a, b = strip[fo], strip[fn]
+            far = np.abs(a - b) > 1 if part is None else np.where(part[fo] == part[fn], np.abs(a - b) > 1, a != b)
+            if not far.any():
+                break
+            strip[np.unique(np.where(a < b, fo, fn)[far])] += 1
+    return strip
+
+
 def rcb(xyz, P, chips=None, faces=None):
     """Recursive coordinate bisection of points into P parts of near-equal size. chips = K > 1: chip first, for a
-    line of K chips: K equal strips along the longest axis (strip k on chip k, neighbours one hop apart; with faces,
-    cells that would join strips two apart are moved so that none do), then bisection of each strip into its P / K cores. faces = (owner, neighbour) of the internal faces: each bisection
-    cuts along the axis that cuts the fewest faces, not the longest one. On a mesh with a thin dense layer (the
+    line of K chips: K equal strips along the longest axis (strip k on chip k, neighbours one hop apart, _strips), then
+    bisection of each strip into its P / K cores. chips = (R, C): chip first, for an R x C mesh of chips: C strips along
+    the longest axis, each cut into R along the other axis that cuts fewer faces, block (r, c) on chip r * C + c. Every
+    face joins a block to itself or to the block above, below, left or right of it, so row-major placement is one
+    hop. A line's interface is a whole cross-section of the mesh however many chips there are; a grid's is 1 / R of
+    it, which is what lets a mesh whose cross-section overflows a gateway core run at all. faces = (owner, neighbour)
+    of the internal faces: each bisection cuts along the axis that cuts the fewest faces, not the longest one. On a mesh with a thin dense layer (the
     refinement above occDrivAer's ground) the longest axis slices the layer into parts 2-3 cells thick, almost all
     halo: the worst core's halo, which sizes every core's halo buffer, drops 3.3x on the coarse occDrivAer."""
-    if chips and chips > 1:
+    if chips and chips != 1:
         d = int(np.argmax(xyz.max(0) - xyz.min(0)))
-        order = np.argsort(xyz[:, d], kind="stable")
+        if isinstance(chips, tuple):
+            (R, C), best = chips, None
+            col = _strips(xyz[:, d], C, faces)
+            for e in (e for e in range(xyz.shape[1]) if e != d):
+                row = _strips(xyz[:, e], R, faces, col)
+                ncut = len(xyz) if faces is None else int(np.sum(row[faces[0]] != row[faces[1]]))
+                if best is None or ncut < best[0]:
+                    best = ncut, row
+            strip, chips = best[1] * C + col, R * C
+        else:
+            strip = _strips(xyz[:, d], chips, faces)
         parts = np.full(len(xyz), -1, np.int64)
-        cut = [int(round(len(xyz) * k / chips)) for k in range(chips + 1)]
-        for k in range(chips):
-            parts[order[cut[k]:cut[k + 1]]] = k
-        if faces is not None:
-            # A strip thinner than the mesh's coarsest cells (equal counts make the strip through the refinement thin)
-            # lets its two neighbours share faces, and chips two apart on the line are not one hop apart. The cells that
-            # reach across move one strip up until every face joins the same or adjacent strips: a one-cell layer of
-            # coarse cells, so the counts stay near equal. Strips only rise and are bounded, so this ends.
-            fo, fn = np.asarray(faces[0]), np.asarray(faces[1])
-            while True:
-                a, b = parts[fo], parts[fn]
-                far = np.abs(a - b) > 1
-                if not far.any():
-                    break
-                parts[np.unique(np.where(a < b, fo, fn)[far])] += 1
-        strip = parts.copy()
         for k in range(chips):
             sel = np.nonzero(strip == k)[0]
             sub = None
@@ -147,6 +169,11 @@ def rcb(xyz, P, chips=None, faces=None):
     fo, fn = (None, None) if faces is None else (np.asarray(faces[0]), np.asarray(faces[1]))
     rec(np.arange(len(xyz)), fo, fn, 0, P)
     return parts
+
+
+def chip_split(P, chip_cores, chip_line):
+    """rcb's chips argument for P cores, chip_cores a chip: chip_line True for a line of chips, (R, C) for a grid."""
+    return None if not (chip_cores and chip_line) else chip_line if isinstance(chip_line, tuple) else P // chip_cores
 
 
 def mesh_faces(mesh):
@@ -1539,7 +1566,7 @@ class Machine:
         self.sliced, self.ext = sliced, {}
         self.stiles = {}     # scratch register -> tile count of the vector it stands for (_scratch, tiles)
         if sliced:
-            code, D = self._sliced(code, prog, mesh, P, tiles, chip_cores if chip_line else None, log, space)
+            code, D = self._sliced(code, prog, mesh, P, tiles, chip_split(P, chip_cores, chip_line), log, space)
         n0 = sum(1 for i in code if i[0] == "copy")
         code, self.ren = coalesce(code, space)
         for r, t in (D.items() if sliced else ()):     # a merged register spans its widest member
@@ -1568,7 +1595,7 @@ class Machine:
                 own, lane, self.box, self.grid = grid_lanes(X, P, mesh.owner[:nI], mesh.neighbour)
                 log("grid layout: grid %s, axes %s, box %s" % (self.grid + (self.box,)))
             else:
-                own, lane, self.box = lattice_lanes(X, P, chips=P // chip_cores if chip_cores and chip_line else None)
+                own, lane, self.box = lattice_lanes(X, P, chips=chip_split(P, chip_cores, chip_line))
             self.lay = Layout(prog, own, P, lane, amg_vec=amg_vec, ptiles=ptiles)
         elif layout.startswith("rows"):   # rows<K>: K x strips cut along y, one row width on every core (lattice.row_lanes)
             from .lattice import lattice_coords, strip_owner, row_lanes
@@ -1580,7 +1607,7 @@ class Machine:
             own = rcb(mesh.C, P, faces=mesh_faces(mesh))
             self.lay = Layout(prog, own, P, quarter_lanes(own, P, int(layout[4:])), amg_vec=amg_vec, ptiles=ptiles)
         else:
-            own = self._own if sliced else rcb(mesh.C, P, chips=P // chip_cores if chip_cores and chip_line else None, faces=mesh_faces(mesh))
+            own = self._own if sliced else rcb(mesh.C, P, chips=chip_split(P, chip_cores, chip_line), faces=mesh_faces(mesh))
             Q = int(layout[4:]) if layout.startswith("rcbq") else LANES // 4 if order == "box" else 0
             assert not hpack or (sliced and not Q), "--hpack sorts the --sliced rcb lanes"
             hkey = export_key(own, *mesh_faces(mesh)) if hpack else None   # exported cells last in their face-count class, by receiver set
@@ -1887,7 +1914,7 @@ class Machine:
         when the accumulator dies there)."""
         if space is None:
             space = prog.space
-        self._own = own = rcb(mesh.C, P, chips=P // chips if chips else None, faces=mesh_faces(mesh))
+        self._own = own = rcb(mesh.C, P, chips=chips, faces=mesh_faces(mesh))
         fc = face_counts(mesh)
         T = max(-(-gmax(int(np.bincount(own, minlength=P).max())) // LANES), tiles or 1)
         self.slotL = L = [max(1, -(-gmax(int(np.bincount(own[fc > k], minlength=P).max())) // LANES))
