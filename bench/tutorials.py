@@ -17,12 +17,17 @@ Each case is opened in its own process, so one that runs out of memory or time i
 
     python3 bench/tutorials.py grade WORK --json OUT.json  # needs docker; reads and extends OUT.json
 
-`grade` takes the tutorials that load. In a copy of each (WORK/tight) every linear solve is set to tolerance 1e-10,
-relTol 0 and the run to STEPS iterations or time steps; nothing else changes. OpenFOAM runs the copy in the image, the
-float64 reference solver runs the same copy, and per solved field the number is max |ours - OpenFOAM| / max |OpenFOAM|
-over the cells (a vector by its magnitude). PASS is every field inside BAR.
+`grade` takes the tutorials that load. OpenFOAM first runs each as shipped (WORK/shipped; to endTime, or CAP
+iterations or time steps if that is longer) and its end state becomes the 0/ of a second copy (WORK/tight) in which
+every linear solve is set to tolerance 1e-10, relTol 0, residualControl is off and the run is STEPS steps; nothing
+else changes. OpenFOAM runs
+that copy serially and on two ranks, the float64 reference solver runs it too, and per solved field the number is
+max |ours - OpenFOAM| / max |OpenFOAM| over the cells (a vector by its magnitude). PASS is every field inside BAR;
+`self` is the same distance between OpenFOAM's two runs. The comparison starts from OpenFOAM's own end state because
+from a uniform initial field OpenFOAM does not reproduce itself (docs/accuracy.md).
 """
 import argparse
+import functools
 import json
 import os
 import re
@@ -57,11 +62,22 @@ echo "ALL-DONE $(date -u +%H:%M:%S)"
 """
 
 
-STEPS, BAR = 10, 1e-6
-# runs in the container: every directory of /work/RUN.txt by its own application, CPUS at a time
+STEPS, BAR, CAP = 10, 1e-6, 2000
+OUTPUT = "writeFormat ascii;\nwritePrecision 16;\npurgeWrite 0;\n"
+# runs in the container: every directory of /work/RUN.txt by its own application, CPUS at a time; a directory with a
+# decomposeParDict.tut runs on its two ranks and is reconstructed
 RUN = BASHRC + r"""
+export HOME=/tmp OMPI_MCA_rmaps_base_oversubscribe=1
 cd /work
-run() { cd "$1" && timeout 7200 $(foamDictionary -entry application -value system/controlDict) > log.openfoam 2>&1; echo "$1 rc=$?"; }
+run() {
+  cd "$1" && app=$(foamDictionary -entry application -value system/controlDict) || exit
+  if [ -e system/decomposeParDict.tut ]; then
+    cp system/decomposeParDict.tut system/decomposeParDict
+    decomposePar -force > log.decomposePar 2>&1 && timeout 7200 mpirun -np 2 $app -parallel > log.openfoam 2>&1 &&
+      reconstructPar -latestTime > log.reconstructPar 2>&1
+  else timeout 14400 $app > log.openfoam 2>&1; fi
+  echo "$1 rc=$?"
+}
 export -f run
 xargs -P %d -I{} bash -c 'run {}' < /work/RUN.txt
 """
@@ -158,20 +174,45 @@ def load(work, timeout=1800):
     return out
 
 
-def tighten(src, dst):
-    """Copy a built case to dst with every linear solve at 1e-10 and STEPS steps from its start, written in ascii."""
+def _copy(src, dst):
     shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns("processor*", "log.*", "postProcessing"))
-    f = dst / "system/fvSolution"
-    text = re.sub(r"\brelTol\s+[^;{}]+;", "relTol 0;", re.sub(r"\btolerance\s+[^;{}]+;", "tolerance 1e-10;", f.read_text()))
+
+
+def _rewrite(f, edit):
+    text = edit(f.read_text())
     f.unlink()      # a link into the built tree must not be written through
     f.write_text(text)
-    c = supported.control(dst)
-    start, dt = (float(c[k][0]) if k in c else d for k, d in (("startTime", 0.0), ("deltaT", 1.0)))
-    f = dst / "system/controlDict"
-    text = f.read_text()
-    f.unlink()
-    f.write_text(text + f"\nendTime {start + STEPS * dt:.12g};\nwriteControl timeStep;\nwriteInterval {STEPS};\n"
-                 "writeFormat ascii;\nwritePrecision 16;\npurgeWrite 0;\n")
+
+
+def _times(case):
+    c = supported.control(case)
+    return [float(c[k][0]) if k in c else d for k, d in (("startTime", 0.0), ("endTime", 0.0), ("deltaT", 1.0))]
+
+
+def shipped(src, dst):
+    """Copy a built case to dst as it is, but for the output format and an end at most CAP steps after its start."""
+    _copy(src, dst)
+    start, end, dt = _times(dst)
+    cap = f"endTime {start + CAP * dt:.12g};\n" if end - start > (CAP + 0.5) * dt else ""
+    _rewrite(dst / "system/controlDict", lambda t: t + "\n" + cap + OUTPUT)
+
+
+def tighten(src, state, dst, ranks=1):
+    """Copy a built case to dst with the time directory `state` as its 0/, every linear solve at 1e-10 and STEPS
+    steps from there, whatever the residuals."""
+    _copy(src, dst)
+    shutil.rmtree(dst / "0")
+    shutil.copytree(state, dst / "0", ignore=shutil.ignore_patterns("uniform"))
+    edits = ((r"\btolerance\s+[^;{}]+;", "tolerance 1e-10;"), (r"\brelTol\s+[^;{}]+;", "relTol 0;"),
+             (r"\bresidualControl\b", "residualControlOff"))      # a converged state would stop after one iteration
+    _rewrite(dst / "system/fvSolution", lambda t: functools.reduce(lambda t, e: re.sub(*e, t), edits, t))
+    dt = _times(dst)[2]
+    _rewrite(dst / "system/controlDict", lambda t: t + f"\nstartFrom startTime;\nstartTime 0;\nendTime {STEPS * dt:.12g};\n"
+             f"writeControl timeStep;\nwriteInterval {STEPS};\n" + OUTPUT)
+    if ranks > 1:
+        (dst / "system/decomposeParDict.tut").write_text(
+            "FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\n"
+            f"numberOfSubdomains {ranks};\nmethod scotch;\n")
 
 
 def solve(case, out):
@@ -190,44 +231,74 @@ def last_time(case):
     return times[-1][1] if len(times) > 1 else None
 
 
-def distance(npz, ref):
-    """{field: max |ours - OpenFOAM| / max |OpenFOAM|}, a vector by its magnitude."""
+def _field(run, name):
     import numpy as np
 
     from ttfluid.solver.foamio import read_field
+    return np.load(run)[name] if str(run).endswith(".npz") else np.asarray(read_field(str(Path(run) / name))["internal"], float)
+
+
+def distance(run, ref, names):
+    """{field: max |run - ref| / max |ref|} over the cells, a vector by its magnitude; each side a time directory or
+    the .npz of `solve`."""
+    import numpy as np
     out = {}
-    for name, a in np.load(npz).items():
+    for name in names:
+        a = _field(run, name)
         a = a.reshape(len(a), -1)
-        b = np.asarray(read_field(str(Path(ref) / name))["internal"], float).reshape(-1, a.shape[1])
-        b = np.broadcast_to(b, a.shape)      # a uniform internalField is one row
+        b = np.broadcast_to(_field(ref, name).reshape(-1, a.shape[1]), a.shape)      # a uniform internalField is one row
         out[name] = float(np.linalg.norm(a - b, axis=1).max() / np.linalg.norm(b, axis=1).max())
     return out
 
 
-def grade(work, res, timeout=7200):
-    """Bar a for every tutorial of res that loads: adds `vs_openfoam` {field: distance} and `grade` to its record."""
-    work = Path(work).resolve()
-    todo = {}
-    for rel, r in sorted(res.items()):
-        if r["status"] == "LOADS":
-            todo[rel] = dst = work / "tight" / rel
-            if not dst.exists():
-                tighten(built_dir(work / "tutorials", rel), dst)
-    (work / "RUN.txt").write_text("".join(f"{d.relative_to(work)}\n" for d in todo.values() if last_time(d) is None))
+def _openfoam(work, dirs):
+    """OpenFOAM in every directory of dirs that has no result yet."""
+    (work / "RUN.txt").write_text("".join(f"{d.relative_to(work)}\n" for d in dirs if last_time(d) is None))
     docker(work, RUN % CPUS)
-    for rel, d in todo.items():
-        r, ref = res[rel], last_time(d)
+
+
+def _why(d):
+    return " ".join((d / "log.openfoam").read_text(errors="replace").split())[-160:] if (d / "log.openfoam").exists() else "no log"
+
+
+def grade(work, res, timeout=7200):
+    """Bar a' for every tutorial of res that loads: adds `vs_openfoam` and `self` {field: distance} and `grade`."""
+    import numpy as np
+    work = Path(work).resolve()
+    todo = sorted(rel for rel, r in res.items() if r["status"] == "LOADS")
+    for rel in todo:
+        if not (work / "shipped" / rel).exists():
+            shipped(built_dir(work / "tutorials", rel), work / "shipped" / rel)
+    _openfoam(work, [work / "shipped" / rel for rel in todo])
+    tight = {}
+    for rel in todo:
+        state = last_time(work / "shipped" / rel)
+        if state is None:
+            res[rel]["grade"] = "OPENFOAM-FAILS as shipped: " + _why(work / "shipped" / rel)
+            continue
+        tight[rel] = [work / "tight" / rel, work / "tight2" / rel]
+        for d, ranks in zip(tight[rel], (1, 2)):
+            if not d.exists():
+                tighten(built_dir(work / "tutorials", rel), state, d, ranks)
+    _openfoam(work, [d for pair in tight.values() for d in pair])
+    for rel, (d, d2) in tight.items():
+        r, ref, ref2 = res[rel], last_time(d), last_time(d2)
+        p = ref and subprocess.run([sys.executable, __file__, "solve", str(d), "--npz", str(d / "ours.npz")],
+                                   capture_output=True, text=True, timeout=timeout)
         if ref is None:
-            r["grade"] = "OPENFOAM-FAILS: " + " ".join((d / "log.openfoam").read_text(errors="replace").split())[-160:]
+            r["grade"] = "OPENFOAM-FAILS from its end state: " + _why(d)
+        elif p.returncode:
+            r["grade"] = "CRASHES: " + " ".join(p.stderr.split())[-160:]
         else:
-            p = subprocess.run([sys.executable, __file__, "solve", str(d), "--npz", str(d / "ours.npz")], capture_output=True,
-                               text=True, timeout=timeout)
-            if p.returncode:
-                r["grade"] = "CRASHES: " + " ".join(p.stderr.split())[-160:]
+            names = list(np.load(d / "ours.npz"))
+            r["vs_openfoam"] = e = distance(d / "ours.npz", ref, names)
+            r["self"] = f = distance(ref2, ref, names) if ref2 else {}
+            if not f or not max(f.values()) <= BAR / 10:      # no verdict where OpenFOAM does not reproduce itself
+                r["grade"] = "OPENFOAM-DIFFERS from itself"
             else:
-                r["vs_openfoam"] = e = distance(d / "ours.npz", ref)
                 r["grade"] = "PASS" if all(v <= BAR for v in e.values()) else "FAIL"      # a NaN fails
-        print(f"{r['grade'][:60]:<60} {rel}  " + " ".join(f"{k} {v:.1e}" for k, v in r.get("vs_openfoam", {}).items()), flush=True)
+        print(f"{r['grade'][:50]:<50} {rel}  " + " ".join(f"{k} {v:.1e} ({r['self'].get(k, float('nan')):.0e})"
+                                                          for k, v in r.get("vs_openfoam", {}).items()), flush=True)
     return res
 
 
@@ -239,11 +310,11 @@ def table(res):
     for s in [*(s for s in SOLVERS if any(r["solver"] == s for r in res.values())), "all"]:
         row = [sum(v for (a, k), v in n.items() if (s == "all" or a == s) and k == kind) for kind in kinds]
         lines.append(f"| {s} | {sum(row)} | " + " | ".join(map(str, row)) + " |")
-    lines += ["", f"| tutorial | solver | status | cells | first entry (file, key, value) or error; from OpenFOAM after {STEPS} steps |",
+    lines += ["", f"| tutorial | solver | status | cells | first entry (file, key, value) or error; from OpenFOAM after {STEPS} steps (OpenFOAM from itself) |",
               "|---|---|---|---|---|"]
     for rel, r in sorted(res.items()):
         detail = re.sub(r"\|", "/", r["detail"]) if r["status"] != "LOADS" else r.get("grade", "")
-        detail += "".join(f" {k} {v:.1e}" for k, v in r.get("vs_openfoam", {}).items())
+        detail += "".join(f" {k} {v:.1e} ({r['self'].get(k, float('nan')):.0e})" for k, v in r.get("vs_openfoam", {}).items())
         more = f" (+{len(r['entries']) - 1} more)" if len(r.get("entries", ())) > 1 else ""
         lines.append(f"| {rel} | {r['solver']} | {r['status']} | {r.get('cells', '')} | {detail}{more} |")
     return "\n".join(lines) + "\n"
