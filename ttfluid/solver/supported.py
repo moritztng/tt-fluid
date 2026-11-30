@@ -45,9 +45,11 @@ INTERPOLATION = ("linear",)
 # the fields each turbulence model convects, beside U (laminar: none)
 TRANSPORTED = {"kOmegaSST": ("k", "omega"), "kEpsilon": ("k", "epsilon"), "realizableKE": ("k", "epsilon"),
                "SpalartAllmaras": ("nuTilda",), "Smagorinsky": (), "WALE": (), "kEqn": ("k",), "dynamicKEqn": ("k",)}
-FVOPTIONS = ("velocityDampingConstraint", "explicitPorositySource")      # a transient case: the first only
+FVOPTIONS = ("velocityDampingConstraint", "explicitPorositySource")
 FVOPTIONS_COMPRESSIBLE = ("limitTemperature",)
 FVOPTIONS_SIMPLE = ("meanVelocityForce",)                                # simpleFoam alone
+# pisoFoam and pimpleFoam; icoFoam has no fvOptions, OpenFOAM runs it without reading the file
+FVOPTIONS_TRANSIENT = {"icoFoam": ()}
 FVOPTION_SELECTION = {"velocityDampingConstraint": ("all",), "explicitPorositySource": ("cellZone",),
                       "limitTemperature": ("all",), "meanVelocityForce": ("all", "cellZone")}
 FVOPTION_FILES = ("system/fvOptions", "constant/fvOptions", "system/fvConstraints", "constant/fvConstraints")
@@ -457,9 +459,10 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     for f, name, typ, d in fv_options(case):
         c = d.get(f"{typ}Coeffs", d)
         mode = _words(c.get("selectionMode", d.get("selectionMode", "all")))
-        known = FVOPTIONS[:1] if transient else FVOPTIONS + (FVOPTIONS_COMPRESSIBLE if compressible else FVOPTIONS_SIMPLE)
+        known = FVOPTIONS_TRANSIENT.get(app, FVOPTIONS[:1] + FVOPTIONS_SIMPLE) if transient else \
+            FVOPTIONS + (FVOPTIONS_COMPRESSIBLE if compressible else FVOPTIONS_SIMPLE)
         if typ not in known:
-            out.append((f, f"{name} type", typ, " | ".join(known)))
+            out.append((f, f"{name} type", typ, " | ".join(known) or f"no fvOption with {app}"))
         elif mode not in FVOPTION_SELECTION[typ]:
             out.append((f, f"{name} selectionMode", mode, " | ".join(FVOPTION_SELECTION[typ])))
 
