@@ -162,6 +162,63 @@ def test_alpha_entries(tmp_path, alpha_ref, what, ops):
 
 # damBreak with its points sheared (x + 0.3 y: every face 16.7 degrees non-orthogonal), run by OpenFOAM from its own
 # t = 0.2 s state on that mesh: (reference, the correction of every laplacian and snGrad, nNonOrthogonalCorrectors)
+DIV = {"vanLeerV": ("vlv", "div(rhoPhi,U)", "Gauss vanLeerV"), "limitedLinear 0.2": ("ll", "div(rhoPhi,U)", "Gauss limitedLinear 0.2"),
+       "phirb vanLeer": ("pvl", "div(phirb,alpha)", "Gauss vanLeer"),
+       "phirb interfaceCompression": ("pic", "div(phirb,alpha)", "Gauss interfaceCompression")}
+
+
+def _div_entry(case, key, scheme):
+    f = case / "system" / "fvSchemes"
+    text, n = re.subn(re.escape(key) + r"\s+[^;]+;", f"{key} {scheme};", f.read_text())
+    assert n == 1
+    f.write_text(text)
+    return case
+
+
+@BACKENDS
+@pytest.mark.parametrize("what", DIV)
+def test_convection_entries(tmp_path, what, ops):
+    """vanLeerV and limitedLinear on div(rhoPhi,U), vanLeer and interfaceCompression on div(phirb,alpha) against
+    OpenFOAM run with the same entry; read as the tutorial's scheme (linearUpwind, linear) the step is off."""
+    ref = np.load(DATA / "damBreak_div_v2412.npz")
+    name, key, scheme = DIV[what]
+    case = _div_entry(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), key, scheme)
+    s = InterFoam(case, log=lambda *a: None, backend=ops)
+    for e in _errors(s, ref, (f"{name}/0.2005", f"{name}/0.201")):
+        assert max(e.values()) < BAR, e
+    s = InterFoam(case, log=lambda *a: None, backend=ops)
+    if key == "div(phirb,alpha)":
+        assert s.alphar is not None
+        s.alphar = None
+    else:
+        s.case.div_scheme = lambda key: (False, "linearUpwind")
+    e = next(_errors(s, ref, (f"{name}/0.2005",)))
+    assert max(e.values()) > 1e3 * BAR, e
+
+
+@pytest.mark.parametrize("what,arm", [("vanLeerV", False), ("phirb interfaceCompression", False),
+                                      ("phirb interfaceCompression", True)])
+def test_convection_entries_on_the_emulator(tmp_path, what, arm):
+    """The same entries in the traced program, fp32 on the emulator, two steps against the fp64 solver at the same
+    1e-7 solves; built with the compression flux read as linear it must fail."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import build
+    _, key, scheme = DIV[what]
+    case = _div_entry(_case(tmp_path, 0.0005, DATA / "damBreak_t0.2"), key, scheme)
+    f = case / "system" / "fvSolution"
+    f.write_text(f.read_text().replace("1e-14", "1e-7"))
+    s = open_case(case, log=lambda *a: None, backend="ell", dtype=np.float32)
+    if arm:
+        s.alphar = None
+    me = MachineEmu(Machine(build(s, 2), s.mesh, 16, log=lambda *a: None))
+    me.run()
+    st, d = me.state(), InterFoam(case, log=lambda *a: None, backend="ell")
+    d.step(), d.step()
+    err = [maxrel(np.asarray(st[x.name], float).reshape(x.internal.shape), x.internal) for x in (d.alpha, d.U, d.p_rgh)]
+    assert all(e < bar for e, bar in zip(err, (3e-6, 3e-5, 3e-5))) != arm, err
+
+
 SKEW = {"corrected": ("nc", "corrected", 0), "orthogonal": ("no", "orthogonal", 0), "uncorrected": ("nu", "uncorrected", 0),
         "limited": ("nl", "limited corrected 0.33", 0), "one non-orthogonal corrector": ("nc1", "corrected", 1),
         "limited, two non-orthogonal correctors": ("nl2", "limited corrected 0.33", 2)}
