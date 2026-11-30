@@ -147,6 +147,9 @@ class SimpleFoam:
             self.turb = KOmegaSST(m, self.U, self.nu, self.case.path, ops=self.ops,
                                   relax={n: self.case.relax(n) for n in ("k", "omega")},
                                   div={n: self.case.div_scheme(f"div(phi,{n})") for n in ("k", "omega")})
+        if turbulence and supported._words(self.case.schemes.get("ddtSchemes", {}).get("default", "")) == "Euler":
+            dt = self.case.control["deltaT"]
+            self.turb.rDeltaT = 1.0 / float(dt[0] if isinstance(dt, list) else dt)   # U and p have no ddt in simpleFoam
         for f in self.fields():
             f.internal = f.internal.astype(dtype)
             f.correct_bc()
