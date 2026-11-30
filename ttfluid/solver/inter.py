@@ -10,7 +10,7 @@ the momentum equation, the mixture's momentum matrix, the p_rgh corrector).
 import numpy as np
 
 from . import fvc, fvm, linsolve, supported, waves
-from .fields import FixedGradient, VolField
+from .fields import FixedGradient, FixedValue, VolField
 from .mesh import NO_BC, Mesh
 from .ops import EllOps, FaceOps, Surf
 from .pimple import PimpleFoam, field_averages
@@ -27,6 +27,16 @@ def _calculated(mesh, name, internal, patches):
     for k, b in f.bc.items():
         b.value = patches[k]
     return f
+
+
+class LevelledFixedValue(FixedValue):
+    """A fixedValue p_rgh patch under a reference height: OpenFOAM fixes p_rgh there, the solver holds p_rgh plus
+    rho ghRef, so the held value moves with the patch density (as totalPressure's p0 does)."""
+
+    def update_coeffs(self):
+        self.value = self.p0 + self.field.patch_level(self.patch.name)
+
+    evaluate = update_coeffs
 
 
 class ContactAngle(FixedGradient):
@@ -490,9 +500,14 @@ class InterFoam(PimpleFoam):
             if isinstance(b, FixedGradient):       # the wall's gradient holds the density step across its face
                 b.gradient = b.gradient + (rho_b[k] - rho_c[b.patch.faceCells]) * ref * b._dc()
                 b.evaluate()
+            elif type(b) is FixedValue:
+                b.__class__, b.p0 = LevelledFixedValue, b.value.copy()
             elif b.fixes_value and not hasattr(b, "p0"):
                 raise NotImplementedError(f"reference height: p_rgh patch {k} of type {type(b).__name__}")
         self.p_rgh.patch_level = lambda name: self.p_rgh.density(name) * ref      # totalPressure's p0 moves along
+        for b in self.p_rgh.bc.values():
+            if isinstance(b, LevelledFixedValue):
+                b.evaluate()
 
     def state_holders(self):
         """What a step reads from the last one beside the fields and the flux: a wave patch's table rows, a
@@ -581,7 +596,9 @@ class InterFoam(PimpleFoam):
         if self.MULESCorr:      # implicit upwind predictor: ddt(alpha) + div(phi, alpha) = 0
             M = ops.ddt(a, rDeltaT, a0)
             M += ops.div(phi, a, "upwind", bounded=False)
-            M.solve(self.case.solver_controls(a.name))
+            # fvMatrix::solve reads <name>Final in the final outer corrector (alphaControls, read above, never does)
+            final = getattr(self, "final", True) and _lookup(self.case.solution["solvers"], a.name + "Final")
+            M.solve(self.case.solver_controls(a.name + "Final" if final else a.name))
             aphi = upwind = ops.scheme_flux(phi, a, None)       # the matrix's flux: phi times the upwind value of the new alpha
             if self.prev_corr and self.corr0 is not None:
                 aphi = aphi + correct(aphi, self.corr0)
