@@ -221,6 +221,10 @@ def _etc_file(name):
     raise FileNotFoundError(f"#includeEtc {name}: not under $WM_PROJECT_DIR/etc or {_ETC_BUNDLED}")
 
 
+class Undefined(KeyError):
+    """A variable that no dictionary in scope and no environment variable defines."""
+
+
 def _lookup_tokens(scope, var, ctx):
     if var.startswith("{"):
         var = var[1:-1]
@@ -230,7 +234,7 @@ def _lookup_tokens(scope, var, ctx):
     if v is None:
         if var in os.environ:
             return [os.environ[var]]
-        raise KeyError(f"undefined variable ${var}")
+        raise Undefined(f"undefined variable ${var}")
     return v
 
 
@@ -460,8 +464,13 @@ def _case_of(path):
 
 def read_dict(path, case=None, tolerant=()):
     """Read an OpenFOAM dictionary file (FoamFile header dropped), expanding includes and macros."""
-    d = parse_dict_text(Path(path).read_text(errors="replace"), path=path, case=case or _case_of(path),
-                        tolerant=tolerant)
+    case = case or _case_of(path)
+    try:
+        d = parse_dict_text(Path(path).read_text(errors="replace"), path=path, case=case, tolerant=tolerant)
+    except Undefined as e:      # the dictionary cannot be read as OpenFOAM reads it: refused by file and variable
+        from .supported import Refused
+        raise Refused(case, [(os.path.relpath(path, case), "variable", e.args[0][len("undefined variable "):],
+                              "a variable the dictionaries or the environment define")]) from e
     d.pop("FoamFile", None)
     return d
 

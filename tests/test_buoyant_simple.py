@@ -85,5 +85,6 @@ def test_a_device_state_gets_its_pressure_level_back(monkeypatch):
 
 
 def test_the_device_precision_is_refused_by_name():
-    with pytest.raises(NotImplementedError, match="float64 host solver only"):
+    with pytest.raises(NotImplementedError, match="float64 host solver only") as e:
         open_case(CASE, backend="ell", dtype=np.float32, log=lambda *a, **k: None)
+    assert e.value.entries[0][:3] == ("system/controlDict", "application", "buoyantSimpleFoam")
