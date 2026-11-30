@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- rhoPimpleFoam with PIMPLE `consistent yes` (2.5e-11 against OpenFOAM v2412 over three steps of LES/pitzDaily's
+  state; the corrector without it is 1.2e-5 off), host solver and device program.
 - rhoPimpleFoam with `ddtSchemes backward`, thermo `eConst` and `Gauss LUST` on the energy (host solver): the
   tutorial LES/pitzDaily runs with its own dictionaries and reads 2.6e-11 against OpenFOAM v2412 over three steps
   (bar 1e-10). Its device program holds the levels before the old ones and follows the host on the emulator
