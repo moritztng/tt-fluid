@@ -501,6 +501,8 @@ def gershgorin(d, off):
 class Ops:
     """The per-outer-iteration operator set of every level."""
 
+    mark = None   # program.build(phase=2): called with l when the cycle's work moves to level l (a phase marker)
+
     def __init__(self, levels, d, off, nbr, dtype=np.float32, shape=None):
         """shape: None for the V(3,3) cycle with Chebyshev(COARSE_DEG) on the last level, or the cycle of
         tools/mgmodel.py as a dict: fine / coarse = "add" (smoother and coarse correction from the same residual),
@@ -556,6 +558,8 @@ class Ops:
     def cycle(self, r, l=0):
         """The shaped cycle: the correction of level l for the residual r."""
         c = self.shape
+        if l and self.mark:
+            self.mark(l)
         if l == len(self.levels):
             return self.smooth(l, r, None, c["kc"], c["ac"])
         L = self.levels[l]
@@ -578,6 +582,8 @@ class Ops:
                 if c.get("gf", 1) <= lc < len(self.levels):      # W from level gf down: g visits, each on the residual
                     for _ in range(c.get("g", 1) - 1):
                         e = e + self.cycle(rc - self.spmv(lc, e), lc)
+            if self.mark:
+                self.mark(l)
             w = c.get("wf", c.get("w", 1.0)) if l == 0 else c.get("w", 1.0)   # piecewise-constant aggregates under-correct
             return (e if w == 1.0 else self.dtype(w) * e)[L.agg]
         if mode == "add":

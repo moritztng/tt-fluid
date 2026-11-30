@@ -257,6 +257,7 @@ def amg_pcg(A, x, b, c, levels):
         ops = sa.Ops(levels, levels.lmax, A.d, A.off, A.nbr, tr.dtype.type, shape=levels.vshape)
     else:
         ops = amg.Ops(levels, A.d, A.off, A.nbr, tr.dtype.type)
+    ops.mark = getattr(tr, "phase_level", None)
     maxit = min(c.maxIter, int(os.environ.get("CFD_AMG_MAXIT", 10 ** 9)))
     if isinstance(getattr(ops, "shape", None), dict) and ops.shape.get("outer") == "fcg1":
         return _amg_fcg1(A, x, b, c, ops.vcycle, maxit)
