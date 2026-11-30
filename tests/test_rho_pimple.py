@@ -403,3 +403,62 @@ def test_the_device_program_refuses_what_only_the_host_solver_takes_of_the_duct(
     s.outer_control = []
     with pytest.raises(NotImplementedError, match="SIMPLErho yes, turbOnFinalIterOnly no"):
         program.build(s)
+
+
+def _adj_cavity(tmp_path):
+    case = tmp_path / "rhoPimpleCavityAdj"
+    shutil.copytree(DATA / "rhoPimpleCavity", case)
+    cd = case / "system" / "controlDict"
+    cd.write_text(cd.read_text() + "\nadjustTimeStep  yes;\nmaxCo           0.5;\n")
+    return case
+
+
+@pytest.mark.parametrize("arm", [False, True])
+def test_adjustable_time_step_against_openfoam(tmp_path, arm):
+    """rhoPimpleFoam with adjustTimeStep yes, maxCo 0.5: five steps of RAS/cavity against OpenFOAM v2412 fp64
+    (compressibleCourantNo.H + setInitialDeltaT.H + setDeltaT.H). Step 1 cuts deltaT from 0.01 to 0.009318 s.
+    With adjustTimeStep disabled (fixed step), deltaT and U fail the bar."""
+    case = _adj_cavity(tmp_path)
+    s = open_case(case, backend="ell", log=lambda *a, **k: None)
+    if arm:
+        s.adjust = False
+    dts = []
+    for _ in range(5):
+        s.step()
+        dts.append(float(s.deltaT))
+    ref = np.load(DATA / "rhoPimpleCavity_adj_v2412.npz")
+    dt_err = float(np.abs(np.array(dts) - ref["deltaT"]).max() / ref["deltaT"].min())
+    got = {"U": s.U.internal, "p": s.p.internal + s.p_offset, "T": s.thermo.T.internal,
+           "k": s.turb.k.internal, "omega": s.turb.omega.internal, "nut": s.turb.nut.internal}
+    err = {k: float(np.abs(v - ref[k]).max() / max(float(np.abs(ref[k]).max()), 1e-30)) for k, v in got.items()}
+    if arm:
+        assert dt_err > 5e-2 and err["U"] > 5e-3, (dt_err, err)
+    else:
+        assert dt_err < 1e-8 and max(err.values()) < 1e-7, (dt_err, err)
+
+
+@pytest.mark.parametrize("arm", [False, True])
+def test_adjustable_time_step_device_program_on_the_emulator(tmp_path, arm):
+    """rhoPimpleFoam adjustTimeStep yes in the traced device program (fp32 on the emulator), five steps of
+    RAS/cavity against OpenFOAM v2412 fp64. With adjustTimeStep disabled (fixed step), deltaT and U fail."""
+    from ttfluid.resident.machine import Machine
+    from ttfluid.resident.memu import MachineEmu
+    from ttfluid.resident.program import apply_state, build
+    case = _adj_cavity(tmp_path)
+    s = open_case(case, backend="ell", dtype=np.float32, log=lambda *a, **k: None)
+    if arm:
+        s.adjust = False
+    me = MachineEmu(Machine(build(s, 5), s.mesh, 4, log=lambda *a, **k: None))
+    hist = me.run()
+    s2 = open_case(case, backend="ell", dtype=np.float32, log=lambda *a, **k: None)
+    apply_state(s2, me.state(), 5)
+    ref = np.load(DATA / "rhoPimpleCavity_adj_v2412.npz")
+    dts = np.array([float(r.get("deltaT", s.deltaT)) for r in hist])
+    dt_err = float(np.abs(dts - ref["deltaT"]).max() / ref["deltaT"].min())
+    got = {"U": s2.U.internal, "p": s2.p.internal + s2.p_offset, "T": s2.thermo.T.internal,
+           "k": s2.turb.k.internal, "omega": s2.turb.omega.internal, "nut": s2.turb.nut.internal}
+    err = {k: float(np.abs(v - ref[k]).max() / max(float(np.abs(ref[k]).max()), 1e-30)) for k, v in got.items()}
+    if arm:
+        assert dt_err > 5e-2 and err["U"] > 5e-3, (dt_err, err)
+    else:
+        assert dt_err < 1e-4 and max(err.values()) < 1e-4, (dt_err, err)

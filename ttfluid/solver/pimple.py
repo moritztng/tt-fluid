@@ -44,6 +44,13 @@ def _sqr(x):
     return np.stack([x[:, i] * x[:, j] for i in range(3) for j in range(i, 3)], axis=1)
 
 
+def _floor_pos(x, single):
+    """floor(x) for 0 <= x < 2^23 (fp32) or 2^52 (fp64) via round-to-nearest-even, traceable to the device."""
+    big = np.float32(2.0 ** 23) if single else 2.0 ** 52
+    r = (x + big) - big
+    return np.where(r > x, r - 1.0, r)
+
+
 
 class _StepResiduals(dict):
     """A time step's residuals, as mesh.data().solverPerformanceDict() keeps them for pimpleControl: beside the
@@ -126,11 +133,15 @@ class PimpleFoam(SimpleFoam):
         self.t = _scalar(self.case.control.get("startTime"), 0.0)
         self.averages = field_averages(self.case.control)
         self.means, self.averaged_time = {}, 0.0   # <field>Mean, <field>Prime2Mean over the cells
-        # pimpleFoam alone adjusts the time step (setInitialDeltaT.H, setDeltaT.H); icoFoam and pisoFoam ignore the key
+        # pimpleFoam, rhoPimpleFoam and buoyantPimpleFoam adjust the time step (setInitialDeltaT.H, setDeltaT.H);
+        # icoFoam and pisoFoam ignore the key
         ctl = self.case.control
-        self.adjust = (self.application == "pimpleFoam"
+        self.adjust = (self.application in ("pimpleFoam", "rhoPimpleFoam", "buoyantPimpleFoam")
                        and str(ctl.get("adjustTimeStep", ["no"])[0]) in ("yes", "true", "on"))
         self.maxCo, self.maxDeltaT = _scalar(ctl.get("maxCo"), 1.0), _scalar(ctl.get("maxDeltaT"), GREAT)
+        self.write_interval = (_scalar(ctl["writeInterval"])
+                               if ctl.get("writeControl", [""])[0] in ("adjustable", "adjustableRunTime") else None)
+        self.t_start, self.write_index = _scalar(ctl.get("startTime"), 0.0), 0
         self.old = None                  # [fields, U patch values, phi] of the step before the last one, for backward
         self.w00 = 0.0                   # 0 until that level exists (the first step is Euler), then 1
 
@@ -161,25 +172,46 @@ class PimpleFoam(SimpleFoam):
 
     def courant(self):
         """CourantNo.H: 0.5 max(sum over a cell's faces of |phi| / V) deltaT."""
-        return self._half_max_rate() * self.deltaT
+        return self._courant_rates()[0] * self.deltaT
 
-    def _half_max_rate(self):
+    def _courant_rates(self):
+        """(0.5 max(sum(|phi|) / V), None); subclasses add density (rhoPimpleFoam) or interface Co (interFoam)."""
         phi, ops = self.phi, self.ops
         mag = ops.surface(np.abs(phi.i), {k: np.abs(v) for k, v in phi.b.items()}) if hasattr(phi, "b") else np.abs(phi)
-        return 0.5 * ops.surface_integrate(mag).max()
+        return 0.5 * ops.surface_integrate(mag).max(), None
 
     first = None    # 1 before the first step of a run and 0 after it; the device program sets its traced form
 
+    def _fit_write(self, dt):
+        """Time::adjustDeltaT: a whole number of steps to the next write time, the step at most doubled or cut to a
+        fifth. Written as arithmetic (no branch on a value), so the device program traces the same lines."""
+        if self.write_interval is None:
+            return dt
+        single = hasattr(dt, "tr") and np.dtype(dt.tr.dtype) == np.float32
+        big = np.float32(2.0 ** 23) if single else 2.0 ** 52
+        left = np.maximum(0.0, (self.write_index + 1.0) * self.write_interval - (self.t - self.t_start))
+        nsteps = left / np.maximum(dt, SMALL)
+        n = np.maximum(1.0, _floor_pos(np.minimum(nsteps, big - 1.0) + 0.5, single))
+        new = left / n
+        fitted = np.where(new >= dt, np.minimum(new, 2.0 * dt), np.maximum(new, 0.2 * dt))
+        return np.where(nsteps < big - 1.0, fitted, dt)
+
     def set_deltaT(self):
-        """The time step of the coming step from the Courant number of the current flux. Written as arithmetic
-        (no branch on a value), so the device program traces the same lines."""
+        """setInitialDeltaT.H before the first step, then setDeltaT.H (and VoF/setDeltaT.H when maxAlphaCo applies):
+        the time step of the coming step from the Courant number of the current flux. Written as arithmetic (no branch
+        on a value), so the device program traces the same lines."""
         first = float(self.time == 0) if self.first is None else self.first
-        rate, dt = self._half_max_rate(), self.deltaT
+        rate, arate = self._courant_rates()
+        dt = self.deltaT
         co = rate * dt                                       # setInitialDeltaT.H: before the first step only
-        cut = np.where(co > SMALL, np.minimum(self.maxCo * dt / np.maximum(co, SMALL), np.minimum(dt, self.maxDeltaT)), dt)
-        dt = first * cut + (1.0 - first) * dt
+        cut = np.minimum(self.maxCo * dt / np.maximum(co, SMALL), np.minimum(dt, self.maxDeltaT))
+        cut = self._fit_write(cut)
+        dt = np.where((first > 0.5) & (co > SMALL), cut, dt)
         f = self.maxCo / (rate * dt + SMALL)                 # setDeltaT.H
+        if arate is not None:
+            f = np.minimum(f, self.maxAlphaCo / (arate * dt + SMALL))
         dt = np.minimum(np.minimum(np.minimum(f, 1.0 + 0.1 * f), 1.2) * dt, self.maxDeltaT)
+        dt = self._fit_write(dt)
         self.deltaT = dt if hasattr(dt, "tr") else float(dt)
 
     def _ddt(self, f, rDeltaT, old, c):
@@ -288,7 +320,12 @@ class PimpleFoam(SimpleFoam):
             res.update(self.step_hook())
         self.old, self.w00 = [x0, U0b, phi0], 1.0
         self.deltaT0 = self.deltaT
-        self.t += self.deltaT
+        self.t = self.t + self.deltaT
+        if self.write_interval is not None:
+            single = hasattr(self.deltaT, "tr") and np.dtype(self.deltaT.tr.dtype) == np.float32
+            wi = _floor_pos(np.maximum(0.0, (self.t - self.t_start + 0.5 * self.deltaT) / self.write_interval), single)
+            self.write_index = (np.maximum(self.write_index, wi) if hasattr(self.deltaT, "tr")
+                                else max(self.write_index, int(wi)))
         self.time += 1
         if self.averages:
             self.average()

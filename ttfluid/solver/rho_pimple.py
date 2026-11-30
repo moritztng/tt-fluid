@@ -34,7 +34,6 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         alg = self.case.solution["PIMPLE"]
         for what, bad in (("ddtSchemes " + self.ddt, self.ddt not in self.ddt_schemes), ("transonic", self.transonic),
                           ("heRhoThermo", th.stores_rho and not self.rho_thermo),
-                          ("adjustTimeStep", on(self.case.control, "adjustTimeStep")),
                           ("PIMPLE outerCorrectorResidualControl", "outerCorrectorResidualControl" in alg),
                           # buoyantPimpleFoam's p_rgh corrector is graded without these two
                           ("SIMPLErho", self.rho_thermo and on(alg, "SIMPLErho")),
@@ -144,10 +143,16 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         r = self._rho0 / self.rho
         return (r[:, None] if x00.ndim == 2 else r) * x00
 
+    def _courant_rates(self):
+        """compressibleCourantNo.H: 0.5 max((surfaceSum(|phi|) / rho) / V)."""
+        phi, ops = self.phi, self.ops
+        mag = ops.surface(np.abs(phi.i), {k: np.abs(v) for k, v in phi.b.items()}) if hasattr(phi, "b") else np.abs(phi)
+        return 0.5 * (ops.surface_integrate(mag) / self.rho).max(), None
+
     def _ddt(self, f, rDeltaT, old, c):
         """fvm::ddt(rho, f)."""
         M = self.ops.Sp(rDeltaT * c * self.rho, f)
-        w = self.ops.V * rDeltaT * self._rho0
+        w = self.ops.V * (rDeltaT * self._rho0)
         add_source(M, (w[:, None] if old.ndim == 2 else w) * old)
         return M
 
@@ -233,9 +238,10 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         p, th = self.p, self.thermo
         if not self.simple_rho:
             self.rho, self.rho_b = th.rho()
-        w = self.ops.V * self._rD
         c, c0, c00 = self._c
-        self._pddt = w * c * th.psi, w * (c * self.rho - c0 * self._rho0 + c00 * self._rho00 - c * th.psi * p.internal)
+        w = self.ops.V
+        self._pddt = (w * (self._rD * c * th.psi),
+                      w * (self._rD * (c * self.rho - c0 * self._rho0 + c00 * self._rho00 - c * th.psi * p.internal)))
         super().correct_pressure(UEqn, res, ddt_corr, name)
         self._K = 0.5 * _sqr(self.U.internal)
         self._limit_p()
