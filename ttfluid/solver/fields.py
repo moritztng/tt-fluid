@@ -433,6 +433,7 @@ class FlowRateInletVelocity(FixedValue):
                                       "or massFlowRate (of the field rho) with the uniform profile")
         self.target = -patch.nf * (float(q[0]) / patch.magSf.sum())
         self.rho = None           # massFlowRate: a function giving the density on this patch
+        self.times = None         # and the operators' patch_times for this patch, both set by the solver
         self.updated = False
 
     def update_coeffs(self):
@@ -441,7 +442,7 @@ class FlowRateInletVelocity(FixedValue):
                 raise NotImplementedError(f"flowRateInletVelocity patch {self.patch.name}: massFlowRate needs a "
                                           "compressible solver")
             m = self.patch.magSf
-            self.value = self.target * (m.sum() / (self.rho() * m).sum())
+            self.value = self.times(self.target, m.sum() / (self.rho() * m).sum())
         elif not self.updated:
             self.value = self.target.copy()
             self.updated = True
