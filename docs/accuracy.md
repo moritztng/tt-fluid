@@ -313,7 +313,8 @@ done
 ```
 
 `--means` prints the window means of both runs with their batch errors and no grade: the band of section 3 is measured
-on the motorbike and does not carry over to another case.
+on the motorbike and does not carry over to another case. Once a case has a band of its own, `--band N` grades Cd against
+max(N, 2 sigma) counts and exits 1 on a fail.
 
 The device run was split into checkpointed segments on two chips; a second chip run with different segment lengths
 is bitwise identical to it through iteration 3199, so restarts are exact.
