@@ -484,15 +484,19 @@ OpenFOAM's own movement over iterations 2000 to 3000 as the band (Cd 2.2e-7, Cl 
 | host fp32 | 1500 | 3.7107e-4 | -1.57e-4 | 3.7191e-4, +1.76e-4 | 0.23 % |
 | one Blackhole chip | 1000 | 3.9234e-4 | +1.72e-4 | 3.9137e-4, +1.04e-4 | 0.25 % |
 | host fp64 | 3000 | 3.703456e-4 | -4.15e-4 | 3.70349e-4, +4.18e-4 | 0.001 % |
-| one Blackhole chip | 3000 | 3.70376e-4 | -4.08e-4 | 3.70349e-4, +4.18e-4 | 0.007 % |
+| one Blackhole chip, absolute pressure | 3000 | 3.70376e-4 | -4.08e-4 | 3.70349e-4, +4.18e-4 | 0.007 % |
+| one Blackhole chip, residualControl | 2796 | 3.703434e-4 | +3.88e-4 | 3.703394e-4, +4.03e-4 | 0.001 % |
 
 The sign of Cl is not set by the case (a symmetric section at zero incidence): the asymmetry grows from round-off, and
 the fp64 host run and the device end on the other sign with the same magnitude.
 
-**fp32 and the pressure equation.** The pressure is about 1e5 Pa, where fp32 values are 0.008 Pa apart. The initial
-residual of the pressure equation stops near 1.5e-3 on the device while U, e, k and omega fall below 1e-4, so the
-case's residualControl is never met in fp32 and a device run ends on its iteration count. The drag above does not
-show it.
+**fp32 and the pressure equation.** The pressure is about 1e5 Pa, where fp32 values are 0.008 Pa apart. Held as an
+absolute pressure, the initial residual of the pressure equation stops near 1.5e-3 on the device while U, e, k and
+omega fall below 1e-4, so the case's residualControl is never met and the run ends on its iteration count (the row
+"absolute pressure" above; the drag does not show it). The fp32 solver therefore holds the pressure less the
+case's level, the mean of `0/p`, and the thermodynamics and the pressure work add the level back. The pressure
+residual then falls to 1e-4 and the device meets the case's residualControl at iteration 2796 (last row). OpenFOAM
+in fp64 meets it at 668, with a drag that is still falling.
 
 **Speed.** The same tutorial meshed at eight times its cell counts in both directions (1,024,000 hexahedra, from its
 own blockMeshDict) runs 100 iterations in 14.1 s on one Blackhole chip at 1350 MHz, three runs within a millisecond
@@ -530,9 +534,7 @@ run on the device yet.
 
 ## 8. Buoyant flow against OpenFOAM v2412 (buoyantSimpleFoam, buoyantCavity)
 
-Host solver in float64 only; the device does not run this solver yet.
-
-One iteration of the tutorial buoyantCavity (closed cavity, hot and cold wall, k-omega SST, energy in h), started
+**One iteration, host solver in float64.** One iteration of the tutorial buoyantCavity (closed cavity, hot and cold wall, k-omega SST, energy in h), started
 from OpenFOAM's own state, every linear solve of both sides at 1e-14. Largest difference per field, relative to the
 field's range (p, p_rgh, h, T) or largest magnitude:
 
@@ -550,6 +552,28 @@ iterations with a residual of 2.9e-10.
 The gate fails when it should: without the work of gravity in the energy equation h is off by more than 1e-5,
 without the buoyancy flux U is off by more than 1e-3. A velocity corrector that takes the flux of the unrelaxed
 pressure reads 4.2e-3 in U.
+
+**Heat through the walls, one Blackhole chip.** The tutorial stops at iteration 1000, where OpenFOAM's hot and cold
+wall still carry 46.6 W and -25.2 W. At 10000 they balance (35.951 W and -35.956 W), so the comparison is made
+there, with OpenFOAM's own movement over its last 1000 iterations as the band.
+
+| run to 10000 iterations | hot wall | cold wall | against OpenFOAM |
+|---|---|---|---|
+| OpenFOAM v2412 fp64 | 35.951 W | -35.956 W | band 0.14 %, 0.37 % |
+| one Blackhole chip | 35.928 W | -35.940 W | -0.065 %, -0.045 % |
+| chip, climb held in p_rgh | 35.592 W | -35.803 W | -1.00 %, -0.43 % |
+| chip, no buoyancy flux | 15.18 W | -12.89 W | fails |
+
+The temperature field differs from OpenFOAM's by 0.006 K rms (0.08 K at most; OpenFOAM's own iterations 9000 and
+10000 differ by 0.007 K rms). Against the experiment's profiles shipped with the tutorial the chip reads T 0.864 K
+rms and V 0.0283 m/s rms, OpenFOAM 0.855 K and 0.0282 m/s. The 10000 iterations take 80 s on the chip at 1350 MHz.
+
+**fp32 and a closed volume.** The cavity is closed, so its pressure climbs as the gas warms: 1180 Pa by iteration
+2000, while p_rgh spans 1.4 Pa and only its gradient moves the flow. An fp32 p_rgh that carries the climb loses the
+digits of that span (third row of the table: the walls no longer balance). The fp32 solver keeps the climb in p and
+anchors p_rgh once to zero in the reference cell. Three iterations of the device program's emulator then read the
+float64 host solver's residuals to 2.3e-4 (bar 1e-3, `tests/test_emulator.py`); without the buoyancy flux that test
+fails.
 
 ## 9. Solver tolerances below single precision
 
