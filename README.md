@@ -227,7 +227,8 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
   as `Gauss`. Each is checked
   against OpenFOAM v2412 on the CPU reference solver and, LUST apart, has run on a card. The fvOptions read are
   `velocityDampingConstraint` and `explicitPorositySource`. No solver moves or refines its mesh: a
-  `constant/dynamicMeshDict` other than `staticFvMesh` is refused. A case that asks for
+  `constant/dynamicMeshDict` other than `staticFvMesh` is refused. A case starts from its `0/` directory: a
+  `startTime` other than 0 is refused. A case that asks for
   anything else is refused with the file, the key and the value, so a case that loads solves what its dictionaries
   state.
 - Linear solver tolerances are read from `fvSolution`. A GAMG pressure solve with a fixed iteration count

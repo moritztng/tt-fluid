@@ -180,7 +180,11 @@ def one(case):
 
     from ttfluid.solver.pimple import open_case
     case, r = Path(case), {}
-    with tutorial_census._assembled(case) as d:
+    with tutorial_census._assembled(case) as d, tempfile.TemporaryDirectory() as tmp:
+        c = supported.control(d) if (d / "system/controlDict").exists() else {}
+        if supported._words(c.get("startTime", "0")) not in ("0", "0.0"):       # see start0: opened as OpenFOAM starts it
+            _copy(d, Path(tmp) / "case")
+            d = Path(tmp) / "case" if start0(Path(tmp) / "case") else d
         app = application(d)
         try:
             if not tutorial_census._boundary(d) or not (d / "0").is_dir():
@@ -219,6 +223,27 @@ def _copy(src, dst):
     shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns("processor*", "log.*", "postProcessing"))
 
 
+def _time_dirs(d):
+    return [x for x in Path(d).iterdir() if x.is_dir() and re.fullmatch(r"[\d.eE+-]+", x.name)]
+
+
+def start0(d):
+    """A copy of a case that starts at a time other than 0 (cavityClipped: startTime 0.5, the fields mapFields wrote
+    into 0.5/) gets that directory as its 0/ and its times shifted by the start: the solver reads 0/ and refuses
+    another startTime. True when the copy was changed."""
+    c = supported.control(d)
+    start, end = (float(c[k][0]) if k in c else 0.0 for k in ("startTime", "endTime"))
+    src = [x for x in _time_dirs(d) if float(x.name) == start and x.name != "0"]
+    if supported._words(c.get("startFrom", "startTime")) != "startTime" or start == 0.0 or not src:
+        return False
+    for x in _time_dirs(d):
+        if x != src[0]:
+            shutil.rmtree(x)
+    src[0].rename(d / "0")
+    _rewrite(d / "system/controlDict", lambda t: t + f"\nstartTime 0;\nendTime {end - start:.12g};\n")
+    return True
+
+
 def _rewrite(f, edit):
     text = edit(f.read_text())
     f.unlink()      # a link into the built tree must not be written through
@@ -233,6 +258,7 @@ def _times(case):
 def shipped(src, dst, cap=None):
     """Copy a built case to dst as it is, but for the output format and an end at most cap (CAP) steps after its start."""
     _copy(src, dst)
+    start0(dst)
     start, end, dt = _times(dst)
     cap = CAP if cap is None else cap
     cap = f"endTime {start + cap * dt:.12g};\n" if end - start > (cap + 0.5) * dt else ""
@@ -253,9 +279,11 @@ def write_end(d):
 
 def tighten(src, state, dst, ranks=1):
     """Copy a built case to dst with the time directory `state` as its 0/, every linear solve at TIGHT and STEPS
-    steps from there (under adjustTimeStep: the time of STEPS steps of deltaT), whatever the residuals."""
+    steps from there, whatever the residuals."""
     _copy(src, dst)
-    shutil.rmtree(dst / "0")
+    start0(dst)
+    for x in _time_dirs(dst):          # the state is the only time the copy holds
+        shutil.rmtree(x)
     shutil.copytree(state, dst / "0", ignore=shutil.ignore_patterns("uniform"))
     def per(value):                 # a coupled solve carries one tolerance per component: (1e-05 1e-05 1e-05)
         return lambda m: f"{m[1]} " + (f"({' '.join([value] * len(m[2].strip('() ').split()))})" if "(" in m[2] else value) + ";"
@@ -264,9 +292,10 @@ def tighten(src, state, dst, ranks=1):
     _rewrite(dst / "system/fvSolution", lambda t: functools.reduce(lambda t, e: re.sub(*e, t), edits, t))
     dt = _times(dst)[2]
     adjust = supported._words(supported.control(dst).get("adjustTimeStep", "no")) in supported._TRUE
-    write = f"writeControl adjustable;\nwriteInterval {STEPS * dt:.12g};\n" if adjust else f"writeControl timeStep;\nwriteInterval {STEPS};\n"
-    _rewrite(dst / "system/controlDict", lambda t: t + f"\nstartFrom startTime;\nstartTime 0;\nendTime {STEPS * dt:.12g};\n"
-             + write + OUTPUT)             # under adjustTimeStep the step count is the run's own: the state is written at the end time
+    # under adjustTimeStep STEPS steps end at no known time: the run stops at its first write, the STEPS-th step
+    end = f"endTime {STEPS * dt * 1e6:.12g};\nstopAt nextWrite;\n" if adjust else f"endTime {STEPS * dt:.12g};\n"
+    _rewrite(dst / "system/controlDict", lambda t: t + f"\nstartFrom startTime;\nstartTime 0;\n{end}"
+             f"writeControl timeStep;\nwriteInterval {STEPS};\n" + OUTPUT)
     if ranks > 1:
         (dst / "system/decomposeParDict.tut").write_text(
             "FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\n"
@@ -319,17 +348,29 @@ def _field(run, name):
     return np.load(run)[name] if str(run).endswith(".npz") else np.asarray(read_field(str(Path(run) / name))["internal"], float)
 
 
-def distance(run, ref, names):
+ZERO = 1e-10        # a reference field below this everywhere is zero: the distance from it is absolute
+
+
+def distance(run, ref, names, level=()):
     """{field: max |run - ref| / max |ref|} over the cells, a vector by its magnitude; each side a time directory or
-    the .npz of `solve`."""
+    the .npz of `solve`. A reference that is zero (below ZERO everywhere) gives the absolute difference. `level`:
+    fields compared up to a constant (the mean difference is taken out first), see `pinned`."""
     import numpy as np
     out = {}
     for name in names:
-        a = _field(run, name)
-        a = a.reshape(len(a), -1)
-        b = np.broadcast_to(_field(ref, name).reshape(-1, a.shape[1]), a.shape)      # a uniform internalField is one row
-        out[name] = float(np.linalg.norm(a - b, axis=1).max() / np.linalg.norm(b, axis=1).max())
+        a, b = np.atleast_1d(_field(run, name)), np.atleast_1d(_field(ref, name))
+        n = max(len(a), len(b))                                                   # a uniform internalField is one row
+        a, b = (np.broadcast_to(x.reshape(len(x), -1), (n, x.reshape(len(x), -1).shape[1])) for x in (a, b))
+        diff = a - b - ((a - b).mean(axis=0) if name in level else 0.0)
+        scale = np.linalg.norm(b, axis=1).max()
+        out[name] = float(np.linalg.norm(diff, axis=1).max() / (scale if scale >= ZERO else 1.0))
     return out
+
+
+def pinned(case):
+    """The pressure of a case that pins it in a cell (pRefCell, pRefPoint): OpenFOAM on two ranks pins it in another
+    cell than serial, so the two differ by a constant that is no difference of the solution."""
+    return ("p", "p_rgh") if re.search(r"\bpRef(Cell|Point)\b", (Path(case) / "system/fvSolution").read_text()) else ()
 
 
 def _openfoam(work, dirs):
@@ -390,7 +431,7 @@ def grade(work, res, timeout=7200, save=lambda res: None):
     for rel, (d, d2) in tight.items():
         r, ref, ref2 = res[rel], last_time(d), last_time(d2)
         try:
-            p = ref and subprocess.run([sys.executable, __file__, "solve", str(d), "--npz", str(d / "ours.npz")],
+            p = ref and subprocess.run([sys.executable, __file__, "solve", str(d), "--npz", str(d / "ours.npz"), "--steps", str(STEPS)],
                                        capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             p = subprocess.CompletedProcess([], 1, "", f"no end in {timeout} s")
@@ -401,7 +442,7 @@ def grade(work, res, timeout=7200, save=lambda res: None):
         else:
             names = list(np.load(d / "ours.npz"))
             r["vs_openfoam"] = e = distance(d / "ours.npz", ref, names)
-            r["self"] = f = distance(ref2, ref, names) if ref2 else {}
+            r["self"] = f = distance(ref2, ref, names, level=pinned(d)) if ref2 else {}
             r["grade"] = verdict(e, f)
         print(f"{r['grade'][:50]:<50} {rel}  " + " ".join(f"{k} {v:.1e} ({r['self'].get(k, float('nan')):.0e})"
                                                           for k, v in r.get("vs_openfoam", {}).items()), flush=True)
@@ -649,6 +690,7 @@ def main(argv=None):
     ap.add_argument("--json", nargs="+", help="every tutorial's record: written to the first file, read from all")
     ap.add_argument("--md", help="write the table here")
     ap.add_argument("--npz", help="solve: where the fields go")
+    ap.add_argument("--steps", type=int, help="solve: this many steps instead of the case's endTime")
     ap.add_argument("--tutorial", help="arm, chip: the tutorial, as the table names it")
     ap.add_argument("--chips", type=int, default=1, help="chip: how many chips the case runs on; 0 prepares the float64 side only")
     ap.add_argument("--sysfs-nodes", help="chip: the /sys/class/tenstorrent node of each visible chip, comma list")
@@ -659,7 +701,7 @@ def main(argv=None):
     if a.command == "one":
         return one(a.work)
     if a.command == "solve":
-        return solve(a.work, a.npz)
+        return solve(a.work, a.npz, steps=a.steps)
     if a.command == "readme":
         return readme(records(a.json), a.work)
     if a.command in ("refusals", "shares", "table"):
