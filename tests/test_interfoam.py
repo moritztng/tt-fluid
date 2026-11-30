@@ -180,5 +180,12 @@ def test_device_program_on_the_emulator(tmp_path, ref, arm):
     if arm is None:
         assert err["alpha.water"] < 5e-5 and err["U"] < 2e-3 and err["p_rgh"] < 1e-3, err
         assert -1e-6 <= a.min() and a.max() <= 1 + 1e-6
+        # those errors are the 1e-7 solves: the fp64 solver at the same tolerance sits much closer to the fp32 program
+        d = InterFoam(case, log=lambda *a: None, ops=EllOps)
+        d.step(), d.step()
+        fp32 = {x.name: maxrel(np.asarray(st[x.name], float).reshape(x.internal.shape), x.internal)
+                for x in (d.alpha, d.U, d.p_rgh)}
+        print(fp32)
+        assert fp32["alpha.water"] < 3e-6 and fp32["U"] < 3e-5 and fp32["p_rgh"] < 3e-5, fp32
     else:
         assert err["alpha.water"] > 1e-2, err
