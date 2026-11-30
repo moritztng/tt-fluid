@@ -22,6 +22,7 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
     ddt_schemes = ("Euler", "backward")
     counts_steps = True    # the device program carries `steps`, the steps done over all runs
     steps = None
+    _K_old = False
     # rhoPimpleFoam's start evaluates no patch of U: turbulentInlet draws first in the first step (measured on a
     # restart of LES/pitzDaily, where the first step's inlet values are one draw from the file's)
     draws_at_start = False
@@ -37,24 +38,71 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
                           ("PIMPLE residualControl", "residualControl" in alg or "outerCorrectorResidualControl" in alg)):
             if bad:
                 raise NotImplementedError(f"{self.application} with {what}")
-        old = sorted(f.name for f in (self.case.path / "0").glob("*_0")) if self.ddt == "backward" else []
-        if old:      # OpenFOAM would take backward in the first step with them; here the first step is Euler
-            raise NotImplementedError(f"{self.application} with ddtSchemes backward started from old-time files ({', '.join(old)})")
         self.dpdt = np.zeros(self.mesh.nCells, self.ops.dtype)      # fvc::ddt(p) of the last pressure corrector
         self._K = 0.5 * _sqr(self.U.internal)      # the kinetic energy it left: the next step's old level
         self._began = None
         # the old levels a step shifts into the levels before them; backward weighs those by 0 in a run's first step
         self._rho0, self._rho0_b, self._p0, self._K0 = self.rho, dict(self.rho_b), th.p.internal.copy(), self._K
+        if self.ddt == "backward" and any((self.case.path / "0").glob("*_0")):
+            self._read_old_old()
         self.p.wave = lambda name: (self.rho_b[name], th.psi_b[name], self.deltaT)      # waveTransmissive's patch state
         # EEqn.H in e: the pressure work is fvc::div(phi / interpolate(rho), p) beside div(phi, K), not div(phi, K + p / rho)
         self._work, th.work = th.work, False
         self._Kf.name = "K"
         self._pf = VolField("p", self.mesh, self.p.internal, {".*": {"type": "fixedValue", "value": 0.0}})
 
+    def _read_old_old(self):
+        """A start from a state that carries old-time files: OpenFOAM's backward takes the level before the old one in
+        the first step for every field that has a file (U, rho, p, the flux, the turbulence fields). The energy has
+        none: the thermo model gives it the old levels p has, each a copy of the start value. K's are made from U's
+        (createK.H), and and with them its old level is the start's."""
+        from .fields import VolField as VF
+        from .foamio import read_field
+        m, path, dtype = self.mesh, self.case.path / "0", self.ops.dtype
+        names = ["U", "rho", "p", "phi"] + [f.name for f in self.transported() if f is not self.U and f is not self.thermo.he]
+        missing = [n + "_0" for n in names if not (path / (n + "_0")).exists()]
+        if missing:
+            raise NotImplementedError(f"rhoPimpleFoam with ddtSchemes backward started from old-time files, but without {', '.join(missing)}")
+        t = path / "uniform/time"      # without it OpenFOAM's time index starts at 0 and it does not take them as here
+        if not t.exists():
+            raise NotImplementedError("rhoPimpleFoam with ddtSchemes backward started from old-time files without uniform/time")
+        from .foamio import read_dict
+        self.deltaT0 = float(read_dict(t)["deltaT0"][0])
+
+        def merged(d, cast=float):      # patch values of a file on the mesh's (merged) patches, one per face
+            pv = {k: e["value"] for k, e in d["boundary"].items() if "value" in e}
+            for new, parts in m.merged.items():
+                pv[new] = np.concatenate([np.broadcast_to(np.asarray(pv.pop(n), cast), (k,)) for n, k in parts])
+            return {k: np.broadcast_to(np.asarray(v, cast), (m.patch[k].size,)).copy() for k, v in pv.items() if k in m.patch}
+        x00, U00b = {}, {}
+        for f in self.transported():
+            if f is self.thermo.he:
+                x00[f.name] = f.internal.copy()
+                continue
+            g = VF.read(m, path / (f.name + "_0"))
+            x00[f.name] = g.internal.astype(dtype)
+            if f is self.U:
+                U00b = {k: np.asarray(b.value, dtype) for k, b in g.bc.items()}
+        d = read_field(path / "phi_0")
+        pv = merged(d)
+        self.old, self.w00 = [x00, U00b, self.ops.surface(d["internal"], pv)], 1.0
+        d = read_field(path / "rho_0")
+        self._rho0 = np.broadcast_to(np.asarray(d["internal"], dtype), self.rho.shape).copy()
+        self._rho0_b = {**self._rho0_b, **{k: v.astype(dtype) for k, v in merged(d).items() if k in self._rho0_b}}
+        g = VF.read(m, path / "p_0")
+        self._p0 = (g.internal - self.p_offset).astype(dtype)
+        for k, b in self.p.bc.items():      # waveTransmissive's patch value before the old one
+            if hasattr(b, "old"):
+                b.old = np.asarray(g.bc[k].value - self.p_offset, dtype)
+        # createK.H gives K the old levels U has; with one, K's old level is the start's in the first step too
+        self._K0, self._K_old = 0.5 * _sqr(x00["U"]), True
+
     def _scalars(self):
         return super()._scalars()[0], "K"
 
     def state_holders(self):
+        if self._K_old:      # the program weighs the levels before the old ones by 0 in a run's first step
+            raise NotImplementedError("rhoPimpleFoam with ddtSchemes backward started from old-time files on the device")
         if self.ddt == "backward":
             # what a step leaves in its old levels is the next step's level before the old one
             wave = [(k, b) for k, b in self.p.bc.items() if hasattr(b, "old")]
@@ -126,7 +174,7 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
     def _energy_source(self, K):
         """dpdt - fvc::ddt(rho, K). OpenFOAM makes K's old level at its first use, after the first momentum predictor:
         on the first step of a run it is the K of that step's first outer corrector."""
-        w = float(self.time > 0) if self.steps is None else np.minimum(self.steps, 1.0)
+        w = float(self.time > 0 or self._K_old) if self.steps is None else np.minimum(self.steps, 1.0)
         if self._Kfirst is None:      # that first use: later outer correctors of the step keep it as the old level
             self._Kfirst = K
         c, c0, c00 = self._c
