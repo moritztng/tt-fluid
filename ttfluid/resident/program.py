@@ -11,6 +11,7 @@ from ttfluid.solver.mesh import NO_BC
 from ttfluid.solver.ops import EllOps
 
 from . import krylov
+from .analysis import uses_defs
 from .trace import SCALAR, Space, T, Tracer, _obj
 
 
@@ -342,10 +343,12 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         for k, b in f.bc.items():
             holders.append((f"{f.name}.{k}", (lambda b=b: b.value), (lambda v, b=b: setattr(b, "value", v)),
                             pspace[k]))
+    fractions = set()
     for f in solver.fields():     # stored inflow fractions (fields.InletOutlet.w) are carried from iteration to iteration
         for k, b in f.bc.items():
             if hasattr(b, "w"):
                 holders.append((f"{f.name}.{k}.w", (lambda b=b: b.w), (lambda v, b=b: setattr(b, "w", v)), pspace[k]))
+                fractions.add(f"{f.name}.{k}.w")
     holders.append(("phi", lambda: solver.phi, lambda v: setattr(solver, "phi", v), cells))
     for name, get, put, patch in getattr(solver, "state_holders", lambda: ())():
         # state a solver carries beside its fields (a compressible solver's density): cells, or a patch's faces
@@ -435,6 +438,17 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     if phase:
         solver.phase_hook("tail")
         solver.phase_hook = None
+
+    # ---- a stored inflow fraction the step refreshes before anything reads it carries nothing from one iteration to
+    # the next (k's and omega's under SIMPLE: their matrices are built right after the flux changed). It is not state
+    # then: a state register is live through the whole program, one L1 tile a core
+    read = {r for ins in tr.code for r in uses_defs(ins)[0]}
+    dead = [i for i, ((name, *_), (_, c)) in enumerate(zip(holders, state))
+            if name.endswith(".w") and name in fractions and not read & set(c.ravel())]
+    gone = {r for i in dead for r in state[i][1].ravel()}
+    tr.code[:] = [ins for ins in tr.code if not (ins[0] == "state" and ins[1] in gone)]
+    for i in reversed(dead):
+        del holders[i], state[i]
 
     # ---- write the new state back into the state registers (through temporaries where a new value is itself a
     # state register about to be overwritten)
