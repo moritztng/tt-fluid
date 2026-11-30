@@ -15,7 +15,8 @@ from .rho_simple import RhoSimpleFoam, _sqr
 class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
     iterate = PimpleFoam.step
     needs_reference = False
-    on_device = False      # the host solver only: the device program does not carry its old levels yet
+    counts_steps = True    # the device program carries `steps`, the steps done over all runs
+    steps = None
 
     def __init__(self, case, **kw):
         super().__init__(case, **kw)
@@ -25,9 +26,13 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
                           ("heRhoThermo", th.stores_rho)):
             if bad:
                 raise NotImplementedError(f"rhoPimpleFoam with {what}")
-        self.dpdt = 0.0          # fvc::ddt(p) of the last pressure corrector
-        self._K = None           # the kinetic energy that corrector left: the next step's old level
+        self.dpdt = np.zeros(self.mesh.nCells, self.ops.dtype)      # fvc::ddt(p) of the last pressure corrector
+        self._K = 0.5 * _sqr(self.U.internal)      # the kinetic energy it left: the next step's old level
         self._began = None
+
+    def state_holders(self):
+        return super().state_holders() + [("dpdt", lambda: self.dpdt, lambda v: setattr(self, "dpdt", v), None),
+                                          ("K", lambda: self._K, lambda v: setattr(self, "_K", v), None)]
 
     def transported(self):
         return super().transported() + [self.thermo.he]
@@ -56,10 +61,10 @@ class RhoPimpleFoam(RhoSimpleFoam, PimpleFoam):
         self.energy(res)
 
     def _energy_source(self, K):
-        """dpdt - fvc::ddt(rho, K). K's old level is made at its first use, after the first momentum predictor of a
-        run: there it is the new K."""
-        K0 = K if self._K0 is None else self._K0
-        return self.dpdt - self._rD * (self.rho * K - self._rho0 * K0)
+        """dpdt - fvc::ddt(rho, K). OpenFOAM makes K's old level at its first use, after the first momentum predictor:
+        on the first step it is the new K."""
+        w = float(self.time > 0) if self.steps is None else np.minimum(self.steps, 1.0)
+        return self.dpdt - self._rD * (self.rho * K - self._rho0 * (w * self._K0 + (1.0 - w) * K))
 
     def correct_pressure(self, UEqn, res, ddt_corr=None, name=None):
         """pEqn.H: fvc::ddt(rho) + psi correction(fvm::ddt(p)) joins the pressure equation of simple.py."""

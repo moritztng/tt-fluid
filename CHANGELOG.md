@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
-- rhoPimpleFoam, the transient compressible solver, in the host solver (not on the device yet): Euler in time,
+- rhoPimpleFoam, the transient compressible solver, in the host solver and on the emulator (no chip grade yet): Euler in time,
   energy in h with the time derivatives of the kinetic energy and of the pressure, hePsiThermo, PISO correctors with
   psi ddt(p) in the pressure equation. Two time steps of the tutorial RAS/cavity from OpenFOAM v2412's own state
   read OpenFOAM to 1.4e-9 in U and 1.1e-9 in k, where OpenFOAM with another pressure preconditioner differs from
