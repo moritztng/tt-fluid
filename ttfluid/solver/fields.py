@@ -762,6 +762,8 @@ def group_runs(mesh, entries):
 
 
 class VolField:
+    grad_held = None   # (gradient, patch gradients) that stands in for grad(field) while set: fvSolution's `cache`
+
     def __init__(self, name, mesh, internal, entries, dims=None, cls=None, registry=None):
         self.name, self.mesh = name, mesh
         self.internal = np.asarray(internal, float)

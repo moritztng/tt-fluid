@@ -451,13 +451,10 @@ def test_phase_mean_outlet_and_variable_height_inflow(tmp_path, arm):
     assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
 
 
-@pytest.mark.parametrize("arm", [None, "start value kept"])
-def test_stream_under_the_atmosphere_from_a_tutorial_start(tmp_path, arm):
-    """A tutorial's start: a uniform stream, no phi file, and 0/U giving the pressureInletOutletVelocity top the
-    value zero. OpenFOAM v2412 uses that value in createPhi and turbulence->validate() and replaces it when the
-    momentum matrix is built. Two localEuler steps against it; with the start value kept through the first momentum
-    matrix the bar is missed."""
-    ref = np.load(DATA / "damBreak_lts_stream_v2412.npz")
+def _stream_start(tmp_path, ref, arm=lambda s: None, cache=False):
+    """The worst field difference of two localEuler steps from a tutorial's start (a uniform stream, no phi file,
+    0/U giving the pressureInletOutletVelocity top the value zero) against OpenFOAM v2412's `ref`."""
+    ref = np.load(DATA / ref)
     case = _outlet_case(tmp_path)
     (case / "0" / "phi").unlink()
     text, n = re.subn(r"internalField\s+nonuniform List<vector>\s*\d+\s*\(.*?\n\)\s*;", "internalField uniform (-0.3 0 0);",
@@ -466,14 +463,36 @@ def test_stream_under_the_atmosphere_from_a_tutorial_start(tmp_path, arm):
                       r"\s*\(.*?\n\)\s*;", r"\1value uniform (0 0 0);", text, count=1, flags=re.S)
     assert n == 1 and m == 1
     (case / "0" / "U").write_text(text)
+    if cache:
+        with open(case / "system" / "fvSolution", "a") as f:
+            f.write("\ncache\n{\n    grad(U);\n}\n")
     s = InterFoam(case, log=lambda *a: None, backend="ell")
-    if arm:
-        s.U.bc["atmosphere"].update_coeffs = lambda: None
+    arm(s)
     worst = 0.0
     for t in ("1.2", "2.2"):
         s.time_scale = lambda t=t: (setattr(s, "rDeltaT", ref[f"{t}/rDeltaT"]), s.rDeltaT)[1]
         s.step()
         worst = max(worst, *(maxrel(f.internal, ref[f"{t}/{f.name}"]) for f in s.fields()))
+    return worst
+
+
+@pytest.mark.parametrize("arm", [None, "start value kept"])
+def test_stream_under_the_atmosphere_from_a_tutorial_start(tmp_path, arm):
+    """OpenFOAM v2412 uses the start value of the top patch in createPhi and turbulence->validate() and replaces it
+    when the momentum matrix is built. With the start value kept through the first momentum matrix the bar is
+    missed."""
+    kept = (lambda s: setattr(s.U.bc["atmosphere"], "update_coeffs", lambda: None)) if arm else (lambda s: None)
+    worst = _stream_start(tmp_path, "damBreak_lts_stream_v2412.npz", kept)
+    assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
+
+
+@pytest.mark.parametrize("arm", [None, "gradient made anew"])
+def test_cached_gradient_of_a_tutorial_start(tmp_path, arm):
+    """The same start with `cache { grad(U); }` in fvSolution (DTCHull has it): OpenFOAM's first momentum matrix
+    reads the gradient validate() made, start value on the top patch and all, because a matrix updates the patches
+    without telling the cache. With the gradient made anew at that matrix the bar is missed."""
+    anew = (lambda s: setattr(s.U, "grad_held", None)) if arm else (lambda s: None)
+    worst = _stream_start(tmp_path, "damBreak_lts_stream_cache_v2412.npz", anew, cache=True)
     assert (worst < BAR) if arm is None else (worst > 100 * BAR), worst
 
 
