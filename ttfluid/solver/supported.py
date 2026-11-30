@@ -270,6 +270,14 @@ def _same(value, want):
     return value in (_TRUE if want == "yes" else _FALSE if want == "no" else (want,))
 
 
+def moving_mesh(case):
+    """The refusal of a constant/dynamicMeshDict that asks for anything but a static mesh: no solver here moves or
+    refines its mesh."""
+    f = Path(case) / "constant/dynamicMeshDict"
+    kind = _words(read_dict(f).get("dynamicFvMesh", "(no entry)")) if f.exists() else "staticFvMesh"
+    return [] if kind == "staticFvMesh" else [("constant/dynamicMeshDict", "dynamicFvMesh", kind, "staticFvMesh, or no such file")]
+
+
 def vof_refusals(case):
     """`refusals` for interFoam: a laminar case of two Newtonian phases on a fixed mesh, with the schemes of VOF_*."""
     case, out = Path(case), []
@@ -299,9 +307,8 @@ def vof_refusals(case):
     from .simple import turbulence_model
     if turbulence_model(case) != "laminar":
         out.append(("constant/turbulenceProperties", "turbulence model", turbulence_model(case), "laminar"))
-    out += [(f, "(the file)", what, "a case without it") for f, what in (
-        ("constant/dynamicMeshDict", "a moving mesh"), ("constant/MRFProperties", "a rotating zone"),
-        ("constant/porosityProperties", "a porous zone")) if (case / f).exists()]
+    out += moving_mesh(case) + [(f, "(the file)", what, "a case without it") for f, what in (
+        ("constant/MRFProperties", "a rotating zone"), ("constant/porosityProperties", "a porous zone")) if (case / f).exists()]
     out += [(f, f"{name} type", typ, "no fvOption with interFoam") for f, name, typ, _ in fv_options(case)]
     return out + [("system/controlDict", *r) for r in function_objects(control(case))[2]]
 
@@ -318,6 +325,7 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     if app in VOF:
         return vof_refusals(case)
     transient = app in TRANSIENT
+    out += moving_mesh(case)
     if app == "icoFoam":      # laminar by definition: U is the only transported field
         transported, turbulence = tuple(transported)[:1], False
     for key, v in S.get("ddtSchemes", {}).items():

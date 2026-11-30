@@ -240,6 +240,20 @@ def test_turb_on_final_iter_only_is_refused_only_where_it_changes_the_run(tmp_pa
         assert named() == want, (outer, ras)
 
 
+@pytest.mark.parametrize("app", ["icoFoam", "pimpleFoam", "simpleFoam", "interFoam"])
+def test_a_moving_mesh_is_refused_whatever_the_solver(tmp_path, app):
+    """wingMotion2D_pimpleFoam's form: constant/dynamicMeshDict. Every solver here keeps its mesh, so the case is
+    refused by the mesh class it names; `staticFvMesh` is the mesh the solvers have."""
+    from ttfluid.solver.supported import refusals
+    case = _cavity(tmp_path, "system/controlDict", "icoFoam", app)
+    named = lambda: [(f, k, v) for f, k, v, _ in refusals(case) if f == "constant/dynamicMeshDict"]
+    assert named() == []
+    (case / "constant/dynamicMeshDict").write_text("dynamicFvMesh staticFvMesh;\n")
+    assert named() == []
+    (case / "constant/dynamicMeshDict").write_text("dynamicFvMesh dynamicMotionSolverFvMesh;\nsolver displacementLaplacian;\n")
+    assert named() == [("constant/dynamicMeshDict", "dynamicFvMesh", "dynamicMotionSolverFvMesh")]
+
+
 def test_field_average_is_read_in_a_transient_case_and_must_resolve(tmp_path):
     """fieldAverage is computed by the transient solvers, so its entry has to resolve there; simpleFoam leaves it
     out by name like any other object that only writes."""

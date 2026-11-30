@@ -278,6 +278,6 @@ def test_local_time_stepping_and_a_moving_mesh_are_refused(tmp_path):
         open_case(case)
     f.write_text(text)
     (case / "constant" / "dynamicMeshDict").write_text("FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\n")
-    with pytest.raises(NotImplementedError, match="moving mesh"):
+    with pytest.raises(NotImplementedError, match="dynamicMeshDict: dynamicFvMesh"):
         open_case(case)
 
