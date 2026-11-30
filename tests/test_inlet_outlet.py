@@ -147,6 +147,23 @@ def test_arm_inflow_fraction_always_current(tmp_path, monkeypatch):
     assert run_sst(make_sst(tmp_path))["k"] > 1e-5
 
 
+@pytest.mark.parametrize("rate, key, value", [
+    ("volumetricFlowRate { type coded; name q; }", "inlet volumetricFlowRate", "type coded"),
+    ("volumetricFlowRate table ((0 1) (1 2));", "inlet volumetricFlowRate", "table"),
+    ("volumetricFlowRate 0.9; extrapolateProfile yes;", "inlet extrapolateProfile", "yes")])
+def test_flow_rate_that_is_not_a_constant_is_refused_by_entry(tmp_path, rate, key, value):
+    """squareBendLiq ships massFlowRate as a coded Function1: named by file, key and value, not a bare error."""
+    from ttfluid.solver.supported import Refused
+    c = tmp_path / "simpleCarFlow"
+    shutil.copytree(DATA / "simpleCarPorous", c)
+    shutil.copy(c / "system/fvOptions.shipped", c / "system/fvOptions")
+    u = (c / "0/U").read_text()
+    (c / "0/U").write_text(u.replace("type            fixedValue;", "type flowRateInletVelocity;\n        " + rate, 1))
+    with pytest.raises(Refused) as e:
+        SimpleFoam(c, turbulence=False, backend="ell", log=lambda *a, **k: None)
+    assert e.value.entries[0][0] == "0/U" and e.value.entries[0][1] == key and e.value.entries[0][2].startswith(value)
+
+
 def run_flow_rate(tmp_path):
     """The shipped porous car with the inlet as flowRateInletVelocity, 0.9 m3/s = 3 m/s, over a file value of 10 m/s:
     iterations 1-3, simpleCarFlow_v2412.npz."""

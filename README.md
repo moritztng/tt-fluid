@@ -241,8 +241,9 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
   multigrid cycles, and tt-fluid's preconditioner needs more of its own. Give `p` a `relTol` instead (0.1 for that case).
 - `controlDict` function objects that only write output (sampling, probes, images, `coded` that reads) are skipped
   and named in one line at start. `forces` and `forceCoeffs` are read by `--forces`. Those that change the solution or
-  end the run (`runTimeControl`, `abort`, `setTimeStep`, `timeActivatedFileUpdate`, `setFlow`, `limitFields`, `coded`
-  that writes to the solver's fields or time) are refused.
+  end the run (`runTimeControl`, `setTimeStep`, `timeActivatedFileUpdate`, `setFlow`, `limitFields`, `coded`
+  that writes to the solver's fields or time) are refused. `abort` is skipped too: tt-fluid does not watch its file
+  during a run, and refuses the case only if the file is already there.
 - The device works in fp32. Results differ from OpenFOAM's fp64 at the level shown in the accuracy table, and a
   one-chip run differs from a two-chip run by about 1 % in residuals after 3 iterations because the partition changes
   the order of fp32 sums. Each partition is deterministic.

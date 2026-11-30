@@ -166,7 +166,7 @@ class SimpleFoam:
         model = turbulence_model(self.case.path) if turbulence else "laminar"
         transported = ("U",) + self._scalars() + supported.TRANSPORTED.get(model, ())
         supported.check(self.case.path, transported=transported, turbulence=turbulence, backend=backend)
-        skipped = supported.function_objects(self.case.control)[1]
+        skipped = supported.function_objects(self.case.control, self.case.path)[1]
         if skipped:      # they only write output; the ones that change the solve were refused above
             log("system/controlDict function objects not run: " + ", ".join(f"{n} ({t})" for n, t in skipped))
         self.mesh = m = case_mesh(self.case.path, merge_patches)
