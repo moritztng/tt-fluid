@@ -88,7 +88,9 @@ def _isnum(x):
 
 class LumpedMassWallTemperature(FixedValue):
     """lumpedMassWallTemperature: a wall of one heat capacity `mass Cp`. Once per time step its temperature moves by
-    the heat the fluid conducts into it over deltaT (`advance`); within the step it is a fixed value."""
+    the heat the fluid conducts into it over deltaT (`advance`); within the step it is a fixed value. The wall keeps
+    its rise over the start temperature and adds the steps to that: single precision resolves 3e-5 K at 300 K, more
+    than a step moves a heavy wall."""
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
@@ -98,10 +100,12 @@ class LumpedMassWallTemperature(FixedValue):
                                       "(implemented: fluidThermo)")
         num = lambda k: float(word(k))
         self.capacity = num("mass") * num("Cp")
+        self.start, self.rise = self.value.copy(), np.zeros_like(self.value)
 
     def advance(self, kappa, deltaT):
         """updateCoeffs: Tp -= sum(kappa snGrad(T) |Sf|) deltaT / (mass Cp), kappa the patch's effective conductivity."""
-        self.value = self.value - (kappa * self.snGrad() * self.patch.magSf).sum() * deltaT / self.capacity
+        self.rise = self.rise - (kappa * self.snGrad() * self.patch.magSf).sum() * deltaT / self.capacity
+        self.value = self.start + self.rise
 
 
 class FixedGradient(BC):

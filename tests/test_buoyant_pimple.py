@@ -130,3 +130,61 @@ def test_backward_is_refused(tmp_path):
     f.write_text(text.replace("Euler", "backward"))
     with pytest.raises(NotImplementedError, match="ddtSchemes default backward .*Euler for buoyantPimpleFoam"):
         open_case(case, backend="ell", log=lambda *a, **k: None)
+
+
+def test_consistent_is_refused(tmp_path):
+    """rhoPimpleFoam takes PIMPLE consistent yes; the p_rgh corrector has no grade with it, so it is refused."""
+    case = tmp_path / "hotRoom"
+    shutil.copytree(DATA / "hotRoom", case)
+    f = case / "system" / "fvSolution"
+    text = f.read_text()
+    assert "nOuterCorrectors" in text
+    f.write_text(text.replace("nOuterCorrectors", "consistent yes;\n    nOuterCorrectors", 1))
+    with pytest.raises(NotImplementedError, match="consistent"):
+        open_case(case, backend="ell", log=lambda *a, **k: None)
+
+
+@pytest.mark.parametrize("arm", [None, "gradient", "rise"])
+def test_the_program_state_is_all_a_step_needs(arm):
+    """A device program carries the fields, the flux and `state_holders` across a time step and nothing else. A
+    solver opened fresh and given only those after two steps of hotRoom takes the third step exactly as the
+    solver that ran on. Without the gradient the last corrector left on p_rgh's walls (the arm) the momentum
+    predictor differs and U is 5.1e-2 off; without the ceiling's rise its temperature loses the 1.3e-4 K it had."""
+    opened = lambda: open_case(DATA / "hotRoom", backend="ell", log=lambda *a, **k: None)
+    a, b = opened(), opened()
+    a.step(), a.step()
+    for fa, fb in zip(a.fields(), b.fields()):
+        fb.internal = fa.internal.copy()
+        for k, patch in fa.bc.items():
+            fb.bc[k].value = patch.value.copy()
+    b.phi, b.time = a.phi.copy(), a.time
+    for (name, get, _, _), (_, _, put, _) in zip(a.state_holders(), b.state_holders()):
+        if arm is None or not name.endswith(arm):
+            put(np.array(get(), copy=True))
+    a.step(), b.step()
+    off = float(np.abs(b.U.internal - a.U.internal).max() / np.abs(a.U.internal).max())
+    Tc = [float(np.mean(s.thermo.T.bc["ceiling"].value)) for s in (a, b)]
+    if arm == "gradient":
+        assert off > 1e-3, off
+    elif arm == "rise":
+        assert Tc[0] - Tc[1] > 1e-4, Tc      # the rise of the first two steps
+    else:
+        assert off == 0 and Tc[0] == Tc[1], (off, Tc)
+
+
+def test_a_heavy_wall_warms_in_single_precision():
+    """The lumped-mass ceiling moves 1e-5 K a step late in hotRoom, under the 3e-5 K single precision resolves at
+    300 K. Its rise is summed on its own: a thousand such steps in float32 give 1e-2 K to 1e-4 of it. Summed into
+    the temperature (the arm) they give nothing."""
+    s = open_case(DATA / "hotRoom", backend="ell", log=lambda *a, **k: None)
+    b = s.thermo.T.bc["ceiling"]
+    f32 = np.float32
+    b.snGrad = lambda: np.full(b.value.shape, -1e-5 * b.capacity / b.patch.magSf.sum(), f32)
+    T = b.value.astype(f32)
+    for _ in range(1000):
+        b.advance(f32(1.0), f32(1.0))
+        b.rise, b.value = b.rise.astype(f32), b.value.astype(f32)
+        T = (T + f32(1e-5)).astype(f32)
+    assert abs(float(b.rise.mean()) / 1e-2 - 1) < 1e-4, b.rise.mean()
+    assert abs(float(b.value.mean()) - 300.01) < 2e-5, b.value.mean()
+    assert float(T.mean()) == 300.0

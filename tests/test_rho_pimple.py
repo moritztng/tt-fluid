@@ -147,7 +147,7 @@ def test_aerofoil_with_a_wrong_term_fails_the_bar(tmp_path, arm, field):
 
 def test_the_support_check_names_what_the_solver_refuses(tmp_path):
     """The census and `refusals` read the same list as the constructor: a case as shipped has none, and
-    `consistent yes` is named (it is refused by RhoPimpleFoam too)."""
+    `SIMPLErho yes` is named (it is refused by RhoPimpleFoam too)."""
     import shutil
     from ttfluid.solver import supported
     assert supported.rho_pimple_refusals(CASE) == []
@@ -155,9 +155,9 @@ def test_the_support_check_names_what_the_solver_refuses(tmp_path):
     shutil.copytree(CASE, case)
     t = (case / "system/fvSolution").read_text()
     assert "nCorrectors" in t
-    (case / "system/fvSolution").write_text(t.replace("nCorrectors", "consistent yes;\n    nCorrectors", 1))
-    assert [r[1:3] for r in supported.rho_pimple_refusals(case)] == [("PIMPLE consistent", "yes")]
-    with pytest.raises(NotImplementedError, match="consistent"):
+    (case / "system/fvSolution").write_text(t.replace("nCorrectors", "SIMPLErho yes;\n    nCorrectors", 1))
+    assert [r[1:3] for r in supported.rho_pimple_refusals(case)] == [("PIMPLE SIMPLErho", "yes")]
+    with pytest.raises(NotImplementedError, match="SIMPLErho"):
         open_case(case, backend="ell", log=lambda *a, **k: None)
 
 
@@ -168,13 +168,15 @@ def _les(arm=None, shipped=None, tmp=None):
     OpenFOAM's own state at 0.002 s (tests/data/rhoPimpleLes), every linear solve at 1e-14 on both sides."""
     case, npz = DATA / "rhoPimpleLes", "rhoPimpleLes_v2412.npz"
     steps = 3 if shipped and "backward" in shipped else 2
+    cons = bool(shipped) and "consistent" in shipped
     if shipped is not None:      # the tutorial's own eConst, LUST on e and backward put back (references: the first two, all three)
-        case, npz = tmp / "case", "rhoPimpleLesB_v2412.npz" if steps == 3 else "rhoPimpleLesS_v2412.npz"
+        case, npz = tmp / "case", "rhoPimpleLesC_v2412.npz" if cons else "rhoPimpleLesB_v2412.npz" if steps == 3 else "rhoPimpleLesS_v2412.npz"
         shutil.copytree(DATA / "rhoPimpleLes", case, symlinks=True)
         for f, old, new, on in (("system/fvSchemes", "div(phi,e) Gauss limitedLinear 1;", "div(phi,e) Gauss LUST grad(e);", "LUST"),
                                 ("constant/thermophysicalProperties", "hConst", "eConst", "eConst"),
                                 ("constant/thermophysicalProperties", "Cp 999.7;", "Cv 712;", "eConst"),
                                 ("system/fvSchemes", "default Euler;", "default backward;", "backward"),
+                                ("system/fvSolution", "nOuterCorrectors 3;", "nOuterCorrectors 3; consistent yes;", "consistent"),
                                 ("0/U", "type            fixedValue;\n        value           uniform (10 0 0);",
                                  "type turbulentInlet; fluctuationScale (0.02 0.01 0.01); referenceField uniform (10 0 0);"
                                  " alpha 0.1;\n        value uniform (10 0 0);", "turbulentInlet")):
@@ -204,6 +206,8 @@ def _les(arm=None, shipped=None, tmp=None):
             s._K00 = K_start
     if arm in ("wave", "K00"):
         s.before_momentum = wrong
+    if arm == "simple":     # the pressure corrector without SIMPLEC's rAtU
+        s.consistent = False
     if arm == "level":      # the fields before the old level without their density
         s._level00 = lambda x: x
     for _ in range(steps):
@@ -314,3 +318,13 @@ def test_backward_holds_its_older_levels_as_device_state_but_not_from_files(tmp_
     (case / "constant/polyMesh").symlink_to(DATA / "rhoPimpleLes/constant/polyMesh")
     with pytest.raises(NotImplementedError, match="on the device"):
         open_case(case, backend="ell", log=lambda *a, **k: None).state_holders()
+
+
+def test_les_with_consistent_matches_openfoam(tmp_path):
+    """PIMPLE `consistent yes` (pcEqn.H, SIMPLEC's rAtU) with backward, eConst, LUST and a fixed inlet, three steps:
+    e 2.5e-11, U 8.1e-13. The corrector without it is 1.2e-5 off in e."""
+    shipped = ("eConst", "LUST", "backward", "consistent")
+    err = _les(shipped=shipped, tmp=tmp_path)
+    assert all(v < NACA_BAR for v in err.values()), err
+    err = _les("simple", shipped=shipped, tmp=tmp_path / "arm")
+    assert err["e"] > 100 * NACA_BAR, err
