@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Transient solvers on the device: icoFoam, pisoFoam and pimpleFoam (PISO correctors, ddtCorr, one outer corrector,
+  laminar or k-omega SST, Euler; backward on the emulator so far). On one Blackhole chip against OpenFOAM v2412: the
+  cavity tutorial at t = 0.5 s to 1.9e-6, pitzDaily with SST after 100 steps to 2.7e-4, and the HPC lid-driven cavity
+  3D with 1 M cells in 0.0587 s per time step. Rows in `results/tenstorrent/transient`, grades in docs/accuracy.md
+  section 5, `bench/fieldgrade.py` prints one.
 - A measured whole-Galaxy cost row: 16 HPC_motorbike Small cases at once on the 32 chips of a Blackhole Galaxy in
   333.3 s, $0.0465 per case, 2.00x cheaper than an H100 server with eight cases per GPU ($0.0930). Raw logs, clocks,
   power and eight graded histories (Cd -4.2 +- 4.7 counts against the 12.5 bar) are in

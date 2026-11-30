@@ -299,7 +299,8 @@ velocity dropped from the time derivative the same step is 0.43 off, and it fail
 
 The backward scheme in the device program, on the emulator in fp32: the cavity after 5 steps is 1.9e-6 from
 OpenFOAM's backward run (bar 5e-6), and the same program with Euler is 2.5e-2 from it, which fails. It has not run on
-a chip yet.
+a chip yet. With k-omega SST on pitzDaily the numpy solver in fp64 follows OpenFOAM's backward run over the
+first 5 steps from the tutorial's initial fields to 2.6e-11.
 
 On one Blackhole chip (fp32):
 
