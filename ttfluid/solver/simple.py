@@ -77,7 +77,9 @@ class Case:
     def velocity_damping(self):
         """(UMax, C) of each velocityDampingConstraint in fvOptions/fvConstraints (selectionMode all only)."""
         out = []
-        for _, _, typ, d in supported.fv_options(self.path):      # supported.check has refused every other option
+        for _, _, typ, d in supported.fv_options(self.path):      # supported.check has refused what is not read
+            if typ != "velocityDampingConstraint":
+                continue
             c = d.get(f"{typ}Coeffs", d)
             out.append((_scalar(c["UMax"]), _scalar(c.get("C"), 1.0)))
         return out
