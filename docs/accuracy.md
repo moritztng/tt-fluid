@@ -640,6 +640,16 @@ largest value: U 1.4e-10, p_rgh 6.1e-12, alpha.water 1.9e-12, k 1.5e-10, epsilon
 forms (bar 1e-9). Read as `density uniform`, k is 2.7e-2 off after one step. k-epsilon with `density uniform` and
 k-omega SST with `density variable` are refused until graded.
 
+The whole tutorial as shipped (adjustable step, maxCo 1, its own tolerances) from rest to 1 s, our fp64 solver against
+OpenFOAM: the water front along the floor and the retained volume agree to under 0.005 % of the tank length and of the
+volume at every write time from 0.1 to 0.45 s (bars 0.5 % and 0.1 %), in 345 steps to OpenFOAM's 343. OpenFOAM run
+again with every solve at 1e-14 lands as close to its own shipped run. alpha stays within [-3.3e-4, 1 + 2.2e-4] at
+the write times, the same as OpenFOAM's [-3.4e-4, 1 + 2.2e-4]. Read as `density uniform` the front still agrees, the
+depth at the left wall is 0.3 % low by 0.45 s and alpha overshoots to 1 + 8.8e-4.
+
+In the device program, fp32 on the emulator, two steps from the 0.2 s state against the fp64 solver: alpha.water
+4.1e-7, U 1.4e-6, p_rgh 3.2e-6, k 4.6e-7, epsilon 3.6e-7, nut 9.3e-7. Built as `density uniform`, U is 1.2e-3 off.
+
 Not graded: other turbulence models with interFoam, the adjustable time step on the device, k-epsilon interFoam on a chip.
 
 ## 7. Compressible flow against OpenFOAM v2412 (rhoSimpleFoam, aerofoilNACA0012)
