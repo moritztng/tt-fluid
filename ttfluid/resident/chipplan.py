@@ -93,127 +93,187 @@ def place_blocks(adj, K, R, C):
     return place
 
 
-def plan(cross, K, P, R, C, gw=1, nsh=1, nhalo=1, hmax=0, runs=None):
+def plan(cross, K, P, R, C, gw=1, nsh=1, nhalo=1, hmax=0, runs=None, extra_plans=None):
     chip = lambda g: g // P
-    pairs = {}                                    # (chip a, chip b) -> [(j, i)] sender j on a, receiver i on b
-    for (j, i) in sorted(cross, key=lambda x: (x[1], x[0])):
-        pairs.setdefault((chip(j), chip(i)), []).append((j, i))
-    nbrs = {(a_, b_) for (a_, b_) in pairs} | {(b_, a_) for (a_, b_) in pairs}
-    # lane[(a, b)][i]: which of the pair's gateways carries receiver i (on b); largest receiver first into the least
-    # loaded lane, so the biggest gateway's shadow (the L1 that binds) is ~1/G of the interface
+    multi = bool(extra_plans) and any(c for c, _, _ in extra_plans)
+    all_plans = [(cross, hmax, runs)] + (list(extra_plans) if multi else [])
+    nplans = len(all_plans)
+    pairs_list = []
+    nbrs = set()
+    for cr, _, _ in all_plans:
+        pq = {}                                   # (chip a, chip b) -> [(j, i)] sender j on a, receiver i on b
+        for (j, i) in sorted(cr, key=lambda x: (x[1], x[0])):
+            pq.setdefault((chip(j), chip(i)), []).append((j, i))
+        pairs_list.append(pq)
+        nbrs |= {(a_, b_) for (a_, b_) in pq} | {(b_, a_) for (a_, b_) in pq}
+    pairs = pairs_list[0]
+    # lane[(a, b)][i]: which of the pair's gateways carries receiver i (on b); largest plan-0 receiver first into the
+    # least loaded lane, so the biggest gateway's shadow (the L1 that binds) is ~1/G of the interface
     lane, G = {}, {}
     for (a_, b_) in sorted(nbrs):
-        lst = pairs.get((a_, b_), [])
+        lst0 = pairs.get((a_, b_), [])
         words = {}
-        for (j, i) in lst:
+        for (j, i) in lst0:
             words[i] = words.get(i, 0) + cross[(j, i)][1]
-        n_in = len({i for _, i in pairs.get((b_, a_), [])})
-        G[(a_, b_)] = max(1, min(gw, max(len(words), n_in)))
+        extra_i = sorted({i for pq in pairs_list[1:] for _, i in pq.get((a_, b_), []) if i not in words})
+        n_out = len(words) + len(extra_i)
+        n_in = len({i for pq in pairs_list for _, i in pq.get((b_, a_), [])})
+        G[(a_, b_)] = max(1, min(gw, max(n_out, n_in)))
         load = [0] * G[(a_, b_)]
         lane[(a_, b_)] = {}
         for i in sorted(words, key=lambda i: (-words[i], i)):
             k = load.index(min(load))
             lane[(a_, b_)][i] = k
             load[k] += -(-words[i] // 4) * 4
+        for i in extra_i:
+            k = load.index(min(load))
+            lane[(a_, b_)][i] = k
+            load[k] += 4
     gws = {}                                      # (a, b, k) -> global core of a's gateway k towards b
     for (a_, b_) in sorted(nbrs):
         for k in range(G[(a_, b_)]):
             cnt = {}
-            for (j, i) in pairs.get((a_, b_), []):
-                if lane[(a_, b_)][i] == k:
-                    cnt[j] = cnt.get(j, 0) + 1
-            for (j, i) in pairs.get((b_, a_), []):
-                if lane[(b_, a_)][i] == k:
-                    cnt[i] = cnt.get(i, 0) + 1
+            for pq in pairs_list:
+                for (j, i) in pq.get((a_, b_), []):
+                    if lane[(a_, b_)][i] == k:
+                        cnt[j] = cnt.get(j, 0) + 1
+                for (j, i) in pq.get((b_, a_), []):
+                    if lane[(b_, a_)][i] == k:
+                        cnt[i] = cnt.get(i, 0) + 1
             taken = set(gws.values()) | {a_ * P}
             cand = sorted((c for c in range(a_ * P, a_ * P + P) if c not in taken), key=lambda c: (-cnt.get(c, 0), c))
             gws[(a_, b_, k)] = cand[0]
     gw_to = lambda x, y, i: gws[(x, y, lane[(x, y)][i])]     # x's gateway carrying x -> y traffic into receiver i on y
     cells = [(r, c) for r in range(R) for c in range(C)]
     place = place_blocks(sorted({tuple(sorted(x)) for x in nbrs}), K, R, C)
-    assert hmax % 4 == 0 or K == 1, hmax
     # A gateway's shadow holds, per halo slot, only the runs [lo, lo + n4) the senders behind it fill (16-B units),
-    # packed receiver after receiver: SHS words per region (the largest gateway's total). NSH regions serve the
-    # exchanges round-robin in program order (every core runs the same B stream), whatever their slot. A member's
-    # offset for a remote receiver is rebased to its run (lo % 4 == 0 keeps the 16-B phase the NoC write needs).
-    span = {}                                     # (gateway, receiver) -> (lo, n4)
-    for (a_, b_), lst in sorted(pairs.items()):
-        for i in sorted({i for _, i in lst}):
-            snd = [j for j, ii in lst if ii == i]
-            lo = min(cross[(j, i)][0] for j in snd)
-            hi = max(cross[(j, i)][0] + cross[(j, i)][1] for j in snd)
-            assert lo % 4 == 0 and hi - lo == sum(cross[(j, i)][1] for j in snd), (i, lo, hi)
-            # whole 16-B units: an ethernet hop moves 16-B words (a 4-B payload arrived as nothing while its fused
-            # increment did). The pad lands in the gap before the next sender chip's run (16-B aligned) or past the end
-            n4 = -(-(hi - lo) // 4) * 4
-            assert lo + n4 <= hmax, (i, lo, n4, hmax)
-            # the pad must not land on another sender's run into i (a 2D corner receiver has runs from two chips)
-            assert not any(j not in snd and ii == i and off < lo + n4 and off + n > hi
-                           for (j, ii), (off, n) in (runs or cross).items()), (i, lo, hi, n4)
-            span[(gw_to(a_, b_, i), i)] = (lo, n4)
-    base, used = {}, {}                           # (gateway, receiver) -> run start in the slot (words)
-    for (g, i), (lo, n4) in sorted(span.items()):
-        base[(g, i)] = used.get(g, 0)
-        used[g] = base[(g, i)] + n4
-    SHS = max(list(used.values()) + [4])          # words per shadow region
+    # packed receiver after receiver: SHS words per region (the largest gateway's total across plans). NSH regions
+    # serve the exchanges round-robin in program order (every core runs the same B stream), whatever their slot. A
+    # member's offset for a remote receiver is rebased to its run (lo % 4 == 0 keeps the 16-B phase the NoC write needs).
+    spans, bases, used_list = [], [], []
+    for (cr, hmax_q, runs_q), pq in zip(all_plans, pairs_list):
+        assert hmax_q % 4 == 0 or K == 1, hmax_q
+        span_q = {}                               # (gateway, receiver) -> (lo, n4)
+        for (a_, b_), lst in sorted(pq.items()):
+            for i in sorted({i for _, i in lst}):
+                snd = [j for j, ii in lst if ii == i]
+                lo = min(cr[(j, i)][0] for j in snd)
+                hi = max(cr[(j, i)][0] + cr[(j, i)][1] for j in snd)
+                assert lo % 4 == 0 and hi - lo == sum(cr[(j, i)][1] for j in snd), (i, lo, hi)
+                # whole 16-B units: an ethernet hop moves 16-B words (a 4-B payload arrived as nothing while its fused
+                # increment did). The pad lands in the gap before the next sender chip's run (16-B aligned) or past the end
+                n4 = -(-(hi - lo) // 4) * 4
+                assert lo + n4 <= hmax_q, (i, lo, n4, hmax_q)
+                # the pad must not land on another sender's run into i (a 2D corner receiver has runs from two chips)
+                assert not any(j not in snd and ii == i and off < lo + n4 and off + n > hi
+                               for (j, ii), (off, n) in (runs_q or cr).items()), (i, lo, hi, n4)
+                span_q[(gw_to(a_, b_, i), i)] = (lo, n4)
+        base_q, used_q = {}, {}                   # (gateway, receiver) -> run start in the slot (words)
+        for (g, i), (lo, n4) in sorted(span_q.items()):
+            base_q[(g, i)] = used_q.get(g, 0)
+            used_q[g] = base_q[(g, i)] + n4
+        spans.append(span_q)
+        bases.append(base_q)
+        used_list.append(used_q)
+    span, base = spans[0], bases[0]
+    SHS = max([u for uq in used_list for u in uq.values()] + [4])   # words per shadow region
     NSH = max(1, min(nsh, nhalo))
     assert SHS // 4 < 1 << 15, SHS                # a run start rides in 15 bits of the receiver word, in 16-B units
-    # gateway tables, appended: [gR, gP, remote gateway xy (filled on the device side), nrcv, (rxy, q, lo, n, cnt)...,
-    # nmem, (member, pairs)...]
+    # gateway tables, appended:
+    #   single-plan: [gR, gP, remote gateway xy, nrcv, (rxy, q, lo, n, cnt)..., nmem, (member, pairs)...]
+    #   multi-plan:  [remote gateway xy, nplans, off_mem, off_p0..off_{nplans-1},
+    #                 off_mem: nmem, (member, gi)..., off_pq: gR, gP, nrcv, (rxy, q, lo, n, cnt)...]
     gtab = {}
-    for (a_, b_, k) in sorted(gws):
-        g = gws[(a_, b_, k)]
-        out = [(j, i) for (j, i) in pairs.get((a_, b_), []) if lane[(a_, b_)][i] == k]
-        inn = [(j, i) for (j, i) in pairs.get((b_, a_), []) if lane[(b_, a_)][i] == k]
-        rec = []
-        for i in sorted({i for _, i in out}):
-            lo, n4 = span[(g, i)]
-            rec.append((i, base[(g, i)], lo, n4, len([1 for _, ii in out if ii == i])))
-        mem = {}
-        for j, _ in out:
-            mem[j] = mem.get(j, 0) + 1
-        gtab[g] = dict(peer=gws[(b_, a_, k)], lane=k, gR=len(inn), gP=len(out), rec=rec, mem=sorted(mem.items()))
+    if not multi:
+        for (a_, b_, k) in sorted(gws):
+            g = gws[(a_, b_, k)]
+            out = [(j, i) for (j, i) in pairs.get((a_, b_), []) if lane[(a_, b_)][i] == k]
+            inn = [(j, i) for (j, i) in pairs.get((b_, a_), []) if lane[(b_, a_)][i] == k]
+            rec = []
+            for i in sorted({i for _, i in out}):
+                lo, n4 = span[(g, i)]
+                rec.append((i, base[(g, i)], lo, n4, len([1 for _, ii in out if ii == i])))
+            mem = {}
+            for j, _ in out:
+                mem[j] = mem.get(j, 0) + 1
+            gtab[g] = dict(peer=gws[(b_, a_, k)], lane=k, gR=len(inn), gP=len(out), rec=rec, mem=sorted(mem.items()))
+        max_ngw = 1
+    else:
+        mem_union = {}                            # gateway g -> sorted union of member cores j across all plans
+        member_gws = {}                           # member core j -> sorted list of distinct gateways g it writes to
+        plans_by_g = {}
+        for (a_, b_, k) in sorted(gws):
+            g = gws[(a_, b_, k)]
+            pg, union_j = [], set()
+            for q in range(nplans):
+                pq = pairs_list[q]
+                out = [(j, i) for (j, i) in pq.get((a_, b_), []) if lane[(a_, b_)][i] == k]
+                inn = [(j, i) for (j, i) in pq.get((b_, a_), []) if lane[(b_, a_)][i] == k]
+                rec = []
+                for i in sorted({i for _, i in out}):
+                    lo, n4 = spans[q][(g, i)]
+                    rec.append((i, bases[q][(g, i)], lo, n4, len([1 for _, ii in out if ii == i])))
+                union_j.update(j for j, _ in out)
+                pg.append(dict(gR=len(inn), gP=len(out), rec=rec))
+            plans_by_g[g] = pg
+            mem_union[g] = sorted(union_j)
+            for j in union_j:
+                member_gws.setdefault(j, []).append(g)
+        for j in member_gws:
+            member_gws[j].sort()
+        max_ngw = max(1, max((len(v) for v in member_gws.values()), default=0))
+        for (a_, b_, k) in sorted(gws):
+            g = gws[(a_, b_, k)]
+            pg = plans_by_g[g]
+            mem_gi = [(j, member_gws[j].index(g)) for j in mem_union[g]]
+            gtab[g] = dict(peer=gws[(b_, a_, k)], lane=k, gR=pg[0]["gR"], gP=pg[0]["gP"], rec=pg[0]["rec"],
+                           mem=mem_gi, plans=pg)
     return dict(P=P, K=K, pairs=pairs, nbrs=nbrs, gw=gws, lane=lane, place=place, cells=cells, span=span, base=base,
+                spans=spans, bases=bases, crosses=[cr for cr, _, _ in all_plans], nplans=nplans, max_ngw=max_ngw,
                 SHS=SHS, NSH=NSH, gtab=gtab, cross=cross)
 
 
 def rewrite(tab, tab_halo, cores, pl, nplans=1):
     """Halo sections of the table rows (lists) of global cores `cores`: receivers / senders in local ids, remote ones
-    through their gateway. nplans > 1 (multigrid spaces, encode's halo directory below tab_halo): plans 1.. are
-    chip-local (the gateway carries plan 0 only), their ids made local too."""
-    P, gw, lane, span, base, cross = pl["P"], pl["gw"], pl["lane"], pl["span"], pl["base"], pl["cross"]
+    through their gateway. nplans > 1 (multigrid spaces, encode's halo directory below tab_halo): plans < pl["nplans"]
+    ride the gateways too (--amg-global); any further plans stay chip-local, their ids made local."""
+    P, gw, lane = pl["P"], pl["gw"], pl["lane"]
+    gw_nplans = pl.get("nplans", 1)
+    spans = pl.get("spans", [pl["span"]])
+    bases = pl.get("bases", [pl["base"]])
+    crosses = pl.get("crosses", [pl["cross"]])
     chip = lambda g: g // P
     gw_to = lambda x, y, i: gw[(x, y, lane[(x, y)][i])]
     from .machine import NH
     for t, h0, g in zip(tab, tab_halo, cores):
         h0 = int(h0)
-        p = h0
-        nrecv = t[p]
-        p += 1
-        for _ in range(nrecv):
-            rc, n = t[p], t[p + 2]
-            if chip(rc) == chip(g):
-                t[p] = rc - chip(g) * P
-            else:
-                gg = gw_to(chip(g), chip(rc), rc)
-                t[p] = 1 << 31 | base[(gg, rc)] // 4 << 16 | (gg - chip(g) * P)
-                assert t[p + 1] == cross[(g, rc)][0] and t[p + 1] >= span[(gg, rc)][0]
-                t[p + 1] -= span[(gg, rc)][0]
-                assert t[p + 1] + n <= span[(gg, rc)][1]
-            p += 3 + n
-        nsend = t[p]
-        for q in range(p + 1, p + 1 + nsend):
-            j = t[q]
-            t[q] = j - chip(g) * P if chip(j) == chip(g) else 0x8000 | (gw[(chip(g), chip(j), lane[(chip(j), chip(g))][g])] - chip(g) * P)
-        for qn in range(1, nplans):
-            p = h0 + t[h0 - NH - qn]
+        for qn in range(nplans):
+            p = h0 if qn == 0 else h0 + t[h0 - NH - qn]
             nrecv = t[p]
             p += 1
-            for _ in range(nrecv):
-                assert chip(t[p]) == chip(g), ("a multigrid halo plan crosses chips", qn, g, t[p])
-                t[p] -= chip(g) * P
-                p += 3 + t[p + 2]
-            nsend = t[p]
-            for q in range(p + 1, p + 1 + nsend):
-                assert chip(t[q]) == chip(g), ("a multigrid halo plan crosses chips", qn, g, t[q])
-                t[q] -= chip(g) * P
+            if qn < gw_nplans:
+                span_q, base_q, cross_q = spans[qn], bases[qn], crosses[qn]
+                for _ in range(nrecv):
+                    rc, n = t[p], t[p + 2]
+                    if chip(rc) == chip(g):
+                        t[p] = rc - chip(g) * P
+                    else:
+                        gg = gw_to(chip(g), chip(rc), rc)
+                        t[p] = 1 << 31 | base_q[(gg, rc)] // 4 << 16 | (gg - chip(g) * P)
+                        assert t[p + 1] == cross_q[(g, rc)][0] and t[p + 1] >= span_q[(gg, rc)][0]
+                        t[p + 1] -= span_q[(gg, rc)][0]
+                        assert t[p + 1] + n <= span_q[(gg, rc)][1]
+                    p += 3 + n
+                nsend = t[p]
+                for q in range(p + 1, p + 1 + nsend):
+                    j = t[q]
+                    t[q] = j - chip(g) * P if chip(j) == chip(g) else 0x8000 | (gw[(chip(g), chip(j), lane[(chip(j), chip(g))][g])] - chip(g) * P)
+            else:
+                for _ in range(nrecv):
+                    assert chip(t[p]) == chip(g), ("a multigrid halo plan crosses chips", qn, g, t[p])
+                    t[p] -= chip(g) * P
+                    p += 3 + t[p + 2]
+                nsend = t[p]
+                for q in range(p + 1, p + 1 + nsend):
+                    assert chip(t[q]) == chip(g), ("a multigrid halo plan crosses chips", qn, g, t[q])
+                    t[q] -= chip(g) * P
