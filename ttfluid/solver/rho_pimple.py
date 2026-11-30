@@ -135,7 +135,6 @@ class BuoyantPimpleFoam(RhoPimpleFoam, BuoyantSimpleFoam):
     thermo.correctRho, which leaves heRhoThermo's density at psi p of the new pressure, as hePsiThermo's is."""
     needs_reference = True
     rho_thermo = True
-    on_device = False      # the lumped-mass wall and the density update are not in the device program yet
 
     def __init__(self, case, **kw):
         super().__init__(case, **kw)

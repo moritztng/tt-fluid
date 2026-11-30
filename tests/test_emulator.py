@@ -254,3 +254,48 @@ def test_emulator_rho_pimple_aerofoil_follows_the_host_solver(tmp_path, monkeypa
     history, _ = pickle.load(open(tmp_path / "ref.pkl", "rb"))
     off = max(abs(history[i][k] / want[i][k] - 1) for i in range(2) for k in ("U", "e", "p", "omega", "k"))
     assert off > 0.1 if arm else off < 1e-3, off
+
+
+@pytest.mark.parametrize("arm", [None, "buoyancy"])
+def test_emulator_buoyant_pimple_hot_room_follows_the_host_solver(tmp_path, monkeypatch, arm):
+    """buoyantPimpleFoam's device program (single precision, the closed room's pressure rise kept in p) against the
+    float64 host solver: two time steps of the tutorial hotRoom from OpenFOAM's state at 200 s, where the room moves.
+    The fields are compared, not the residuals: U to 5e-3 of its largest magnitude, h and rho to 1e-3 of their range,
+    the ceiling's temperature (the lumped mass, one unit of single precision at 300 K is 3e-5 K) to 1e-4 K. Without
+    the buoyancy flux (the arm) U is far off. The gate stops at two steps: single precision carries rho to seven
+    digits and the buoyancy term multiplies its face difference by g h, so later steps differ by that noise."""
+    import tarfile
+    import numpy as np
+    from ttfluid.solver import rho_simple
+    from ttfluid.solver.pimple import open_case
+    data = Path(__file__).parent / "data"
+    case = tmp_path / "hotRoom"
+    shutil.copytree(data / "hotRoom", case)
+    shutil.rmtree(case / "0")
+    with tarfile.open(data / "hotRoom_t200.tgz") as t:
+        t.extractall(case / "0", filter="data")
+    host = open_case(case, backend="ell", log=lambda *a, **k: None)
+    for _ in range(2):
+        host.step()
+    th = host.thermo
+    want = {"U": host.U.internal, "h": th.he.internal, "rho": host.rho, "T.ceiling": th.T.bc["ceiling"].value}
+    if arm:
+        init = rho_simple.BuoyantSimpleFoam.__init__
+
+        def no_buoyancy(self, *a, **kw):
+            init(self, *a, **kw)
+            self.ghf = self.ghf * 0
+        monkeypatch.setattr(rho_simple.BuoyantSimpleFoam, "__init__", no_buoyancy)
+    monkeypatch.setattr(sys, "argv", sys.argv[:1])
+    with pytest.raises(SystemExit):
+        cli.main(["check", str(case), "-n", "2", "--out", str(tmp_path / "r.jsonl"), "--", "--ref", str(tmp_path / "ref.pkl")])
+    _, state = pickle.load(open(tmp_path / "ref.pkl", "rb"))
+    off = {k: float(np.abs(np.asarray(state[k], float).reshape(np.shape(v)) - v).max()) for k, v in want.items()}
+    off["U"] /= float(np.abs(want["U"]).max())
+    for k in ("h", "rho"):
+        off[k] /= float(np.ptp(want[k]))
+    if arm:
+        assert off["U"] > 5e-2, off
+    else:
+        assert off["U"] < 5e-3 and off["h"] < 1e-3 and off["rho"] < 1e-3 and off["T.ceiling"] < 1e-4, off
+

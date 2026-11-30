@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
-- buoyantPimpleFoam, the transient buoyant solver, in the float64 host solver (not on the device yet): rhoPimpleFoam's
+- buoyantPimpleFoam, the transient buoyant solver, in the float64 host solver and on the emulator (no chip grade yet): rhoPimpleFoam's
   time step with buoyantSimpleFoam's p_rgh corrector, `momentumPredictor` yes or no, and the wall condition
   lumpedMassWallTemperature. Two time steps of the tutorial hotRoom from OpenFOAM v2412's own state at 200 s read
   OpenFOAM to 2.8e-7 in U and 4.2e-9 in h, where OpenFOAM with another pressure preconditioner differs from itself by
