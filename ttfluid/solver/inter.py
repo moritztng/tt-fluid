@@ -163,8 +163,8 @@ class InterFoam(PimpleFoam):
         alg = c.solution["PIMPLE"]
         self.nCorr = int(_scalar(alg.get("nCorrectors"), 1))
         self.momentumPredictor = alg.get("momentumPredictor", ["yes"])[0] in ("yes", "true", "on")
-        if self.momentumPredictor or int(_scalar(alg.get("nOuterCorrectors"), 1)) != 1:
-            raise NotImplementedError("momentumPredictor yes, nOuterCorrectors > 1")
+        if int(_scalar(alg.get("nOuterCorrectors"), 1)) != 1:
+            raise NotImplementedError("nOuterCorrectors > 1")
         self.deltaT = _scalar(c.control["deltaT"])
         ctl = c.control
         self.adjust = str(ctl.get("adjustTimeStep", ["no"])[0]) in ("yes", "true", "on")
@@ -308,6 +308,24 @@ class InterFoam(PimpleFoam):
         UEqn.source += self.mesh.V[:, None] * ops.surface_integrate(ops.flux_tensor(T, Tb))
         return UEqn
 
+    def _face_force(self):
+        """Surface tension interpolate(sigma K) snGrad(alpha) and buoyancy -ghf snGrad(rho), per unit face area."""
+        ops = self.ops
+        ga, _ = ops.grad(self.alpha)
+        gr, _ = ops.grad(self.rho)
+        return ops.interp(self.sigma * self.K) * ops.snGrad(self.alpha, ga) - self.ghf * ops.snGrad(self.rho, gr)
+
+    def solve_momentum(self, UEqn, res, name="U"):
+        """solve(UEqn == reconstruct((face forces - snGrad(p_rgh)) |Sf|)); UEqn itself is left without them."""
+        ops = self.ops
+        gp, _ = ops.grad(self.p_rgh)
+        f = self.mesh.V[:, None] * ops.reconstruct((self._face_force() - ops.snGrad(self.p_rgh, gp)) * ops.magSf)
+        UEqn.source += f
+        self._phase("U_solve")
+        res["U"] = UEqn.solve(self.case.solver_controls(name))
+        self._phase("p_asm")
+        UEqn.source -= f
+
     def correct_pressure(self, UEqn, res, ddt_corr, name):
         """One p_rgh corrector (VoF pEqn.H): the buoyancy and surface-tension fluxes ride with HbyA's, and U comes
         back from the face fluxes by fvc::reconstruct."""
@@ -319,11 +337,7 @@ class InterFoam(PimpleFoam):
         HbyAb = {k: HbyA[b.patch.faceCells] if b.assignable else b.value.copy() for k, b in U.bc.items()}
         phiHbyA = ops.flux(HbyA, HbyAb) + ops.interp(rho.internal * rAU, {k: rb[k] * rAU[m.patch[k].faceCells]
                                                                         for k in rb}) * ddt_corr
-        # the face forces: surface tension interpolate(sigma K) snGrad(alpha) and buoyancy -ghf snGrad(rho)
-        ga, _ = ops.grad(self.alpha)
-        gr, _ = ops.grad(rho)
-        force = ops.interp(self.sigma * self.K) * ops.snGrad(self.alpha, ga) - self.ghf * ops.snGrad(rho, gr)
-        phig = force * rAUf * ops.magSf
+        phig = self._face_force() * rAUf * ops.magSf
         phiHbyA = phiHbyA + phig
         for k, b in p.bc.items():        # constrainPressure: fixedFluxPressure takes the gradient that closes the flux
             if isinstance(b, FixedGradient):
