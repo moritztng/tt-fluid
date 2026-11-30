@@ -40,6 +40,7 @@ VOF_DIV = {"div(rhoPhi,U)": ("Gauss upwind", "Gauss linear", "Gauss linearUpwind
 # key: (the value implemented, what OpenFOAM takes when the key is missing)
 VOF_PIMPLE = {"nOuterCorrectors": ("1", "1"), "nNonOrthogonalCorrectors": ("0", "0")}
 VOF_ALPHA = {"nAlphaSubCycles": ("1", "1"), "MULESCorr": ("yes", "no"), "alphaApplyPrevCorr": ("no", "no")}
+APPLICATIONS = ("simpleFoam",) + TRANSIENT + COMPRESSIBLE + VOF
 INTERPOLATION = ("linear",)
 # the fields each turbulence model convects, beside U (laminar: none)
 TRANSPORTED = {"kOmegaSST": ("k", "omega"), "kEpsilon": ("k", "epsilon"), "realizableKE": ("k", "epsilon"),
@@ -304,6 +305,8 @@ def refusals(case, transported=("U", "k", "omega"), turbulence=True, backend="el
     S = read_dict(case / "system/fvSchemes")
     bad = lambda key, value, ok: out.append(("system/fvSchemes", key, _words(value), ok))
     app = application(case)
+    if app not in APPLICATIONS:      # any other solver's equations are not the ones solved here
+        return [("system/controlDict", "application", app, " | ".join(APPLICATIONS))]
     if app in VOF:
         return vof_refusals(case)
     transient = app in TRANSIENT

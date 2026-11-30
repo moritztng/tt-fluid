@@ -67,6 +67,7 @@ ENTRIES = [
     ("system/fvOptions", None, OPTION % "limitU { type velocityDampingConstraint; selectionMode cellZone; cellZone z; UMax 100; }",
      "limitU selectionMode cellZone"),
     (TRANSPORT, "transportModel  Newtonian;", "transportModel CrossPowerLaw;", "transportModel CrossPowerLaw"),
+    (CONTROL, "application     simpleFoam;", "application rhoPimpleFoam;", "application rhoPimpleFoam"),
     (CONTROL, FUNCS, "stop { type abort; }", "functions stop type abort"),
     (CONTROL, FUNCS, 'c { type coded; name c; codeExecute #{ mesh().lookupObjectRef<volVectorField>("U") *= 0.5; #}; }',
      "functions c type coded (lookupObjectRef)"),
