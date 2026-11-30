@@ -48,7 +48,7 @@ def _scheme(tokens, all_divs):
     t = t[1:] if bounded else t
     assert t[0] == "Gauss", t
     name = t[1]
-    if name in ("limitedLinear", "limitedLinearV"):
+    if name in ("limitedLinear", "limitedLinearV", "filteredLinear3", "filteredLinear3V"):
         return bounded, (name, float(t[2]))
     return bounded, name
 

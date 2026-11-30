@@ -10,10 +10,10 @@ from pathlib import Path
 from .foamio import read_dict
 
 # convection schemes by the rank of the transported field; limitedLinear and linearUpwind take an argument (below)
-DIV = {"vector": ("upwind", "linear", "linearUpwind", "linearUpwindV", "LUST", "limitedLinearV"),
-       "scalar": ("upwind", "linear", "linearUpwind", "limitedLinear"),
+DIV = {"vector": ("upwind", "linear", "linearUpwind", "linearUpwindV", "LUST", "limitedLinearV", "filteredLinear3V"),
+       "scalar": ("upwind", "linear", "linearUpwind", "limitedLinear", "filteredLinear3"),
        "energy": ("upwind", "linear", "linearUpwind", "LUST", "limitedLinear"),    # LUST on e: graded in rhoPimpleFoam LES/pitzDaily
-       "buoyant vector": ("upwind", "linear", "linearUpwind", "linearUpwindV", "LUST", "limitedLinearV", "limitedLinear")}
+       "buoyant vector": ("upwind", "linear", "linearUpwind", "linearUpwindV", "LUST", "limitedLinearV", "limitedLinear", "filteredLinear3V")}
 GRAD = ("Gauss linear", "cellLimited Gauss linear <k>")    # 0 < k <= 1, on a named field or as the default
 # the non-orthogonal correction of a laplacian (after `Gauss linear`) and of an snGrad; <psi> in [0, 1]. simpleFoam
 # takes each per field; a transient case names one of TRANSIENT_SNGRAD in every entry
@@ -244,6 +244,8 @@ def _div(tokens, field, rank, grads):
         return f"{t[1]} with the gradient scheme of grad({field})"
     if t[1].startswith("limitedLinear") and not (len(t) == 3 and re.fullmatch(r"[0-9.eE+-]+", t[2])):
         return f"{t[1]} <k>"
+    if t[1].startswith("filteredLinear3") and not (len(t) == 3 and _number(t[2]) and 0.0 <= float(t[2]) <= 1.0):
+        return f"{t[1]} <k> (0 <= k <= 1)"
     return None
 
 

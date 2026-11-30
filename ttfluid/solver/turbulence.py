@@ -1388,7 +1388,7 @@ class LESEddyViscosity(RAS):
     name = None
     coeffs = {}
 
-    def __init__(self, mesh, U, nu, case_dir, time="0", ops=None, div=None, relax=None, fluid=None):
+    def __init__(self, mesh, U, nu, case_dir, time="0", ops=None, div=None, relax=None, fluid=None, wall_distance=None):
         self.mesh, self.U, self.nu, self.fluid = mesh, U, None if nu is None else float(nu), fluid
         if fluid is not None and not self.compressible:
             raise NotImplementedError(f"{type(self).__name__} with a variable density")
@@ -1405,14 +1405,28 @@ class LESEddyViscosity(RAS):
             f = VolField.read(mesh, Path(case_dir) / str(time) / n, registry=REGISTRY)
             f.name = n
             setattr(self, n, f)
+        wf = (NutkWallFunction, NutkRoughWallFunction, NutUWallFunction, NutUSpaldingWallFunction, NutUBlendedWallFunction)
+        if any(isinstance(b, wf) for b in self.nut.bc.values()):
+            self.wd = wall_distance or WallDistance(mesh)
+            self.y, self.y_b = self.wd.y, self.wd.y_b
+            self.yPlusLam = 11.0
+            for _ in range(10):
+                self.yPlusLam = math.log(max(self.E * self.yPlusLam, 1.0)) / self.kappa
+            self.Cmu25 = self.Cmu ** 0.25
 
     def validate(self, dtype):
+        if hasattr(self, "y"):
+            self.y = self.y.astype(dtype)
+            self.y_b = {k: v.astype(dtype) for k, v in self.y_b.items()}
         self.correctNut()
 
     def correctNut(self):
-        g, _ = self.ops.grad(self.U)
-        self.nut.internal = self.Ck * self.delta.astype(g.dtype) * np.sqrt(self.k_sgs(g))
-        self.nut.correct_bc()
+        g, gb = self.ops.grad(self.U)
+        delta = self.delta.astype(g.dtype)
+        self.nut.internal = self.Ck * delta * np.sqrt(self.k_sgs(g, delta))
+        # OpenFOAM's `nut_ = Ck * delta * sqrt(k(gradU))`: delta's boundaryField is SMALL (extrapolatedCalculated only
+        # inside internal), so calculated patches take Ck * SMALL * sqrt(k(gb)); wall functions evaluate in nut_patches
+        self.nut_patches(lambda n: self.Ck * SMALL * np.sqrt(self.k_sgs(gb[n], SMALL)))
 
     def correct(self, phi, solver):
         self.correctNut()
@@ -1429,10 +1443,10 @@ class Smagorinsky(LESEddyViscosity):
 
     name, coeffs = "Smagorinsky", {"Ck": 0.094, "Ce": 1.048}
 
-    def k_sgs(self, g):
+    def k_sgs(self, g, delta=None):
         D = 0.5 * (g + np.swapaxes(g, -1, -2))
         tr = D[..., 0, 0] + D[..., 1, 1] + D[..., 2, 2]
-        delta = self.delta.astype(g.dtype)
+        delta = self.delta.astype(g.dtype) if delta is None else delta
         a, b = self.Ce / delta, (2.0 / 3.0) * tr
         c = 2 * self.Ck * delta * ((D * D).sum(axis=(-1, -2)) - tr * tr / 3.0)
         return ((-b + np.sqrt(b * b + 4 * a * c)) / (2 * a)) ** 2
@@ -1444,7 +1458,7 @@ class WALE(LESEddyViscosity):
 
     name, coeffs = "WALE", {"Ck": 0.094, "Cw": 0.325}
 
-    def k_sgs(self, g):
+    def k_sgs(self, g, delta=None):
         D = 0.5 * (g + np.swapaxes(g, -1, -2))
         gg = [[g[..., i, 0] * g[..., 0, j] + g[..., i, 1] * g[..., 1, j] + g[..., i, 2] * g[..., 2, j]
                for j in range(3)] for i in range(3)]
@@ -1459,7 +1473,7 @@ class WALE(LESEddyViscosity):
         # of a velocity gradient overflows fp32. d is floored where the gradient vanishes (k is 0 there either way)
         den = np.maximum(d2 * d2 * np.sqrt(d2) + sd2 * np.sqrt(np.sqrt(sd2)), 1e-12)
         r, u = sd2 * np.sqrt(sd2) / den, 1e-15 ** 0.5 / den
-        delta = self.delta.astype(g.dtype)
+        delta = self.delta.astype(g.dtype) if delta is None else delta
         return ((self.Cw * self.Cw / self.Ck) * delta * r) ** 2 / (1.0 + u * u)
 
 
@@ -1482,8 +1496,9 @@ class KEqn(LESEddyViscosity):
 
     def correctNut(self, Ck=None):
         k = self.k.internal
-        self.nut.internal = (self.Ck if Ck is None else Ck) * self.delta.astype(k.dtype) * np.sqrt(k)
-        self.nut.correct_bc()
+        c = self.Ck if Ck is None else Ck
+        self.nut.internal = c * self.delta.astype(k.dtype) * np.sqrt(k)
+        self.nut_patches(lambda n: (c[self.mesh.patch[n].faceCells] if np.ndim(c) else c) * SMALL * np.sqrt(self.k.bc[n].value))
 
     def correct(self, phi, solver):
         ops, k, nut, rhow = self.ops, self.k, self.nut, self.rhow

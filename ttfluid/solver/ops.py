@@ -771,6 +771,9 @@ class EllOps:
         elif isinstance(scheme, tuple) and scheme[0] in ("limitedLinear", "limitedLinearV"):
             assert scheme[0] == "limitedLinear" or x.ndim == 2, (scheme, x.shape)
             wO = self._limited_linear_wown(field, phiO, scheme[1], v=scheme[0] == "limitedLinearV")
+        elif isinstance(scheme, tuple) and scheme[0] in ("filteredLinear3", "filteredLinear3V"):
+            assert scheme[0] == "filteredLinear3" or x.ndim == 2, (scheme, x.shape)
+            wO = self._filtered_linear3_wown(field, phiO, scheme[1], v=scheme[0] == "filteredLinear3V")
         elif scheme == "vanLeerV":
             assert x.ndim == 2, x.shape
             wO = self._limited_wown(field, phiO, fvm.van_leer)
@@ -838,6 +841,35 @@ class EllOps:
         if scheme == "LUST":   # a traced multiply: only the scheme that needs it pays for it
             ff = ff * 0.25
         return np.where(_b(e.internal[r], ff), ff, 0)
+
+    def _filtered_linear3_wown(self, field, phiO, k, v=False):
+        """filteredLinear3(k) / filteredLinear3V(k) owner weight per slot (OpenFOAM filteredLinear3[V].H)."""
+        e = self.e
+        x = field.internal
+        xo = self.nb(x)
+        own = e.side > 0
+        g, _ = self.grad(field)
+        d = np.where(own[..., None], e.dCC, -e.dCC)  # C_nei - C_own
+        go = self.nb(g)
+        if x.ndim == 2:
+            assert v, "filteredLinear3 on a vector field requires filteredLinear3V"
+            gP = np.where(own[..., None, None], g[:, None], go)
+            gN = np.where(own[..., None, None], go, g[:, None])
+            dfV = np.where(own[..., None], xo - x[:, None], x[:, None] - xo)
+            df = (dfV * dfV).sum(axis=-1)
+            dgP = (d[..., :, None] * gP).sum(axis=-2)
+            dgN = (d[..., :, None] * gN).sum(axis=-2)
+            dP = 2.0 * (dfV * dgP).sum(axis=-1)
+            dN = 2.0 * (dfV * dgN).sum(axis=-1)
+        else:
+            gP = np.where(own[..., None], g[:, None], go)
+            gN = np.where(own[..., None], go, g[:, None])
+            df = np.where(own, xo - x[:, None], x[:, None] - xo)
+            dP = 2.0 * _dot(d, gP)
+            dN = 2.0 * _dot(d, gN)
+        den = np.maximum((dN + dP) * (dN + dP), 1e-15)
+        lim = np.minimum(np.maximum(1.0 - k * (dN - df) * (dP - df) / den, 0.0), 1.0)
+        return (lim * e.wown + (1.0 - lim) * (phiO >= 0)).astype(self.dtype)
 
     def _limited_linear_wown(self, field, phiO, k, v=False):
         """limitedLinear(k) owner weight per slot; limitedLinearV for a vector field when v, else a vector is
