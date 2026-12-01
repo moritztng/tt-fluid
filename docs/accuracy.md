@@ -373,7 +373,8 @@ On one Blackhole chip (fp32):
 | the same tutorial with `LESModel WALE`, against OpenFOAM with WALE | as above | 95th percentile 1.73 batch errors, median 0.51 | 3 batch errors |
 | control: the Smagorinsky and WALE device runs against OpenFOAM with k-omega SST | as above | 35.3 / 14.4 batch errors | fails, as it must |
 | pimpleFoam, HPC conicalDiffuser 3M LES (WALE, cubeRootVol, backward, filteredLinear3V 0.1, nutUSpaldingWallFunction), 2,928,128 cells, 4 Blackhole chips | 100 steps from developed state (t = 0.001 to 0.002 s) | dp 0.49 %, U L2 0.0008 %, p L2 0.57 %, nut L2 0.047 % | dp 1 %, U 1 %, p 2 % |
-| control: same 3M case on 4 chips with upwind velocity convection | as above | U L2 1.30 %, p L2 1.64 %, nut L2 40.86 % | fails, as it must |
+| pimpleFoam, HPC conicalDiffuser 3M LES, 2,928,128 cells, 1 Blackhole chip (`part=chip`, `agg=2`, `mc=16000`) | 100 steps from developed state (t = 0.001 to 0.002 s) | dp 0.71 %, U L2 0.31 %, p L2 0.98 %, nut L2 0.51 % | dp 1 %, U 1 %, p 2 % |
+| control: same 3M case with upwind velocity convection (4 chips / 1 chip) | as above | U L2 1.30 % / 1.35 %, nut L2 40.86 % / 40.82 % | fails, as it must |
 
 The pitzDaily bar is five times what OpenFOAM itself moves between solver tolerances of 1e-13 and the case's 1e-6 to
 1e-7. In the first steps of that case fp32 is further off (nut 3e-3 after 5 steps): the flow starts impulsively, the
@@ -415,7 +416,12 @@ symmetric Chebyshev W-cycle with true-residual CG restart `rst=8`, AICLK 1343 to
 steps = 3.29 s per time step, 0 aborted cores, digest `06528f99f91a`), 100 steps from the developed state at
 t = 0.001 s match OpenFOAM v2412 fp64 (8-rank hierarchical vs simple floor 0.0): area-weighted inlet-to-outlet pressure
 drop -48.642 vs -48.882 (0.49 % error, bar 1 %), U L2 0.0008 % (bar 1 %), p L2 0.57 % (bar 2 %) and nut L2 0.047 %.
-The upwind control on the same 4 chips fails at U L2 1.30 % and nut L2 40.86 %. Starting from the t = 0 impulsive state
+The upwind control on the same 4 chips fails at U L2 1.30 % and nut L2 40.86 %. Using chip-level matched-AMG
+coarsening (`part=chip,agg=2,mc=16000,fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=16,ac=50,w=1.35,rst=8`), the same
+2,928,128-cell case runs on one Blackhole chip (AICLK 1350 MHz, 3 repeats on chip 0 plus 2 on chip 1, 280.6 s mean
+wall / 280.0 s device time per 100 steps, 0 aborted cores, all 5 runs bit-identical digest `2f38736fc700`), reading
+dp -48.537 vs -48.882 (0.71 % error), U L2 0.31 %, p L2 0.98 % and nut L2 0.51 %; the 1-chip upwind control fails at
+U L2 1.35 % and nut L2 40.82 %. Starting from the t = 0 impulsive state
 (`U = 0, p = 0`) produces a step-1 pressure spike of 1.8e6 where single-precision SpMV rounding reaches 98.6 % of the
 initial residual; that impulsive-start window misses the bar (dp 14.37 %, U L2 7.09 %, p L2 11.98 %) and is not
 graded as a pass.
