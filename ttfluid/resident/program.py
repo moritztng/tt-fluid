@@ -232,14 +232,26 @@ class Program:
 def amg_setup(ops, owner, log=print, kind="pairwise", shape=None, chip_cores=None, depth=None):
     """Multigrid levels for the pressure PCG: pairwise aggregates on the face graph weighted by |Sf| deltaCoeffs
     (the p Laplacian at uniform rAU), never across `owner` cores. kind "matched": the handshake matching of the host
-    model (amg.matched, about 8 cells per aggregate and level, down to 18 rows a core), with the cycle `shape`;
-    chip_cores: its coarse levels drop the couplings between two chips; depth: at most this many coarse levels."""
+    model (amg.matched, about 8 cells per aggregate and level, down to 18 rows a core), with the cycle `shape`
+    (`part=core|chip|global` sets the matching partition: `chip` aggregates across cores inside a chip so anisotropic
+    boundary layers are not split by core cuts; `mc` overrides max_coarse); chip_cores: its coarse levels drop the
+    couplings between two chips; depth: at most this many coarse levels."""
     from . import amg
     e = ops.e
     w = np.where(e.internal, np.asarray(e.magSf, np.float64) * np.asarray(e.dc, np.float64), 0.0)
     if kind == "matched":
         passes = int(shape.get("agg", 3)) if shape else 3
-        aggs = amg.matched(ops.cnbr, e.internal, w, owner, passes=passes, max_coarse=18 * (int(np.max(owner)) + 1), depth=depth)
+        part_mode = shape.get("part", "core") if shape else "core"
+        if part_mode == "core":
+            part = owner
+        elif part_mode == "chip":
+            part = (owner // chip_cores) if chip_cores else np.zeros_like(owner)
+        elif part_mode == "global":
+            part = np.zeros_like(owner)
+        else:
+            raise ValueError(f"amg_shape part={part_mode!r}: expected core, chip, or global")
+        max_coarse = int(shape["mc"]) if (shape and "mc" in shape) else 18 * (int(np.max(owner)) + 1)
+        aggs = amg.matched(ops.cnbr, e.internal, w, part, passes=passes, max_coarse=max_coarse, depth=depth)
     else:
         assert depth is None, "--amg-depth: --amg-kind sa or matched"
         aggs = amg.pairwise(ops.cnbr, e.internal, w, owner)
