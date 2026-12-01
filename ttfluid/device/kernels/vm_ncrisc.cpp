@@ -781,11 +781,15 @@ void kernel_main() {
 #endif
                     // tile 0's table reads go out before the halo wait, tile t + 1's before tile t is applied
                     load_tile(q0, 2 * nparts + 1, 0, 0, tm);
-                    for (uint32_t k = 0; k < nparts && run; ++k)
-                        if (T[q0 + 1] >> k & 1) {
-                            const uint32_t s = parts[2 * k + 1];
+                    // wait on every active halo slot even when this core has nh == 0 for this map:
+                    // multi-plan halos alias cb_halo words (Machine.hoff), so an unawaited B_HALO
+                    // can land after a later N_HALO credits another slot sharing the same offset
+                    for (uint32_t k = 0; k < nparts && run; ++k) {
+                        const uint32_t s = parts[2 * k + 1];
+                        if (s < NH && nsend[s]) {
                             if (!WAIT_UNTIL(S[4 * s] >= hcnt[s] * nsend[s], 16)) { run = false; break; }
                         }
+                    }
                     if (!run) { noc_async_read_barrier(); break; }
                     asm volatile("" ::: "memory");
 #ifdef CFD_GTILE
@@ -937,17 +941,21 @@ void kernel_main() {
                         flush();
                     }
                     q += nl;
-                    if (nh && mode == 1) {
+                    if (mode == 1) {
                         q += nh;
-                    } else if (nh) {
+                    } else {
                         const uint32_t s = parts[2 * k + 1];
-                        bool okw;
-                        PSUB(18, okw = WAIT_UNTIL(S[4 * s] >= hcnt[s] * nsend[s], 16));
-                        if (!okw) { run = false; break; }
-                        asm volatile("" ::: "memory");
-                        const uint32_t* h = hbuf(s);
-                        PSUB(19, hscatter(h, T + q, nh, dst));
-                        q += nh;
+                        if (s < NH && nsend[s]) {
+                            bool okw;
+                            PSUB(18, okw = WAIT_UNTIL(S[4 * s] >= hcnt[s] * nsend[s], 16));
+                            if (!okw) { run = false; break; }
+                            asm volatile("" ::: "memory");
+                        }
+                        if (nh) {
+                            const uint32_t* h = hbuf(s);
+                            PSUB(19, hscatter(h, T + q, nh, dst));
+                            q += nh;
+                        }
                     }
                     nvals += nl + nh;
                 }
@@ -1020,11 +1028,12 @@ void kernel_main() {
                     const uint32_t q = T[(N[pp + 1] >> 4) & SM] & 0xfffff;   // T[1 + map]
                     tm = T[(N[pp + 1] >> 4) & SM] >> 20;
                     qi = q;
-                    for (uint32_t k = 0; k < np_; ++k)
-                        if (T[q + 1] >> k & 1) {
-                            const uint32_t s = N[pp + 3 + 2 * k];
+                    for (uint32_t k = 0; k < np_; ++k) {
+                        const uint32_t s = N[pp + 3 + 2 * k];
+                        if (s < NH && nsend[s]) {
                             if (!WAIT_UNTIL(S[4 * s] >= hcnt[s] * nsend[s], 16)) { run = false; break; }
                         }
+                    }
                 }
                 (void)pe, (void)p_first, (void)qi, (void)tm, (void)qz, (void)nz, (void)ql, (void)nl, (void)qh, (void)nh, (void)cl, (void)ch, (void)cz;
 #ifdef CFD_TRID
@@ -1046,8 +1055,8 @@ void kernel_main() {
                         cl[k] = ch[k] = 0;
                         while (cl[k] < nl[k] && (T[ql[k] + cl[k]] >> 16) < lo0) ++cl[k];
                         while (ch[k] < nh[k] && (T[qh[k] + ch[k]] >> 16) < lo0) ++ch[k];
-                        if (nh[k]) {
-                            const uint32_t s = N[pe + 3 + 2 * k];
+                        const uint32_t s = N[pe + 3 + 2 * k];
+                        if (s < NH && nsend[s]) {
                             if (!WAIT_UNTIL(S[4 * s] >= hcnt[s] * nsend[s], 16)) { run = false; break; }
                         }
                     }
@@ -1096,7 +1105,7 @@ void kernel_main() {
 #endif
                     for (uint32_t k = 0; k < hnp; ++k) {
                         patch(N[hp + 2 + 2 * k], sp[2 * k], sn[2 * k], const_cast<uint32_t*>(hpl));
-                        scatter(H + N[hp + 3 + 2 * k] * hmax, sp[2 * k + 1], sn[2 * k + 1], const_cast<uint32_t*>(hpl));
+                        scatter(hbuf(N[hp + 3 + 2 * k]), sp[2 * k + 1], sn[2 * k + 1], const_cast<uint32_t*>(hpl));
                     }
                     for (uint32_t e = 0; e < sn[2 * hnp]; ++e) hpl[sp[2 * hnp][e]] = 0;
                     flush();
