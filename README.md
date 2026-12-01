@@ -229,7 +229,7 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
   realizable k-epsilon, Spalart-Allmaras, and laminar flow. Other models are refused by name. How each compares with OpenFOAM is in [docs/accuracy.md](docs/accuracy.md).
 - Transient: icoFoam, pisoFoam and pimpleFoam with the Euler or backward time scheme, PIMPLE with any number of
   outer correctors and equation relaxation, and in pimpleFoam a fixed time step or `adjustTimeStep yes` with `maxCo`. Graded against OpenFOAM with laminar flow, k-omega SST,
-  LES with Smagorinsky, WALE, kEqn or dynamicKEqn (filter `simple`), and DDES with SpalartAllmarasDDES or kOmegaSSTDDES (deltas `cubeRootVol`, `maxDeltaxyz`, `maxDeltaxyzCubeRoot`). Not yet on the device: other LES/DES models and deltas,
+  LES with Smagorinsky, WALE, kEqn or dynamicKEqn (filter `simple`, including 3D HPC conicalDiffuser 3M on four Blackhole chips, [docs/accuracy.md](docs/accuracy.md) section 5), and DDES with SpalartAllmarasDDES or kOmegaSSTDDES (deltas `cubeRootVol`, `maxDeltaxyz`, `maxDeltaxyzCubeRoot`). Not yet on the device: other LES/DES models and deltas,
   and starting an adjustable-step run from a saved state. The transient solvers refuse field
   relaxation of p, MRF zones and porous zones. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
 - Free surface: interFoam with two incompressible phases on a fixed mesh, laminar, with k-omega SST on the mixture
@@ -270,7 +270,7 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
 - Porous zones: `explicitPorositySource` in fvOptions with the DarcyForchheimer or fixedCoeff model on a cellZone.
 - `relaxationFactors { fields { p } }` is applied, as are the equation factors.
 - Schemes: `Gauss linear` gradients (`cellLimited Gauss linear <k>` on a named field or as the default), `upwind`, `linear`,
-  `linearUpwind`, `linearUpwindV`, `LUST`, `limitedLinear` and `limitedLinearV` convection, `Gauss linear` laplacians and
+  `linearUpwind`, `linearUpwindV`, `LUST`, `limitedLinear`, `limitedLinearV`, `filteredLinear3` and `filteredLinear3V` convection, `Gauss linear` laplacians and
   snGrad with the `corrected`, `uncorrected`, `orthogonal` and `limited corrected <psi>` treatment of
   non-orthogonality, `nNonOrthogonalCorrectors`, and `ddtSchemes default Euler` in a steady case. `fusedGauss` is read
   as `Gauss`. Each is checked

@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- 3D LES support for HPC `pimpleFoam/LES/conicalDiffuser/3M`: added `filteredLinear3` / `filteredLinear3V` convection
+  (`supported.py`, `simple.py`, `ops.py`, `fvm.py`), wall-function initialization and updates in `LESEddyViscosity`
+  (`nutUSpaldingWallFunction`), and optional true-residual restart (`rst`, `rst_every` in `--amg-shape`) in traced
+  `amg_pcg` (`ttfluid/resident/krylov.py`). Host fp64 5-step check on a 2,160-cell 3D conicalDiffuser matches OpenFOAM
+  v2412 to 1.1e-12 across `U`, `p` and `nut` (`tests/test_les3d.py`; laminar, linear, upwind, `filteredLinear3V 1.0`
+  and frozen wall function all fail). On four Blackhole chips (`1x4`, `--amg-global`, `rst=8`, AICLK 1343 to 1350 MHz,
+  3 repeats, 328.8 s per 100 steps = 3.29 s per time step, digest `06528f99f91a`), 100 steps from the developed state
+  t = 0.001 s match OpenFOAM v2412 fp64 (`dp` 0.49 %, `U` L2 0.0008 %, `p` L2 0.57 %, `nut` L2 0.047 %; upwind control
+  fails at `U` L2 1.30 % and `nut` L2 40.86 %; `docs/accuracy.md` section 5).
 - Traced `adjustTimeStep yes` (including `maxCo`, `maxAlphaCo` and `writeControl adjustable`) unified in `PimpleFoam`
   and enabled on the device for `interFoam` and `rhoPimpleFoam` (`compressibleCourantNo.H`). Unmodified
   `interFoam/laminar/damBreak` and `interFoam/RAS/damBreak` run on one Blackhole chip to t = 0.25 s (99 and 88 steps,
