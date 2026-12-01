@@ -102,8 +102,10 @@ class Level:
         self.cw = np.zeros((nc, Sc))
         self.cw[pairs[:, 0], cslot] = pw
         # target of fine slot s of member j of aggregate I: coarse slot k, Sc for the diagonal, -1 for none
-        key = {(int(a), int(b)): int(k) for (a, b), k in zip(pairs, cslot)}
-        self.tgt = np.full((nc, m, S), -1, np.int64)
+        pair_key = pairs[:, 0].astype(np.int64) * nc + pairs[:, 1] if len(pairs) else np.zeros(0, np.int64)
+        fallback = DROP if DROP == -1 else Sc
+        tgt = np.full((nc, m, S), -1, np.int32)
+        arange_nc = np.arange(nc)
         for j in range(m):
             rows_j = self.M[:, j]
             live = self.Mw[:, j] > 0
@@ -111,10 +113,18 @@ class Level:
                 c = nbr[rows_j, s]
                 ok = live & mask[rows_j, s]
                 Jc = agg[c]
-                same = ok & (Jc == np.arange(nc))
-                self.tgt[same, j, s] = Sc
-                for I in np.nonzero(ok & ~same)[0]:
-                    self.tgt[I, j, s] = key.get((int(I), int(Jc[I])), DROP if DROP == -1 else Sc)
+                same = ok & (Jc == arange_nc)
+                tgt[same, j, s] = Sc
+                diff_I = np.nonzero(ok & ~same)[0]
+                if len(diff_I):
+                    if len(pair_key):
+                        q = diff_I.astype(np.int64) * nc + Jc[diff_I]
+                        pos = np.searchsorted(pair_key, q)
+                        pclamp = np.minimum(pos, len(pair_key) - 1)
+                        hit = (pos < len(pair_key)) & (pair_key[pclamp] == q)
+                        tgt[diff_I, j, s] = np.where(hit, cslot[pclamp], fallback)
+                    else:
+                        tgt[diff_I, j, s] = fallback
         self.agg = agg
         # Galerkin without masks (every list below is fixed at setup; per outer iteration only gathers and adds):
         # 1. q = d + the slots that stay inside the aggregate (tgt == Sc): one same-space gather per fine slot s,
@@ -130,12 +140,12 @@ class Level:
         rowI = agg
         self.inner = []                                     # (s, fine rows) for step 1
         for s in range(S):
-            r = np.nonzero(self.tgt[rowI, rowJ, s] == Sc)[0]
+            r = np.nonzero(tgt[rowI, rowJ, s] == Sc)[0]
             if len(r):
                 self.inner.append((s, r))
         self.members = [(np.nonzero(self.Mw[:, j] > 0)[0], self.M[self.Mw[:, j] > 0, j]) for j in range(m)]
-        I, j, s = np.nonzero((self.tgt >= 0) & (self.tgt < Sc))
-        f = cstart[I] + self.tgt[I, j, s]
+        I, j, s = np.nonzero((tgt >= 0) & (tgt < Sc))
+        f = cstart[I] + tgt[I, j, s]
         o = np.argsort(f, kind="stable")
         f, rows, s = f[o], self.M[I[o], j[o]], s[o]
         first = np.r_[0, np.nonzero(np.diff(f))[0] + 1] if len(f) else np.zeros(0, np.int64)

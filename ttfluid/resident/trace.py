@@ -17,6 +17,7 @@ Running the solver's numpy code on `T` operands records a linear program of thre
 
 The algorithm stays written once, in solver/ttcfd: the trace is what it does, in its own operation order.
 """
+import hashlib
 import numbers
 import sys
 
@@ -95,7 +96,7 @@ class Tracer:
         assert v.size == space.n, (v.size, space)
         if v.size and np.all(v == v[0]) and not np.signbit(v[0]):
             return self.imm(v[0])
-        key = (space.name, v.tobytes())
+        key = (space.name, hashlib.blake2b(v.view(np.uint8), digest_size=16).digest())
         if key not in self._const:
             r = self.reg(space)
             self.code.append(("const", r, v))
