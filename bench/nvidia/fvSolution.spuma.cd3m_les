@@ -1,0 +1,48 @@
+/*  Cell 6: HPC pimpleFoam LES conicalDiffuser 3M (2,928,128 cells, WALE, backward, filteredLinear3V 0.1).
+    Same tolerances and PIMPLE loop as flx-les3d (p tolerance 1e-5, relTol 0.05, maxIter 500, pFinal relTol 0;
+    nOuterCorrectors 1, nCorrectors 2, nNonOrthogonalCorrectors 0). GPU smoothers: GAMG Richardson + diagonal
+    coarsest (SPUMA paper fastest) and smoothSolver twoStageSymGaussSeidel on U. */
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+
+solvers
+{
+    p
+    {
+        solver                GAMG;
+        smoother              Richardson;
+        subPreconditioner     diagonal;
+        tolerance             1e-05;
+        relTol                0.05;
+        maxIter               500;
+        nCellsInCoarsestLevel 20000;
+        interpolateCorrection no;
+        nPreSweeps            0;
+        nPostSweeps           1;
+        coarsestLevelCorr { solver PCG; preconditioner diagonal; tolerance 0; relTol 0.01; maxIter 15; }
+    }
+    pFinal
+    {
+        $p;
+        relTol                0;
+    }
+    U
+    {
+        solver                smoothSolver;
+        smoother              twoStageSymGaussSeidel;
+        tolerance             1e-05;
+        relTol                0.1;
+        maxIter               100;
+    }
+    UFinal
+    {
+        $U;
+        relTol                0;
+    }
+}
+
+PIMPLE
+{
+    nOuterCorrectors         1;
+    nCorrectors              2;
+    nNonOrthogonalCorrectors 0;
+}
