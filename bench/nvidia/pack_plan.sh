@@ -117,7 +117,11 @@ W, tag, k, ta, tb, IT, NG, tot = sys.argv[1], sys.argv[2], int(sys.argv[3]), flo
 its, clock = [], []
 for c in sorted(glob.glob(f"{W}/{tag}_c[0-9]*"), key=lambda c: int(c.rsplit("_c", 1)[1])):
     log = open(f"{c}/log.simpleFoam", errors="replace").read()
-    its.append(len(re.findall(r"^Time = ", log, re.M)))
+    n_it = len(re.findall(r"^Time = ", log, re.M))
+    m_end = re.search(r"SIMPLE (?:reached endTime|solution converged in) \(?(\d+) iterations\)?", log)
+    if m_end and int(m_end.group(1)) > n_it:
+        n_it = int(m_end.group(1))
+    its.append(n_it)
     m = re.findall(r"ClockTime = (\d+) s", log); clock.append(int(m[-1]) if m else 0)
 rows = [l.split(", ") for l in open(f"{W}/gpu_{tag}.csv") if l.count(",") == 5]
 num = lambda s: float(s.split()[0])
