@@ -27,7 +27,7 @@ END=$(awk -v n=$IT '$1 == "deltaT" {gsub(";", "", $2); printf "%.10g", n * $2}' 
 sed -i -E "s/^endTime .*/endTime ${END:?no deltaT in controlDict};/; s/^writeControl .*/writeControl timeStep;/; s/^writeInterval .*/writeInterval $WI;/; s/^writeFormat .*/writeFormat binary;/" system/controlDict
 if [ -n "${BRAE:-}" ]; then
   APP=brae; export PATH=/opt/brae/bin:$PATH LD_LIBRARY_PATH=/opt/brae/lib:${LD_LIBRARY_PATH:-}
-  for _e in /opt/${SPUMA:-spumaD} /opt/spumaD /opt/spumaS /opt/spumaM; do
+  for _e in /opt/${SPUMA:-spumaD} /opt/spumaD /opt/spumaP /opt/spumaS /opt/spumaM; do
     [ -d "$_e/etc" ] && { export WM_PROJECT_DIR="$_e" BRAE_FOAM_ETC="$_e/etc"; break; }
   done
   which brae || { echo "no brae under /opt/brae (brae_build.sh packs it)"; exit 127; }; ldd /opt/brae/bin/brae | grep "not found"
