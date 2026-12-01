@@ -1,0 +1,10 @@
+2026-11-30T22:18:16Z bench armed pid 3634671 line 2026-11-30T22:50Z..2026-11-30T23:20Z plan /home/ttuser/flx/pack/cpu/plan.txt
+2026-11-30T22:50:02Z line open, paused: load1 2.95
+2026-11-30T22:50:07Z start load1 2.95 busy 1.1 after 5 s
+2026-11-30T22:54:19Z done cells=8 load1 26.11
+2026-11-30T22:54:20Z resumed:
+2026-11-30T23:58:08Z bench armed pid 321594 line 2026-12-01T01:17Z..2026-12-01T01:29Z plan /home/ttuser/flx/pack/cpu/plan_pcg.txt
+2026-12-01T01:17:04Z line open, paused: flx-pack-ref load1 8.38
+2026-12-01T01:17:19Z start load1 7.09 busy 0.0 after 15 s
+2026-12-01T01:21:20Z done cells=12 load1 30.55
+2026-12-01T01:21:20Z resumed: flx-pack-ref
