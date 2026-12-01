@@ -736,9 +736,17 @@ case's level, the mean of `0/p`, and the thermodynamics and the pressure work ad
 residual then falls to 1e-4 and the device meets the case's residualControl at iteration 2796 (last row). OpenFOAM
 in fp64 meets it at 668, with a drag that is still falling.
 
-**Speed.** The same tutorial meshed at eight times its cell counts in both directions (1,024,000 hexahedra, from its
-own blockMeshDict) runs 100 iterations in 14.1 s on one Blackhole chip at 1350 MHz, three runs within a millisecond
-of each other. This is a timing: the comparison with OpenFOAM above is on the mesh as shipped.
+**1.0 M mesh: speed and accuracy.** The same tutorial meshed at eight times its cell counts in both directions
+(1,024,000 hexahedra, from its own blockMeshDict) runs 100 iterations as 32 one-chip cases at once on a Blackhole
+Galaxy in 14.379 to 14.516 s device wall (3 batches, 96 runs, 1343 to 1350 MHz, bit-identical state
+`7ce4a3213422e7f3` across all 32 chips; `results/tenstorrent/galaxy-naca0012-1m/`). With the 16k tutorial's shipped
+`p` relaxation (0.7), OpenFOAM v2412 fp64 itself oscillates on this 64x finer mesh through iteration 1,000 (8-rank
+`scotch` and `hierarchical` differ by 220 % on Cd and 77 % on p). Solving `p` and `(U|k|omega|e)` to `tolerance 1e-6;
+relTol 0;` for 5 iterations from the uniform start collapses OpenFOAM's own decomposition spread to 0.014 % or less
+while pressure spans 107.8 kPa and temperature spans 66.7 K. On that 1,024,000-cell mesh, one Blackhole chip (1350 MHz,
+n=3, state `33ba9a54865e3a69`) agrees with OpenFOAM v2412 fp64 to `U` 0.00068 %, `p` 0.014 %, `T` 0.0063 %, `k` 0.066 %
+and `omega` 0.054 % against a 1.0 % bar (pass); changing `Cp` from 1005 to 1500 on the chip (`a1fd8653d0af5596`) moves
+`T` by 2.28 % (fail; `results/tenstorrent/galaxy-naca0012-1m/naca1m_grade_tight2.json`).
 
 **squareBend, one iteration.** The tutorial squareBend adds the transonic pressure equation, SIMPLEC, a mass-flow
 inlet, k-epsilon with wall functions, heRhoThermo and Sutherland transport. On a 1,775-cell mesh of its geometry,
