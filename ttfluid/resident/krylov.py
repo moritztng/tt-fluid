@@ -307,9 +307,16 @@ def amg_pcg(A, x, b, c, levels):
     fl = _floor(A, x, b, nf)
     r = b - Ax
     r0 = np.abs(r).sum() / nf
+    shape = getattr(ops, "shape", None)
+    rst = int(shape.get("rst", 0)) if isinstance(shape, dict) else 0
+    rst_every = int(shape.get("rst_every", 0)) if isinstance(shape, dict) else 0
     END, LOOP = tr.new_label(), tr.new_label()
+    CHECK = tr.new_label() if rst > 0 else END
+    zero, one = np.zeros_like(x), _scalar(tr, 1.0)
     X, R = Var(x), Var(r)
-    P, RHO_OLD, IT, RES = Var(np.zeros_like(x)), Var(_scalar(tr, 1.0)), Var(_scalar(tr, 0.0)), Var(r0)
+    P, RHO_OLD, IT, RES = Var(zero), Var(one), Var(_scalar(tr, 0.0)), Var(r0)
+    RST = Var(_scalar(tr, 0.0)) if rst > 0 else None
+    SINCE = Var(_scalar(tr, 0.0)) if (rst > 0 and rst_every > 0) else None
     if c.minIter <= 0:
         tr.jumpif(_converged(r0, r0, c).c[()], END)
     tr.trips[LOOP] = 10
@@ -320,7 +327,8 @@ def amg_pcg(A, x, b, c, levels):
     rho = r @ w
     p = w + (rho / RHO_OLD.t) * P.t
     q = A(p)
-    alpha = rho / (p @ q)
+    pq = p @ q
+    alpha = _alpha(rho, pq) if rst > 0 else rho / pq
     X.set(X.t + alpha * p)
     R.set(r - alpha * q)
     P.set(p)
@@ -332,8 +340,30 @@ def amg_pcg(A, x, b, c, levels):
     done = _converged(res, r0, c, rho, fl)
     if c.minIter > 0:
         done = done * (it >= float(c.minIter))
-    tr.jumpif(done.c[()], END)
+    if SINCE is not None:
+        since = SINCE.t + 1.0
+        SINCE.set(since)
+        done = np.maximum(done, since >= float(rst_every))
+    tr.jumpif(done.c[()], CHECK)
     tr.jump(LOOP)
+    if rst > 0:
+        tr.label(CHECK)
+        r_true = b - A(X.t)
+        tres = np.abs(r_true).sum() / nf
+        RES.set(tres)
+        tfl = (0.5 / linsolve.FLOOR) * _floor(A, X.t, b, nf) if linsolve.FLOOR else None
+        tdone = _converged(tres, r0, c, floor=tfl)
+        if c.minIter > 0:
+            tdone = tdone * (IT.t >= float(c.minIter))
+        tdone = np.maximum(tdone, np.maximum(IT.t >= float(maxit), RST.t >= float(rst)))
+        tr.jumpif(tdone.c[()], END)
+        R.set(r_true)
+        P.set(zero)
+        RHO_OLD.set(one)
+        RST.set(RST.t + 1.0)
+        if SINCE is not None:
+            SINCE.set(_scalar(tr, 0.0))
+        tr.jump(LOOP)
     tr.label(END)
     x[...] = X.t
     return Perf(r0, RES.t, IT.t)

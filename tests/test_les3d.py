@@ -90,3 +90,33 @@ def test_conical_diffuser_les_emulator(tmp_path):
     assert _rel(U_e, ref["U"]) < 1e-3
     assert _rel(np.asarray(st["p"], float), ref["p"]) < 1e-3
     assert _rel(np.asarray(st["nut"], float), ref["nut"]) < 1e-3
+
+
+def test_amg_pcg_true_residual_restart(tmp_path):
+    """amg_pcg with rst > 0 checks true residual b - A x on convergence (and every rst_every iters) and restarts."""
+    pytest.importorskip("scipy")
+    c = tmp_path / "cd_rst"
+    shutil.copytree(CASE, c)
+    (c / "system/fvSolution").write_text(
+        "FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }\n"
+        "solvers {\n"
+        "    p { solver PCG; preconditioner DIC; tolerance 1e-6; relTol 0; maxIter 500; }\n"
+        "    pFinal { $p; }\n"
+        "    U { solver PBiCGStab; preconditioner DILU; tolerance 1e-6; relTol 0; maxIter 500; }\n"
+        "    UFinal { $U; }\n"
+        "}\n"
+        "PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }\n"
+    )
+    ref = np.load(REF)
+    s = PimpleFoam(c, backend="ell", dtype=np.float32)
+    owner = machine.rcb(np.asarray(s.mesh.C), 16)
+    shape = dict(agg=3, fine="sym", k=2, a=8, coarse="sym", ck=2, ca=8, kc=8, ac=30, w=1.0, rst=5, rst_every=20)
+    prog = program.build(s, 5, amg_owner=owner, amg_kind="matched", amg_vshape=shape)
+    me = memu.MachineEmu(machine.Machine(prog, s.mesh, 16, log=lambda *a: None))
+    me.run()
+    st = me.state()
+    U_e = np.asarray(st["U"], float).reshape(ref["U"].shape)
+    assert _rel(U_e, ref["U"]) < 1e-3
+    assert _rel(np.asarray(st["p"], float), ref["p"]) < 1e-3
+    assert _rel(np.asarray(st["nut"], float), ref["nut"]) < 1e-3
+
