@@ -1,0 +1,24 @@
+/*  As fvSolution.spuma.cavity3D.gamg for the 8M mesh: GAMG Richardson to relTol 0.0518 (T7 stopping rule for 8M,
+    matching the Tenstorrent side's p stopping rule). */
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+
+solvers
+{
+    p
+    {
+        solver                GAMG;
+        smoother              Richardson;
+        subPreconditioner     diagonal;
+        tolerance             0;
+        relTol                0.0518;
+        nCellsInCoarsestLevel 160000;
+        interpolateCorrection no;
+        nPreSweeps            0;
+        nPostSweeps           1;
+        coarsestLevelCorr { solver PCG; preconditioner diagonal; tolerance 0; relTol 0.01; maxIter 15; }
+    }
+    pFinal { $p; }
+    U { solver PBiCGStab; preconditioner aDILU; tolerance 0; relTol 0; maxIter 0; }
+}
+
+PISO { nCorrectors 2; nNonOrthogonalCorrectors 0; momentumPredictor no; pRefCell 0; pRefValue 0; }
