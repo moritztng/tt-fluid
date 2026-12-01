@@ -372,6 +372,8 @@ On one Blackhole chip (fp32):
 | the same tutorial with `LESModel Smagorinsky`, against OpenFOAM with Smagorinsky | as above | 95th percentile 1.40 batch errors, median 0.33 | 3 batch errors |
 | the same tutorial with `LESModel WALE`, against OpenFOAM with WALE | as above | 95th percentile 1.73 batch errors, median 0.51 | 3 batch errors |
 | control: the Smagorinsky and WALE device runs against OpenFOAM with k-omega SST | as above | 35.3 / 14.4 batch errors | fails, as it must |
+| pimpleFoam, HPC conicalDiffuser 3M LES (WALE, cubeRootVol, backward, filteredLinear3V 0.1, nutUSpaldingWallFunction), 2,928,128 cells, 4 Blackhole chips | 100 steps from developed state (t = 0.001 to 0.002 s) | dp 0.49 %, U L2 0.0008 %, p L2 0.57 %, nut L2 0.047 % | dp 1 %, U 1 %, p 2 % |
+| control: same 3M case on 4 chips with upwind velocity convection | as above | U L2 1.30 %, p L2 1.64 %, nut L2 40.86 % | fails, as it must |
 
 The pitzDaily bar is five times what OpenFOAM itself moves between solver tolerances of 1e-13 and the case's 1e-6 to
 1e-7. In the first steps of that case fp32 is further off (nut 3e-3 after 5 steps): the flow starts impulsively, the
@@ -399,6 +401,24 @@ residual falls from 0.20 to 0.029), so its fields depend on the preconditioner. 
 to the residual OpenFOAM's 67 iterations reach, and is compared with a converged OpenFOAM run of the same case. The
 bar is how far OpenFOAM's own 67-iteration run is from that converged run. `bench/fieldgrade.py RUN REF --bar U=1.24e-3 --bar p=9.1e-3`
 prints the grade for a device state or an OpenFOAM time directory.
+
+For 3D industrial LES, tt-fluid runs the HPC Technical Committee `pimpleFoam/LES/conicalDiffuser/3M/fixedTol` case
+(2,928,128 cells, WALE, `cubeRootVol`, `backward`, `filteredLinear3V 0.1`, `nutUSpaldingWallFunction`, `fixedMean`
+outlet pressure, `inletOutlet` outlet velocity, `deltaT = 1e-5 s`). Two dictionary adaptations are applied on both
+sides: `codedFixedValue` on `inlet` and `rotSwirlWall` is replaced by OpenFOAM v2412's evaluated `fixedValue` swirl
+profile, and `p maxIter` is raised from 25 to 500 so both OpenFOAM and the matched-AMG pressure solver converge to the
+case tolerances (`1e-5`, `relTol 0.05`, `pFinal relTol 0`). On a 2,160-cell 3D conicalDiffuser with the same patches,
+schemes and wall functions (`tests/test_les3d.py`), five host fp64 steps at 1e-14 solves match OpenFOAM v2412 to
+9.8e-14 in U, 1.1e-12 in p and 4.7e-13 in nut (bar 1e-9; laminar, linear, upwind, `filteredLinear3V 1.0` and a frozen
+wall function all fail above 4.7e-2). On the 2,928,128-cell mesh across four Blackhole chips (`1x4`, `--amg-global`,
+symmetric Chebyshev W-cycle with true-residual CG restart `rst=8`, AICLK 1343 to 1350 MHz, 3 repeats, 328.8 s per 100
+steps = 3.29 s per time step, 0 aborted cores, digest `06528f99f91a`), 100 steps from the developed state at
+t = 0.001 s match OpenFOAM v2412 fp64 (8-rank hierarchical vs simple floor 0.0): area-weighted inlet-to-outlet pressure
+drop -48.642 vs -48.882 (0.49 % error, bar 1 %), U L2 0.0008 % (bar 1 %), p L2 0.57 % (bar 2 %) and nut L2 0.047 %.
+The upwind control on the same 4 chips fails at U L2 1.30 % and nut L2 40.86 %. Starting from the t = 0 impulsive state
+(`U = 0, p = 0`) produces a step-1 pressure spike of 1.8e6 where single-precision SpMV rounding reaches 98.6 % of the
+initial residual; that impulsive-start window misses the bar (dp 14.37 %, U L2 7.09 %, p L2 11.98 %) and is not
+graded as a pass.
 
 ## 6. interFoam against OpenFOAM v2412 (damBreak, laminar and k-epsilon; DTCHull, k-omega SST)
 
@@ -736,9 +756,17 @@ case's level, the mean of `0/p`, and the thermodynamics and the pressure work ad
 residual then falls to 1e-4 and the device meets the case's residualControl at iteration 2796 (last row). OpenFOAM
 in fp64 meets it at 668, with a drag that is still falling.
 
-**Speed.** The same tutorial meshed at eight times its cell counts in both directions (1,024,000 hexahedra, from its
-own blockMeshDict) runs 100 iterations in 14.1 s on one Blackhole chip at 1350 MHz, three runs within a millisecond
-of each other. This is a timing: the comparison with OpenFOAM above is on the mesh as shipped.
+**1.0 M mesh: speed and accuracy.** The same tutorial meshed at eight times its cell counts in both directions
+(1,024,000 hexahedra, from its own blockMeshDict) runs 100 iterations as 32 one-chip cases at once on a Blackhole
+Galaxy in 14.379 to 14.516 s device wall (3 batches, 96 runs, 1343 to 1350 MHz, bit-identical state
+`7ce4a3213422e7f3` across all 32 chips; `results/tenstorrent/galaxy-naca0012-1m/`). With the 16k tutorial's shipped
+`p` relaxation (0.7), OpenFOAM v2412 fp64 itself oscillates on this 64x finer mesh through iteration 1,000 (8-rank
+`scotch` and `hierarchical` differ by 220 % on Cd and 77 % on p). Solving `p` and `(U|k|omega|e)` to `tolerance 1e-6;
+relTol 0;` for 5 iterations from the uniform start collapses OpenFOAM's own decomposition spread to 0.014 % or less
+while pressure spans 107.8 kPa and temperature spans 66.7 K. On that 1,024,000-cell mesh, one Blackhole chip (1350 MHz,
+n=3, state `33ba9a54865e3a69`) agrees with OpenFOAM v2412 fp64 to `U` 0.00068 %, `p` 0.014 %, `T` 0.0063 %, `k` 0.066 %
+and `omega` 0.054 % against a 1.0 % bar (pass); changing `Cp` from 1005 to 1500 on the chip (`a1fd8653d0af5596`) moves
+`T` by 2.28 % (fail; `results/tenstorrent/galaxy-naca0012-1m/naca1m_grade_tight2.json`).
 
 **squareBend, one iteration.** The tutorial squareBend adds the transonic pressure equation, SIMPLEC, a mass-flow
 inlet, k-epsilon with wall functions, heRhoThermo and Sutherland transport. On a 1,775-cell mesh of its geometry,
