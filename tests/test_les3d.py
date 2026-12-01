@@ -230,3 +230,22 @@ def test_amg_matched_part_chip_emulator(tmp_path):
     with pytest.raises(ValueError, match="amg_shape part="):
         program.build(s_bad, 1, amg_owner=owner, amg_kind="matched", amg_vshape=dict(shape, part="bogus"))
 
+
+def test_amg_matched_part_chip_halo_slots():
+    """Deep part=chip hierarchy with unstacked (C=1) coarse slots stays well under NH=32 halo slots."""
+    pytest.importorskip("scipy")
+    from ttfluid.resident import sa
+    s = PimpleFoam(CASE, backend="ell", dtype=np.float32)
+    P = 110
+    owner = machine.rcb(np.asarray(s.mesh.C), P)
+    shape = dict(agg=2, part="chip", mc=4, fine="add", k=1, a=4, coarse="sym", ck=1, ca=4, kc=8, ac=30, w=1.35)
+    old_chunk = sa.CHUNK
+    sa.CHUNK = 0.001
+    try:
+        prog = program.build(s, 2, amg_owner=owner, amg_kind="matched", amg_stack=True, amg_chip_cores=P, amg_vshape=shape)
+    finally:
+        sa.CHUNK = old_chunk
+    m = machine.Machine(prog, s.mesh, P, layout="rcb", tiles=1, chip_cores=P, hlate=True, gbatch=True, fuse=True, lsched=True, log=lambda *a: None)
+    assert m.nhalo <= 10, f"expected <=10 halo slots for 5 coarse levels, got {m.nhalo}"
+
+
