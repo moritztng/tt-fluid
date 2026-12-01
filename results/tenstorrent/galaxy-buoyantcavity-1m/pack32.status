@@ -1,0 +1,25 @@
+2026-11-30T22:18:16Z armed pid 3634672 for 2026-11-30T23:45Z..2026-12-01T00:05Z, NB=3, sha=7b31198
+2026-11-30T23:45:21Z rho warm chip 10 rc 0 | run 0 wall 15.975 s core0 ticks [19413924214] aiclk {'min': 1350, 'max': 1350, 'n': 1}
+2026-11-30T23:45:26Z rho b1 aiclk +5s:      32 1350 | load 5.19 5.69 17.61
+2026-11-30T23:45:31Z rho b1 aiclk +10s:      32 1350 
+2026-11-30T23:45:42Z rho batch 1: 32 of 32 rc 0, wall 20.134004656 s, load 12.14 7.19 17.91, open: ''
+2026-11-30T23:45:44Z rho digests:      32 7ce4a3213422e7f3 
+2026-11-30T23:45:49Z rho b2 aiclk +5s:      32 1350 | load 13.81 7.62 17.99
+2026-11-30T23:45:54Z rho b2 aiclk +10s:       1 1343      31 1350 
+2026-11-30T23:46:05Z rho batch 2: 32 of 32 rc 0, wall 20.109534952 s, load 18.72 9.01 18.28, open: ''
+2026-11-30T23:46:10Z rho b3 aiclk +5s:      32 1350 | load 25.63 10.61 18.75
+2026-11-30T23:46:15Z rho b3 aiclk +10s:      32 1350 
+2026-11-30T23:46:25Z rho batch 3: 32 of 32 rc 0, wall 20.097651119 s, load 28.07 11.88 19.03, open: ''
+2026-11-30T23:46:46Z rho_lam broken arm chip 10 rc=0 aiclk= 3 800; 18 1350; | run 0 wall 16.170 s core0 ticks [19634640840] aiclk {'min': 1350, 'max': 1350, 'n': 1}
+2026-11-30T23:46:59Z heat warm chip 10 rc 0 | run 0 wall 8.177 s core0 ticks [8832311601] aiclk {'min': 1350, 'max': 1350, 'n': 1}
+2026-11-30T23:47:02Z heat b1 aiclk +3s:      29 800       3 1350 | load 19.20 11.50 18.60
+2026-11-30T23:47:05Z heat b1 aiclk +6s:       4 1343      28 1350 
+2026-11-30T23:47:13Z heat batch 1: 32 of 32 rc 0, wall 13.209305471 s, load 22.10 12.38 18.80, open: ''
+2026-11-30T23:47:14Z heat digests:      32 b34a57bcd7716cbe 
+2026-11-30T23:47:17Z heat b2 aiclk +3s:      26 800       6 1350 | load 26.58 13.47 19.12
+2026-11-30T23:47:20Z heat b2 aiclk +6s:       2 1343      30 1350 
+2026-11-30T23:47:28Z heat batch 2: 32 of 32 rc 0, wall 13.060421508 s, load 28.02 14.21 19.30, open: ''
+2026-11-30T23:47:31Z heat b3 aiclk +3s:      25 800       7 1350 | load 28.90 14.62 19.41
+2026-11-30T23:47:34Z heat b3 aiclk +6s:       4 1343      28 1350 
+2026-11-30T23:47:42Z heat batch 3: 32 of 32 rc 0, wall 13.038906333 s, load 30.07 15.34 19.59, open: ''
+2026-11-30T23:47:43Z done, open nodes: ''
