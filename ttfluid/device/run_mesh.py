@@ -150,7 +150,8 @@ ap.add_argument("--amg", action="store_true", help="p PCG preconditioned by smoo
                 "the coarse levels are chip-local (sa.setup chip_cores): only the fine level exchanges between chips")
 ap.add_argument("--amg-kind", default="sa", choices=["sa", "matched"])
 ap.add_argument("--amg-shape", default="fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=8,ac=30",
-                help="--amg-kind matched: the cycle amg.Ops runs (agg=3|4 matching passes; fine/coarse/l1 add|post|sym, "
+                help="--amg-kind matched: the cycle amg.Ops runs (agg=2|3|4 matching passes; part=core|chip|global "
+                     "matching partition; mc=N max_coarse override; fine/coarse/l1 add|post|sym, "
                      "Chebyshev steps k/ck on [2/a, 2] and [2/ca, 2], kc steps on [2/ac, 2] on the last level; w/wf weights "
                      "coarse/fine prolongation, g=2,gf=2 W-cycle, ktype=amli,kf=1,r1=1.15,r2=2.4 SPD polynomial W-cycle, "
                      "outer=fcg1 Notay FCG(1) for nonsymmetric cycles, rst=N true-residual restart on convergence "
@@ -319,7 +320,7 @@ VSHAPE = None                     # sa.Ops cycle shape; None = today's 3/3/8 V (
 if (a.vpre, a.vpost, a.vcoarse, a.vgamma) != (3, 3, 8, ""):
     VSHAPE = dict(pre=a.vpre, post=a.vpost, coarse_deg=a.vcoarse, gamma={int(v): 2 for v in a.vgamma.split(",") if v})
 if a.amg_kind == "matched":
-    VSHAPE = {k: v if k in ("fine", "coarse", "l1", "ktype", "outer") else
+    VSHAPE = {k: v if k in ("fine", "coarse", "l1", "ktype", "outer", "part") else
               float(v) if k in ("a", "ca", "ac", "a1", "w", "wf", "r1", "r2") else int(v)
               for k, v in (kv.split("=") for kv in a.amg_shape.split(","))}
 import ttfluid.resident.trace  # noqa: E402
