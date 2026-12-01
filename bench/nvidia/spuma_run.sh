@@ -65,11 +65,12 @@ NOFO=-noFunctionObjects
 [ "$FO" != 0 ] && [ "$FO" != all ] && python3 - $FO <<'PY'
 import re, sys
 t = open("system/controlDict").read()
-i = t.index("\nfunctions")
-# a block is "name\n    {...\n    }" or inline "name { ... }" without nested braces
-blk = "".join(re.search(r"\n\s*%s\s*(\n    \{.*?\n    \}|\{[^{}]*\})[^\n]*" % re.escape(n), t[i:], re.S).group(0)
-              for n in sys.argv[1].split(",") if n != "-")
-open("system/controlDict", "w").write(t[:i] + "\nfunctions\n{" + blk + "\n}\n")
+if "\nfunctions" in t:
+    i = t.index("\nfunctions")
+    # a block is "name\n    {...\n    }" or inline "name { ... }" without nested braces
+    blk = "".join(re.search(r"\n\s*%s\s*(\n    \{.*?\n    \}|\{[^{}]*\})[^\n]*" % re.escape(n), t[i:], re.S).group(0)
+                  for n in sys.argv[1].split(",") if n != "-")
+    open("system/controlDict", "w").write(t[:i] + "\nfunctions\n{" + blk + "\n}\n")
 PY
 t0=$(date +%s.%N)
 POOLOPT="-pool fixedSizeMemoryPool -poolSize $POOL"; [ "$POOL" = dummy ] && POOLOPT="-pool dummyMemoryPool"

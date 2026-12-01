@@ -105,7 +105,7 @@ cell() {
   # host RAM high-water of all solver processes, and one mid-run look at who is on the GPU (MPS clients show as M+C)
   ( m=0; while sleep 5; do r=$(ps -C $PSN -o rss= | awk '{s+=$1} END{print int(s/1024)}'); [ ${r:-0} -gt $m ] && m=$r && echo $m > $W/rss_$tag.txt; done ) &
   local rss=$!
-  ( sleep 180; { nvidia-smi; nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv
+  ( sleep 10; { nvidia-smi; nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv
       pgrep -a nvidia-cuda-mps; [ $mode = mps ] && echo get_server_list | nvidia-cuda-mps-control; free -g | head -2; uptime; } > $W/smi_$tag.txt 2>&1 ) &
   local look=$!
   wait "${pids[@]}"; tb=$(date +%s.%N)
@@ -121,6 +121,9 @@ for c in sorted(glob.glob(f"{W}/{tag}_c[0-9]*"), key=lambda c: int(c.rsplit("_c"
     m_end = re.search(r"SIMPLE (?:reached endTime|solution converged in) \(?(\d+) iterations\)?", log)
     if m_end and int(m_end.group(1)) > n_it:
         n_it = int(m_end.group(1))
+    n_t = len(re.findall(r"^\s*t = \S+\s+dt = ", log, re.M))
+    if n_t > n_it:
+        n_it = n_t
     its.append(n_it)
     m = re.findall(r"ClockTime = (\d+) s", log); clock.append(int(m[-1]) if m else 0)
 rows = [l.split(", ") for l in open(f"{W}/gpu_{tag}.csv") if l.count(",") == 5]
