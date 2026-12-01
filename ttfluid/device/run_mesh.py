@@ -153,7 +153,8 @@ ap.add_argument("--amg-shape", default="fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc
                 help="--amg-kind matched: the cycle amg.Ops runs (agg=3|4 matching passes; fine/coarse/l1 add|post|sym, "
                      "Chebyshev steps k/ck on [2/a, 2] and [2/ca, 2], kc steps on [2/ac, 2] on the last level; w/wf weights "
                      "coarse/fine prolongation, g=2,gf=2 W-cycle, ktype=amli,kf=1,r1=1.15,r2=2.4 SPD polynomial W-cycle, "
-                     "outer=fcg1 Notay FCG(1) for nonsymmetric cycles)")
+                     "outer=fcg1 Notay FCG(1) for nonsymmetric cycles, rst=N true-residual restart on convergence "
+                     "(and every rst_every=M iterations when set))")
 ap.add_argument("--amg-stack", action="store_true", help="as run_vm.py: stacked coarse SpMV")
 ap.add_argument("--amg-chunk", type=float, default=None,
                 help="--amg-stack: a stacked coarse chunk spans at most this many tiles, so its gather target and products fit the "
