@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Memory-bounded parallel lowering (`--workers N` in `ttfluid/device/run_mesh.py`, plus hashed constant keys,
+  vectorized AMG targets and dropping raw polyMesh arrays after trace) and full-Galaxy 32-chip execution of
+  `occDrivAer 65.33 M` (65,334,765 cells, OHC-1 / HPC TC B10, unmodified `simpleFoam` + `kOmegaSST`). `--workers 8`
+  cuts `HPC_motorbike Small` k2 lowering from 42.5 min to 12.2 min (3.49x) with bit-identical per-chip images
+  (`tests/test_parallel_lower.py`, including a `--workers-break` failing arm that drops cross-chip halos) and lowers
+  `occDrivAer 65.33 M` for all 32 chips (3,520 cores) in 51.4 GiB peak host RAM (down from 465 GiB). On one whole
+  Blackhole Galaxy (`4x8 --block2d --blocks --amg-global --red2-joint 1 --l1 1 --lsplit 1 --page 16 --gcache -1`,
+  AICLK 1337 to 1350 MHz, 2 repeats, 0 aborted cores), 1,000 SIMPLE iterations run in 227.30 s device wall
+  (227.297 / 227.305 s, 285.1 s process wall, 24.4 GiB host RSS, 79.6 % weak-scaling efficiency against Small k2,
+  $0.508 device / $0.637 process at $8.0383/h) with byte-identical 7.48 GB end states (`2f865e1737df`) and histories
+  (`d19cdf95901e`).
 - 3D LES support for HPC `pimpleFoam/LES/conicalDiffuser/3M`: added `filteredLinear3` / `filteredLinear3V` convection
   (`supported.py`, `simple.py`, `ops.py`, `fvm.py`), wall-function initialization and updates in `LESEddyViscosity`
   (`nutUSpaldingWallFunction`), and optional true-residual restart (`rst`, `rst_every` in `--amg-shape`) in traced
