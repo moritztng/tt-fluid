@@ -152,7 +152,7 @@ and 1.27 % away, and that 1.27 % is the bar. A run with the model constant C2 at
 
 ## Against a CPU server at 1 M to 8.7 M cells
 
-The same CPU server, priced the same way ($0.450/h), runs four larger cases against a Galaxy. Each side runs the same
+The same CPU server, priced the same way ($0.450/h), runs six larger cases against a Galaxy. Each side runs the same
 number of steps from the same start. The CPU side is OpenFOAM v2412 fp64 in the opencfd container with the case's own
 fvSchemes and fvSolution; we timed its solver loop (first time step to `End`, no mesh read or decomposition), at its
 best of two or three ways of filling the 32 cores: one case on 32 pinned MPI ranks, eight cases of four ranks, or 32
@@ -164,15 +164,16 @@ HPC_motorbike Small, where it is the whole process wall including startup, which
 | icoFoam, HPC cavity3D 1M | 15 | 1.55 | 32, one chip each | 0.88 | **3.14x** |
 | icoFoam, HPC cavity3D 8M | 15 | 44.57 | 8, four chips each | 3.31 | **6.03x** |
 | interFoam, damBreak refined to 1.0 M cells | 600 | 91.54 | 32, one chip each | 38.62 | **4.24x** |
-| rhoSimpleFoam, aerofoilNACA0012 at 1.0 M cells | 100 | 47.13 | 32 (one chip measured) | 14.13 | **5.97x** |
+| rhoSimpleFoam, aerofoilNACA0012 at 1.0 M cells | 100 | 47.13 | 32, one chip each | 14.52 | **5.81x** |
+| buoyantSimpleFoam, buoyantCavity at 1.0 M cells | 100 | 10.79 | 32, one chip each | 6.61 | **2.92x** |
 | simpleFoam, HPC_motorbike Small (8.66 M) | 800 | 1673.86 | 16, two chips each | 333.91 | **4.49x** |
 
-The CPU times are the fastest of three runs. On two cases a different pressure solver is faster on the CPU than the
-case's own, so the CPU ran that one: NACA with p on DIC-PCG (47 s against 101 s on the tutorial's GAMG, same residual
-reached) and Small with p on GAMG (208 s against 287 s on its PCG over 100 iterations). The NACA Galaxy number is one
-chip's time with 32 chips assumed to do the same; the other four are filled boxes measured. The runs took three
-booked windows on the EPYC 9354P that hosts our Galaxy, with other jobs paused: each window opened at load1 under 8,
-and no run started with more than 2.5 cores busy from other jobs. The script
+The CPU times are the fastest of three runs (four on NACA). On two cases a different pressure solver is faster on the
+CPU than the case's own, so the CPU ran that one: NACA with p on DIC-PCG (47 s against 101 s on the tutorial's GAMG,
+same residual reached) and Small with p on GAMG (208 s against 287 s on its PCG over 100 iterations). On buoyantCavity
+1.0 M, shipped GAMG (10.79 s) beat DIC-PCG (11.30 s) on 32 ranks. All six Galaxy numbers are measured filled boxes
+(three batches each). The CPU runs took booked windows on the EPYC 9354P that hosts our Galaxy, with other jobs paused:
+each window opened at load1 under 8, and no run started with more than 2.5 cores busy from other jobs. The script
 is `bench/cpu/bench.sh`, every run is a `CELL` line in `results/openfoam/<case>-cpu/cells.out`, and
 `bench/per_dollar.py` prints the table.
 
