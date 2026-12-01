@@ -481,6 +481,9 @@ else:
             elif a.forces:
                 from ttfluid.solver.forces import coeff_hook
                 s.force_hook = coeff_hook(s, a.forces)
+            # raw polyMesh geometry is only needed during SimpleFoam.__init__ (mesh + wall distance + force_hook);
+            # drop it before trace() so 65 M-cell meshes do not carry points/faces/allCf/allSf through AMG + build.
+            s.mesh.points = s.mesh.face_offsets = s.mesh.face_points = s.mesh.allCf = s.mesh.allSf = None
             with ST("trace"):
                 if a.what == "synth":
                     from ttfluid.resident.synth import synth
