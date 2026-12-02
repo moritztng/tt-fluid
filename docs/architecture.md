@@ -187,16 +187,21 @@ one case per block side by side.
 A case of millions of cells is lowered once on the host and written as per-chip images (`ttfluid/lower/image.py`), so
 the device run never holds the whole program in memory and reads only its chips' bytes:
 
-1. `run_mesh case N ... --images DIR` lowers and writes the images, then exits. For HPC_motorbike Small this takes about
-   60 GB of RAM.
+1. `run_mesh case N ... --images DIR` lowers and writes the images, then exits. Pass `--workers N` (for example
+   `--workers 8`) to lower cores and write per-chip images in parallel while keeping peak host RAM bounded. On
+   `HPC_motorbike Small` (8.66 M cells, 2 chips), `--workers 8` cuts lowering wall from 42.5 min to 12.2 min (3.49x)
+   with bit-identical image digests. On `occDrivAer 65.33 M` (65,334,765 cells, 32 chips, `4x8`), `--workers 8` lowers
+   all 3,520 cores in 51.4 GiB peak host RAM (51 GB of per-chip images written in 150 s).
 2. `lower/of_state.py` turns an OpenFOAM time directory (for example the potentialFoam result) into a starting state.
 3. `run_mesh case N ... --from-images DIR --state-in STATE.npz` runs on the device. The launch reads only the bytes
    the images store: four fifths of a Small image are zero pages, and they never reach host memory. Constants and
    homes are staged in bounded chunks and cleared on the device. HPC_motorbike Small takes about 3.7 GB of host RAM
-   per run on two chips and 3.9 GB on four, so eight four-chip cases share a Galaxy host in roughly 31 GB.
+   per run on two chips and 3.9 GB on four, so eight four-chip cases share a Galaxy host in roughly 31 GB. On
+   `occDrivAer 65.33 M` across all 32 chips of a Blackhole Galaxy (`4x8 --block2d --blocks --amg-global --red2-joint 1`),
+   1,000 SIMPLE iterations take 227.3 s of device time (285.1 s process wall, 24.4 GiB host RSS, $0.508 device /
+   $0.637 process at $8.0383/h, 79.6 % weak-scaling efficiency against Small k2).
 
-`lower/prep.py` and `lower/spmd.py` split the lowering into one process per chip for cases too large for one host
-process. That path is experimental in v0.1.0.
+`lower/prep.py` and `lower/spmd.py` are legacy multi-process scripts superseded by `--workers N` in `run_mesh.py`.
 
 ## Precision
 
