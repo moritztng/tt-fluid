@@ -1,0 +1,34 @@
+Tue Dec  1 01:14:09 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 615.71.09              KMD Version: 615.71.09     CUDA UMD Version: 13.4     |
++-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  NVIDIA H100 80GB HBM3          On  |   00000000:42:00.0 Off |                    0 |
+| N/A   54C    P0            621W /  700W |   79109MiB /  81559MiB |    100%      Default |
+|                                         |                        |             Disabled |
++-----------------------------------------+------------------------+----------------------+
+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|    0   N/A  N/A            7585    M+C   brae                                  26346MiB |
+|    0   N/A  N/A            7589    M+C   brae                                  26346MiB |
+|    0   N/A  N/A            7609    M+C   brae                                  26346MiB |
+|    0   N/A  N/A            9645      C   nvidia-cuda-mps-server                   60MiB |
++-----------------------------------------------------------------------------------------+
+pid, process_name, used_gpu_memory [MiB]
+9645, nvidia-cuda-mps-server, 60 MiB
+7609, brae, 26346 MiB
+7585, brae, 26346 MiB
+7589, brae, 26346 MiB
+7507 nvidia-cuda-mps-control -d
+9645 nvidia-cuda-mps-server
+9645
+               total        used        free      shared  buff/cache   available
+Mem:             850         238         418           0         202         611
+ 01:14:09 up 11 days, 12:32,  0 user,  load average: 4.75, 4.04, 3.29

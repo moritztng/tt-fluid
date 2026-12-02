@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `brae` k=3 H100 SXM baseline (`results/nvidia/h100-brae/`, `bench/per_dollar.py`): three `HPC_motorbike Small` cases
+  per H100 under MPS in 559.7 s at 1980 MHz ($0.0695/case -> 1.49x mixed / 1.59x at 10 kW vs H100 rated / 1.52x both
+  rated on a Blackhole Galaxy), alongside the SPUMA k=8 Richardson baseline ($0.0930/case -> 1.99x).
 - Chip-level matched-AMG coarsening (`part=chip` and `mc` in `--amg-shape`, `ttfluid/resident/program.py`) and
   source-grouped cross-core Galerkin halo reuse (`ttfluid/resident/amg.py`) for anisotropic 3D meshes. Allowing AMG
   aggregation across cores inside a chip lets boundary-layer wall-normal edges semi-coarsen instead of splitting at

@@ -61,7 +61,8 @@ the Galaxy batch covers them.
 | cases in the batch | 16 |
 | batch wall | 333.9 s (first launch to last exit, mean of three batches: 333.3, 333.6, 334.8 s) |
 | $/case | **0.0466** |
-| Galaxy advantage per $ over the packed H100 server ($0.0930) | **1.99x** |
+| Galaxy advantage per $ over `brae` k=3 H100 ($0.0695) | **1.49x** (1.59x at 10 kW vs H100 rated, 1.52x both rated) |
+| Galaxy advantage per $ over SPUMA k=8 H100 ($0.0930) | **1.99x** |
 
 Three batches ran on one Galaxy, `glx7c`, `lock3` and `lock5`. In each, sixteen cases started together, one on each
 pair of chips, on all 32 chips (`results/tenstorrent/galaxy-blackhole/<batch>.status`: flags, chips, commit, process
@@ -93,20 +94,23 @@ Under NVIDIA MPS several cases share a GPU. One H100 SXM was measured with 2, 4 
 (`bench/nvidia/pack_plan.sh`, raw data in `results/nvidia/h100-packed/`, one line per cell in `cells.tsv`), same case,
 same precision mode, every case passing the drag check. The server is priced as eight such GPUs:
 
-| cases per GPU | 2 | 4 | 8 | 8, Richardson smoother |
-|---|---|---|---|---|
-| batch wall, one GPU | 891.3 s | 1,331.6 s | 2,122.3 s | 2,062.2 s |
-| busy board power per GPU | 295.6 W | 356.5 W | 409.5 W | 403.3 W |
-| wall kW, 8 GPUs | 3.72 | 4.23 | 4.69 | 4.63 |
-| $/h | 10.207 | 10.308 | 10.396 | 10.386 |
-| cases in the batch | 16 | 32 | 64 | 64 |
-| $/case | 0.1579 | 0.1192 | 0.0958 | **0.0930** |
-| QuietBox 2 advantage per $ | 2.68x | 2.02x | 1.62x | **1.58x** |
+| cases per GPU | 2 (SPUMA) | 4 (SPUMA) | 8 (SPUMA) | 8, Richardson (SPUMA) | 3 (`brae`) |
+|---|---|---|---|---|---|
+| batch wall, one GPU | 891.3 s | 1,331.6 s | 2,122.3 s | 2,062.2 s | 559.7 s |
+| busy board power per GPU | 295.6 W | 356.5 W | 409.5 W | 403.3 W | 611.2 W |
+| wall kW, 8 GPUs | 3.72 | 4.23 | 4.69 | 4.63 | 6.40 |
+| $/h | 10.207 | 10.308 | 10.396 | 10.386 | 10.731 |
+| cases in the batch | 16 | 32 | 64 | 64 | 24 |
+| $/case | 0.1579 | 0.1192 | 0.0958 | **0.0930** | **$0.0695** |
+| QuietBox 2 advantage per $ | 2.68x | 2.02x | 1.62x | **1.58x** | **1.18x** |
+| Galaxy advantage per $ | 3.39x | 2.56x | 2.06x | **1.99x** | **1.49x** |
 
-The last column is the GPU at its best so far: the eight cases use the Richardson smoother in the pressure solver
-(`bench/nvidia/fvSolution.spuma.mbs.richardson`), the setting the SPUMA paper reports fastest on a GPU. At $0.0930 per
-case the packed H100 server costs 1.58x what the QuietBox 2's one measured case does. These rows are derived: a whole 8-GPU server with
-eight cases per GPU has not been measured. A cell of twelve cases per GPU (73 GiB of the 80) ran 300 iterations only
+The `brae` k=3 column (`results/nvidia/h100-brae/`) is the fastest open GPU path measured on this case: three cases fill
+79.1 GiB of an H100's 80 GiB (`k=4` OOMs) in 559.7 s at 1980 MHz ($0.0695/case, `Cd +3.2 counts` PASS), with a three-run
+mean of 571.6 s ($0.0709/case -> 1.52x on the Galaxy). Under SPUMA, eight cases with the Richardson smoother
+(`bench/nvidia/fvSolution.spuma.mbs.richardson`) cost $0.0930 per case (1.99x on the Galaxy, 1.58x on the QuietBox 2's
+one measured board). These rows are derived: a whole 8-GPU server with packed GPUs has not been measured. A SPUMA cell
+of twelve cases per GPU (73 GiB of the 80) ran 300 iterations only
 and is not priced. Two things the packed number does not show: a packed batch returns its first result later
 (2,122 s for eight cases against 681 s for one case alone on that GPU), and each packed case holds one host core, 64
 for the server.

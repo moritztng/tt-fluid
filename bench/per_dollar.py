@@ -68,11 +68,13 @@ def systems(r):
     b200_kw = busy_board_kw(str(r / "nvidia/b200/A_SPDP_g0/gpu.csv"))
     qb = r / "tenstorrent/quietbox2-p300x4"
     pk = r / "nvidia/h100-packed"
+    br = r / "nvidia/h100-brae"
 
-    def packed(k, tag, what=""):
-        kw = busy_board_kw(str(pk / f"gpu_{tag}.csv"))
-        return dict(name=f"8x H100 SXM (HGX), {k} cases per GPU{what}", capex=249_200,
-                    kw=8 * (kw / PSU + GPU_HOST_KW), cases=8 * k, s_batch=cell(pk / "cells.tsv", tag), board_kw=kw,
+    def packed(k, tag, what="", root=pk, solver=""):
+        kw = busy_board_kw(str(root / f"gpu_{tag}.csv"))
+        prefix = f"{solver}, " if solver else ""
+        return dict(name=f"8x H100 SXM (HGX), {prefix}{k} cases per GPU{what}", capex=249_200,
+                    kw=8 * (kw / PSU + GPU_HOST_KW), cases=8 * k, s_batch=cell(root / "cells.tsv", tag), board_kw=kw,
                     how=f"derived: {k} cases at once on one H100 under MPS measured, 8 GPUs assumed to do the same",
                     price="cheapest documented HGX H100 listing")
 
@@ -94,6 +96,7 @@ def systems(r):
              how="measured: 8 cases, one per GPU, SPUMA SPDP, makespan", price="cheapest documented HGX H100 listing"),
         packed(2, "P_mps_k2"), packed(4, "P_mps_k4"), packed(8, "P_mps_k8"),
         packed(8, "P_mps_k8_richardson", ", Richardson smoother"),
+        packed(3, "B_mps_k3_bin", root=br, solver="brae"),
         dict(name="8x B200 (HGX)", capex=384_228, kw=8 * (b200_kw / PSU + GPU_HOST_KW), cases=8,
              s_batch=makespan(r / "nvidia/b200/plan.out", "A SPDP"), board_kw=b200_kw,
              how="derived: one case on one B200 measured, 8 GPUs assumed to run 8 such cases in the same time",
@@ -173,7 +176,7 @@ def cpu_server(r):
     for case, d, names, n, s, how in cells:
         name, k, ranks, w = cpu_best(of / d / "cells.out", names)
         out.append((case,
-                    dict(EPYC, cases=k, s_batch=w, how=f"measured on a quiet EPYC 9354P: {k} case{"s" * (k > 1)}{" at once" * (k > 1)} "
+                    dict(EPYC, cases=k, s_batch=w, how=f"measured on a quiet EPYC 9354P: {k} case{'s' * (k > 1)}{' at once' * (k > 1)} "
                          f"on {ranks} rank{'s' * (ranks > 1)}{' each' * (k > 1)}, every rank on its own core, fastest run{names[name]}"),
                     dict(GALAXY, cases=n, s_batch=s, how=how)))
     return out
