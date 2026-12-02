@@ -321,6 +321,20 @@ max(N, 2 sigma) counts and exits 1 on a fail.
 The device run was split into checkpointed segments on two chips; a second chip run with different segment lengths
 is bitwise identical to it through iteration 3199, so restarts are exact.
 
+### occDrivAer 65.33 M (32 Blackhole chips)
+
+The OHC-1 / HPC TC B10 65,334,765-cell `occDrivAer` mesh (unmodified `simpleFoam` + `kOmegaSST`, started from the
+same `potentialFoam` fields) ran 1,000 SIMPLE iterations across all 32 chips of one Blackhole Galaxy (`4x8 --block2d
+--blocks --amg-global --red2-joint 1 --l1 1 --lsplit 1 --page 16 --gcache -1`, AICLK 1337 to 1350 MHz, 2 repeats,
+0 aborted cores, byte-identical 7.48 GB end states `2f865e1737df` and histories `d19cdf95901e`). Against 16-rank
+OpenFOAM v2412 fp64 on the same mesh (`bench/cdgrade.py --means --from 201 --to 999 --band 12.5`):
+
+- `Cd` (iterations 201 to 999): tt-fluid `0.27144 +- 11.4` counts vs OpenFOAM `0.27115 +- 13.6` counts, difference
+  `+2.9 +- 17.7` counts (1 sigma, batch means), PASS against the 35.4-count band.
+- `Cl` (iterations 201 to 999): tt-fluid `0.08398 +- 40.4` counts vs OpenFOAM `0.08686 +- 45.7` counts, difference
+  `-28.8 +- 61.0` counts (within 0.5 sigma).
+- Broken arm: shifting `Cd` by +40 counts reads `+42.9 +- 17.7` counts, FAIL (exit 1).
+
 ## 5. Transient solvers against OpenFOAM v2412 (icoFoam, pisoFoam, pimpleFoam)
 
 Error is the largest difference over the internal field divided by the largest reference value. Every reference is
