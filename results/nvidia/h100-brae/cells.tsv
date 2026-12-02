@@ -1,0 +1,4 @@
+CELL B_off_k1_it20_bin 138.3 per_case=138.3 ok=1/1 gpus=1 its=20 clock=5 power_mean=109.7W power_busy=473.4W util_mean=3.5% sm_median=1980MHz sm_at_max=55% gpu_mem_max=26357MiB host_rss_max=9559MiB
+CELL B_off_k1_bin 276.9 per_case=276.9 ok=1/1 gpus=1 its=800 clock=151 power_mean=360.2W power_busy=577.1W util_mean=54.5% sm_median=1980MHz sm_at_max=81% gpu_mem_max=26357MiB host_rss_max=9255MiB
+CELL B_mps_k2_bin 414.6 per_case=207.3 ok=2/2 gpus=1 its=800,800 clock=286,286 power_mean=451.3W power_busy=609.3W util_mean=69.1% sm_median=1980MHz sm_at_max=87% gpu_mem_max=52762MiB host_rss_max=19817MiB
+CELL B_mps_k3_bin 559.7 per_case=186.6 ok=3/3 gpus=1 its=800,800,800 clock=420,424,424 power_mean=493.7W power_busy=620.3W util_mean=75.6% sm_median=1980MHz sm_at_max=90% gpu_mem_max=79109MiB host_rss_max=29961MiB

@@ -3,10 +3,11 @@
 [![CI](https://github.com/moritztng/tt-fluid/actions/workflows/ci.yml/badge.svg)](https://github.com/moritztng/tt-fluid/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-**tt-fluid runs OpenFOAM's incompressible solvers entirely on Tenstorrent chips: simpleFoam for steady flow and
-icoFoam, pisoFoam and pimpleFoam for transient flow, laminar or with a turbulence model (k-omega SST, k-epsilon or
-Spalart-Allmaras; LES and DDES for the transient solvers), and interFoam for two phases with a free surface (laminar or
-k-omega SST).** It
+**tt-fluid runs OpenFOAM's finite-volume solvers entirely on Tenstorrent chips: `simpleFoam` for steady incompressible
+flow, `icoFoam`, `pisoFoam` and `pimpleFoam` for transient flow (laminar, `kOmegaSST`, `kEpsilon`, `realizableKE`,
+`SpalartAllmaras`, LES `WALE`/`Smagorinsky`/`kEqn`/`dynamicKEqn`, and `SA-DDES`/`SST-DDES`), `interFoam` for two-phase
+free-surface flow (VOF), `rhoSimpleFoam` and `rhoPimpleFoam` for compressible flow, and `buoyantSimpleFoam` and
+`buoyantPimpleFoam` for heat transfer and buoyancy.** It
 reads an ordinary OpenFOAM case directory and runs every iteration or time step on the device: momentum assembly, the
 turbulence model, all linear solves and the flux correction. The solver is the one `application` names in
 `system/controlDict`. It writes the fields back as OpenFOAM time directories.
@@ -14,12 +15,14 @@ OpenFOAM is not needed at run time. The same program also runs on a CPU emulator
 device closely but not bit for bit.
 
 On the OpenFOAM HPC benchmark's motorbike case (HPC_motorbike Small: 8.66 M cells, 800 SIMPLE iterations), a
-32-chip Tenstorrent Blackhole Galaxy runs 16 cases at once in 334 s, **$0.047 per case**. An 8x H100 SXM server running
-the GPU port of OpenFOAM (SPUMA) at its cheapest documented price costs $0.270 per case with one case per GPU and
-**$0.093 with eight cases per GPU under NVIDIA MPS, so the Galaxy is 1.99x cheaper per case than the packed GPU
-server.** A $9,999 QuietBox 2 ran one case on one of its two boards in 335 s: $0.059 per case with the whole box charged,
-1.58x cheaper than the packed GPU server. Both boards at once have not been measured on the current program. Mean drag over the Galaxy's runs is 4 drag counts (0.1 %) below OpenFOAM's fp64 CPU result, against a bar of
-12.5; nine SPUMA runs average 8 counts above it.
+32-chip Tenstorrent Blackhole Galaxy runs 16 cases at once in 334 s, **$0.0466 per case**. On an 8x H100 SXM server at
+its cheapest documented price, the fastest open GPU port (`brae`, 3 cases per GPU under NVIDIA MPS) costs **$0.0695 per
+case** (**1.49x** cheaper on the Galaxy, **1.59x** at 10 kW vs H100 rated power, **1.52x** both rated), and SPUMA costs
+$0.270 per case with one case per GPU or **$0.0930 with eight cases per GPU under MPS (1.99x cheaper on the Galaxy)**.
+A $9,999 QuietBox 2 ran one case on one of its two boards in 335 s: $0.0590 per case with the whole box charged (1.18x
+cheaper than `brae` k=3 and 1.58x cheaper than SPUMA k=8). Both boards at once have not been measured on the current
+program. Mean drag over the Galaxy's runs is 4 drag counts (0.1 %) below OpenFOAM's fp64 CPU result, against a bar of
+12.5; nine SPUMA runs average 8 counts above it and `brae` reads +3 counts.
 
 ![Cost per case and drag coefficient vs OpenFOAM](docs/figures/headline.svg)
 
@@ -53,6 +56,7 @@ number in this README is printed by a script in this repository from raw data in
 | same server, 4 cases per GPU | $249,200 | 32 | 1331.6 s | $0.1192 | 2.56x | 2.02x | one H100 measured with 4 cases, 8x derived | [cells](results/nvidia/h100-packed) |
 | same server, 8 cases per GPU | $249,200 | 64 | 2122.3 s | $0.0958 | 2.06x | 1.62x | one H100 measured with 8 cases, 8x derived | [cells](results/nvidia/h100-packed) |
 | same server, 8 cases per GPU, Richardson smoother | $249,200 | 64 | 2062.2 s | **$0.0930** | **1.99x** | **1.58x** | one H100 measured with 8 cases, 8x derived | [cells](results/nvidia/h100-packed) |
+| 8x H100 SXM (HGX), `brae`, 3 cases per GPU | $249,200 | 24 | 559.7 s | **$0.0695** | **1.49x** | **1.18x** | one H100 measured with 3 cases under MPS (1980 MHz), 8x derived | [cells](results/nvidia/h100-brae) |
 | 8x B200 (HGX), SPUMA, mixed precision | $384,228 | 8 (one per GPU) | 690.5 s | $0.3678 | 7.89x | 6.24x | one B200 measured, 8x derived | [run](results/nvidia/b200) |
 
 Reproduce the table: `python3 bench/per_dollar.py`. The two ratio columns are a system's cost per case over the
@@ -68,11 +72,12 @@ box is charged from the first launch to the last exit (333.3, 333.6 and 334.8 s)
 (`glx7c.status`, `lock3.status` and `lock5.status` have every case's flags, chips, commit and final state). The Galaxy is priced at its $160,000 list price and at 10 kW, the top of its rated average; its power supplies read
 8.4 kW on average during the batches. The H100 side is one run so far.
 
-The GPU rows are packed until the GPU is full. One case uses 6 GiB of an H100's 80, so the server is priced with 2, 4
-and 8 cases on each GPU under NVIDIA MPS, the last also with the pressure smoother the SPUMA paper reports fastest on
-a GPU (Richardson). That row, $0.0930 per case, is the one the Galaxy is 1.99x cheaper than. The packed rows are derived: one
-H100 was measured with 2, 4 and 8 cases at once, every case passing the drag check, and the server is taken as eight
-such GPUs. A whole 8-GPU server with eight cases per GPU (64 busy host cores) has not been measured.
+The GPU rows are packed until the GPU is full. Under SPUMA one case uses 6 GiB of an H100's 80, so the server is priced
+with 2, 4 and 8 cases on each GPU under NVIDIA MPS, the last with the Richardson smoother ($0.0930/case, 1.99x on the
+Galaxy). Under `brae`, three cases fill 79.1 GiB of an H100's 80 GiB (`k=4` OOMs) in 559.7 s at 1980 MHz ($0.0695/case,
+1.49x on the Galaxy; 1.59x at 10 kW vs H100 rated power; 1.52x both rated; mean of three runs 571.6 s -> 1.52x). Every
+packed row is derived from one H100 measured under MPS and scaled to 8 GPUs; a whole 8-GPU server running 64 busy host
+cores has not been measured.
 
 GPU power is the measured board power while busy, plus a host share. The QuietBox 2 is charged its full 1.3 kW system
 rating and the Galaxy 10 kW (ratings, not measurements). NVIDIA gets its cheapest documented price and its fastest measured precision mode (SPDP:
@@ -101,6 +106,27 @@ one Blackhole chip. Its mean Cd over iterations 1001-3999 is 0.2738, 15.0 counts
 run and 0.5 counts from an 8-rank OpenFOAM run restarted from that run's iteration 1000. The two OpenFOAM runs differ
 from each other by 15.1 counts, so on this case the device is as close to OpenFOAM as OpenFOAM is to itself
 ([details](docs/accuracy.md#4-drag-and-lift-against-openfoam-occdrivaer-coarse-mesh)).
+
+**Multi-solver coverage and benchmarks.** Beyond `HPC_motorbike Small`, tt-fluid is measured on a Blackhole Galaxy
+against packed H100 SXM GPUs (best open GPU path per solver: `brae` or SPUMA v2512) and a quiet 32-core EPYC server
+running OpenFOAM v2412 fp64. Every cell uses unmodified public cases and is graded against OpenFOAM fp64:
+
+| solver / case | cells | accuracy vs OpenFOAM fp64 | per $ vs H100 (Galaxy) | per $ vs CPU | status / caveats |
+|---|---|---|---|---|---|
+| `simpleFoam` SST, `HPC_motorbike Small` | 8.66 M | Cd -4.2 +- 4.7 counts (pass) | **1.49x** (`brae` k=3) / **1.99x** (SPUMA k=8) | **4.49x** | measured, n=3 each side |
+| `simpleFoam` SST, `HPC_motorbike Medium` | 17.4 M | Cd +12.1 +- 18.3 counts (pass) | **1.88x** dev / **1.07x** proc (`brae` k=1) | - | 32 chips as one case; n=3 GPU mean 1.95x / 1.11x |
+| `icoFoam`, `cavity3D` 1M / 8M | 1 M / 8 M | U 9.1e-5, p 7.7e-4 (pass) | **1.42x** / **1.37x** loop (SPUMA) | **3.14x** / **6.03x** | provisional: GPU step-15 field grade pending |
+| `simpleFoam` `kEpsilon`, `HPC_motorbike Small` | 8.66 M | pitzDaily dp +0.015 % (pass) | **1.95x** (SPUMA k=8, projected) | - | projected from k=8 SPUMA ratio |
+| `simpleFoam` limited/non-orth, `diffuser3M` | 3.0 M | Cp within bar (pass) | **4.06x** (SPUMA k=24, provisional) | - | GPU Cp verified (-0.0009 % vs OF) |
+| `pimpleFoam` 3D LES WALE, `conicalDiffuser` | 3.0 M | dp 0.71 % (pass) | **2.25x** mixed / **2.35x** rated (SPUMA DP k=8) | - | 1 chip/case, n=3 each side |
+| `simpleFoam` MRF, porosity, cyclic | 6.4 k - 191 k | torque 3e-7, cyclic 1e-4 (pass) | - | - | small cases; CPU is cheaper at this size |
+| `interFoam` VOF, `damBreak` 1M / `DTCHull` | 1.0 M / 845 k | front 0.014 %, vol 0.0002 % (pass) | **1.53x** (`brae` k=12, `damBreak` 1M) | **4.24x** | provisional: GPU field grade pending; `DTCHull` resistance +8.6 % vs OF |
+| `rhoSimpleFoam`, `aerofoilNACA0012` | 1.0 M | U 0.0007 %, T 0.006 % (pass) | **1.34x** dev / **0.96x** proc (`brae` k=12) | **5.81x** | provisional: GPU accuracy grade pending |
+| `buoyantSimpleFoam`, `buoyantCavity` + `buoyantPimpleFoam` | 1.0 M / 79 k | wall heat -0.065 % / -0.23 % (pass) | **6.93x** dev / **3.47x** proc (SPUMA DP k=12) | **2.92x** | measured, n=3 each side |
+| `SpalartAllmaras`, `SA-DDES`, `SST-DDES` | 12 k - 49 k | worst field 1.2e-4 (pass) | - | - | large 3D DDES GPU benchmark pending |
+
+Out of scope (refused by name): moving or deforming meshes, combustion and species transport, Lagrangian particles, and
+Euler-Euler multiphase solvers.
 
 ## Install
 
@@ -234,9 +260,9 @@ float64 solver against OpenFOAM v2412 over ten steps, `pass on a chip` the same 
   relaxation of p, MRF zones and porous zones. `-n` counts time steps and the run ignores `endTime` and `writeInterval`.
 - Free surface: interFoam with two incompressible phases on a fixed mesh, laminar, with k-omega SST on the mixture
   (`density uniform`, the default) or with k-epsilon carrying the mixture's density (`density variable`).
-  Time stepping: a fixed step (`Euler`; `adjustTimeStep yes` runs on the CPU solver only) or local time stepping to a
-  steady state (`localEuler` with `maxCo`, `maxAlphaCo`, `rDeltaTSmoothingCoeff` and `rDeltaTDampingCoeff`; there
-  `MULESCorr yes`, one alpha sub-cycle and one outer corrector). With `Euler`: `MULESCorr yes` or `no`, any
+  Time stepping: a fixed step (`Euler`), adjustable time step (`adjustTimeStep yes` with `maxCo` and `maxAlphaCo`), or
+  local time stepping to a steady state (`localEuler` with `maxCo`, `maxAlphaCo`, `rDeltaTSmoothingCoeff` and
+  `rDeltaTDampingCoeff`; there `MULESCorr yes`, one alpha sub-cycle and one outer corrector). With `Euler`: `MULESCorr yes` or `no`, any
   `nAlphaSubCycles`, any number of outer correctors. Always: `alphaApplyPrevCorr`, the momentum predictor on or off;
   alpha by `Gauss vanLeer` with the compression flux by `Gauss linear`, `vanLeer` or `interfaceCompression`, momentum
   by upwind, linear, `linearUpwind grad(U)`, `vanLeerV` or `limitedLinear`; `Gauss linear` gradients, laplacians and
