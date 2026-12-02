@@ -16,7 +16,18 @@ All notable changes to this project are documented here. The format follows
   AICLK 1337 to 1350 MHz, 2 repeats, 0 aborted cores), 1,000 SIMPLE iterations run in 227.30 s device wall
   (227.297 / 227.305 s, 285.1 s process wall, 24.4 GiB host RSS, 79.6 % weak-scaling efficiency against Small k2,
   $0.508 device / $0.637 process at $8.0383/h) with byte-identical 7.48 GB end states (`2f865e1737df`) and histories
-  (`d19cdf95901e`).
+  (`d19cdf95901e`). Against 16-rank OpenFOAM v2412 fp64 on the same mesh (`bench/cdgrade.py --means --from 201 --to 999
+  --band 12.5`), mean `Cd` is +2.9 +- 17.7 counts PASS (band 35.4 counts; TT 0.27144 +- 11.4 vs OpenFOAM 0.27115 +-
+  13.6; `Cl` -28.8 +- 61.0 counts; a +40-count shifted arm fails at +42.9 +- 17.7 counts, rc 1; `docs/accuracy.md`
+  section 4).
+- Chip-level matched-AMG coarsening (`part=chip` and `mc` in `--amg-shape`, `ttfluid/resident/program.py`) and
+  source-grouped cross-core Galerkin halo reuse (`ttfluid/resident/amg.py`) for anisotropic 3D meshes. Allowing AMG
+  aggregation across cores inside a chip lets boundary-layer wall-normal edges semi-coarsen instead of splitting at
+  core boundaries, while keeping `part=core` default and bit-identical on steady RANS. On HPC
+  `pimpleFoam/LES/conicalDiffuser/3M` (2,928,128 cells, 100 steps from t = 0.001 s), the case now runs on one
+  Blackhole chip in 280.6 s wall / 280.0 s device time (AICLK 1350 MHz, 5 bit-identical runs across 2 chips, digest
+  `2f38736fc700`, dp 0.71 %, U L2 0.31 %, p L2 0.98 %, nut L2 0.51 %, upwind control fails at U L2 1.35 % and nut L2
+  40.82 %; `docs/accuracy.md` section 5), a 4.69x per-dollar speedup over the 4-chip baseline.
 - 3D LES support for HPC `pimpleFoam/LES/conicalDiffuser/3M`: added `filteredLinear3` / `filteredLinear3V` convection
   (`supported.py`, `simple.py`, `ops.py`, `fvm.py`), wall-function initialization and updates in `LESEddyViscosity`
   (`nutUSpaldingWallFunction`), and optional true-residual restart (`rst`, `rst_every` in `--amg-shape`) in traced
@@ -134,6 +145,12 @@ All notable changes to this project are documented here. The format follows
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Fixed
+- `vm_ncrisc.cpp` skipped waiting on active halo slots when a core had `nh == 0` for a gather or stream map. When
+  multi-plan halo slots alias the same `cb_halo` offset (`Machine.hoff`), an unawaited `B_HALO` could overwrite a
+  subsequent slot sharing that offset, causing non-determinism on cross-core AMG levels (`part=chip`). All four
+  halo-wait sites now wait whenever `s < NH && nsend[s]` (excluding `gsplit`), and `CFD_DEFER` `unhold()` uses
+  `hbuf()`. Five 100-step runs of conicalDiffuser 3M across two Blackhole chips now produce one bit-identical state
+  (`2f38736fc700`).
 - k-epsilon and realizable k-epsilon in single precision floored k and epsilon at 1e-6. The epsilon of a slow
   buoyant flow lies below that (hotRoom: 5e-9), so its turbulence died: at 2000 s the heat through hotRoom's ceiling
   read 65 % under OpenFOAM's. Both floors are now 1e-15 in either precision, as in OpenFOAM's double-precision build,

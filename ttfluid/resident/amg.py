@@ -181,6 +181,7 @@ class Level:
         self.fcells = [pairs[fchunk == c, 0].copy() for c in range(nch)]   # owner aggregate of every lane (attach -> leader cell)
         self.fslot = np.searchsorted(fb, np.arange(Sc), side="right") - 1  # the chunk of slot k
         self.flat = [(np.nonzero(ccnt > k)[0], flane[cstart[ccnt > k] + k]) for k in range(Sc)]   # slot k: (rows, lanes)
+        self.cross_core = owner is not None and bool(np.any(np.asarray(owner)[self.M] != np.asarray(owner)[self.M[:, :1]]))
 
 
 def pairwise(nbr, mask, w, part, rounds=3, max_coarse=200, min_ratio=0.7):
@@ -456,8 +457,24 @@ def galerkin(L, d, off, dtype):
     fine = getattr(L, "fine_space", None)
     q = total([d] + [gather(fine, L.n, [col(s, r)[:1] + (r, col(s, r)[1])]) for s, r in L.inner])
     dc = total([gather(getattr(L, "space", None), L.nc, [(q, live, rows)]) for live, rows in L.members])
-    F = [total([gather(sp_, n, [col(s, r)[:1] + (f, col(s, r)[1]) for s, f, r in layer]) for layer in lay]) if lay
-         else None for sp_, n, lay in zip(getattr(L, "fspaces", [None] * len(L.nF)), L.nF, L.layers)]
+    if tr is not None and getattr(L, "cross_core", False):
+        # Cross-core aggregates (part=chip|global): group F gathers by source register across all flat chunks so only
+        # one source halo per space is live at a time instead of all S coarse slots overlapping across NH=32 slots.
+        fspaces = getattr(L, "fspaces", [None] * len(L.nF))
+        by_src = {}
+        for c, (sp_, n, lay) in enumerate(zip(fspaces, L.nF, L.layers)):
+            for layer in lay:
+                for s, f, r in layer:
+                    src, pos = col(s, r)
+                    by_src.setdefault(src.c[()], (src, []))[1].append((c, sp_, n, f, pos))
+        F = [None] * len(L.nF)
+        for _, (src, items) in by_src.items():
+            for c, sp_, n, f, pos in items:
+                g = gather(sp_, n, [(src, f, pos)])
+                F[c] = g if F[c] is None else F[c] + g
+    else:
+        F = [total([gather(sp_, n, [col(s, r)[:1] + (f, col(s, r)[1]) for s, f, r in layer]) for layer in lay]) if lay
+             else None for sp_, n, lay in zip(getattr(L, "fspaces", [None] * len(L.nF)), L.nF, L.layers)]
     if tr is not None and getattr(L, "gchunks", None) is not None:
         # stacked: per chunk of C slots one gather, a part per flat space its slots read (slot k of row I at
         # (k - k0) * nc + I, sa._chunks)
