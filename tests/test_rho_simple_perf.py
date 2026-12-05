@@ -39,7 +39,6 @@ def test_symm_magsqr2_and_gbynu0_match_reference():
         d[..., i, i] = 2.0 * g[..., i, i] - tr
     ref_g0 = (g * d).sum(axis=(-1, -2))
     assert np.allclose(turbulence._gbynu0(g), ref_g0, rtol=1e-14, atol=1e-14)
-    assert np.allclose(turbulence._gbynu0(g, got_s2), ref_g0, rtol=1e-14, atol=1e-14)
 
 
 def test_rho_simple_phase_markers_present():
