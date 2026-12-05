@@ -5,8 +5,8 @@
     ttfluid inspect CASE [--json]
     ttfluid status [DIR] [--json]
     ttfluid schema [CMD] [--json]
-    ttfluid run CASE [-n ITERS] [--arch bh|bh12|wh] [--chips K] [--write DIR] [--resume] [--json] [-- RUNNER FLAGS]
-    ttfluid check CASE [-n ITERS] [--arch bh|bh12|wh] [--chips K] [--write DIR] [--resume] [--json] [-- RUNNER FLAGS]
+    ttfluid run CASE [-n ITERS] [--profile auto|sram|dram-amg] [--arch auto|bh|bh12|wh] [--chips K] [--show-plan] [--write DIR] [--resume] [--json] [-- RUNNER FLAGS]
+    ttfluid check CASE [-n ITERS] [--profile auto|sram|dram-amg] [--arch auto|bh|bh12|wh] [--chips K] [--show-plan] [--write DIR] [--resume] [--json] [-- RUNNER FLAGS]
 
 `run` executes on Tenstorrent hardware and, unless --no-check is passed, verifies against the CPU emulator reference.
 `check` runs the CPU emulator only and needs no Tenstorrent card. Every subcommand supports --json for a uniform
@@ -44,12 +44,22 @@ from ttfluid.ax import (
     write_receipt,
 )
 from ttfluid.ux import (
+    LiveConvergenceTable,
     check_status,
+    detect_arch,
+    detect_force_function_object,
+    diagnose_divergence,
+    estimate_memory,
+    fast_polymesh_stats,
+    format_human_divergence_triage,
     format_human_doctor,
     format_human_inspect,
+    format_human_plan,
     format_human_status,
     format_human_validate,
+    format_run_header,
     inspect_case,
+    recommend_profile,
     run_doctor,
     validate_case,
 )
@@ -59,6 +69,14 @@ from ttfluid.ux import (
 SRAM = [
     "--layout", "rcb", "--amg", "--amg-depth", "0", "--amg-stack", "--amg-vec", "--amg-smoothed", "0",
     "--lsched", "--phase", "--sliced", "--fuse", "--cse", "1", "--hlate", "1",
+]
+# Lowering flags for large cases (> 50k cells/chip): DRAM table streaming + matched aggregation AMG (Stack-5 defaults).
+DRAM_AMG = [
+    "--layout", "rcb", "--tabstream", "--lsched", "--phase", "--sliced", "--fuse",
+    "--cse", "4", "--gbatch", "1", "--hlate", "1", "--tsort", "1",
+    "--l1", "3", "--lsplit", "1", "--tabdense", "530", "--span", "3", "--span-homes", "1",
+    "--pseg", "4", "--dedup", "2", "--tdefer", "1", "--deadpass", "1", "--kfold", "1", "--gcache", "4",
+    "--amg", "--amg-kind", "matched", "--amg-stack", "--amg-chunk", "3",
 ]
 P300_SUBSYSTEMS = {"0x0044", "0x0045", "0x0046"}
 # Blackhole Galaxy: a tray of 8 chips is a 4x2 ladder (0-1-2-3 over 4-5-6-7), and two adjacent trays (0..15, or 16..31)
@@ -73,6 +91,8 @@ GALAXY_BLOCK = {
 
 _RESIDUAL_KEYS = ("U", "p", "p_rgh", "k", "omega", "epsilon", "nuTilda", "e", "h", "T", "alpha")
 _FORCE_KEYS = ("Cd", "Cl", "Cd_in", "Cl_in")
+_EMU_ROW_RE = re.compile(r"^emu row (\d+)\s+(.*)$")
+_DIVERGED_RE = re.compile(r"DIVERGED:\s+outer iteration\s+(\d+)\s+of this run:\s+([^;(]+?)\s+not finite")
 
 
 def mesh_shape(chips):
@@ -126,22 +146,91 @@ def _mesh_descriptor(chips):
         os.environ["TT_MESH_GRAPH_DESC_PATH"] = str(d)
 
 
-class _TeeStream:
-    """Write to an in-memory buffer and optionally mirror to a real stream."""
+def _parse_emu_row_line(line):
+    """Parse an `emu row <idx> k1 v1 k2 v2 ...` line into (iteration_1based, row_dict) or None."""
+    m = _EMU_ROW_RE.match(line.strip())
+    if not m:
+        return None
+    iter_num = int(m.group(1)) + 1
+    toks = m.group(2).split()
+    row = {}
+    i = 0
+    while i + 1 < len(toks):
+        k, raw_v = toks[i], toks[i + 1]
+        try:
+            row[k] = float(raw_v)
+        except ValueError:
+            row[k] = raw_v
+        i += 2
+    return iter_num, row
 
-    def __init__(self, mirror=None):
+
+def _merge_runner_flags(base_flags, extra_flags):
+    """Merge profile defaults with explicit user `-- <flags>`, giving user flags strict precedence."""
+    if not extra_flags:
+        return list(base_flags)
+    user_keys = set()
+    for tok in extra_flags:
+        if tok.startswith("--"):
+            user_keys.add(tok.split("=", 1)[0])
+    out = []
+    i = 0
+    n = len(base_flags)
+    while i < n:
+        tok = base_flags[i]
+        if tok.startswith("--"):
+            key = tok.split("=", 1)[0]
+            has_val = "=" not in tok and (i + 1 < n) and not str(base_flags[i + 1]).startswith("--")
+            if key in user_keys:
+                i += 2 if has_val else 1
+                continue
+        out.append(tok)
+        i += 1
+    out.extend(extra_flags)
+    return out
+
+
+class _TeeStream:
+    """Write to an in-memory buffer and optionally mirror to a real stream, formatting live emu rows."""
+
+    def __init__(self, mirror=None, live_table=None, t0=None):
         self.buf = io.StringIO()
         self.mirror = mirror
+        self.live_table = live_table
+        self.t0 = t0 if t0 is not None else time.monotonic()
+        self._pending = ""
+
+    def _emit_line(self, line):
+        if self.mirror is None:
+            return
+        if self.live_table is not None:
+            parsed = _parse_emu_row_line(line)
+            if parsed is not None:
+                it_num, row = parsed
+                wall_s = time.monotonic() - self.t0
+                for fline in self.live_table.format_row(it_num, row, wall_s):
+                    self.mirror.write(fline + "\n")
+                return
+        self.mirror.write(line)
 
     def write(self, s):
         self.buf.write(s)
         if self.mirror is not None:
-            self.mirror.write(s)
+            if self.live_table is None:
+                self.mirror.write(s)
+            else:
+                self._pending += s
+                while "\n" in self._pending:
+                    line, self._pending = self._pending.split("\n", 1)
+                    self._emit_line(line + "\n")
         return len(s)
 
     def flush(self):
         self.buf.flush()
         if self.mirror is not None:
+            if self.live_table is not None and self._pending:
+                self._emit_line(self._pending)
+                self._pending = ""
             self.mirror.flush()
 
     def isatty(self):
@@ -149,12 +238,15 @@ class _TeeStream:
 
 
 def _parse_runner_stdout(text):
-    """Extract structured metrics (residuals, forces, wall time, device stats, divergence) from run_mesh stdout."""
+    """Extract structured metrics (residuals, forces, history, wall time, device stats, divergence) from run_mesh stdout."""
     info = {
         "last_row": {},
         "residuals": {},
         "forces": {},
+        "history_rows": [],
         "diverged": False,
+        "diverged_iter": None,
+        "non_finite_fields": [],
         "device_result": None,
         "rows_completed": None,
         "aiclk": None,
@@ -169,6 +261,10 @@ def _parse_runner_stdout(text):
             continue
         if "DIVERGED" in s:
             info["diverged"] = True
+            m_div = _DIVERGED_RE.search(s)
+            if m_div:
+                info["diverged_iter"] = int(m_div.group(1))
+                info["non_finite_fields"] = [f.strip() for f in m_div.group(2).split(",") if f.strip()]
         m_last = re.search(r"\blast\s+(\{.*\})$", s)
         if m_last:
             try:
@@ -184,6 +280,11 @@ def _parse_runner_stdout(text):
                         info["last_row"] = obj["last"]
                     if obj.get("diverged"):
                         info["diverged"] = True
+                        if isinstance(obj["diverged"], dict):
+                            if obj["diverged"].get("row") is not None:
+                                info["diverged_iter"] = obj["diverged"]["row"]
+                            if obj["diverged"].get("fields"):
+                                info["non_finite_fields"] = list(obj["diverged"]["fields"])
                     if obj.get("rows") is not None:
                         info["rows_completed"] = obj["rows"]
                     if obj.get("aiclk") is not None:
@@ -196,9 +297,11 @@ def _parse_runner_stdout(text):
                         info["written"] = obj["written"]
             except json.JSONDecodeError:
                 pass
-        m_emu = re.match(r"^emu row (\d+)\b", s)
-        if m_emu:
-            info["rows_completed"] = int(m_emu.group(1)) + 1
+        emu_row = _parse_emu_row_line(s)
+        if emu_row is not None:
+            it_num, row_dict = emu_row
+            info["rows_completed"] = it_num
+            info["history_rows"].append((it_num, row_dict))
 
     last = info["last_row"] or {}
     for k in _RESIDUAL_KEYS:
@@ -265,10 +368,15 @@ def _build_parser(json_mode=False):
             help="SIMPLE iterations or time steps, at most (residualControl in fvSolution can stop earlier)",
         )
         p.add_argument(
-            "--arch", default="bh", choices=["bh", "bh12", "wh"],
-            help="bh: Blackhole 11x10 (p150 / p300); bh12: Blackhole 12x10 (Galaxy); wh: Wormhole",
+            "--profile", default="auto", choices=["auto", "sram", "dram-amg"],
+            help="execution profile: auto (sram <= 50k cells/chip, else dram-amg), sram, or dram-amg",
+        )
+        p.add_argument(
+            "--arch", default="auto", choices=["auto", "bh", "bh12", "wh"],
+            help="auto: detect from sysfs (fallback bh); bh: Blackhole 11x10; bh12: Blackhole 12x10 (Galaxy); wh: Wormhole",
         )
         p.add_argument("--chips", type=int, default=1, choices=[1, 2, 4, 8, 16, 32], help="number of Tenstorrent chips")
+        p.add_argument("--show-plan", action="store_true", help="print the resolved execution plan and exit 0 without running compute")
         p.add_argument("--out", default="ttfluid_runs.jsonl", help="append one JSON result row per run here")
         p.add_argument("--write", default="", metavar="DIR", help="write output fields/copy of the case and <case>.foam stub at DIR")
         p.add_argument("--resume", action="store_true", help="skip compute if a matching completed .ttfluid_receipt.json already exists")
@@ -290,7 +398,113 @@ def _receipt_dir_for(a, case):
     return Path.cwd()
 
 
-def _format_human_run_summary(cmd, case, iterations, parsed, wall_s, ax_code, foam_file, resume_cmd):
+def resolve_run_plan(a, extra, case, sysfs_root="/sys/class/tenstorrent"):
+    """Resolve profile, arch, force monitors, runner flags, and memory estimate without launching compute."""
+    from ttfluid.solver import supported
+    from ttfluid.solver.simple import turbulence_model
+
+    mesh_stats = fast_polymesh_stats(case)
+    n_cells = mesh_stats.get("cells")
+    try:
+        solver = supported.application(case)
+    except Exception:
+        solver = "simpleFoam"
+    try:
+        turb = turbulence_model(case)
+    except Exception:
+        turb = "laminar"
+    end_time = None
+    try:
+        ctrl = supported.control(case)
+        if "endTime" in ctrl:
+            v = ctrl["endTime"]
+            end_time = " ".join(str(x) for x in v) if isinstance(v, list) else str(v)
+    except Exception:
+        pass
+
+    arch_req = getattr(a, "arch", "auto") or "auto"
+    if arch_req == "auto":
+        arch, arch_source = detect_arch(sysfs_root=sysfs_root)
+    else:
+        arch, arch_source = arch_req, f"explicit --arch {arch_req}"
+
+    rec = recommend_profile(n_cells, solver, chips=a.chips)
+    profile_req = getattr(a, "profile", "auto") or "auto"
+    if profile_req == "auto":
+        profile = rec["mode"]
+        profile_rationale = rec["rationale"]
+    else:
+        profile = profile_req
+        profile_rationale = f"explicit --profile {profile_req}"
+
+    force_obj = detect_force_function_object(case)
+    write_dir = Path(a.write).resolve() if getattr(a, "write", "") else None
+
+    profile_flags = SRAM if profile == "sram" else DRAM_AMG
+    base_flags = [
+        "case", str(a.iterations), "--case", str(case), "--arch", arch,
+        "--mesh", mesh_shape(a.chips), "--out", a.out, "--runs", "1", *profile_flags,
+    ]
+    if profile == "dram-amg" and a.chips >= 4:
+        base_flags.append("--amg-global")
+    if a.chips >= 2 and arch.startswith("bh"):
+        # Blackhole neighbours (a p300 board, a Galaxy) share Ethernet links 0 and 1: halos on 0, the reductions on 1
+        base_flags += ["--gw", "1", "--links", "0", "--rlink", "1"]
+        if a.chips >= 4:  # the chips are a physical R x C block, cut into strips
+            base_flags += ["--block2d", "--strips"]
+    if force_obj and force_obj.get("attach_flag"):
+        base_flags += ["--forces", force_obj["name"]]
+    if a.cmd == "check":
+        base_flags.append("--emuonly")
+    else:
+        if write_dir is not None:
+            base_flags += ["--write", str(write_dir)]
+        if getattr(a, "no_check", False):
+            base_flags.append("--noemu")
+
+    runner_flags = _merge_runner_flags(base_flags, extra)
+    mem_est = estimate_memory(n_cells, chips=a.chips, arch=arch, profile=profile)
+
+    if a.cmd == "check":
+        mode_label = "check (CPU emulator)"
+    elif getattr(a, "no_check", False):
+        mode_label = "run (device, --no-check)"
+    else:
+        mode_label = "run (device + CPU emulator check)"
+
+    try:
+        case_display = str(case.relative_to(Path.cwd()))
+    except ValueError:
+        case_display = str(case)
+
+    return {
+        "version": __version__,
+        "command": a.cmd,
+        "case": str(case),
+        "case_display": case_display,
+        "solver": solver,
+        "turbulence_model": turb,
+        "cells": n_cells,
+        "end_time": end_time,
+        "iterations": a.iterations,
+        "profile": profile,
+        "profile_requested": profile_req,
+        "profile_rationale": profile_rationale,
+        "arch": arch,
+        "arch_requested": arch_req,
+        "arch_source": arch_source,
+        "chips": a.chips,
+        "mesh_shape": mesh_shape(a.chips),
+        "forces_object": force_obj,
+        "write_dir": str(write_dir) if write_dir is not None else None,
+        "resume": bool(getattr(a, "resume", False)),
+        "mode_label": mode_label,
+        "memory_estimate": mem_est,
+        "runner_flags": runner_flags,
+    }
+
+
+def _format_human_run_summary(cmd, case, iterations, parsed, wall_s, ax_code, foam_file, resume_cmd, triage=None):
     lines = []
     status = "diverged" if ax_code == EXIT_SOLVER else ("ok" if ax_code == EXIT_OK else "failed")
     lines.append(f"ttfluid {cmd} [{status}] {case.name} (n={iterations}, wall={wall_s:.2f}s)")
@@ -307,7 +521,10 @@ def _format_human_run_summary(cmd, case, iterations, parsed, wall_s, ax_code, fo
         )
         lines.append(f"  forces: {fstr}")
     if ax_code == EXIT_SOLVER:
-        lines.append("  diagnosis: solver diverged or hit NaN. Check mesh quality, relaxationFactors, or deltaT.")
+        if triage is not None:
+            lines.append(format_human_divergence_triage(triage))
+        else:
+            lines.append("  diagnosis: solver diverged or hit NaN. Check mesh quality, relaxationFactors, or deltaT.")
     if foam_file:
         lines.append(f"  paraview: paraview {foam_file}")
     if resume_cmd and ax_code == EXIT_OK:
@@ -392,9 +609,43 @@ def _handle_run_or_check(a, extra, ap, is_json):
             raise SystemExit(EXIT_USAGE)
         ap.error(msg)
 
+    plan = resolve_run_plan(a, extra, case)
+    resolved_arch = plan["arch"]
+    resolved_profile = plan["profile"]
+
+    if getattr(a, "show_plan", False):
+        run_cmd = (
+            f"ttfluid {a.cmd} {case} -n {a.iterations} --profile {resolved_profile} "
+            f"--arch {resolved_arch} --chips {a.chips}"
+        )
+        if getattr(a, "write", ""):
+            run_cmd += f" --write {Path(a.write).resolve()}"
+        payload = envelope(
+            a.cmd,
+            ok=True,
+            exit_code=EXIT_OK,
+            data=plan,
+            verdict={
+                "status": "plan",
+                "summary": (
+                    f"Planned {a.cmd} on {case.name}: profile={resolved_profile}, "
+                    f"arch={resolved_arch}, chips={a.chips}, solver={plan['solver']}."
+                ),
+            },
+            next_actions=[run_cmd, f"ttfluid validate {case} --json"],
+        )
+        if is_json:
+            emit_json(payload)
+        else:
+            print(format_human_plan(plan))
+        return EXIT_OK
+
     receipt_dir = _receipt_dir_for(a, case)
     write_dir = Path(a.write).resolve() if getattr(a, "write", "") else None
-    resume_cmd = f"ttfluid {a.cmd} {case} -n {a.iterations} --arch {a.arch} --chips {a.chips}"
+    resume_cmd = (
+        f"ttfluid {a.cmd} {case} -n {a.iterations} --profile {resolved_profile} "
+        f"--arch {resolved_arch} --chips {a.chips}"
+    )
     if write_dir is not None:
         resume_cmd += f" --write {write_dir}"
     resume_cmd += " --resume"
@@ -402,7 +653,15 @@ def _handle_run_or_check(a, extra, ap, is_json):
     # Idempotent --resume check
     if getattr(a, "resume", False):
         existing = read_receipt(receipt_dir) or read_receipt(case)
-        if receipt_matches(existing, command=a.cmd, case=case, iterations=a.iterations, arch=a.arch, chips=a.chips):
+        if receipt_matches(
+            existing,
+            command=a.cmd,
+            case=case,
+            iterations=a.iterations,
+            arch=resolved_arch,
+            chips=a.chips,
+            profile=resolved_profile,
+        ):
             data = dict(existing)
             data["resumed"] = True
             data["skipped_compute"] = True
@@ -427,30 +686,27 @@ def _handle_run_or_check(a, extra, ap, is_json):
                     print(f"  paraview: paraview {foam_file}")
             return EXIT_OK
 
-    r = [
-        "case", str(a.iterations), "--case", str(case), "--arch", a.arch,
-        "--mesh", mesh_shape(a.chips), "--out", a.out, "--runs", "1", *SRAM,
-    ]
-    if a.chips >= 2 and a.arch.startswith("bh"):
-        # Blackhole neighbours (a p300 board, a Galaxy) share Ethernet links 0 and 1: halos on 0, the reductions on 1
-        r += ["--gw", "1", "--links", "0", "--rlink", "1"]
-        if a.chips >= 4:  # the chips are a physical R x C block, cut into strips
-            r += ["--block2d", "--strips"]
-    if a.cmd == "check":
-        r.append("--emuonly")
-    else:
-        if write_dir is not None:
-            r += ["--write", str(write_dir)]
-        if a.no_check:
-            r.append("--noemu")
-        if a.arch.startswith("bh"):
+    if a.cmd != "check":
+        if resolved_arch.startswith("bh"):
             _mesh_descriptor(a.chips)
         os.environ.setdefault("TT_VISIBLE_DEVICES", ",".join(str(i) for i in range(a.chips)))
 
-    sys.argv = ["ttfluid.device.run_mesh", *r, *extra]
+    sys.argv = ["ttfluid.device.run_mesh", *plan["runner_flags"]]
+
+    if not is_json:
+        print(format_run_header(plan), flush=True)
 
     t0 = time.monotonic()
-    stdout_tee = _TeeStream(mirror=None if is_json else sys.stdout)
+    live_table = (
+        None
+        if is_json
+        else LiveConvergenceTable(
+            solver=plan["solver"],
+            max_iterations=a.iterations,
+            has_forces=bool(plan.get("forces_object")),
+        )
+    )
+    stdout_tee = _TeeStream(mirror=None if is_json else sys.stdout, live_table=live_table, t0=t0)
     stderr_tee = _TeeStream(mirror=sys.stderr)
     raised_exit = False
     raw_rc = 0
@@ -464,6 +720,8 @@ def _handle_run_or_check(a, extra, ap, is_json):
             raw_rc = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
         except Exception as exc:
             exc_caught = exc
+    stdout_tee.flush()
+    stderr_tee.flush()
 
     wall_s = time.monotonic() - t0
     parsed = _parse_runner_stdout(stdout_tee.buf.getvalue())
@@ -524,6 +782,7 @@ def _handle_run_or_check(a, extra, ap, is_json):
     if parsed["aiclk_suspect"]:
         warnings.append(str(parsed["aiclk_suspect"]))
 
+    triage = None
     if ax_code == EXIT_OK:
         status = "completed"
         verdict = {
@@ -537,15 +796,16 @@ def _handle_run_or_check(a, extra, ap, is_json):
         err_obj = None
     elif ax_code == EXIT_SOLVER:
         status = "diverged"
+        triage = diagnose_divergence(parsed, solver=plan["solver"], case=case)
+        it_note = f" at iter {triage['failing_iteration']}" if triage.get("failing_iteration") is not None else ""
+        fld_note = f" ({', '.join(triage['non_finite_fields'])})" if triage.get("non_finite_fields") else ""
         verdict = {
             "status": status,
-            "summary": f"Solver diverged or produced NaN on {case.name}.",
+            "summary": f"Solver diverged or produced NaN on {case.name}{it_note}{fld_note}.",
+            "triage": triage,
         }
-        next_actions = [
-            f"ttfluid validate {case} --json",
-            "Check relaxationFactors in system/fvSolution, deltaT in system/controlDict, and mesh quality.",
-        ]
-        err_obj = {"code": "SOLVER_DIVERGED", "message": verdict["summary"]}
+        next_actions = list(triage.get("hints") or [])
+        err_obj = {"code": "SOLVER_DIVERGED", "message": verdict["summary"], "details": triage}
     elif ax_code == EXIT_HARDWARE:
         status = "hardware_fault"
         verdict = {
@@ -568,8 +828,10 @@ def _handle_run_or_check(a, extra, ap, is_json):
         "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "command": a.cmd,
         "case": str(case),
+        "solver": plan["solver"],
+        "profile": resolved_profile,
         "iterations": a.iterations,
-        "arch": a.arch,
+        "arch": resolved_arch,
         "chips": a.chips,
         "ok": ax_code == EXIT_OK,
         "status": status,
@@ -579,6 +841,7 @@ def _handle_run_or_check(a, extra, ap, is_json):
         "residuals": parsed["residuals"],
         "forces": parsed["forces"],
         "diverged": bool(parsed["diverged"] or ax_code == EXIT_SOLVER),
+        "triage": triage,
         "aiclk": parsed["aiclk"],
         "ms_device": parsed["ms_device"],
         "write_dir": str(write_dir) if write_dir is not None else None,
@@ -613,7 +876,7 @@ def _handle_run_or_check(a, extra, ap, is_json):
         emit_json(payload)
     elif raised_exit or ax_code != EXIT_OK:
         summary_text = _format_human_run_summary(
-            a.cmd, case, a.iterations, parsed, wall_s, ax_code, foam_file, resume_cmd
+            a.cmd, case, a.iterations, parsed, wall_s, ax_code, foam_file, resume_cmd, triage=triage
         )
         out = sys.stdout if ax_code == EXIT_OK else sys.stderr
         out.write(summary_text + "\n")
