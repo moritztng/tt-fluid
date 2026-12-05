@@ -10,7 +10,9 @@ import time
 import numpy as np
 
 from . import supported
-from .simple import SimpleFoam, _scalar
+from .fields import FixedFluxPressure
+from .ops import EllMatrix, update_coeffs
+from .simple import SimpleFoam, _scalar, add_source
 
 GREAT, SMALL = 1e15, 1e-15
 
@@ -49,6 +51,40 @@ def _floor_pos(x, single):
     big = np.float32(2.0 ** 23) if single else 2.0 ** 52
     r = (x + big) - big
     return np.where(r > x, r - 1.0, r)
+
+
+def is_orthogonal_mesh(mesh, ops=None):
+    """True when every internal face (and any cyclic pair) has zero non-orthogonal correction."""
+    dc = mesh.nonOrthDeltaCoeffs
+    if dc.size == 0:
+        return True
+    dc_max = float(np.max(np.abs(dc)))
+    if dc_max <= 0.0:
+        return False
+    tol = 1e-9 * dc_max
+    if float(np.max(np.abs(mesh.nonOrthCorrectionVectors))) > tol:
+        return False
+    if float(np.max(np.abs(dc - mesh.deltaCoeffs))) > tol:
+        return False
+    e = getattr(ops, "e", None)
+    if e is not None and getattr(e, "cy", None):
+        for k in ("corrO", "corrN"):
+            if k in e.cy and e.cy[k].size and float(np.max(np.abs(e.cy[k]))) > tol:
+                return False
+        if "dc" in e.cy and "dco" in e.cy and e.cy["dc"].size:
+            if float(np.max(np.abs(e.cy["dc"] - e.cy["dco"]))) > tol:
+                return False
+    return True
+
+
+def apply_orthogonal_fastpath(mesh, ops, names):
+    """Promote corrected laplacian/snGrad schemes to orthogonal when mesh non-orthogonality is zero."""
+    if not is_orthogonal_mesh(mesh, ops):
+        return False
+    for name in names:
+        ops.lap_limit[name] = "orthogonal"
+        ops.sn_limit[name] = "orthogonal"
+    return True
 
 
 
@@ -144,6 +180,11 @@ class PimpleFoam(SimpleFoam):
         self.t_start, self.write_index = _scalar(ctl.get("startTime"), 0.0), 0
         self.old = None                  # [fields, U patch values, phi] of the step before the last one, for backward
         self.w00 = 0.0                   # 0 until that level exists (the first step is Euler), then 1
+        self._piso_cache = None
+        names = [self.U.name, self.p.name]
+        if self.turb is not None:
+            names.extend(self.turb.solves)
+        apply_orthogonal_fastpath(self.mesh, self.ops, names)
 
     draws_at_start = True    # turbulentInlet's draw at time index 0 (see __init__)
     turb_every_outer = False      # PIMPLE turbOnFinalIterOnly no: the turbulence model in every outer corrector
@@ -247,6 +288,108 @@ class PimpleFoam(SimpleFoam):
     def after_turbulence(self):
         pass
 
+    def correct_pressure(self, UEqn, res, ddt_corr=None, name="p"):
+        """Incompressible PISO/PIMPLE pressure corrector with PISO-invariant hoisting across nCorrectors."""
+        if self.application not in ("icoFoam", "pisoFoam", "pimpleFoam"):
+            return super().correct_pressure(UEqn, res, ddt_corr, name)
+        ops, m, U, p = self.ops, self.mesh, self.U, self.p
+        V = ops.V[:, None]
+        cache = getattr(self, "_piso_cache", None)
+        if cache is None or cache[0] != id(UEqn):
+            rAU = 1.0 / UEqn.A()
+            rAUf = self._rAUf(rAU)
+            ddt_term = rAUf * ddt_corr if ddt_corr is not None else None
+            rAtU = 1.0 / (1.0 / rAU - UEqn.H1()) if self.consistent else rAU
+            rAtUf = self._rAUf(rAtU) if self.consistent else rAUf
+            dr_f = self._rAUf(rAtU - rAU) if self.consistent else None
+            p_skel = None
+            if (ops.name == "ell" and self.nNonOrth == 0
+                    and ops.lap_limit.get(p.name) == "orthogonal" and self.matrix_hook is None):
+                e = ops.e
+                gms = rAtUf * e.magSf
+                off = np.where(e.internal, e.dco * gms, 0)
+                diag = -ops.rowsum(off)
+                static_bc = all(type(b).__name__ in ("ZeroGradient", "FixedValue", "Empty",
+                                                     "Symmetry", "SymmetryPlane", "Wedge", "Cyclic")
+                                for b in p.bc.values())
+                if static_bc:
+                    update_coeffs(p)
+                    ic, bc = ops._bc_coeffs(p, "gradient")
+                    bdiag, bsrc = ops._scale_bc(gms, ic, bc)
+                    if self.pref is not None:
+                        src_ref = diag * self.pref[1]
+                        diag_ref = diag * self.pref[0]
+                    else:
+                        src_ref, diag_ref = None, diag
+                    p_skel = ("static", diag_ref, off, bdiag, bsrc, src_ref)
+                else:
+                    p_skel = ("dyn", gms, diag, off)
+            cache = (id(UEqn), rAU, rAtU, rAtUf, ddt_term, dr_f, p_skel)
+            self._piso_cache = cache
+        _, rAU, rAtU, rAtUf, ddt_term, dr_f, p_skel = cache
+
+        HbyA = rAU[:, None] * UEqn.H()
+        HbyAb = {k: HbyA[b.patch.faceCells] if b.assignable else b.value.copy() for k, b in U.bc.items()}
+        phiHbyA = self._flux(HbyA, HbyAb)
+        if ddt_term is not None:
+            phiHbyA = phiHbyA + ddt_term
+        if self.consistent:
+            gp, _ = ops.grad(p)
+            phiHbyA = phiHbyA + dr_f * ops.snGrad(p, gp) * ops.magSf
+            HbyA = HbyA - (rAU - rAtU)[:, None] * gp
+        for n, b in p.bc.items():
+            if isinstance(b, FixedFluxPressure):
+                b.set_flux_gradient(ops.patch_flux(phiHbyA, n), U, rAtU)
+        alpha, p0, pb0 = self._before_relax_p()
+        if p_skel is not None:
+            divHbyA = V[:, 0] * ops.surface_integrate(phiHbyA)
+            pEqn = lap = EllMatrix(ops, p)
+            if p_skel[0] == "static":
+                _, diag_ref, off, bdiag, bsrc, src_ref = p_skel
+                pEqn.diag, pEqn.off, pEqn.bdiag, pEqn.bsrc = diag_ref, off, bdiag, bsrc
+                pEqn.source = src_ref + divHbyA if src_ref is not None else divHbyA
+            else:
+                _, gms, diag, off = p_skel
+                update_coeffs(p)
+                ic, bc = ops._bc_coeffs(p, "gradient")
+                bdiag, bsrc = ops._scale_bc(gms, ic, bc)
+                pEqn.off, pEqn.bdiag, pEqn.bsrc = off, bdiag, bsrc
+                if self.pref is not None:
+                    pEqn.diag = diag * self.pref[0]
+                    pEqn.source = diag * self.pref[1] + divHbyA
+                else:
+                    pEqn.diag = diag
+                    pEqn.source = divHbyA
+            self._phase("p_solve")
+            r = pEqn.solve(self.case.solver_controls(name), symmetric=True, elliptic=True)
+            res.setdefault("p", r)
+        else:
+            divHbyA = None
+            for corr in range(self.nNonOrth + 1):
+                if corr:
+                    self._phase("p_asm")
+                pEqn = lap = ops.laplacian(rAtUf, p)
+                if divHbyA is None:
+                    divHbyA = V[:, 0] * ops.surface_integrate(phiHbyA)
+                add_source(pEqn, divHbyA)
+                if self.pref is not None:
+                    M = getattr(pEqn, "M", pEqn)
+                    add_source(pEqn, M.diag * self.pref[1])
+                    M.diag = M.diag * self.pref[0]
+                if self.matrix_hook is not None:
+                    self.matrix_hook("p", pEqn)
+                self._phase("p_solve")
+                r = pEqn.solve(self.case.solver_controls(name if corr == self.nNonOrth else "p"),
+                               symmetric=True, elliptic=True)
+                res.setdefault("p", r)
+        self._phase("flux")
+        self.phi = phiHbyA - lap.flux()
+        self._relax_p(p0, pb0, alpha)
+        gp, _ = ops.grad(p)
+        U.internal[:] = HbyA - rAtU[:, None] * gp
+        U.internal[:, ~m.solutionD] = 0.0
+        U.correct_bc()
+
     def model_flux(self):
         """The flux the turbulence model is transported by."""
         return self.phi
@@ -272,12 +415,17 @@ class PimpleFoam(SimpleFoam):
         # fvc::ddtCorr(U, phi): the part of the old flux that the interpolated old velocity does not carry
         phiCorr0 = phi0 - self._old_flux(x0["U"], U0b)
         coupling = self._ddt_coupling(phiCorr0, phi0)
-        old, phiCorr = {n: c0 * x for n, x in x0.items()}, c0 * phiCorr0
-        if self.ddt == "backward":
+        if self.ddt == "Euler":
+            old, phiCorr = x0, phiCorr0
+        else:
+            old, phiCorr = {n: c0 * x for n, x in x0.items()}, c0 * phiCorr0
             x00, U00b, phi00 = self.old_old()
             old = {n: x - c00 * self._level00(x00[n]) for n, x in old.items()}
             phiCorr = phiCorr - c00 * (phi00 - self._old_flux(x00["U"], U00b, 1))
-        ddt_corr = coupling * (rDeltaT if np.ndim(rDeltaT) == 0 else ops.interp(rDeltaT)) * phiCorr
+        if np.ndim(rDeltaT) == 0:
+            ddt_corr = (coupling * rDeltaT) * phiCorr
+        else:
+            ddt_corr = coupling * ops.interp(rDeltaT) * phiCorr
         ddt = lambda f: self._ddt(f, rDeltaT, old[f.name], c)
         self.time_derivative = ddt
         if turb is not None:
@@ -307,10 +455,12 @@ class PimpleFoam(SimpleFoam):
                 self.solve_momentum(UEqn, res, Uname)
                 self._correct_mean_force()
             self.after_momentum(res)
+            self._piso_cache = None
             for corr in range(self.nCorr):
                 last = final and corr == self.nCorr - 1
                 self.correct_pressure(UEqn, res, ddt_corr, self.p.name + "Final" if last else self.p.name)
                 self._correct_mean_force()
+            self._piso_cache = None
             if turb is not None and (final or self.turb_every_outer):
                 turb.relax = self._turb_relax(turb.solves, "Final" if final and pimple else "")
                 self._phase("turb_asm")
