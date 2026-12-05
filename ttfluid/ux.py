@@ -672,7 +672,20 @@ def validate_case(case_path):
     warnings.extend(unread_warnings)
     force_obj = detect_force_function_object(case)
 
-    # Inspect 0/ fields and validate BCs for active fields
+    # Inspect 0/ fields and validate BCs for active fields.
+    # OpenFOAM cases commonly include `#includeEtc "caseDicts/setConstraintTypes"`,
+    # which injects constraint-patch defaults (cyclicAMI, wedge, overset, ...) into
+    # boundaryField even when the mesh has no patches of those types. Only check
+    # constraint-type entries that match an actual patch name or type in polyMesh.
+    _CONSTRAINT_PATCH_TYPES = frozenset({
+        "cyclic", "cyclicAMI", "cyclicACMI", "cyclicSlip", "empty",
+        "nonuniformTransformCyclic", "processor", "processorCyclic",
+        "symmetryPlane", "symmetry", "wedge", "overset",
+    })
+    mesh_patches = mesh_stats.get("patches") or []
+    mesh_patch_names = {mp["name"] for mp in mesh_patches}
+    mesh_patch_types = {mp["type"] for mp in mesh_patches}
+
     zero_dir = case / "0"
     zero_fields = {}
     active_set = set(_active_fields(case, app, turb))
@@ -684,6 +697,13 @@ def validate_case(case_path):
                 zero_fields[fname] = info
                 if fname in active_set:
                     for patch_name, bc_type in info["bcs"].items():
+                        if (
+                            mesh_patches
+                            and patch_name in _CONSTRAINT_PATCH_TYPES
+                            and patch_name not in mesh_patch_names
+                            and patch_name not in mesh_patch_types
+                        ):
+                            continue
                         if bc_type not in _SUPPORTED_BCS:
                             issues.append({
                                 "severity": "error",
@@ -783,7 +803,7 @@ def run_doctor():
     required_missing = [p for p in ("numpy", "scipy") if not packages[p]["installed"]]
     device_deps_ready = packages["ttnn"]["installed"] and packages["torch"]["installed"]
 
-    dev_nodes = sorted(str(p) for p in Path("/dev/tenstorrent").glob("*")) if Path("/dev/tenstorrent").is_dir() else []
+    dev_nodes = sorted(str(p) for p in Path("/dev/tenstorrent").glob("*") if not p.is_dir()) if Path("/dev/tenstorrent").is_dir() else []
     cards = []
     warnings = []
     sysfs_root = Path("/sys/class/tenstorrent")

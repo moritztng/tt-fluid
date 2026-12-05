@@ -9,6 +9,7 @@ Provides:
 """
 import argparse
 import json
+import math
 import os
 import sys
 import tempfile
@@ -74,10 +75,25 @@ def envelope(
     }
 
 
+def _sanitize_json(obj):
+    """Recursively replace non-finite floats so emitted JSON is strict RFC 8259."""
+    if isinstance(obj, float):
+        if math.isnan(obj):
+            return "NaN"
+        if math.isinf(obj):
+            return "Inf" if obj > 0 else "-Inf"
+        return obj
+    if isinstance(obj, dict):
+        return {k: _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json(v) for v in obj]
+    return obj
+
+
 def emit_json(payload, stream=None):
-    """Write one clean JSON envelope to stdout."""
+    """Write one clean strict RFC 8259 JSON envelope to stdout."""
     out = sys.stdout if stream is None else stream
-    out.write(json.dumps(payload, indent=2, default=str) + "\n")
+    out.write(json.dumps(_sanitize_json(payload), indent=2, default=str, allow_nan=False) + "\n")
     out.flush()
 
 
@@ -179,7 +195,7 @@ def capability_matrix():
     )
     return {
         "solvers": {
-            "all": list(supported.APPLICATIONS),
+            "all": list(dict.fromkeys(supported.APPLICATIONS)),
             "steady_incompressible": ["simpleFoam"],
             "transient_incompressible": ["icoFoam", "pisoFoam", "pimpleFoam"],
             "compressible": list(supported.COMPRESSIBLE),
@@ -259,7 +275,7 @@ def write_receipt(directory, receipt):
     fd, tmp_path = tempfile.mkstemp(prefix=".ttfluid_receipt_", suffix=".tmp", dir=str(d))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(receipt, f, indent=2, default=str)
+            json.dump(_sanitize_json(receipt), f, indent=2, default=str, allow_nan=False)
             f.write("\n")
         os.replace(tmp_path, target)
     except Exception:
