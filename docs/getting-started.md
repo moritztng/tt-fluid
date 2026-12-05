@@ -26,12 +26,15 @@ On a QuietBox 2 (fresh venv, packages already in pip's cache) the device install
 Before running a solve, verify your environment and validate the case without spending compute:
 
 ```bash
-ttfluid doctor                      # checks Python deps, Tenstorrent sysfs cards, and AICLK MHz
-ttfluid validate cases/pitzDaily    # checks solver, BCs, schemes, and recommends --arch/--chips
+ttfluid doctor                          # checks Python deps, Tenstorrent sysfs cards, and AICLK MHz
+ttfluid validate cases/pitzDaily        # checks solver, BCs, schemes, unread dict keys, and profile
+ttfluid run cases/pitzDaily --show-plan # previews resolved profile, arch, forces, memory, and flags
 ```
 
-`doctor` reads sysfs without opening a Tenstorrent device. `validate` inspects `constant/polyMesh`, `0/`, and `system/`
-and reports any unsupported dictionary entry with the exact file, key, value, and fix hint.
+`doctor` reads sysfs without opening a Tenstorrent device. `validate` inspects `constant/polyMesh`, `0/`, and `system/`,
+reports any unsupported dictionary entry with the exact file, key, value, and fix hint, and warns about unread or
+ignored OpenFOAM dictionary keys so nothing is silently skipped. `--show-plan` prints the resolved execution plan
+(SRAM vs DRAM-AMG profile, auto-detected architecture, memory estimate, and runner flags) without launching compute.
 
 ## First run without hardware
 
@@ -87,10 +90,15 @@ Each run appends one JSON row to `ttfluid_runs.jsonl` (`--out` to change). Usefu
 
 Other options:
 
+- `--profile auto|sram|dram-amg` (default `auto`): selects SRAM residency up to 50k cells/chip and DRAM-streamed AMG
+  for larger cases. Explicit flags after `--` override profile defaults.
 - `--chips 2` uses both chips of a p300 board (a 1x2 mesh). `--chips 4`, `8`, `16`, `32` map to 2x2, 2x4, 4x4 and 4x8
   meshes for multi-card systems and Galaxies. On a Blackhole Galaxy `--chips 2` and `4` take a block of
   neighbouring chips ([architecture.md](architecture.md#chips-boards-and-meshes)).
-- `--arch wh` for Wormhole; `--arch bh12` for a 12x10 Blackhole Galaxy chip (120 cores per chip).
+- `--arch auto|bh|bh12|wh` (default `auto`): detects the local Tenstorrent architecture from sysfs (`bh` fallback).
+  Pass `--arch wh` for Wormhole or `--arch bh12` for a 12x10 Blackhole Galaxy chip (120 cores per chip).
+- `--show-plan` prints the resolved profile, architecture, memory estimate, auto-detected `forceCoeffs` object, and
+  runner flags, then exits 0 without running compute.
 - `--no-check` skips the emulator (for large cases the emulator is slow).
 - Everything after `--` goes to the underlying runner, `python -m ttfluid.device.run_mesh --help`.
 
@@ -141,9 +149,10 @@ preflight/unsupported feature, `4` hardware/clock fault, `5` diverged/parity fai
   bounded wait, and the program ended without hanging the chip. Run `ttfluid doctor`, reset the card (`tt-smi -r`), and
   rerun. If it repeats, open an issue with the log.
 - **Divergence (`DIVERGED`, `ttfluid` exit status 5, `run_mesh` exit status 4)**: a residual became NaN or infinite.
-  The run stops in that iteration and saves its state, and the line names the iteration and the fields. The case or its
-  start state is the place to look; [accuracy](accuracy.md#a-known-behaviour-of-the-case) describes the one way we have
-  seen it happen.
+  The run stops in that iteration, saves its state, and prints instant divergence triage naming the failing iteration,
+  non-finite fields, last finite jump, and concrete next steps (also in `verdict.triage` under `--json`). The case or
+  its start state is the place to look; [accuracy](accuracy.md#a-known-behaviour-of-the-case) describes the one way we
+  have seen it happen.
 - **Unsupported boundary condition (`ttfluid` exit status 3)**: `ttfluid validate` and `run` stop while reading the case
   and name the file, key, and value. Open an issue with the patch type; most simple types are a few lines in
   `ttfluid/solver/fields.py`.

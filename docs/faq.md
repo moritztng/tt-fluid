@@ -46,10 +46,10 @@ verified on a Blackhole p300. The same device program ran on Wormhole Galaxy and
 development, but those runs are not part of this release's results.
 
 **How big a case can I run?**
-Up to a few tens of thousands of cells per chip stay entirely in SRAM with the default flags. Larger cases stream
-vectors from DRAM (`--tabstream`, see the [tutorial](tutorial.md)). The 8.66 M-cell motorbike runs on two chips, and the
-65.33 M-cell `occDrivAer` mesh runs across all 32 chips of one Blackhole Galaxy. Parallel lowering (`--workers`) cuts
-lowering time and host memory on multi-chip runs.
+Up to 50k cells per chip stay in SRAM under `--profile auto` (the default). Larger cases automatically switch to
+DRAM-streamed AMG (`--profile dram-amg`; see the [tutorial](tutorial.md)). The 8.66 M-cell motorbike runs on two chips,
+and the 65.33 M-cell `occDrivAer` mesh runs across all 32 chips of one Blackhole Galaxy. Parallel lowering (`--workers`)
+cuts lowering time and host memory on multi-chip runs.
 
 **Why does a 2-chip run give slightly different residuals than a 1-chip run?**
 fp32 addition is not associative, and a different partition sums in a different order. Each partition gives the same

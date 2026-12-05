@@ -47,17 +47,19 @@ Run the bundled `pitzDaily` case (12,225 cells, `kOmegaSST`):
 ```bash
 ttfluid doctor                                                        # check environment, cards, and clocks
 ttfluid validate cases/pitzDaily                                      # zero-compute preflight on dicts and BCs
+ttfluid run cases/pitzDaily -n 300 --show-plan                        # preview profile, arch, memory, and flags
 ttfluid check cases/pitzDaily -n 3                                    # CPU emulator only, no card (~5 s)
 ttfluid run cases/pitzDaily -n 300 --chips 1 --write out/pitzDaily    # 1 Blackhole chip (3.5 s on device)
 ttfluid run cases/pitzDaily -n 300 --chips 1 --no-check               # skip the CPU emulator reference
 ```
 
-`--write` copies the case, writes final OpenFOAM fields (`U`, `p`, `k`, `omega`, `nut`), and creates
-`out/pitzDaily/pitzDaily.foam` so you can open it directly in ParaView (`paraview out/pitzDaily/pitzDaily.foam`). Pass
-`--resume` for idempotent reruns tracked by `.ttfluid_receipt.json`, or inspect progress with `ttfluid status` and
-`ttfluid inspect`. Pass `--arch wh` on Wormhole or `--chips 2` for both chips of a p300 board. See the
-[getting-started guide](docs/getting-started.md) and the [tutorial](docs/tutorial.md) (from `pitzDaily` to
-`HPC_motorbike Small`).
+`--profile auto` (the default) keeps cases up to 50k cells/chip in SRAM and switches larger cases to DRAM-streamed AMG,
+while `--arch auto` detects the local Tenstorrent architecture from sysfs (`--arch wh` on Wormhole, `--chips 2` for both
+chips of a p300 board). `--write` copies the case, writes final OpenFOAM fields (`U`, `p`, `k`, `omega`, `nut`), and
+creates `out/pitzDaily/pitzDaily.foam` so you can open it directly in ParaView
+(`paraview out/pitzDaily/pitzDaily.foam`). Pass `--resume` for idempotent reruns tracked by `.ttfluid_receipt.json`, or
+inspect progress with `ttfluid status` and `ttfluid inspect`. See the [getting-started guide](docs/getting-started.md) and
+the [tutorial](docs/tutorial.md) (from `pitzDaily` to `HPC_motorbike Small`).
 
 ## AI agents and automation
 
@@ -66,14 +68,15 @@ to stderr:
 
 ```bash
 ttfluid schema --json                                                 # live CLI schema, solvers, BCs, exit codes
-ttfluid validate cases/pitzDaily --json                               # structured issues + recommended profile
+ttfluid validate cases/pitzDaily --json                               # issues, unread-key warnings, profile hint
+ttfluid run cases/pitzDaily -n 300 --show-plan --json                 # resolved profile, arch, memory, runner flags
 ttfluid run cases/pitzDaily -n 300 --write out/pitz --resume --json   # verdict, residuals, forces, next_actions
 ttfluid status out/pitz --json                                        # read receipt and run history
 ```
 
 Exit codes are deterministic across every command: `0` ok/converged, `2` usage/case error, `3` preflight/unsupported
-feature, `4` hardware/clock fault, `5` diverged/parity fail, `6` runtime error. See [AGENTS.md](AGENTS.md) and
-[skills/tt-fluid/SKILL.md](skills/tt-fluid/SKILL.md).
+feature, `4` hardware/clock fault, `5` diverged/parity fail (with structured divergence triage), `6` runtime error. See
+[AGENTS.md](AGENTS.md) and [skills/tt-fluid/SKILL.md](skills/tt-fluid/SKILL.md).
 
 ## Benchmark results
 
