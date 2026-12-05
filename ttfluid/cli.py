@@ -1,24 +1,65 @@
-"""ttfluid: run an OpenFOAM simpleFoam, icoFoam, pisoFoam or pimpleFoam case on Tenstorrent chips, or on the CPU emulator of the same program.
+"""ttfluid: run OpenFOAM finite-volume solvers on Tenstorrent chips or on the CPU emulator.
 
-    ttfluid run CASE [-n ITERS] [--arch bh|bh12|wh] [--chips K] [--write DIR] [-- RUNNER FLAGS]
-    ttfluid check CASE [-n ITERS] [--arch bh|bh12|wh] [--chips K]
+    ttfluid validate CASE [--json]
+    ttfluid doctor [--json]
+    ttfluid inspect CASE [--json]
+    ttfluid status [DIR] [--json]
+    ttfluid schema [CMD] [--json]
+    ttfluid run CASE [-n ITERS] [--arch bh|bh12|wh] [--chips K] [--write DIR] [--resume] [--json] [-- RUNNER FLAGS]
+    ttfluid check CASE [-n ITERS] [--arch bh|bh12|wh] [--chips K] [--write DIR] [--resume] [--json] [-- RUNNER FLAGS]
 
-Both commands lower the case the same way and hand it to ttfluid.device.run_mesh (every runner flag passes through
-after `--`). `run` executes on the device and, unless --no-check, first runs the CPU emulator, which is the exact
-reference of the device program (close to the device, not bitwise: the chip approximates division and the elementary functions). `check` runs the emulator only and needs no card.
+`run` executes on Tenstorrent hardware and, unless --no-check is passed, verifies against the CPU emulator reference.
+`check` runs the CPU emulator only and needs no Tenstorrent card. Every subcommand supports --json for a uniform
+machine-readable envelope on stdout with deterministic exit codes (0, 2, 3, 4, 5, 6).
 """
 import argparse
+import contextlib
+import datetime
+import io
+import json
 import os
+import re
 import runpy
+import shutil
 import sys
+import time
 from pathlib import Path
 
 from ttfluid import __version__
+from ttfluid.ax import (
+    AXArgumentParser,
+    EXIT_HARDWARE,
+    EXIT_OK,
+    EXIT_PREFLIGHT,
+    EXIT_RUNTIME,
+    EXIT_SOLVER,
+    EXIT_USAGE,
+    emit_json,
+    ensure_foam_stub,
+    envelope,
+    introspect_parser,
+    json_requested,
+    read_receipt,
+    receipt_matches,
+    write_receipt,
+)
+from ttfluid.ux import (
+    check_status,
+    format_human_doctor,
+    format_human_inspect,
+    format_human_status,
+    format_human_validate,
+    inspect_case,
+    run_doctor,
+    validate_case,
+)
 
 # Lowering flags for a case that fits in the chips' SRAM (the pitzDaily class). Jacobi-preconditioned PCG for p
 # (--amg --amg-depth 0 builds no coarse level), fused, sliced operators, RCB partition.
-SRAM = ["--layout", "rcb", "--amg", "--amg-depth", "0", "--amg-stack", "--amg-vec", "--amg-smoothed", "0", "--lsched",
-        "--phase", "--sliced", "--fuse", "--cse", "1", "--hlate", "1"]
+SRAM = [
+    "--layout", "rcb", "--amg", "--amg-depth", "0", "--amg-stack", "--amg-vec", "--amg-smoothed", "0",
+    "--lsched", "--phase", "--sliced", "--fuse", "--cse", "1", "--hlate", "1",
+]
 P300_SUBSYSTEMS = {"0x0044", "0x0045", "0x0046"}
 # Blackhole Galaxy: a tray of 8 chips is a 4x2 ladder (0-1-2-3 over 4-5-6-7), and two adjacent trays (0..15, or 16..31)
 # form a 4x4 mesh with >= 2 Ethernet channels on every edge. Other blocks: set TT_VISIBLE_DEVICES (docs/architecture.md).
@@ -29,6 +70,9 @@ GALAXY_BLOCK = {
     8: "0,1,2,3,4,5,6,7",
     16: ",".join(str(i) for i in range(16)),
 }
+
+_RESIDUAL_KEYS = ("U", "p", "p_rgh", "k", "omega", "epsilon", "nuTilda", "e", "h", "T", "alpha")
+_FORCE_KEYS = ("Cd", "Cl", "Cd_in", "Cl_in")
 
 
 def mesh_shape(chips):
@@ -61,9 +105,12 @@ def _mesh_descriptor(chips):
     if chips in GALAXY_BLOCK and _galaxy():
         import tempfile
         with tempfile.NamedTemporaryFile("w", suffix=".textproto", delete=False) as f:
-            f.write('mesh_descriptors { name: "M0" arch: BLACKHOLE device_topology { dims: [ %s ] } '
-                    'host_topology { dims: [ 1, 1 ] } channels { count: 2 policy: RELAXED } }\n'
-                    'top_level_instance { mesh { mesh_descriptor: "M0" mesh_id: 0 } }\n' % mesh_shape(chips).replace(",", ", "))
+            f.write(
+                'mesh_descriptors { name: "M0" arch: BLACKHOLE device_topology { dims: [ %s ] } '
+                'host_topology { dims: [ 1, 1 ] } channels { count: 2 policy: RELAXED } }\n'
+                'top_level_instance { mesh { mesh_descriptor: "M0" mesh_id: 0 } }\n'
+                % mesh_shape(chips).replace(",", ", ")
+            )
         os.environ["TT_MESH_GRAPH_DESC_PATH"] = f.name
         os.environ.setdefault("TT_VISIBLE_DEVICES", GALAXY_BLOCK[chips])
         return
@@ -79,50 +126,557 @@ def _mesh_descriptor(chips):
         os.environ["TT_MESH_GRAPH_DESC_PATH"] = str(d)
 
 
-def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    extra = []
-    if "--" in argv:
-        i = argv.index("--")
-        argv, extra = argv[:i], argv[i + 1:]
-    ap = argparse.ArgumentParser(prog="ttfluid", description=__doc__.split("\n\n")[0])
+class _TeeStream:
+    """Write to an in-memory buffer and optionally mirror to a real stream."""
+
+    def __init__(self, mirror=None):
+        self.buf = io.StringIO()
+        self.mirror = mirror
+
+    def write(self, s):
+        self.buf.write(s)
+        if self.mirror is not None:
+            self.mirror.write(s)
+        return len(s)
+
+    def flush(self):
+        self.buf.flush()
+        if self.mirror is not None:
+            self.mirror.flush()
+
+    def isatty(self):
+        return False
+
+
+def _parse_runner_stdout(text):
+    """Extract structured metrics (residuals, forces, wall time, device stats, divergence) from run_mesh stdout."""
+    info = {
+        "last_row": {},
+        "residuals": {},
+        "forces": {},
+        "diverged": False,
+        "device_result": None,
+        "rows_completed": None,
+        "aiclk": None,
+        "aiclk_suspect": None,
+        "ms_device": None,
+        "written": None,
+    }
+    lines = text.splitlines()
+    for line in lines:
+        s = line.strip()
+        if not s:
+            continue
+        if "DIVERGED" in s:
+            info["diverged"] = True
+        m_last = re.search(r"\blast\s+(\{.*\})$", s)
+        if m_last:
+            try:
+                info["last_row"] = json.loads(m_last.group(1))
+            except json.JSONDecodeError:
+                pass
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                obj = json.loads(s)
+                if isinstance(obj, dict) and ("last" in obj or "diverged" in obj or "walls" in obj):
+                    info["device_result"] = obj
+                    if isinstance(obj.get("last"), dict):
+                        info["last_row"] = obj["last"]
+                    if obj.get("diverged"):
+                        info["diverged"] = True
+                    if obj.get("rows") is not None:
+                        info["rows_completed"] = obj["rows"]
+                    if obj.get("aiclk") is not None:
+                        info["aiclk"] = obj["aiclk"]
+                    if obj.get("aiclk_suspect"):
+                        info["aiclk_suspect"] = obj["aiclk_suspect"]
+                    if obj.get("ms_device") is not None:
+                        info["ms_device"] = obj["ms_device"]
+                    if obj.get("written") is not None:
+                        info["written"] = obj["written"]
+            except json.JSONDecodeError:
+                pass
+        m_emu = re.match(r"^emu row (\d+)\b", s)
+        if m_emu:
+            info["rows_completed"] = int(m_emu.group(1)) + 1
+
+    last = info["last_row"] or {}
+    for k in _RESIDUAL_KEYS:
+        if k in last:
+            info["residuals"][k] = last[k]
+    for k in _FORCE_KEYS:
+        if k in last:
+            info["forces"][k] = last[k]
+    return info
+
+
+def _build_parser(json_mode=False):
+    ap = AXArgumentParser(
+        prog="ttfluid",
+        description=__doc__.split("\n\n")[0],
+        json_mode=json_mode,
+        command_name="cli",
+    )
     ap.add_argument("-V", "--version", action="version", version=f"tt-fluid {__version__}")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    for name, help_ in (("run", "run a case on Tenstorrent chips"), ("check", "run a case on the CPU emulator only")):
-        p = sub.add_parser(name, help=help_)
+    ap.add_argument("--json", action="store_true", default=False, help="emit one structured JSON envelope on stdout")
+    ap.add_argument("--help-json", action="store_true", default=False, help="emit machine-readable CLI schema JSON and exit")
+    sub = ap.add_subparsers(dest="cmd", required=False, parser_class=AXArgumentParser)
+
+    def _add_sub(name, help_, desc=None):
+        p = sub.add_parser(
+            name,
+            help=help_,
+            description=desc or help_,
+            json_mode=json_mode,
+            command_name=name,
+        )
+        p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="emit one structured JSON envelope on stdout")
+        p.add_argument("--help-json", action="store_true", default=argparse.SUPPRESS, help="emit machine-readable schema JSON for this command")
+        return p
+
+    # validate
+    p_val = _add_sub("validate", "fast zero-compute preflight check of an OpenFOAM case")
+    p_val.add_argument("case", help="OpenFOAM case directory to validate")
+
+    # doctor
+    _add_sub("doctor", "check Python packages, Tenstorrent hardware/AICLK, and optional OpenFOAM tools")
+
+    # inspect
+    p_ins = _add_sub("inspect", "summarize an OpenFOAM case or completed output directory")
+    p_ins.add_argument("case", help="OpenFOAM case or output directory to inspect")
+
+    # status
+    p_st = _add_sub("status", "report run state, residuals, forces, and resume command from receipts or JSONL")
+    p_st.add_argument("dir", nargs="?", default=".", help="directory containing .ttfluid_receipt.json or ttfluid_runs.jsonl (default: .)")
+
+    # schema
+    p_sch = _add_sub("schema", "emit machine-readable CLI schema, capabilities, and exit codes")
+    p_sch.add_argument("target", nargs="?", default=None, help="optional subcommand name to inspect")
+
+    # run and check
+    for name, help_ in (
+        ("run", "run a case on Tenstorrent chips"),
+        ("check", "run a case on the CPU emulator only"),
+    ):
+        p = _add_sub(name, help_)
         p.add_argument("case", help="OpenFOAM case directory (constant/polyMesh, 0/, system/)")
-        p.add_argument("-n", "--iterations", type=int, default=100, help="SIMPLE iterations or time steps, at most (residualControl "
-                       "in fvSolution can stop earlier)")
-        p.add_argument("--arch", default="bh", choices=["bh", "bh12", "wh"], help="bh: Blackhole 11x10 (p150 / p300); bh12: Blackhole 12x10 (Galaxy); wh: Wormhole")
-        p.add_argument("--chips", type=int, default=1, choices=[1, 2, 4, 8, 16, 32])
+        p.add_argument(
+            "-n", "--iterations", type=int, default=100,
+            help="SIMPLE iterations or time steps, at most (residualControl in fvSolution can stop earlier)",
+        )
+        p.add_argument(
+            "--arch", default="bh", choices=["bh", "bh12", "wh"],
+            help="bh: Blackhole 11x10 (p150 / p300); bh12: Blackhole 12x10 (Galaxy); wh: Wormhole",
+        )
+        p.add_argument("--chips", type=int, default=1, choices=[1, 2, 4, 8, 16, 32], help="number of Tenstorrent chips")
         p.add_argument("--out", default="ttfluid_runs.jsonl", help="append one JSON result row per run here")
+        p.add_argument("--write", default="", metavar="DIR", help="write output fields/copy of the case and <case>.foam stub at DIR")
+        p.add_argument("--resume", action="store_true", help="skip compute if a matching completed .ttfluid_receipt.json already exists")
         if name == "run":
-            p.add_argument("--write", default="", metavar="DIR", help="write the final fields into a copy "
-                           "of the case at DIR")
             p.add_argument("--no-check", action="store_true", help="skip the CPU emulator reference")
-    a = ap.parse_args(argv)
+        else:
+            p.add_argument("--preflight", action="store_true", help="run fast zero-compute case validation instead of the CPU emulator")
+
+    return ap
+
+
+def _receipt_dir_for(a, case):
+    """Choose where to store .ttfluid_receipt.json without dirtying the source case directory."""
+    if getattr(a, "write", ""):
+        return Path(a.write).resolve()
+    out_p = Path(a.out)
+    if out_p.parent != Path("."):
+        return out_p.resolve().parent
+    return Path.cwd()
+
+
+def _format_human_run_summary(cmd, case, iterations, parsed, wall_s, ax_code, foam_file, resume_cmd):
+    lines = []
+    status = "diverged" if ax_code == EXIT_SOLVER else ("ok" if ax_code == EXIT_OK else "failed")
+    lines.append(f"ttfluid {cmd} [{status}] {case.name} (n={iterations}, wall={wall_s:.2f}s)")
+    if parsed["residuals"]:
+        rstr = "  ".join(
+            f"{k}={v:.3e}" if isinstance(v, (int, float)) else f"{k}={v}"
+            for k, v in parsed["residuals"].items()
+        )
+        lines.append(f"  residuals: {rstr}")
+    if parsed["forces"]:
+        fstr = "  ".join(
+            f"{k}={v:.5g}" if isinstance(v, (int, float)) else f"{k}={v}"
+            for k, v in parsed["forces"].items()
+        )
+        lines.append(f"  forces: {fstr}")
+    if ax_code == EXIT_SOLVER:
+        lines.append("  diagnosis: solver diverged or hit NaN. Check mesh quality, relaxationFactors, or deltaT.")
+    if foam_file:
+        lines.append(f"  paraview: paraview {foam_file}")
+    if resume_cmd and ax_code == EXIT_OK:
+        lines.append(f"  resume: {resume_cmd}")
+    return "\n".join(lines)
+
+
+def _handle_schema(ap, target, is_json):
+    schema = introspect_parser(ap, cmd=target)
+    if schema is None:
+        msg = f"Unknown subcommand: {target}"
+        payload = envelope(
+            "schema",
+            ok=False,
+            exit_code=EXIT_USAGE,
+            data={"target": target},
+            verdict={"status": "error", "summary": msg},
+            next_actions=["Run 'ttfluid schema --json' without a target to list all commands."],
+            error={"code": "UNKNOWN_COMMAND", "message": msg},
+        )
+        if is_json:
+            emit_json(payload)
+        else:
+            sys.stderr.write(f"error: {msg}\n")
+        raise SystemExit(EXIT_USAGE)
+
+    payload = envelope(
+        "schema",
+        ok=True,
+        exit_code=EXIT_OK,
+        data=schema,
+        verdict={"status": "ok", "summary": f"Schema for ttfluid {__version__} ({len(schema['commands'])} command(s))."},
+        next_actions=["ttfluid doctor --json", "ttfluid validate <CASE> --json"],
+    )
+    if is_json:
+        emit_json(payload)
+    else:
+        print(json.dumps(schema, indent=2))
+    return EXIT_OK
+
+
+def _emit_ux_result(cmd, res, is_json, human_formatter):
+    payload = envelope(
+        cmd,
+        ok=res["ok"],
+        exit_code=res["exit_code"],
+        data=res["data"],
+        verdict=res["verdict"],
+        next_actions=res.get("next_actions"),
+        warnings=res.get("warnings"),
+        error=res.get("error"),
+    )
+    if is_json:
+        emit_json(payload)
+    else:
+        out = sys.stdout if res["ok"] else sys.stderr
+        out.write(human_formatter(res) + "\n")
+    if res["exit_code"] != EXIT_OK:
+        raise SystemExit(res["exit_code"])
+    return EXIT_OK
+
+
+def _handle_run_or_check(a, extra, ap, is_json):
+    if a.cmd == "check" and getattr(a, "preflight", False):
+        res = validate_case(a.case)
+        return _emit_ux_result("validate", res, is_json, format_human_validate)
+
     case = Path(a.case).resolve()
     if not (case / "constant" / "polyMesh").is_dir():
-        ap.error(f"{case} has no constant/polyMesh")
-    r = ["case", str(a.iterations), "--case", str(case), "--arch", a.arch, "--mesh", mesh_shape(a.chips),
-         "--out", a.out, "--runs", "1", *SRAM]
+        msg = f"{case} has no constant/polyMesh"
+        if is_json:
+            payload = envelope(
+                a.cmd,
+                ok=False,
+                exit_code=EXIT_USAGE,
+                data={"case": str(case)},
+                verdict={"status": "invalid", "summary": msg},
+                next_actions=[f"ttfluid validate {case} --json"],
+                error={"code": "MISSING_POLYMESH", "message": msg},
+            )
+            emit_json(payload)
+            raise SystemExit(EXIT_USAGE)
+        ap.error(msg)
+
+    receipt_dir = _receipt_dir_for(a, case)
+    write_dir = Path(a.write).resolve() if getattr(a, "write", "") else None
+    resume_cmd = f"ttfluid {a.cmd} {case} -n {a.iterations} --arch {a.arch} --chips {a.chips}"
+    if write_dir is not None:
+        resume_cmd += f" --write {write_dir}"
+    resume_cmd += " --resume"
+
+    # Idempotent --resume check
+    if getattr(a, "resume", False):
+        existing = read_receipt(receipt_dir) or read_receipt(case)
+        if receipt_matches(existing, command=a.cmd, case=case, iterations=a.iterations, arch=a.arch, chips=a.chips):
+            data = dict(existing)
+            data["resumed"] = True
+            data["skipped_compute"] = True
+            foam_file = existing.get("foam_file")
+            next_actions = []
+            if foam_file:
+                next_actions.append(f"paraview {foam_file}")
+            next_actions.append(f"ttfluid inspect {write_dir or case} --json")
+            payload = envelope(
+                a.cmd,
+                ok=True,
+                exit_code=EXIT_OK,
+                data=data,
+                verdict={"status": "resumed", "summary": f"Skipped compute: matching completed receipt found for {case.name}."},
+                next_actions=next_actions,
+            )
+            if is_json:
+                emit_json(payload)
+            else:
+                print(payload["verdict"]["summary"])
+                if foam_file:
+                    print(f"  paraview: paraview {foam_file}")
+            return EXIT_OK
+
+    r = [
+        "case", str(a.iterations), "--case", str(case), "--arch", a.arch,
+        "--mesh", mesh_shape(a.chips), "--out", a.out, "--runs", "1", *SRAM,
+    ]
     if a.chips >= 2 and a.arch.startswith("bh"):
         # Blackhole neighbours (a p300 board, a Galaxy) share Ethernet links 0 and 1: halos on 0, the reductions on 1
         r += ["--gw", "1", "--links", "0", "--rlink", "1"]
-        if a.chips >= 4:   # the chips are a physical R x C block, cut into strips
+        if a.chips >= 4:  # the chips are a physical R x C block, cut into strips
             r += ["--block2d", "--strips"]
     if a.cmd == "check":
         r.append("--emuonly")
     else:
-        if a.write:
-            r += ["--write", str(Path(a.write).resolve())]
+        if write_dir is not None:
+            r += ["--write", str(write_dir)]
         if a.no_check:
             r.append("--noemu")
         if a.arch.startswith("bh"):
             _mesh_descriptor(a.chips)
         os.environ.setdefault("TT_VISIBLE_DEVICES", ",".join(str(i) for i in range(a.chips)))
+
     sys.argv = ["ttfluid.device.run_mesh", *r, *extra]
-    runpy.run_module("ttfluid.device.run_mesh", run_name="__main__")
+
+    t0 = time.monotonic()
+    stdout_tee = _TeeStream(mirror=None if is_json else sys.stdout)
+    stderr_tee = _TeeStream(mirror=sys.stderr)
+    raised_exit = False
+    raw_rc = 0
+    exc_caught = None
+
+    with contextlib.redirect_stdout(stdout_tee), contextlib.redirect_stderr(stderr_tee):
+        try:
+            runpy.run_module("ttfluid.device.run_mesh", run_name="__main__")
+        except SystemExit as exc:
+            raised_exit = True
+            raw_rc = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        except Exception as exc:
+            exc_caught = exc
+
+    wall_s = time.monotonic() - t0
+    parsed = _parse_runner_stdout(stdout_tee.buf.getvalue())
+
+    if exc_caught is not None:
+        from ttfluid.solver.supported import Refused
+        if isinstance(exc_caught, (Refused, NotImplementedError)):
+            ax_code = EXIT_PREFLIGHT
+            err_code = "UNSUPPORTED_CASE"
+            hint = f"ttfluid validate {case} --json"
+        elif isinstance(exc_caught, FileNotFoundError):
+            ax_code = EXIT_USAGE
+            err_code = "FILE_NOT_FOUND"
+            hint = f"ttfluid validate {case} --json"
+        else:
+            ax_code = EXIT_RUNTIME
+            err_code = type(exc_caught).__name__
+            hint = "ttfluid doctor --json"
+        msg = str(exc_caught)
+        if is_json:
+            payload = envelope(
+                a.cmd,
+                ok=False,
+                exit_code=ax_code,
+                data={"case": str(case), "wall_s": round(wall_s, 4)},
+                verdict={"status": "error", "summary": msg},
+                next_actions=[hint],
+                error={"code": err_code, "message": msg},
+            )
+            emit_json(payload)
+        else:
+            sys.stderr.write(f"error ({err_code}): {msg}\n")
+        raise SystemExit(ax_code)
+
+    # Map runner exit code to deterministic AX exit code
+    if parsed["diverged"] or raw_rc == 4:
+        ax_code = EXIT_SOLVER
+    elif raw_rc == 3:
+        ax_code = EXIT_HARDWARE
+    elif raw_rc == 0:
+        ax_code = EXIT_OK
+    else:
+        ax_code = EXIT_RUNTIME
+
+    # If --write was requested and succeeded, ensure output copy (for check) and <case>.foam stub exist
+    foam_file = None
+    if write_dir is not None and ax_code == EXIT_OK:
+        if a.cmd == "check" and not (write_dir / "system").exists():
+            write_dir.mkdir(parents=True, exist_ok=True)
+            for sub_d in ("0", "constant", "system"):
+                src = case / sub_d
+                dst = write_dir / sub_d
+                if src.is_dir() and not dst.exists():
+                    shutil.copytree(src, dst)
+        foam_file = str(ensure_foam_stub(write_dir, case.name))
+
+    warnings = []
+    if parsed["aiclk_suspect"]:
+        warnings.append(str(parsed["aiclk_suspect"]))
+
+    if ax_code == EXIT_OK:
+        status = "completed"
+        verdict = {
+            "status": status,
+            "summary": f"{a.cmd} completed on {case.name} ({a.iterations} iters, {wall_s:.2f}s).",
+        }
+        next_actions = []
+        if foam_file:
+            next_actions.append(f"paraview {foam_file}")
+        next_actions.append(f"ttfluid status {receipt_dir} --json")
+        err_obj = None
+    elif ax_code == EXIT_SOLVER:
+        status = "diverged"
+        verdict = {
+            "status": status,
+            "summary": f"Solver diverged or produced NaN on {case.name}.",
+        }
+        next_actions = [
+            f"ttfluid validate {case} --json",
+            "Check relaxationFactors in system/fvSolution, deltaT in system/controlDict, and mesh quality.",
+        ]
+        err_obj = {"code": "SOLVER_DIVERGED", "message": verdict["summary"]}
+    elif ax_code == EXIT_HARDWARE:
+        status = "hardware_fault"
+        verdict = {
+            "status": status,
+            "summary": f"Tenstorrent device abort or hardware fault during {a.cmd} on {case.name}.",
+        }
+        next_actions = ["ttfluid doctor --json", "Check tt-smi status and AICLK >= 1300 MHz before retrying."]
+        err_obj = {"code": "HARDWARE_FAULT", "message": verdict["summary"]}
+    else:
+        status = "error"
+        verdict = {
+            "status": status,
+            "summary": f"Runner exited with code {raw_rc} on {case.name}.",
+        }
+        next_actions = ["ttfluid doctor --json", f"ttfluid validate {case} --json"]
+        err_obj = {"code": "RUNTIME_ERROR", "message": verdict["summary"]}
+
+    receipt = {
+        "schema_version": "1.0",
+        "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "command": a.cmd,
+        "case": str(case),
+        "iterations": a.iterations,
+        "arch": a.arch,
+        "chips": a.chips,
+        "ok": ax_code == EXIT_OK,
+        "status": status,
+        "exit_code": ax_code,
+        "wall_s": round(wall_s, 4),
+        "rows_completed": parsed["rows_completed"],
+        "residuals": parsed["residuals"],
+        "forces": parsed["forces"],
+        "diverged": bool(parsed["diverged"] or ax_code == EXIT_SOLVER),
+        "aiclk": parsed["aiclk"],
+        "ms_device": parsed["ms_device"],
+        "write_dir": str(write_dir) if write_dir is not None else None,
+        "foam_file": foam_file,
+        "resume_command": resume_cmd,
+        "resumed": False,
+        "skipped_compute": False,
+    }
+    should_write_receipt = bool(
+        raised_exit
+        or write_dir is not None
+        or parsed["rows_completed"] is not None
+        or parsed["device_result"] is not None
+    )
+    if should_write_receipt:
+        try:
+            write_receipt(receipt_dir, receipt)
+        except OSError:
+            warnings.append(f"Could not write receipt to {receipt_dir}.")
+
+    if is_json:
+        payload = envelope(
+            a.cmd,
+            ok=(ax_code == EXIT_OK),
+            exit_code=ax_code,
+            data=receipt,
+            verdict=verdict,
+            next_actions=next_actions,
+            warnings=warnings,
+            error=err_obj,
+        )
+        emit_json(payload)
+    elif raised_exit or ax_code != EXIT_OK:
+        summary_text = _format_human_run_summary(
+            a.cmd, case, a.iterations, parsed, wall_s, ax_code, foam_file, resume_cmd
+        )
+        out = sys.stdout if ax_code == EXIT_OK else sys.stderr
+        out.write(summary_text + "\n")
+
+    if raised_exit or ax_code != EXIT_OK:
+        raise SystemExit(ax_code)
+    return EXIT_OK
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    extra = []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, extra = argv[:i], argv[i + 1:]
+
+    is_json = json_requested(argv)
+    ap = _build_parser(json_mode=is_json)
+
+    # Support `ttfluid --help-json` or `ttfluid <cmd> --help-json` before required-arg enforcement
+    if "--help-json" in argv:
+        target = None
+        for tok in argv:
+            if not tok.startswith("-"):
+                target = tok
+                break
+        return _handle_schema(ap, target, is_json=True)
+
+    try:
+        a = ap.parse_args(argv)
+        if not a.cmd:
+            ap.error("a subcommand is required (validate, doctor, inspect, status, schema, run, check)")
+
+        cmd_json = bool(is_json or getattr(a, "json", False))
+
+        if a.cmd == "schema":
+            return _handle_schema(ap, a.target, is_json=cmd_json)
+        if a.cmd == "validate":
+            return _emit_ux_result("validate", validate_case(a.case), cmd_json, format_human_validate)
+        if a.cmd == "doctor":
+            return _emit_ux_result("doctor", run_doctor(), cmd_json, format_human_doctor)
+        if a.cmd == "inspect":
+            return _emit_ux_result("inspect", inspect_case(a.case), cmd_json, format_human_inspect)
+        if a.cmd == "status":
+            return _emit_ux_result("status", check_status(a.dir), cmd_json, format_human_status)
+        if a.cmd in ("run", "check"):
+            return _handle_run_or_check(a, extra, ap, cmd_json)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        if is_json:
+            payload = envelope(
+                "cli",
+                ok=False,
+                exit_code=EXIT_RUNTIME,
+                data={},
+                verdict={"status": "error", "summary": str(exc)},
+                next_actions=["Run 'ttfluid doctor --json' to check environment health."],
+                error={"code": type(exc).__name__, "message": str(exc)},
+            )
+            emit_json(payload)
+            raise SystemExit(EXIT_RUNTIME)
+        raise
 
 
 if __name__ == "__main__":
