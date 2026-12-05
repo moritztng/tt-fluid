@@ -15,9 +15,16 @@ and `buoyantSimpleFoam` and `buoyantPimpleFoam` for buoyant heat transfer. See [
 details and boundary conditions.
 
 **Do I need a Tenstorrent card to try it?**
-No. `pip install -e .` and `ttfluid check` run the device program on a CPU emulator. It is slow (about a second
-per pitzDaily iteration). It runs the same instruction streams as the chip and follows it closely, not bit for bit (the chip
-approximates division and the elementary functions); see [accuracy.md](accuracy.md).
+No. `pip install -e .` lets you run `ttfluid validate` (zero-compute preflight) and `ttfluid check` (the device program
+on a CPU emulator). The emulator is slow (about a second per pitzDaily iteration), runs the same instruction streams as
+the chip, and follows it closely, not bit for bit (the chip approximates division and the elementary functions); see
+[accuracy.md](accuracy.md).
+
+**Can I drive tt-fluid from scripts or an AI agent?**
+Yes. Every `ttfluid` subcommand supports `--json` (one JSON envelope on stdout, human logs on stderr) and deterministic
+exit codes (`0` ok, `2` usage/case, `3` preflight/unsupported, `4` hardware/clock, `5` diverged/parity, `6` runtime).
+Run `ttfluid schema --json` for live capability discovery, and see [AGENTS.md](../AGENTS.md) and
+[skills/tt-fluid/SKILL.md](../skills/tt-fluid/SKILL.md).
 
 **Why fp32? OpenFOAM runs in fp64.**
 The chip's vector unit works in fp32. On the benchmark case the mean drag coefficient is 4 counts (0.1 %) below OpenFOAM's

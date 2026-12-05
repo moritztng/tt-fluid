@@ -21,6 +21,18 @@ pip install -e '.[tenstorrent]'      # with a card: adds ttnn 0.68.0
 
 On a QuietBox 2 (fresh venv, packages already in pip's cache) the device install took 31 s.
 
+## Preflight: check your environment and case
+
+Before running a solve, verify your environment and validate the case without spending compute:
+
+```bash
+ttfluid doctor                      # checks Python deps, Tenstorrent sysfs cards, and AICLK MHz
+ttfluid validate cases/pitzDaily    # checks solver, BCs, schemes, and recommends --arch/--chips
+```
+
+`doctor` reads sysfs without opening a Tenstorrent device. `validate` inspects `constant/polyMesh`, `0/`, and `system/`
+and reports any unsupported dictionary entry with the exact file, key, value, and fix hint.
+
 ## First run without hardware
 
 ```bash
@@ -56,7 +68,10 @@ ttfluid run cases/pitzDaily -n 300 --chips 1 --write out/pitzDaily
 
 This runs the emulator (about 3.5 minutes on one CPU core), then the device (3.5 s on a p300 chip at 1350 MHz,
 compile included), then writes the final fields into `out/pitzDaily/<N>/`, N being the number of iterations
-run, inside a copy of the case. Open `out/pitzDaily` in ParaView, or run any OpenFOAM utility on it.
+run, inside a copy of the case. It also creates `out/pitzDaily/pitzDaily.foam` and `.ttfluid_receipt.json`, so you can
+open `paraview out/pitzDaily/pitzDaily.foam` directly or inspect results with `ttfluid inspect out/pitzDaily` and
+`ttfluid status out/pitzDaily`. Pass `--resume` to skip compute when the receipt already records a matching completed
+run.
 
 Each run appends one JSON row to `ttfluid_runs.jsonl` (`--out` to change). Useful keys:
 
@@ -64,7 +79,7 @@ Each run appends one JSON row to `ttfluid_runs.jsonl` (`--out` to change). Usefu
 |---|---|
 | `last` | residuals and solver iterations of the final iteration |
 | `rows` | number of SIMPLE iterations or time steps run (residualControl in `system/fvSolution` can stop the run before `-n`) |
-| `abort` | `cores`: how many cores gave up on a bounded wait (0 on a good run); a run with aborts exits with status 3 |
+| `abort` | `cores`: how many cores gave up on a bounded wait (0 on a good run); `ttfluid` exits with status 4 (underlying `run_mesh` exits 3) |
 | `written` | where `--write` put the fields |
 | `walls` | wall time of the device run, seconds |
 | `aiclk` | the chip clock read during the run, per chip (min, max) |
@@ -91,29 +106,44 @@ and `fvSolution`. The SIMPLE loop, relaxation factors and residualControl run as
 its PISO or PIMPLE correctors at the fixed `deltaT` of `controlDict`, and `-n` counts time steps. An entry tt-fluid
 does not implement stops the run with an error that names the file, the key and the value; nothing is read past.
 
-To check a case before running it:
+To check a single case before running it:
 
 ```bash
-python -m ttfluid.tools.tutorial_census path/to/case
+ttfluid validate path/to/case
 ```
 
-It prints `PASS` when the solver loads the case, or the first thing the case uses that tt-fluid does not have yet
-(for example `model: RAS LRR` or `patch: cyclicAMI`). Pointed at a directory of cases, such as OpenFOAM's
-`tutorials/`, it lists every case of the solvers tt-fluid runs and counts which missing features block the most of them. A
-tutorial with a `setups.orig` directory counts once per setup.
+To sweep a whole tree of cases (such as OpenFOAM's `tutorials/`) and count which missing features block the most cases:
+
+```bash
+python -m ttfluid.tools.tutorial_census path/to/tutorials
+```
+
+It prints `PASS` when the solver loads a case, or the first thing the case uses that tt-fluid does not have yet
+(for example `model: RAS LRR` or `patch: cyclicAMI`). A tutorial with a `setups.orig` directory counts once per setup.
 
 The defaults keep every vector in the cores' SRAM. pitzDaily needs 664 KB of each Blackhole core's 1.5 MB at 112 cells
 per core, so one chip holds a few tens of thousands of cells this way. Larger cases need the DRAM-streamed lowering; see
 the [tutorial](tutorial.md).
 
+## Structured JSON and exit codes
+
+Every subcommand (`validate`, `doctor`, `inspect`, `status`, `schema`, `check`, `run`) accepts `--json` and prints one
+JSON envelope to stdout while routing human logs to stderr. Run `ttfluid schema --json` (or `ttfluid --help-json`) to
+inspect the live CLI schema, supported solvers, boundary conditions, and exit codes (`0` ok, `2` usage/case error, `3`
+preflight/unsupported feature, `4` hardware/clock fault, `5` diverged/parity fail, `6` runtime error). See
+[AGENTS.md](../AGENTS.md) for the full automation contract.
+
 ## Troubleshooting
 
 - **`ModuleNotFoundError: ttnn`** or **`torch`**: install with `pip install -e '.[tenstorrent]'`. Install the CPU
   build of torch first (as above), or pip fetches the much larger CUDA build.
-- **The run exits with status 3 and `abort.cores` > 0**: some cores gave up on a bounded wait, and the program ended
-  without hanging the chip. Reset the card (`tt-smi -r`) and rerun. If it repeats, open an issue with the log.
-- **The run prints `DIVERGED` and exits with status 4**: a residual became NaN or infinite. The run stops in that
-  iteration and saves its state, and the line names the iteration and the fields. The case or its start state is the
-  place to look; [accuracy](accuracy.md#a-known-behaviour-of-the-case) describes the one way we have seen it happen.
-- **Unsupported boundary condition**: the run stops while reading the case. Open an issue with the patch type; most
-  simple types are a few lines in `ttfluid/solver/fields.py`.
+- **Core abort (`abort.cores` > 0, `ttfluid` exit status 4, `run_mesh` exit status 3)**: some cores gave up on a
+  bounded wait, and the program ended without hanging the chip. Run `ttfluid doctor`, reset the card (`tt-smi -r`), and
+  rerun. If it repeats, open an issue with the log.
+- **Divergence (`DIVERGED`, `ttfluid` exit status 5, `run_mesh` exit status 4)**: a residual became NaN or infinite.
+  The run stops in that iteration and saves its state, and the line names the iteration and the fields. The case or its
+  start state is the place to look; [accuracy](accuracy.md#a-known-behaviour-of-the-case) describes the one way we have
+  seen it happen.
+- **Unsupported boundary condition (`ttfluid` exit status 3)**: `ttfluid validate` and `run` stop while reading the case
+  and name the file, key, and value. Open an issue with the patch type; most simple types are a few lines in
+  `ttfluid/solver/fields.py`.

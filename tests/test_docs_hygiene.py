@@ -22,7 +22,7 @@ def _doc_and_cli_files():
         d = ROOT / subdir
         if d.is_dir():
             files.extend(sorted(d.rglob("*.md")))
-    for rel in ("ttfluid/cli.py", "ttfluid/ax.py"):
+    for rel in ("ttfluid/cli.py", "ttfluid/ax.py", "ttfluid/ux.py"):
         p = ROOT / rel
         if p.is_file():
             files.append(p)

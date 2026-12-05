@@ -45,15 +45,35 @@ pip install -e '.[tenstorrent]'                                             # ad
 Run the bundled `pitzDaily` case (12,225 cells, `kOmegaSST`):
 
 ```bash
+ttfluid doctor                                                        # check environment, cards, and clocks
+ttfluid validate cases/pitzDaily                                      # zero-compute preflight on dicts and BCs
 ttfluid check cases/pitzDaily -n 3                                    # CPU emulator only, no card (~5 s)
 ttfluid run cases/pitzDaily -n 300 --chips 1 --write out/pitzDaily    # 1 Blackhole chip (3.5 s on device)
 ttfluid run cases/pitzDaily -n 300 --chips 1 --no-check               # skip the CPU emulator reference
 ```
 
-`--write` copies the case and writes final OpenFOAM fields (`U`, `p`, `k`, `omega`, `nut`) ready for ParaView. Every run
-appends a JSON record to `ttfluid_runs.jsonl`. Pass `--arch wh` on Wormhole or `--chips 2` for both chips of a p300
-board. See the [getting-started guide](docs/getting-started.md) and the [tutorial](docs/tutorial.md) (from `pitzDaily`
-to `HPC_motorbike Small`).
+`--write` copies the case, writes final OpenFOAM fields (`U`, `p`, `k`, `omega`, `nut`), and creates
+`out/pitzDaily/pitzDaily.foam` so you can open it directly in ParaView (`paraview out/pitzDaily/pitzDaily.foam`). Pass
+`--resume` for idempotent reruns tracked by `.ttfluid_receipt.json`, or inspect progress with `ttfluid status` and
+`ttfluid inspect`. Pass `--arch wh` on Wormhole or `--chips 2` for both chips of a p300 board. See the
+[getting-started guide](docs/getting-started.md) and the [tutorial](docs/tutorial.md) (from `pitzDaily` to
+`HPC_motorbike Small`).
+
+## AI agents and automation
+
+Every `ttfluid` subcommand supports `--json` and writes one structured JSON envelope to stdout while sending human logs
+to stderr:
+
+```bash
+ttfluid schema --json                                                 # live CLI schema, solvers, BCs, exit codes
+ttfluid validate cases/pitzDaily --json                               # structured issues + recommended profile
+ttfluid run cases/pitzDaily -n 300 --write out/pitz --resume --json   # verdict, residuals, forces, next_actions
+ttfluid status out/pitz --json                                        # read receipt and run history
+```
+
+Exit codes are deterministic across every command: `0` ok/converged, `2` usage/case error, `3` preflight/unsupported
+feature, `4` hardware/clock fault, `5` diverged/parity fail, `6` runtime error. See [AGENTS.md](AGENTS.md) and
+[skills/tt-fluid/SKILL.md](skills/tt-fluid/SKILL.md).
 
 ## Benchmark results
 
@@ -210,24 +230,25 @@ device emulator on one and two chips. CI runs on Python 3.10 and 3.12 with `ruff
 | [Capabilities](docs/capabilities.md) | supported solvers, schemes, boundary conditions, `fvOptions`, and fp32 notes |
 | [Architecture](docs/architecture.md) | ELL layout, resident register machine, NoC/Ethernet halos, multi-chip lowering |
 | [FAQ](docs/faq.md) | fp32 trade-offs, hardware sizing, emulator vs device, citation |
+| [AGENTS.md](AGENTS.md) / [SKILL.md](skills/tt-fluid/SKILL.md) | JSON contract, deterministic exit codes, autonomous agent workflow |
 
 ## Roadmap
 
 - Measure both boards of a QuietBox 2 running concurrently on the current program.
 - Close the first-iteration `kOmegaSST` gap on `pitzDaily`.
 - Broaden device coverage for remaining OpenFOAM boundary conditions and large 3D DDES benchmarks.
-- Improve CLI preflight diagnostics, convergence reporting, and structured JSON output for automation.
 
 ## Repository layout
 
 | path | what |
 |---|---|
-| `ttfluid/` | package: `solver` (numpy reference), `resident` (program, partition, lowering, emulator), `lower` (large-case images), `device` (runner and kernels), `cli.py` |
+| `ttfluid/` | package: `solver` (numpy reference), `resident` (program, partition, lowering, emulator), `lower` (large-case images), `device` (runner and kernels), `cli.py`, `ux.py`, `ax.py` |
 | `cases/` | `pitzDaily`, ready to run |
-| `tests/` | CPU tests against OpenFOAM v2412 references |
+| `tests/` | CPU tests against OpenFOAM v2412 references and CLI/AX end-to-end tests |
 | `bench/` | `per_dollar.py`, `cdgrade.py`, `tutorials.py`, and GPU baseline scripts under `bench/nvidia/` |
 | `results/` | raw device logs, per-iteration histories, and OpenFOAM references behind every number above |
 | `docs/` | guides, accuracy evidence, performance methodology, architecture, and figures |
+| `skills/` | portable agent skill (`skills/tt-fluid/SKILL.md`) |
 
 ## Citation
 
