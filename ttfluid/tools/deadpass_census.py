@@ -1076,10 +1076,10 @@ def analyze_region(prog, care=True, use_ro_nonconst=True):
     #   Even better: initialize every location in `written_by_reg[solveK]` to UNKNOWN at the header of solveK!
     #   Wait: check if any tile written in solveK is ALWAYS written with the same constant K? Let's do a 2-pass
     #   fixed-point check: pass 1 marks any read-before-write location in `written_by_reg[solveK]` as UNKNOWN;
-    #   wait — setting ALL `written_by_reg[solveK]` to UNKNOWN before solveK is 100% sound (and any temp written
+    #   wait: setting ALL `written_by_reg[solveK]` to UNKNOWN before solveK is 100% sound (and any temp written
     #   BEFORE read inside solveK gets overwritten with its exact value immediately anyway!).
     #   And AFTER exiting solveK back into outer, any location written in solveK is UNKNOWN (unless we know
-    #   for sure solveK ran >= 1 it with fixed constant — treating it as UNKNOWN in outer is 100% sound!).
+    #   for sure solveK ran >= 1 it with fixed constant; treating it as UNKNOWN in outer is 100% sound!).
 
     # Group events into segments by contiguous region transitions
     seen_solve = set()
@@ -1878,7 +1878,7 @@ def run_self_tests():
     assert row2["st_home_dead"] == 2, row2  # blk 1's 2 dead stores to clobbered HOME 2; blk 0's HOME 12[0] stays LIVE!
     assert r2["block_reasons"].get("source_clobbered", 0) >= 1, r2["block_reasons"]
 
-    # Test 3: Broken check — if const0[0] is non-uniform instead of zero, dead ops drop from 3 to 1
+    # Test 3: Broken check: if const0[0] is non-uniform instead of zero, dead ops drop from 3 to 1
     const_uni_broken = const_uni.copy()
     const_uni_broken[0] = -1
     prog3 = dict(prog, const_uni=const_uni_broken)

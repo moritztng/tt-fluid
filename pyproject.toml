@@ -5,14 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tt-fluid"
 version = "0.1.0"
-description = "Steady incompressible RANS (OpenFOAM simpleFoam; k-omega SST, k-epsilon, Spalart-Allmaras) on Tenstorrent Wormhole and Blackhole"
+description = "OpenFOAM finite-volume CFD solvers (steady/transient RANS, LES/DDES, VOF interFoam, compressible, buoyant heat transfer) on Tenstorrent chips"
 readme = "README.md"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "Moritz Thüning", email = "moritz.thuening@gmail.com" }]
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.26", "scipy>=1.11"]
-keywords = ["cfd", "openfoam", "rans", "tenstorrent", "blackhole", "wormhole"]
+keywords = ["cfd", "openfoam", "rans", "les", "vof", "compressible", "tenstorrent", "blackhole", "wormhole"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
