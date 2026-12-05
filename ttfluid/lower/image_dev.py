@@ -471,7 +471,7 @@ def upload_placed(md, cells, grid, cores, DEVBLK, sg, name=None, ahead=None, out
         ttnn.copy_host_to_device_tensor(h_map, t_map)
         del h_map
         t1 = time.time()
-        workers(md, cells, grid, cores, DEVBLK, "place.cpp", [4 * mw, NB, 0], [t, t_stage, t_map], t, [0],
+        workers(md, cells, grid, cores, DEVBLK, "place.cpp", [NB], [t, t_stage, t_map], t, [0, 4 * mw, 0],
                 lambda k, w_=work, pf=p.first: [(w, pf + first, count, start) for w, first, count, start in w_[k][1]],
                 4 * mw + 4096 * (NB + 1))
         ttnn.deallocate(t_stage)
@@ -538,27 +538,65 @@ def state_pages(img):
     return [tuple(r) for r in m]
 
 
+def state_l1_tiles(img):
+    """Minimum leading L1 tile count in t_out needed to unpack every L1 state register of img."""
+    from ttfluid.resident.machine import DBASE
+    return max((t + n for _, _, regs in img.shared["state"] for _, t, n in regs
+                if t is not None and t < DBASE), default=0)
+
+
 def download_state(md, cells, grid, cores, DEVBLK, t, P, HPG, ranges):
     """d -> device d's homes as Pages (uint32) that hold the state pages which are not zero: all the host reads.
-    Every worker tests the state pages of its share on the chip and marks them in a page map (kernels/scan.cpp); the
-    host reads the maps, and the chips collect the marked pages into one tensor in page order (kernels/place.cpp,
-    backwards). After 20 its of Small a third of the state pages hold anything: the unused slots of a cell's face
-    row stay zero. ranges: state_pages, inside a core's HPG pages."""
+    When the total state footprint across the mesh is small (<= CFD_STATE_SCAN_PAGES, default 65536 = 256 MB), skips
+    kernels/scan.cpp and gathers the state ranges directly with kernels/place.cpp (already compiled during upload).
+    For larger footprints, every worker scans its share of state pages (kernels/scan.cpp) so zero pages are skipped
+    before collection (kernels/place.cpp, backwards). ranges: state_pages, inside a core's HPG pages."""
+    import torch
     import ttnn
     K, W, rows = len(DEVBLK), 2 * len(cores), P * HPG
+    n_state = P * sum(h - l for l, h in ranges)
+    scan_limit = int(os.environ.get("CFD_STATE_SCAN_PAGES", 65536))
     read = lambda x: ttnn.to_torch(x, mesh_composer=ttnn.ConcatMeshToTensor(md, dim=0)).numpy().view(np.uint32)
+    alloc = lambda r, w: ttnn.allocate_tensor_on_device(ttnn.Shape([r, w]), ttnn.int32, ttnn.ROW_MAJOR_LAYOUT, md, ttnn.DRAM_MEMORY_CONFIG)
     t0 = time.time()
+    if K * n_state <= scan_limit:
+        mask = np.zeros((P, HPG), bool)
+        for lo, hi in ranges:
+            mask[:, lo:hi] = True
+        on_chip = mask.reshape(-1)
+        m_chip, geo_chip = page_map(on_chip, W)
+        mw = m_chip.shape[1]
+        t_map = alloc(W, mw)
+        map_buf = np.tile(m_chip, (K, 1))
+        h_map = ttnn.from_torch(torch.from_numpy(map_buf.view(np.int32)), dtype=ttnn.int32,
+                                layout=ttnn.ROW_MAJOR_LAYOUT, mesh_mapper=ttnn.ShardTensorToMesh(md, dim=0))
+        ttnn.copy_host_to_device_tensor(h_map, t_map)
+        del h_map
+        t1 = time.time()
+        S = n_state
+        t_stage = alloc(S + 1, LANES)
+        workers(md, cells, grid, cores, DEVBLK, "place.cpp", [NB], [t, t_stage, t_map], t_stage, [S, 4 * mw, 1],
+                lambda k: geo_chip, 4 * mw + 4096 * (NB + 1))
+        t2 = time.time()
+        x = read(t_stage).reshape(K, S + 1, LANES)
+        ttnn.deallocate(t_stage)
+        ttnn.deallocate(t_map)
+        if os.environ.get("CFD_UPLOAD_PROFILE"):
+            print("state download: %d state pages per chip direct (no scan), map %.2f s, collect %.2f s, read %.2f s"
+                  % (S, t1 - t0, t2 - t1, time.time() - t2), flush=True)
+        row_map = np.where(on_chip, np.cumsum(on_chip) - 1, S).reshape(P, HPG)
+        return lambda d: Pages(x[d], row_map, zero_row=S)
     m0, geo = page_map(np.zeros(rows, bool), W)
     mw = m0.shape[1]
-    alloc = lambda r, w: ttnn.allocate_tensor_on_device(ttnn.Shape([r, w]), ttnn.int32, ttnn.ROW_MAJOR_LAYOUT, md, ttnn.DRAM_MEMORY_CONFIG)
     t_map = alloc(W, mw)
-    workers(md, cells, grid, cores, DEVBLK, "scan.cpp", [4 * mw, NB, HPG, len(ranges)], [t, t_map], t_map,
-            [x for r in ranges for x in r], lambda k: [g[:3] for g in geo], 4 * mw + 4096 * NB)
+    workers(md, cells, grid, cores, DEVBLK, "scan.cpp", [NB], [t, t_map], t_map,
+            [4 * mw, HPG, len(ranges)] + [x for r in ranges for x in r],
+            lambda k: [g[:3] for g in geo], 4 * mw + 4096 * NB)
     t1 = time.time()
     on = [map_pages(m, rows) for m in read(t_map).reshape(K, W, mw)]
     S = max(int(o.sum()) for o in on)
     t_stage = alloc(S + 1, LANES)
-    workers(md, cells, grid, cores, DEVBLK, "place.cpp", [4 * mw, NB, 1], [t, t_stage, t_map], t_stage, [S],
+    workers(md, cells, grid, cores, DEVBLK, "place.cpp", [NB], [t, t_stage, t_map], t_stage, [S, 4 * mw, 1],
             lambda k: page_map(on[DEVBLK.index(k)], W)[1], 4 * mw + 4096 * (NB + 1))
     t2 = time.time()
     x = read(t_stage).reshape(K, S + 1, LANES)
@@ -566,7 +604,7 @@ def download_state(md, cells, grid, cores, DEVBLK, t, P, HPG, ranges):
     ttnn.deallocate(t_map)
     if os.environ.get("CFD_UPLOAD_PROFILE"):
         print("state download: %d of %d state pages per chip not zero, scan and map %.2f s, collect %.2f s, read %.2f s"
-              % (S, P * sum(h - l for l, h in ranges), t1 - t0, t2 - t1, time.time() - t2), flush=True)
+              % (S, n_state, t1 - t0, t2 - t1, time.time() - t2), flush=True)
     return lambda d: Pages(x[d], np.where(on[d], np.cumsum(on[d]) - 1, S).reshape(P, HPG), zero_row=S)
 
 
