@@ -663,7 +663,9 @@ class Ops:
             w = c.get("wf", c.get("w", 1.0)) if l == 0 else c.get("w", 1.0)   # piecewise-constant aggregates under-correct
             return (e if w == 1.0 else self.dtype(w) * e)[L.agg]
         if mode == "add":
-            return self.smooth(l, r, None, k, a) + corr(r)
+            # Evaluate coarse correction before fine smoother so fine smoother output does not stay live across coarse levels.
+            c_out = corr(r)
+            return c_out + self.smooth(l, r, None, k, a)
         if mode == "post":
             return self.smooth(l, r, corr(r), k, a)
         assert mode == "sym", mode
