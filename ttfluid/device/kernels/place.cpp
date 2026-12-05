@@ -15,12 +15,12 @@
 
 void kernel_main() {
     constexpr uint32_t cb = get_compile_time_arg_val(0);   // L1: the map row, a zero page, NB pages in flight
-    constexpr uint32_t MB = get_compile_time_arg_val(1);   // bytes of a map row
-    constexpr uint32_t NB = get_compile_time_arg_val(2);
-    constexpr uint32_t BACK = get_compile_time_arg_val(3);
-    constexpr auto a_arr = TensorAccessorArgs<4>();
+    constexpr uint32_t NB = get_compile_time_arg_val(1);
+    constexpr auto a_arr = TensorAccessorArgs<2>();
     constexpr auto a_stg = TensorAccessorArgs<a_arr.next_compile_time_args_offset()>();
     constexpr auto a_map = TensorAccessorArgs<a_stg.next_compile_time_args_offset()>();
+    const uint32_t MB = get_common_arg_val<uint32_t>(4);   // bytes of a map row
+    const uint32_t BACK = get_common_arg_val<uint32_t>(5);
     const auto t_arr = TensorAccessor(a_arr, get_common_arg_val<uint32_t>(0), 4096);
     const auto t_stg = TensorAccessor(a_stg, get_common_arg_val<uint32_t>(1), 4096);
     const auto t_map = TensorAccessor(a_map, get_common_arg_val<uint32_t>(2), MB);
