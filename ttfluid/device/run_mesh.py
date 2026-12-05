@@ -293,19 +293,9 @@ ttfluid.resident.encode.DA = DA
 
 from ttfluid.lower.stages import Stages  # noqa: E402
 ST = Stages(a.stages)
-with ST("imports"):
-    import ttfluid.solver.simple, ttfluid.resident.machine, ttfluid.resident.memu, ttfluid.resident.program  # noqa: E401,E402
-from ttfluid.solver.pimple import open_case as SimpleFoam  # noqa: E402
 H_REF = {"h_ref": a.h_ref if a.h_ref == "auto" else float(a.h_ref)} if a.h_ref else {}
 from ttfluid.solver.ell import slot_order  # noqa: E402
 from ttfluid.device.clock import clock_suspect  # noqa: E402
-from ttfluid.resident.machine import Machine  # noqa: E402
-if a.owner:
-    import ttfluid.resident.machine
-    _parts = np.load(a.owner)["parts"].astype(np.int64)
-    ttfluid.resident.machine.rcb = lambda xyz, P, chips=None: _parts
-from ttfluid.resident.memu import MachineEmu  # noqa: E402
-from ttfluid.resident.encode import Encoded  # noqa: E402
 from ttfluid.resident.tabstream import bpatch_auto  # noqa: E402
 
 
@@ -315,31 +305,42 @@ def gshare():
     if a.bgts is None and a.tgts is None:
         return (6, 3) if a.arch.startswith("bh") and a.tabstream and not ttfluid.resident.encode.WIDE else (0, 0)
     return a.bgts or 0, a.tgts or 0
-from ttfluid.resident.program import build  # noqa: E402
-import ttfluid.resident.krylov  # noqa: E402
 
-ttfluid.resident.krylov.JOINT = bool(a.jointred)
+
 VSHAPE = None                     # sa.Ops cycle shape; None = today's 3/3/8 V (the default build is unchanged)
-if (a.vpre, a.vpost, a.vcoarse, a.vgamma) != (3, 3, 8, ""):
-    VSHAPE = dict(pre=a.vpre, post=a.vpost, coarse_deg=a.vcoarse, gamma={int(v): 2 for v in a.vgamma.split(",") if v})
-if a.amg_kind == "matched":
-    VSHAPE = {k: v if k in ("fine", "coarse", "l1", "ktype", "outer", "part") else
-              float(v) if k in ("a", "ca", "ac", "a1", "w", "wf", "r1", "r2") else int(v)
-              for k, v in (kv.split("=") for kv in a.amg_shape.split(","))}
-import ttfluid.resident.trace  # noqa: E402
-if a.amg_chunk is not None:
-    import ttfluid.resident.sa  # noqa: E402
-    ttfluid.resident.sa.CHUNK = a.amg_chunk
-ttfluid.resident.trace.FIELD_MAJOR = bool(a.hlate)
-ttfluid.resident.krylov.CG1 = bool(a.cg1)
-ttfluid.resident.krylov.BJOINT = bool(a.bjoint)
-ttfluid.resident.krylov.USOLVE = a.usolve
-if not a.floor:
-    ttfluid.solver.linsolve.FLOOR = 0.0
-ttfluid.resident.krylov.TSOLVE = a.tsolve
-ttfluid.resident.krylov.UCAD = a.ucad
-ttfluid.resident.krylov.UOMEGA = a.uomega
-ttfluid.resident.krylov.UBREAK = bool(a.usolve_break)
+if not a.from_images:
+    with ST("imports"):
+        import ttfluid.solver.simple, ttfluid.resident.machine, ttfluid.resident.memu, ttfluid.resident.program  # noqa: E401,E402
+    from ttfluid.solver.pimple import open_case as SimpleFoam  # noqa: E402
+    from ttfluid.resident.machine import Machine  # noqa: E402
+    if a.owner:
+        _parts = np.load(a.owner)["parts"].astype(np.int64)
+        ttfluid.resident.machine.rcb = lambda xyz, P, chips=None: _parts
+    from ttfluid.resident.memu import MachineEmu  # noqa: E402
+    from ttfluid.resident.encode import Encoded  # noqa: E402
+    from ttfluid.resident.program import build  # noqa: E402
+    import ttfluid.resident.krylov  # noqa: E402
+    ttfluid.resident.krylov.JOINT = bool(a.jointred)
+    if (a.vpre, a.vpost, a.vcoarse, a.vgamma) != (3, 3, 8, ""):
+        VSHAPE = dict(pre=a.vpre, post=a.vpost, coarse_deg=a.vcoarse, gamma={int(v): 2 for v in a.vgamma.split(",") if v})
+    if a.amg_kind == "matched":
+        VSHAPE = {k: v if k in ("fine", "coarse", "l1", "ktype", "outer", "part") else
+                  float(v) if k in ("a", "ca", "ac", "a1", "w", "wf", "r1", "r2") else int(v)
+                  for k, v in (kv.split("=") for kv in a.amg_shape.split(","))}
+    import ttfluid.resident.trace  # noqa: E402
+    if a.amg_chunk is not None:
+        import ttfluid.resident.sa  # noqa: E402
+        ttfluid.resident.sa.CHUNK = a.amg_chunk
+    ttfluid.resident.trace.FIELD_MAJOR = bool(a.hlate)
+    ttfluid.resident.krylov.CG1 = bool(a.cg1)
+    ttfluid.resident.krylov.BJOINT = bool(a.bjoint)
+    ttfluid.resident.krylov.USOLVE = a.usolve
+    if not a.floor:
+        ttfluid.solver.linsolve.FLOOR = 0.0
+    ttfluid.resident.krylov.TSOLVE = a.tsolve
+    ttfluid.resident.krylov.UCAD = a.ucad
+    ttfluid.resident.krylov.UOMEGA = a.uomega
+    ttfluid.resident.krylov.UBREAK = bool(a.usolve_break)
 stamp("python imports done")
 
 t0 = time.time()
@@ -950,6 +951,8 @@ FAB = K > 1   # one chip: no fabric at all (a single BH card never starts its Et
 if FAB:
     ttnn.set_fabric_config(ttnn.FabricConfig.FABRIC_1D)
 stamp("python up, opening the mesh")
+if IMG is not None and not a.l1_check:
+    ahead["home"] = image_dev.Ahead(staged["home"], after=ahead["consts"].all_built)
 OVL = bool(a.cases > 1 and a.overlap)
 md = ttnn.open_mesh_device(ttnn.MeshShape(R, C), num_command_queues=2 if OVL else 1)
 stamp("mesh + fabric up")
@@ -1024,6 +1027,9 @@ def from_dev(t, dt):   # back to block order
     return x.reshape(K, -1, *x.shape[1:])[list(place)].reshape(x.shape)
 
 
+
+
+
 def per_chip(f):
     return np.concatenate([f(k) for k in range(K)])
 
@@ -1073,7 +1079,7 @@ def _parse_share(s, name):
     return v
 if a.dshare == "auto":
     if a.arch in ("bh", "bh12") and a.tabstream and a.tabdense and not ttfluid.resident.encode.WIDE and _auto_gshare and not a.tpat:
-        dshare = (16, 16, 16, 0, 16)
+        dshare = (13, 13, 13, 12, 13)
         print("--dshare auto: %s" % ",".join(map(str, dshare)), flush=True)
     else:
         dshare = None
@@ -1136,9 +1142,7 @@ elif IMG is not None:   # chip by chip: chip k's arrays are built from its image
     ahead.update(ahead.pop("state").result())
     host = lambda name, buf=None: image_dev.host_shards(md, K, DEVBLK, *filled(name), buf)
     t_arena = image_dev.upload(md, K, DEVBLK, *filled("arena"), "arena", lambda: host("arena", ahead.pop("arena")))
-    # start home as soon as consts finishes building its last part: zero _READERS contention during consts, overlapped with its final writes
     ah_consts = ahead.pop("consts", None)
-    ahead["home"] = image_dev.Ahead(staged["home"], after=ah_consts.all_built if ah_consts is not None else None)
     # a later run of --runs / --cases updates t_home in place
     up = lambda name, out=None, ah=None: image_dev.upload_placed(
         md, cells, grid, cores, DEVBLK, staged[name], name, ah, out=out)
@@ -1352,7 +1356,7 @@ def main():
             elif rr and a.legs:   # the next leg continues: homes stay on the device, the arena's state registers from the dump
                 ttnn.deallocate(t_arena)
                 t_arena = image_dev.upload(md, K, DEVBLK, image_dev.chip_shape(IMG, P, "arena"), lambda k, out: np.copyto(
-                    out, image_dev.carry_arena(IMG, k, P, o[k * P:(k + 1) * P, 1024:].reshape(P, nv, 1024))))
+                    out, image_dev.carry_arena(IMG, k, P, o[k * P:(k + 1) * P, 1024:].reshape(P, -1, 1024))))
                 io[0] = t_arena
                 common[0] = t_arena.buffer_address()
                 stamp("leg %d: arena carried" % rr)
@@ -1536,7 +1540,7 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
         dev_of = {DEVBLK[d]: d for d in range(K)}
         pr = image_dev.state_pages(IMG)
         home_pages = home_pages or image_dev.download_state(md, cells, grid, cores, DEVBLK, t_home, P, HPG, pr)
-        dev_state = IMG.state(lambda k: o[k * P:(k + 1) * P, 1024:].reshape(P, nv, 1024).view(np.float32),
+        dev_state = IMG.state(lambda k: o[k * P:(k + 1) * P, 1024:].reshape(P, -1, 1024).view(np.float32),
                               lambda k: home_pages(dev_of[k]).view(np.float32))
         print("state: %d of %d home pages read, ranges %s" % (sum(h - l for l, h in pr), HPG, pr), flush=True)
         stamp("state downloaded")
@@ -1610,6 +1614,7 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
     if a.write and a.what == "case" and not res["abort"]["cores"]:
         import shutil
         from ttfluid.resident.program import apply_state
+        from ttfluid.solver.pimple import open_case as SimpleFoam
         out = Path(a.write + (tag if a.pack > 1 else ""))
         if not out.exists():
             out.mkdir(parents=True)

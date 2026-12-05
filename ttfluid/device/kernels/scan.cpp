@@ -8,12 +8,12 @@
 
 void kernel_main() {
     constexpr uint32_t cb = get_compile_time_arg_val(0);   // L1: the map row, NB pages in flight
-    constexpr uint32_t MB = get_compile_time_arg_val(1);   // bytes of a map row
-    constexpr uint32_t NB = get_compile_time_arg_val(2);
-    constexpr uint32_t HP = get_compile_time_arg_val(3);
-    constexpr uint32_t NR = get_compile_time_arg_val(4);
-    constexpr auto a_arr = TensorAccessorArgs<5>();
+    constexpr uint32_t NB = get_compile_time_arg_val(1);
+    constexpr auto a_arr = TensorAccessorArgs<2>();
     constexpr auto a_map = TensorAccessorArgs<a_arr.next_compile_time_args_offset()>();
+    const uint32_t MB = get_common_arg_val<uint32_t>(2);   // bytes of a map row
+    const uint32_t HP = get_common_arg_val<uint32_t>(3);
+    const uint32_t NR = get_common_arg_val<uint32_t>(4);
     const auto t_arr = TensorAccessor(a_arr, get_common_arg_val<uint32_t>(0), 4096);
     const auto t_map = TensorAccessor(a_map, get_common_arg_val<uint32_t>(1), MB);
     const uint32_t row = get_arg_val<uint32_t>(0), first = get_arg_val<uint32_t>(1), end = first + get_arg_val<uint32_t>(2);
@@ -33,7 +33,7 @@ void kernel_main() {
     };
     for (uint32_t c = first / HP; c * HP < end; c++) {
         for (uint32_t r = 0; r < NR; r++) {
-            const uint32_t lo = c * HP + get_common_arg_val<uint32_t>(2 + 2 * r), hi = c * HP + get_common_arg_val<uint32_t>(3 + 2 * r);
+            const uint32_t lo = c * HP + get_common_arg_val<uint32_t>(5 + 2 * r), hi = c * HP + get_common_arg_val<uint32_t>(6 + 2 * r);
             for (uint32_t p = lo < first ? first : lo; p < hi && p < end; p++) {
                 noc_async_read(t_arr.get_noc_addr(p, 0), buf + n * 4096, 4096);
                 at[n++] = p - first;
