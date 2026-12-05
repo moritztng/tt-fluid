@@ -381,6 +381,7 @@ class SimpleFoam:
         """solve(UEqn == -grad(p)); UEqn itself is left without the pressure gradient."""
         V = self.ops.V[:, None]
         gp, _ = self.ops.grad(self.p)
+        self._last_gp = gp if self.consistent else None
         UEqn.source -= V * gp
         self._phase("U_solve")
         res["U"] = UEqn.solve(self.case.solver_controls(name))
@@ -406,7 +407,10 @@ class SimpleFoam:
         rAtU = rAU
         if self.consistent:
             rAtU = 1.0 / (1.0 / rAU - UEqn.H1())
-            gp, _ = ops.grad(p)
+            gp = getattr(self, "_last_gp", None)
+            self._last_gp = None
+            if gp is None:
+                gp, _ = ops.grad(p)
             phiHbyA = phiHbyA + self._rAUf(rAtU - rAU) * ops.snGrad(p, gp) * ops.magSf
             HbyA = HbyA - (rAU - rAtU)[:, None] * gp
         if phid is not None:
@@ -573,6 +577,8 @@ class SimpleFoam:
 
 def _dev2T(g):
     """dev2(T(g)) = T(g) - (2/3) tr(g) I."""
-    T = np.swapaxes(g, -1, -2)
-    tr = T[..., 0, 0] + T[..., 1, 1] + T[..., 2, 2]
-    return T - (2.0 / 3.0) * tr[..., None, None] * np.eye(3, dtype=g.dtype)
+    t = (2.0 / 3.0) * (g[..., 0, 0] + g[..., 1, 1] + g[..., 2, 2])
+    r0 = np.stack([g[..., 0, 0] - t, g[..., 1, 0], g[..., 2, 0]], axis=-1)
+    r1 = np.stack([g[..., 0, 1], g[..., 1, 1] - t, g[..., 2, 1]], axis=-1)
+    r2 = np.stack([g[..., 0, 2], g[..., 1, 2], g[..., 2, 2] - t], axis=-1)
+    return np.stack([r0, r1, r2], axis=-2)

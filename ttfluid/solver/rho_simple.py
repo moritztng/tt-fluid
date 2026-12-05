@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import fvc, supported
+from . import fvc, fvm, supported
 from .fields import REGISTRY, FixedFluxPressure, VolField
 from .foamio import exists, read_dict, read_field
 from .ops import add_source
@@ -159,14 +159,19 @@ class RhoSimpleFoam(SimpleFoam):
                              {k: self.rho_b[k][:, None] * v for k, v in fvc.boundary_values(self.U).items()})
 
     def _nuEff(self):
-        """rho nuEff with nu = mu / rho, as the momentum equation's diffusivity: (face, cell, patch) values."""
+        """rho nuEff = mu + rho * nut, as the momentum equation's diffusivity: (face, cell, patch) values."""
         th = self.thermo
-        cells = th.mu / self.rho
-        patches = {k: v / self.rho_b[k] for k, v in th.mu_b.items()}
         if self.turb is not None:
             nut = self.turb.nut
-            cells, patches = nut.internal + cells, {k: nut.bc[k].value + v for k, v in patches.items()}
-        cells, patches = self.rho * cells, {k: self.rho_b[k] * v for k, v in patches.items()}
+            if not th.sutherland:
+                mu0 = th.mu0
+                cells = mu0 + self.rho * nut.internal
+                patches = {k: mu0 + self.rho_b[k] * nut.bc[k].value for k in self.rho_b}
+            else:
+                cells = th.mu + self.rho * nut.internal
+                patches = {k: th.mu_b[k] + self.rho_b[k] * nut.bc[k].value for k in self.rho_b}
+        else:
+            cells, patches = th.mu, th.mu_b
         return self.ops.interp(cells, patches), cells, patches
 
     def _flux(self, v, vb):
@@ -202,6 +207,37 @@ class RhoSimpleFoam(SimpleFoam):
     def _rAUf(self, rAU):
         return self.ops.interp(self.rho * rAU, {k: v * rAU[self.mesh.patch[k].faceCells] for k, v in self.rho_b.items()})
 
+    def _explicit_div_kf(self, Kf, K, Kb, scheme, bounded):
+        """Explicit div(phi, Kf) for fixedValue-boundary Kf without materializing an EllMatrix on traced paths."""
+        ops = self.ops
+        if not (hasattr(K, "space") and hasattr(ops, "e") and scheme in ("upwind", "linear", *fvm.LINEAR_UPWIND)):
+            return ops.div(self.phi, Kf, scheme, bounded=bounded).explicit()
+        e, phi = ops.e, self.phi
+        own = e.side > 0
+        phiO = np.where(own, phi, -phi)
+        Ko = ops.nb(K)
+        if scheme in ("upwind", *fvm.LINEAR_UPWIND):
+            if scheme == "LUST":
+                wO = 0.75 * e.wown + 0.25 * (phiO >= 0).astype(ops.dtype)
+                wS = np.where(own, wO, 1 - wO)
+                xf = wS * K[:, None] + (1 - wS) * Ko
+            else:
+                wS = np.where(own, phiO >= 0, phiO < 0)
+                xf = np.where(wS, K[:, None], Ko)
+        else:
+            wS = np.where(own, e.wown, 1 - e.wown)
+            xf = wS * K[:, None] + (1 - wS) * Ko
+        bv = ops.bslots(Kb, K)
+        ff = np.where(e.internal, phi * xf, np.where(e.boundary, phi * bv, 0))
+        if scheme in fvm.LINEAR_UPWIND:
+            g, _ = ops.grad(Kf, ops.lu_limit.get(Kf.name))
+            up_self = np.where(own, phiO > 0, phiO <= 0)
+            ff = ff + ops._lu_flux(K, g, phi, phiO, own, up_self, scheme, None, e.dother, e.dself)
+        out = ops.rowsum(ff)
+        if bounded:
+            out = out - ops.rowsum(phi) * K
+        return out
+
     def energy(self, res):
         """EEqn.H: div(phi, he) + div(phi, K [+ p / rho for e]) - laplacian(alphaEff, he), relaxed and solved, then
         the temperature limits and thermo.correct."""
@@ -219,9 +255,13 @@ class RhoSimpleFoam(SimpleFoam):
         for k, b in Kf.bc.items():
             b.value = Kb[k]
         bounded, scheme = self.case.div_scheme(f"div(phi,{Kf.name})")
-        EEqn.source = EEqn.source - ops.div(self.phi, Kf, scheme, bounded=bounded).explicit()
+        EEqn.source = EEqn.source - self._explicit_div_kf(Kf, K, Kb, scheme, bounded)
         a, ab = th.alphaEff(*self.alphat())
-        EEqn -= ops.laplacian(ops.interp(a, ab), he)
+        af = ops.interp(a, ab)
+        if hasattr(ops, "sub_laplacian"):
+            ops.sub_laplacian(EEqn, af, he)
+        else:
+            EEqn -= ops.laplacian(af, he)
         src = self._energy_source(K)
         if src is not None:
             EEqn.source = EEqn.source + ops.V * src
@@ -252,6 +292,7 @@ class RhoSimpleFoam(SimpleFoam):
 
     def iterate(self):
         res = {}
+        self._phase("mom")
         rho0, rho0_b = self.rho, self.rho_b
         UEqn = self.momentum(res)
         UEqn.relax(self.case.relax("U"))
@@ -263,9 +304,13 @@ class RhoSimpleFoam(SimpleFoam):
         self._limit_p()
         a = 1.0 if self.transonic else self.case.relax("rho", "fields") or 1.0      # if (!transonic) rho.relax()
         rho, rho_b = self._thermo_rho()
-        self.rho = rho0 + a * (rho - rho0)
-        self.rho_b = {k: rho0_b[k] + a * (v - rho0_b[k]) for k, v in rho_b.items()}
+        if a == 1.0:
+            self.rho, self.rho_b = rho, rho_b
+        else:
+            self.rho = rho0 + a * (rho - rho0)
+            self.rho_b = {k: rho0_b[k] + a * (v - rho0_b[k]) for k, v in rho_b.items()}
         if self.turb is not None:
+            self._phase("turb_asm")
             res.update(self.turb.correct(self.phi, self._solve_turb))
         self.time += 1
         return res
