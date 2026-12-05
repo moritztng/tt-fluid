@@ -35,12 +35,14 @@ omega 3.6e-4.
 
 ### Look at the result
 
-`out/pitzDaily` is a normal OpenFOAM case with the converged fields in `out/pitzDaily/<N>/`. With OpenFOAM installed:
+`out/pitzDaily` is a normal OpenFOAM case with the converged fields in `out/pitzDaily/<N>/` and an auto-created
+`out/pitzDaily/pitzDaily.foam` stub for ParaView:
 
 ```bash
-cd out/pitzDaily
-touch pitzDaily.foam && paraview pitzDaily.foam     # or: foamToVTK -latestTime
-postProcess -func 'components(U)' -latestTime         # any OpenFOAM utility works on it
+ttfluid inspect out/pitzDaily                         # mesh, time dirs, fields, forces
+ttfluid status out/pitzDaily                          # receipt summary, residuals, verdict
+paraview out/pitzDaily/pitzDaily.foam                 # or: foamToVTK -case out/pitzDaily -latestTime
+postProcess -case out/pitzDaily -func 'components(U)' -latestTime
 ```
 
 Running OpenFOAM's own `simpleFoam` on `cases/pitzDaily` gives the reference to compare against. Expect differences at
