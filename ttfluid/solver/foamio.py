@@ -39,26 +39,46 @@ def _read_list_binary(raw, pos, n, dtype, width):
     return arr.reshape(n, width) if width > 1 else arr, end
 
 
+_PAREN_TO_SPACE = bytes.maketrans(b"()", b"  ")
+_COMMENTS_B = re.compile(rb"//[^\n]*|/\*.*?\*/", re.S)
+_FACE_HEAD = re.compile(rb"(?:\s|//[^\n]*\n|/\*.*?\*/)*(\d+)\s*\(", re.S)
+
+
+def _find_matching_paren(raw, start):
+    """Index of the ')' closing the '(' immediately before `start`."""
+    buf = np.frombuffer(raw, np.uint8, offset=start)
+    pos = np.flatnonzero((buf == 40) | (buf == 41))
+    delta = np.where(buf[pos] == 40, 1, -1)
+    depth = 1 + np.cumsum(delta)
+    hit = np.flatnonzero(depth == 0)
+    if not hit.size:
+        raise ValueError("unmatched '(' in OpenFOAM list")
+    return start + int(pos[int(hit[0])])
+
+
 def _read_list_ascii(raw, pos, n, width, dtype):
     start = raw.index(b"(", pos) + 1
     if width == 1:
-        end = start
-        # find the matching ')' of a flat list
         end = raw.index(b")", start)
-        arr = np.array(raw[start:end].split(), dtype=dtype)
+        if n == 0:
+            return np.empty(0, dtype=dtype), end + 1
+        body = raw[start:end]
+        if b"/" in body:
+            body = _COMMENTS_B.sub(b" ", body)
+        arr = np.fromstring(body, dtype=dtype, sep=" ")
+        if len(arr) != n:
+            arr = np.array(body.split(), dtype=dtype)
         return arr, end + 1
-    # list of tuples "(a b c)"
-    depth, i = 1, start
-    while depth:
-        c = raw[i:i + 1]
-        if c == b"(":
-            depth += 1
-        elif c == b")":
-            depth -= 1
-        i += 1
-    body = raw[start:i - 1].replace(b"(", b" ").replace(b")", b" ")
-    arr = np.array(body.split(), dtype=dtype).reshape(n, width)
-    return arr, i
+    end = _find_matching_paren(raw, start)
+    if n == 0:
+        return np.empty((0, width), dtype=dtype), end + 1
+    body = raw[start:end]
+    if b"/" in body:
+        body = _COMMENTS_B.sub(b" ", body)
+    arr = np.fromstring(body.translate(_PAREN_TO_SPACE), dtype=dtype, sep=" ")
+    if len(arr) != n * width:
+        arr = np.array(body.translate(_PAREN_TO_SPACE).split(), dtype=dtype)
+    return arr.reshape(n, width), end + 1
 
 
 _COUNT = re.compile(rb"(?:\s|//[^\n]*\n|/\*.*?\*/)*(\d+)\s*", re.S)
@@ -114,29 +134,35 @@ def read_faces(path):
         flat, _ = _list_after(body, p, binary, np.int32, 1)
         return offs.astype(np.int64), flat.astype(np.int64)
     # ascii faceList: N ( k(a b c ...) ... )
-    m = re.compile(rb"(?:\s|//[^\n]*\n|/\*.*?\*/)*(\d+)\s*\(", re.S).match(body)
+    m = _FACE_HEAD.match(body)
     n = int(m.group(1))
-    toks = body[m.end():].replace(b"(", b" ").replace(b")", b" ").split()
-    vals = np.array(toks[: _faces_token_count(toks, n)], dtype=np.int64)
-    sizes = np.empty(n, np.int64)
-    flat = np.empty(len(vals) - n, np.int64)
-    i = j = 0
-    for f in range(n):
-        k = vals[i]
-        sizes[f] = k
-        flat[j:j + k] = vals[i + 1:i + 1 + k]
-        i += k + 1
-        j += k
-    offs = np.zeros(n + 1, np.int64)
+    if n == 0:
+        return np.zeros(1, np.int64), np.empty(0, np.int64)
+    start = m.end()
+    end = _find_matching_paren(body, start)
+    inner = body[start:end]
+    if b"/" in inner:
+        inner = _COMMENTS_B.sub(b" ", inner)
+    # Fast path for uniform face vertex count (quad/tri meshes): single C pass with no expansion
+    vals = np.fromstring(inner.translate(_PAREN_TO_SPACE), dtype=np.int64, sep=" ")
+    k0 = int(vals[0]) if len(vals) else -1
+    if k0 > 0 and len(vals) == n * (k0 + 1) and (vals[::k0 + 1] == k0).all():
+        offs = np.arange(0, (n + 1) * k0, k0, dtype=np.int64)
+        flat = np.ascontiguousarray(vals.reshape(n, k0 + 1)[:, 1:]).ravel()
+        return offs, flat
+    # General polyhedral mesh (mixed vertex counts): mark '(' with -1 sentinel, vectorized extraction
+    vals = np.fromstring(inner.replace(b"(", b" -1 ").replace(b")", b" "), dtype=np.int64, sep=" ")
+    pos = np.flatnonzero(vals == -1)
+    assert len(pos) == n, (len(pos), n)
+    sizes = vals[pos - 1]
+    keep = np.ones(len(vals), dtype=bool)
+    keep[pos] = False
+    keep[pos - 1] = False
+    flat = vals[keep]
+    offs = np.empty(n + 1, np.int64)
+    offs[0] = 0
     np.cumsum(sizes, out=offs[1:])
     return offs, flat
-
-
-def _faces_token_count(toks, n):
-    i = 0
-    for _ in range(n):
-        i += int(toks[i]) + 1
-    return i
 
 
 class FoamDict(dict):
@@ -538,16 +564,19 @@ _LIST_WIDTH = {b"scalar": 1, b"vector": 3, b"symmTensor": 6, b"tensor": 9}
 _BIN_LIST = re.compile(rb"nonuniform\s+List<(\w+)>\s+(\d+)\s*\(")
 
 
-def _cut_binary_lists(body):
-    """Binary field: every 'nonuniform List<T> N (<raw float64>)' becomes the token 'nonuniform __binK__' and the
-    array goes to blobs[K], so the rest of the file parses as text."""
+def _cut_lists(body, binary):
+    """Cut 'nonuniform List<T> N (...)' into blobs[K] with placeholder 'nonuniform __binK__',
+    so large binary or ASCII nonuniform fields bypass regex tokenization."""
     out, blobs, pos = [], [], 0
     while True:
         m = _BIN_LIST.search(body, pos)
         if not m:
             break
         w, n = _LIST_WIDTH[m.group(1)], int(m.group(2))
-        arr, end = _read_list_binary(body, m.end() - 1, n, np.float64, w)
+        if binary:
+            arr, end = _read_list_binary(body, m.end() - 1, n, np.float64, w)
+        else:
+            arr, end = _read_list_ascii(body, m.end() - 1, n, w, np.float64)
         out += [body[pos:m.start()], b"nonuniform __bin%d__" % len(blobs)]
         blobs.append(arr)
         pos = end
@@ -580,8 +609,9 @@ def read_field(path):
     raw = raw_bytes(path)
     head, body = _split_header(raw)
     blobs = None
-    if head.get("format") == "binary":
-        body, blobs = _cut_binary_lists(body)
+    is_bin = head.get("format") == "binary"
+    if is_bin or b"nonuniform" in body:
+        body, blobs = _cut_lists(body, is_bin)
     width = _FIELD_WIDTH[head["class"]]
     d = parse_dict_text(body.decode(errors="replace"), path=path, case=_case_of(path))
     dims = _dimensions(d["dimensions"])

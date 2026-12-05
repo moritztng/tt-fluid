@@ -110,25 +110,27 @@ class Ell:
         sgn = self.side[self.internal]
         gk = -1 - self.face[self.boundary]
         r = slice(0, nC)
-        Sf = np.zeros((nC, S, 3))
-        Sf[self.inner] = m.Sf[self.face[self.inner]] * self.side[self.inner][:, None]
-        self._cyc(Sf, r, "SfO", "SfN", signed=True)
+        Sf = np.zeros((nC, S, 3), dtype=dtype)
+        if cyc:
+            Sf[self.inner] = m.Sf[self.face[self.inner]].astype(dtype, copy=False) * self.side[self.inner][:, None]
+            self._cyc(Sf, r, "SfO", "SfN", signed=True)
+        else:
+            Sf[self.internal] = m.Sf[fi].astype(dtype, copy=False) * sgn[:, None]
         Sf[self.boundary] = self._gS[gk]
-        self.Sf = self._f(Sf)
-        del Sf
+        self.Sf = Sf
         self._weights = cat("weights", m.weights) if cyc else m.weights
-        magSf = np.zeros((nC, S))
+        magSf = np.zeros((nC, S), dtype=dtype)
         magSf[self.internal] = (cat("magSf", m.magSf) if cyc else m.magSf)[fi]
         magSf[self.boundary] = np.linalg.norm(self._gS[gk], axis=1)
-        self.magSf = self._f(magSf)
-        dc = np.zeros((nC, S))         # nonOrthDeltaCoeffs (internal) / patch deltaCoeffs (boundary)
+        self.magSf = magSf
+        dc = np.zeros((nC, S), dtype=dtype)         # nonOrthDeltaCoeffs (internal) / patch deltaCoeffs (boundary)
         dc[self.internal] = (cat("nonOrthDeltaCoeffs", m.nonOrthDeltaCoeffs) if cyc else m.nonOrthDeltaCoeffs)[fi]
         dc[self.boundary] = (np.concatenate([p.deltaCoeffs for p in m.patches]) if self.nGhost else np.zeros(0))[gk]
-        self.dc = self._f(dc)
-        wown = np.zeros((nC, S))
+        self.dc = dc
+        wown = np.zeros((nC, S), dtype=dtype)
         wown[self.internal] = self._weights[fi]
-        self.wown = self._f(wown)
-        del magSf, dc, wown, fi, sgn, gk
+        self.wown = wown
+        del fi, sgn, gk
         self.ghost_nf = self._f(np.concatenate([p.nf for p in m.patches]) if self.nGhost else np.zeros((0, 3)))
         self.V = self._f(m.V)
 
