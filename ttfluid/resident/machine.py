@@ -1534,6 +1534,15 @@ def slot_extents(code, space, cells, slotfold, L, T, extra=None):
     return D
 
 
+def _dram_stride(n):
+    """Pad per-core DRAM page stride so gcd(n, 24) == 1 (coprime to 8 BH and 12 WH DRAM banks)."""
+    if n <= 1:
+        return n
+    while n % 2 == 0 or n % 3 == 0:
+        n += 1
+    return n
+
+
 class Machine:
     def __init__(self, prog, mesh, P, nslot=NSLOT, log=print, layout="rcb", tiles=None, l1_vec=None, fuse=False, scratch_cap=32,
                  span_homes=False, hoist=False, cap_min=False, sched=False, amg_vec=False, ptiles=False, bcast_run=False, joint_red=False, fold1=False,
@@ -2423,6 +2432,7 @@ class Machine:
         self.coff, self.cpages = {}, 0
         for r in self.streamed:
             self.coff[r], self.cpages = self.cpages, self.cpages + self.size(r)
+        self.cpages = _dram_stride(self.cpages)
 
     # ---- a gather whose entries are mostly one lane offset (lattice layout) or zeros becomes a compute block (offset
     # load or zero fill) plus an NCRISC patch of the rest; a scalar NCRISC copy costs ~32 cycles a value, the block
@@ -3694,7 +3704,7 @@ class Machine:
                 phys[r] = DBASE + doff[c]
                 self.dram.add(r)
         self.ntiles = self.nsmall + int(koff[-1])
-        self.nvec, self.ndram, self.hpages = len(newc), len(dslot), int(dpos[-1])
+        self.nvec, self.ndram, self.hpages = len(newc), len(dslot), _dram_stride(int(dpos[-1]))
         self.dslots = [(DBASE + doff[c], vsize[c]) for c in dslot]
         self.vslots = [(self.nsmall + newc[c], vsize[c]) for c in keep]
         self.alias = alias
@@ -4204,6 +4214,7 @@ class Machine:
         self.narrow_slot, self.cpages = {}, sum(self.size(r) for r in self.streamed)   # bf16 shadows after the fp32 ones
         for r in sorted(self.narrow):
             self.narrow_slot[r], self.cpages = self.cpages, self.cpages + self.size(r)
+        self.cpages = _dram_stride(self.cpages)
         self.pre_h = {}
         for r in self.narrow:
             self.pre_h[r] = bf16_bits(self.pre[r])   # uint16 bits, not an fp32 copy of every narrowed constant

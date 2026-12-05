@@ -406,12 +406,14 @@ def attach(tr, levels, cells, stack=False, owner=None):
         L.fspaces = [Space(f"amg{l + 1}f" + (str(c) if len(L.nF) > 1 else ""), n, cells=leader[fc])
                      for c, (n, fc) in enumerate(zip(L.nF, L.fcells))]
         L.gchunks = L.mchunks = None
-        if stack:
+        if owner is not None and (stack or l >= 1):
             from .sa import _chunks
             sI, sk = np.nonzero(L.mask)
-            L.gchunks, L.C = _chunks(f"amg{l + 1}g", L.space, leader, np.asarray(owner), sI, sk, L.nbr[sI, sk])
+            if len(sI):
+                L.gchunks, L.C = _chunks(f"amg{l + 1}g", L.space, leader, np.asarray(owner), sI, sk, L.nbr[sI, sk])
             mI, mk = np.nonzero(L.Mw > 0)
-            L.mchunks, _ = _chunks(f"amg{l + 1}m", L.space, leader, np.asarray(owner), mI, mk, L.M[mI, mk])
+            if len(mI):
+                L.mchunks, _ = _chunks(f"amg{l + 1}m", L.space, leader, np.asarray(owner), mI, mk, L.M[mI, mk])
         L.Mcols = [np.ascontiguousarray(L.M[:, j]) for j in range(L.M.shape[1])]
         for a in [L.M, L.nbr] + L.Mcols:
             tr.index_space[id(a)] = L.space
@@ -543,41 +545,88 @@ class Ops:
             self.A.append((d, off, L.nbr))
         self.levels = levels
         self.cheb = []
-        for d, off, _ in self.A:
+        for l, (d, off, _) in enumerate(self.A):
             # OpenFOAM's p matrix is weakly diagonally dominant (diag = -sum off, plus boundary terms) and Galerkin
             # by summation keeps that, so the Gershgorin bound of D^-1 A is <= 2: a constant, no max-reduction (the
             # machine lowers sum reductions only)
             lmax = 2.0
-            a, b = lmax / 30.0, lmax
-            self.cheb.append(((b + a) / 2, (b - a) / 2, 1.0 / d))
+            ratio = self._level_ratio(l)
+            a, b = lmax / ratio, lmax
+            th, de = (b + a) / 2, (b - a) / 2
+            self.cheb.append((th, de, 1.0 / (self.dtype(th) * d), ratio))
+
+    def _level_ratio(self, l):
+        c = self.shape
+        if c is None:
+            return 30.0
+        if l == len(self.levels):
+            return float(c["ac"])
+        if l == 0:
+            return float(c["a"])
+        if l == 1 and "l1" in c:
+            return float(c.get("a1", c["ca"]))
+        return float(c["ca"])
 
     def spmv(self, l, x):
         d, off, nbr = self.A[l]
         if isinstance(off, Stacked):                # one gather and one block sum per chunk of slots
             L = self.levels[l - 1]
             return _ssum(x, L.gchunks, L.space, off, init=d * x)
+        if _traced(x):
+            from .trace import T
+            tr = x.tr
+            if l > 0:
+                L = self.levels[l - 1]
+                live_slots = []
+                for k in range(L.S):
+                    rows = L.flat[k][0]
+                    if len(rows):
+                        live_slots.append((k, T(tr, L.space, np.array(
+                            tr.gather(L.space, [(x.c[()], rows, L.nbr[rows, k])]), object))))
+                out = d * x
+                for k, g in live_slots:
+                    out = out + off[:, k] * g
+                return out
+            gs = [x[nbr[:, k]] for k in range(off.shape[1])]
+            out = d * x
+            for k, g in enumerate(gs):
+                out = out + off[:, k] * g
+            return out
         return d * x + (off * x[nbr]).sum(axis=1)   # a coarse level reads other cores through its own halo plan
 
     def restrict(self, l, res):
         """Residual of level l summed over the members of level l + 1's aggregates."""
         L = self.levels[l]
-        if _traced(res) and getattr(L, "mchunks", None) is not None:
-            return _ssum(res, L.mchunks, L.space)
+        if _traced(res):
+            if getattr(L, "mchunks", None) is not None:
+                return _ssum(res, L.mchunks, L.space)
+            from .trace import T
+            tr = res.tr
+            gs = [T(tr, L.space, np.array(tr.gather(L.space, [(res.c[()], live, rows)]), object))
+                  for live, rows in L.members if len(live)]
+            out = gs[0]
+            for g in gs[1:]:
+                out = out + g
+            return out
         return (L.Mw.astype(self.dtype) * res[L.M]).sum(axis=1)
 
     def smooth(self, l, b, x, deg, ratio=None):
-        th, de, dinv = self.cheb[l]
-        if ratio is not None:                       # [lmax / ratio, lmax] with lmax = 2
-            th, de = 1.0 + 1.0 / ratio, 1.0 - 1.0 / ratio
+        th, de, dinv_th, def_ratio = self.cheb[l]
+        scale = 1.0
+        if ratio is not None and float(ratio) != def_ratio:
+            th_new, de = 1.0 + 1.0 / ratio, 1.0 - 1.0 / ratio
+            scale = th / th_new
+            th = th_new
         r = b if x is None else b - self.spmv(l, x)
-        dd = dinv * r / th
+        dd = dinv_th * r if scale == 1.0 else self.dtype(scale) * (dinv_th * r)
         s1 = th / de
         rho = 1 / s1
         x = dd if x is None else x + dd
         for _ in range(deg - 1):
             r = r - self.spmv(l, dd)
             rn = 1 / (2 * s1 - rho)
-            dd = (rn * rho) * dd + (2 * rn / de) * dinv * r
+            c2 = (2 * rn * th / de) * scale
+            dd = self.dtype(rn * rho) * dd + self.dtype(c2) * (dinv_th * r)
             x = x + dd
             rho = rn
         return x
