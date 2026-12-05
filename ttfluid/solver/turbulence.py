@@ -653,19 +653,17 @@ class WallDistance:
 
 def _symm_magsqr2(g):
     """2*magSqr(symm(T)) for T (..., 3, 3)."""
-    g00, g11, g22 = g[..., 0, 0], g[..., 1, 1], g[..., 2, 2]
-    s01 = g[..., 0, 1] + g[..., 1, 0]
-    s02 = g[..., 0, 2] + g[..., 2, 0]
-    s12 = g[..., 1, 2] + g[..., 2, 1]
-    return 2.0 * (g00 * g00 + g11 * g11 + g22 * g22) + s01 * s01 + s02 * s02 + s12 * s12
+    s = 0.5 * (g + np.swapaxes(g, -1, -2))
+    return 2 * (s * s).sum(axis=(-1, -2))
 
 
-def _gbynu0(g, S2=None):
-    """T && devTwoSymm(T) = 2*magSqr(symm(T)) - (2/3)*tr(T)^2."""
-    if S2 is None:
-        S2 = _symm_magsqr2(g)
-    tr = g[..., 0, 0] + g[..., 1, 1] + g[..., 2, 2]
-    return S2 - (2.0 / 3.0) * (tr * tr)
+def _gbynu0(g):
+    """T && devTwoSymm(T)."""
+    tr = (2.0 / 3.0) * (g[..., 0, 0] + g[..., 1, 1] + g[..., 2, 2])
+    d = g + np.swapaxes(g, -1, -2)
+    for i in range(3):
+        d[..., i, i] = 2 * g[..., i, i] - tr
+    return (g * d).sum(axis=(-1, -2))
 
 
 # ---- the models -------------------------------------------------------------------------------------------------
@@ -754,10 +752,6 @@ class RAS:
         """Called once the solver has cast the fields to its scalar type (turbulence->validate())."""
         self.y = self.y.astype(dtype)
         self.y_b = {k: v.astype(dtype) for k, v in self.y_b.items()}
-        self._ry = (1.0 / self.wd.y).astype(dtype)
-        self._ry2 = (1.0 / (self.wd.y * self.wd.y)).astype(dtype)
-        self._ry_b = {k: (1.0 / v).astype(dtype) for k, v in self.wd.y_b.items()}
-        self._ry2_b = {k: (1.0 / (v * v)).astype(dtype) for k, v in self.wd.y_b.items()}
 
     ddt = None   # set by a transient solver: field -> its fvm::ddt matrix
     compressible = False   # True on a model whose equations carry the density (rhow)
@@ -1069,46 +1063,34 @@ class KOmegaSST(RAS):
         self.correctNut()
 
     # ---- pieces -------------------------------------------------------------------------------------------------
-    def _f1_eval(self, k, om, ry, ry2, cd, nu):
-        rom = 1.0 / om
-        t1 = np.sqrt(k) * (rom * ry)
-        t2 = (500.0 * nu) * (rom * ry2)
+    def _f1_eval(self, k, om, y, cd, nu):
+        sk = np.sqrt(k)
+        omy = om * y
+        y2 = y * y
+        t2 = 500.0 * nu / (y2 * om)
         cdp = np.maximum(cd, 1.0e-10)
-        arg1 = np.minimum(np.minimum(np.maximum((1.0 / self.betaStar) * t1, t2),
-                                     (4.0 * self.alphaOmega2) * k * ry2 / cdp), 10.0)
-        a2 = arg1 * arg1
-        return np.tanh(a2 * a2), t1, t2
+        arg1 = np.minimum(np.minimum(np.maximum((1.0 / self.betaStar) * sk / omy, t2),
+                                     (4 * self.alphaOmega2) * k / (cdp * y2)), 10.0)
+        return np.tanh(arg1 ** 4), sk, omy, t2
 
-    def _f2_eval(self, k, om, ry, ry2, nu):
-        rom = 1.0 / om
-        t1 = np.sqrt(k) * (rom * ry)
-        t2 = (500.0 * nu) * (rom * ry2)
-        arg2 = np.minimum(np.maximum((2.0 / self.betaStar) * t1, t2), 100.0)
+    def _f2_eval(self, k, om, y, nu):
+        arg2 = np.minimum(np.maximum((2.0 / self.betaStar) * np.sqrt(k) / (om * y),
+                                     500.0 * nu / (y * y * om)), 100.0)
         return np.tanh(arg2 * arg2)
 
-    def _ry_fields(self):
-        ry = getattr(self, "_ry", None)
-        if ry is not None:
-            return ry, self._ry2, self._ry_b, self._ry2_b
-        return (1.0 / self.y, 1.0 / (self.y * self.y),
-                {n: 1.0 / v for n, v in self.y_b.items()},
-                {n: 1.0 / (v * v) for n, v in self.y_b.items()})
-
     def F1(self, CD, CD_b, nu=None, nub=None):
-        ry, ry2, ry_b, ry2_b = self._ry_fields()
         nu = self.nuc() if nu is None else nu
         kb, ob = self._bvals(self.k), self._bvals(self.omega)
-        f1, _, _ = self._f1_eval(self.k.internal, self.omega.internal, ry, ry2, CD, nu)
-        f1_b = {n: self._f1_eval(kb[n], ob[n], ry_b[n], ry2_b[n], CD_b[n],
+        f1, _, _, _ = self._f1_eval(self.k.internal, self.omega.internal, self.y, CD, nu)
+        f1_b = {n: self._f1_eval(kb[n], ob[n], self.y_b[n], CD_b[n],
                                  self.nub(n) if nub is None else nub[n])[0] for n in kb}
         return f1, f1_b
 
     def F2(self, nu=None, nub=None):
-        ry, ry2, ry_b, ry2_b = self._ry_fields()
         nu = self.nuc() if nu is None else nu
         kb, ob = self._bvals(self.k), self._bvals(self.omega)
-        return (self._f2_eval(self.k.internal, self.omega.internal, ry, ry2, nu),
-                {n: self._f2_eval(kb[n], ob[n], ry_b[n], ry2_b[n],
+        return (self._f2_eval(self.k.internal, self.omega.internal, self.y, nu),
+                {n: self._f2_eval(kb[n], ob[n], self.y_b[n],
                                   self.nub(n) if nub is None else nub[n]) for n in kb})
 
     def correctNut(self, S2=None, S2_b=None, sqrtS2=None, nu=None, nub=None):
@@ -1117,14 +1099,13 @@ class KOmegaSST(RAS):
             S2, S2_b = _symm_magsqr2(g), {n: _symm_magsqr2(v) for n, v in gb.items()}
         if sqrtS2 is None:
             sqrtS2 = np.sqrt(S2)
-        ry, ry2, ry_b, ry2_b = self._ry_fields()
         nu = self.nuc() if nu is None else nu
-        F2 = self._f2_eval(self.k.internal, self.omega.internal, ry, ry2, nu)
+        F2 = self._f2_eval(self.k.internal, self.omega.internal, self.y, nu)
         kb, ob = self._bvals(self.k), self._bvals(self.omega)
         self.nut.internal[:] = self.a1 * self.k.internal / np.maximum(self.a1 * self.omega.internal,
                                                                      self.b1 * F2 * sqrtS2)
         def _patch_nut(n):
-            f2n = self._f2_eval(kb[n], ob[n], ry_b[n], ry2_b[n], self.nub(n) if nub is None else nub[n])
+            f2n = self._f2_eval(kb[n], ob[n], self.y_b[n], self.nub(n) if nub is None else nub[n])
             return self.a1 * kb[n] / np.maximum(self.a1 * ob[n], self.b1 * f2n * np.sqrt(S2_b[n]))
         self.nut_patches(_patch_nut)
 
@@ -1147,7 +1128,7 @@ class KOmegaSST(RAS):
         divU = ops.surface_integrate(self.volume_flux(phi))
         gU, gUb = ops.grad(self.U)
         S2, S2_b = _symm_magsqr2(gU), {n: _symm_magsqr2(v) for n, v in gUb.items()}
-        GbyNu0 = _gbynu0(gU, S2)
+        GbyNu0 = _gbynu0(gU)
         G = nut.internal * GbyNu0
 
         def omega_wall(w, y, k, sk):   # binomial blending, n = 2
@@ -1160,13 +1141,11 @@ class KOmegaSST(RAS):
         go, gob = ops.grad(omega)
         kb, ob = self._bvals(k), self._bvals(omega)
         om = omega.internal
-        rom = 1.0 / om
-        CD = (2 * self.alphaOmega2) * _dot(gk, go) * rom
+        CD = (2 * self.alphaOmega2) * _dot(gk, go) / om
         CD_b = {n: (2 * self.alphaOmega2) * _dot(gkb[n], gob[n]) / ob[n] for n in gkb}
-        ry, ry2, ry_b, ry2_b = self._ry_fields()
-        F1, t1, t2 = self._f1_eval(k.internal, om, ry, ry2, CD, nu)
-        F1_b = {n: self._f1_eval(kb[n], ob[n], ry_b[n], ry2_b[n], CD_b[n], nub[n])[0] for n in kb}
-        arg2 = np.minimum(np.maximum((2.0 / self.betaStar) * t1, t2), 100.0)
+        F1, sk, omy, t2 = self._f1_eval(k.internal, om, self.y, CD, nu)
+        F1_b = {n: self._f1_eval(kb[n], ob[n], self.y_b[n], CD_b[n], nub[n])[0] for n in kb}
+        arg2 = np.minimum(np.maximum((2.0 / self.betaStar) * sk / omy, t2), 100.0)
         F23 = np.tanh(arg2 * arg2)
 
         # ---- omega equation
@@ -1195,7 +1174,7 @@ class KOmegaSST(RAS):
         add_source(eq, ops.V * rhow(gamma * GbyNu))
         eq += ops.SuSp(rhow((2.0 / 3.0) * gamma * divU), omega)
         eq += ops.Sp(rhow(beta * om), omega)
-        eq += ops.SuSp(rhow((F1 - 1.0) * CD * rom), omega)
+        eq += ops.SuSp(rhow((F1 - 1.0) * CD / om), omega)
         eq.relax(self.relax["omega"])
         for n in self.owf:   # boundaryManipulate: omegaWallFunction::manipulateMatrix
             fc = m.patch[n].faceCells
