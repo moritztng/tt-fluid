@@ -7,11 +7,12 @@ tested against OpenFOAM v2412 results, so OpenFOAM stays your mesher and post-pr
 OpenCFD Ltd; this project is not affiliated with or endorsed by OpenCFD.
 
 **Which solvers and models are supported?**
-Steady incompressible SIMPLE/SIMPLEC (simpleFoam) on the device, with k-omega SST, k-epsilon, realizable k-epsilon,
-Spalart-Allmaras or laminar flow; the transient solvers icoFoam, pisoFoam and pimpleFoam; steady compressible
-rhoSimpleFoam and the transient rhoPimpleFoam for a perfect gas with k-omega SST, k-epsilon or laminar flow; and
-buoyantSimpleFoam and the transient buoyantPimpleFoam for buoyant flow of the same gas. See the README's limitations for the details and
-for boundary conditions.
+Steady incompressible SIMPLE/SIMPLEC (`simpleFoam`) on the device, with `kOmegaSST`, `kEpsilon`, `realizableKE`,
+`SpalartAllmaras` or laminar flow; transient `icoFoam`, `pisoFoam` and `pimpleFoam` (including LES `WALE`, `Smagorinsky`,
+`kEqn`, `dynamicKEqn`, and `SA-DDES`/`SST-DDES`); two-phase free-surface VOF (`interFoam`); steady compressible
+`rhoSimpleFoam` and transient `rhoPimpleFoam` for a perfect gas with `kOmegaSST`, `kEpsilon`, `kEqn` or laminar flow;
+and `buoyantSimpleFoam` and `buoyantPimpleFoam` for buoyant heat transfer. See [capabilities.md](capabilities.md) for
+details and boundary conditions.
 
 **Do I need a Tenstorrent card to try it?**
 No. `pip install -e .` and `ttfluid check` run the device program on a CPU emulator. It is slow (about a second
@@ -19,14 +20,14 @@ per pitzDaily iteration). It runs the same instruction streams as the chip and f
 approximates division and the elementary functions); see [accuracy.md](accuracy.md).
 
 **Why fp32? OpenFOAM runs in fp64.**
-The chip's vector unit works in fp32. On the benchmark case the drag coefficient is 10 counts (0.2 %) below OpenFOAM's fp64
-result, inside the reference's own uncertainty; GPU runs in OpenFOAM's mixed precision scatter from -4 to +30 counts
-([accuracy.md](accuracy.md)). Mixed-precision OpenFOAM (SPDP) on GPUs makes the same
-trade.
+The chip's vector unit works in fp32. On the benchmark case the mean drag coefficient is 4 counts (0.1 %) below OpenFOAM's
+fp64 result, well inside the 12.5-count band; GPU runs in OpenFOAM's mixed precision average +8 counts across 9 runs
+([accuracy.md](accuracy.md)). Mixed-precision OpenFOAM (SPDP) on GPUs makes the same trade.
 
 **Why is a single H100 faster per case but the QuietBox 2 cheaper per case?**
-Price. One H100 SXM finishes the 8.66 M-cell case in about 750 s, one p300c board in about 1300 s, but a QuietBox 2 with
-two boards costs $9,999 and an 8-GPU H100 server $249,200. The full calculation is in [performance.md](performance.md).
+Price. One H100 SXM finishes the 8.66 M-cell case in about 770 s under SPUMA (or 560 s for 3 packed cases under `brae`),
+and one p300c board finishes it in 335 s, while a QuietBox 2 with two boards costs $9,999 and an 8-GPU H100 server costs
+$249,200. The full calculation is in [performance.md](performance.md).
 
 **How do I know the numbers are real?**
 Every number in the README comes out of a script in `bench/` run on files in `results/`: the raw device logs with
@@ -39,8 +40,9 @@ development, but those runs are not part of this release's results.
 
 **How big a case can I run?**
 Up to a few tens of thousands of cells per chip stay entirely in SRAM with the default flags. Larger cases stream
-vectors from DRAM (`--tabstream`, see the [tutorial](tutorial.md)). The 8.66 M-cell motorbike runs on two chips. The
-practical limit today is host memory for the lowering (about 60 GB for that case).
+vectors from DRAM (`--tabstream`, see the [tutorial](tutorial.md)). The 8.66 M-cell motorbike runs on two chips, and the
+65.33 M-cell `occDrivAer` mesh runs across all 32 chips of one Blackhole Galaxy. Parallel lowering (`--workers`) cuts
+lowering time and host memory on multi-chip runs.
 
 **Why does a 2-chip run give slightly different residuals than a 1-chip run?**
 fp32 addition is not associative, and a different partition sums in a different order. Each partition gives the same

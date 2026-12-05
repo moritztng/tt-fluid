@@ -422,7 +422,7 @@ def _amg_joint(A, x, b, c, M, maxit):
 def _amg_fcg1(A, x, b, c, M, maxit):
     """Notay FCG(1) (truncated flexible CG, m=1) for nonsymmetric cycles (fine=post, l1=post, coarse=post):
     A-orthogonalises each preconditioned direction against the previous search direction using only 4 loop-carried
-    vectors (X, R, P, W — q is consumed in the same iteration before M finishes) and 2 joint reductions per iteration
+    vectors (X, R, P, W; q is consumed in the same iteration before M finishes) and 2 joint reductions per iteration
     ((p.q, p.r) and (|r|, w.q), fused as red2 under Machine(joint_red=True)). Exact for SPD M and avoids orthogonality
     loss when M is nonsymmetric."""
     tr = x.tr

@@ -116,7 +116,7 @@ def _octant_runcopy(dl, sl, loc, slot, nslot, T, L_ext, rmin_list=(4, 6, 8)):
     literal-0 if padding; actually real lanes are dense 0..n_k-1, and octants past n_k are skipped).
     Run-copy: maximal runs of length >= rmin where sl[i] == sl[i-1] + 1 and BOTH are local.
     Wait: a dense tile has 1024 lanes; halo/boundary lanes in the local dense table hold `0` (overwritten by
-    sparse patch) — so for run-copy we can EITHER treat non-local lanes as breaks (exact) OR check how
+    sparse patch), so for run-copy we can EITHER treat non-local lanes as breaks (exact) OR check how
     many breaks come from boundary/halo lanes! Here we treat non-local lanes as breaks (conservative, exact),
     while encoding non-local lanes as literal 0 inside the literal-gather stream (same as DENSE).
     """
@@ -350,7 +350,7 @@ def _core_worker(c):
         ht2 = int(len(np.unique(lane[d1] >> 10))) if d1.any() else 0
         ht3 = int(len(np.unique(lane[d2] >> 10))) if d2.any() else 0
 
-        # Slot extents L_k (using slot_face/slot_dir — identical counts per cell, so same L_k!)
+        # Slot extents L_k (using slot_face/slot_dir: identical counts per cell, so same L_k!)
         ext = [int(dl[slot_face == k].max() >> 10) + 1 if (slot_face == k).any() else 0 for k in range(nslot)]
 
         rec = dict(
