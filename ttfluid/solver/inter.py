@@ -751,6 +751,8 @@ class InterFoam(PimpleFoam):
 
     def before_momentum(self, rDeltaT):
         """alpha with the current flux, then the mass flux and the mixture properties of the new alpha."""
+        self._alpha_grad = None
+        self._alpha_grad_pair = None
         self._ff_cache = None
         self._piso_cache = None
         n = self.nAlphaSubCycles         # alphaEqnSubCycle.H: n steps of deltaT / n with the one flux, rhoPhi their mean
