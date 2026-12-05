@@ -186,7 +186,8 @@ class Cache:
             if m.nbytes:
                 a = np.frombuffer(m, np.uint8)
                 n = len(a) // 4096
-                u = np.r_[a[:n * 4096].reshape(n, 4096).any(1), a[n * 4096:].any() if len(a) > n * 4096 else np.zeros(0, bool)]
+                head = a[:n * 4096].view(np.uint64).reshape(n, 512).any(1) if n else np.zeros(0, bool)
+                u = np.r_[head, a[n * 4096:].any()] if len(a) > n * 4096 else head
                 used_list.append(u)
                 need += int(u.sum()) * 4096
             else:

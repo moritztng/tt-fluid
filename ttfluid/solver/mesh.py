@@ -4,7 +4,9 @@ Geometry follows OpenFOAM's primitiveMesh (face centres/areas by triangle fan ar
 centres/volumes by face pyramids around the face-centre average) and surfaceInterpolation (weights, deltaCoeffs,
 non-orthogonal correction), so a solver built on it discretises exactly what simpleFoam discretises.
 """
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 
 import numpy as np
@@ -110,6 +112,56 @@ def make_cyclic(a, b, C):
     return c
 
 
+def _face_chunk(points, flat, offs, idx, k, Cf, Sf, lo, hi):
+    sl = slice(lo, hi) if idx is None else idx[lo:hi]
+    m = hi - lo
+    if idx is None:
+        p_idx = flat[lo * k:hi * k].reshape(m, k)
+    else:
+        p_idx = flat[offs[sl][:, None] + np.arange(k)]
+    pts = points[p_idx]  # (m, k, 3) - cache-blocked chunk
+    if k == 3:
+        p0, p1, p2 = pts[:, 0], pts[:, 1], pts[:, 2]
+        Cf[sl] = (1.0 / 3.0) * (p0 + p1 + p2)
+        e1 = p1 - p0
+        e2 = p2 - p0
+        Sf_s = np.empty((m, 3))
+        Sf_s[:, 0] = 0.5 * (e1[:, 1] * e2[:, 2] - e1[:, 2] * e2[:, 1])
+        Sf_s[:, 1] = 0.5 * (e1[:, 2] * e2[:, 0] - e1[:, 0] * e2[:, 2])
+        Sf_s[:, 2] = 0.5 * (e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0])
+        Sf[sl] = Sf_s
+        return
+    fc = pts[:, 0].copy()
+    for i in range(1, k):
+        fc += pts[:, i]
+    fc /= k
+    sumN = np.zeros((m, 3))
+    sumA = np.zeros(m)
+    sumAc = np.zeros((m, 3))
+    e1 = np.empty((m, 3))
+    e2 = np.empty((m, 3))
+    n_vec = np.empty((m, 3))
+    c_vec = np.empty((m, 3))
+    for i in range(k):
+        this = pts[:, i]
+        nxt = pts[:, 0 if i + 1 == k else i + 1]
+        np.add(this, nxt, out=c_vec)
+        c_vec += fc
+        np.subtract(nxt, this, out=e1)
+        np.subtract(fc, this, out=e2)
+        n_vec[:, 0] = e1[:, 1] * e2[:, 2] - e1[:, 2] * e2[:, 1]
+        n_vec[:, 1] = e1[:, 2] * e2[:, 0] - e1[:, 0] * e2[:, 2]
+        n_vec[:, 2] = e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]
+        a = np.sqrt(n_vec[:, 0] * n_vec[:, 0] + n_vec[:, 1] * n_vec[:, 1] + n_vec[:, 2] * n_vec[:, 2])
+        sumN += n_vec
+        sumA += a
+        c_vec *= a[:, None]
+        sumAc += c_vec
+    ok = sumA >= ROOTVSMALL
+    Cf[sl] = np.where(ok[:, None], (1.0 / 3.0) * sumAc / np.where(ok, sumA, 1)[:, None], fc)
+    Sf[sl] = np.where(ok[:, None], 0.5 * sumN, 0.0)
+
+
 def face_geometry(points, offs, flat):
     """Face centres and area vectors, operation-for-operation as primitiveMeshTools::makeFaceCentresAndAreas
     (so the results are bitwise OpenFOAM's: summation order and constant placement matter for round-off)."""
@@ -117,54 +169,60 @@ def face_geometry(points, offs, flat):
     sizes = np.diff(offs)
     Cf = np.empty((nf, 3))
     Sf = np.empty((nf, 3))
-    for k in np.unique(sizes):
-        idx = np.nonzero(sizes == k)[0]
-        pts = points[flat[offs[idx][:, None] + np.arange(k)]]  # (m, k, 3)
-        if k == 3:
-            Cf[idx] = (1.0 / 3.0) * (pts[:, 0] + pts[:, 1] + pts[:, 2])
-            Sf[idx] = 0.5 * np.cross(pts[:, 1] - pts[:, 0], pts[:, 2] - pts[:, 0])
-            continue
-        fc = pts[:, 0].copy()
-        for i in range(1, k):
-            fc += pts[:, i]
-        fc /= k
-        sumN = np.zeros((len(idx), 3))
-        sumA = np.zeros(len(idx))
-        sumAc = np.zeros((len(idx), 3))
-        for i in range(k):
-            this, nxt = pts[:, i], pts[:, (i + 1) % k]
-            c = this + nxt + fc
-            n = np.cross(nxt - this, fc - this)
-            a = _mag(n)
-            sumN += n
-            sumA += a
-            sumAc += a[:, None] * c
-        ok = sumA >= ROOTVSMALL
-        Cf[idx] = np.where(ok[:, None], (1.0 / 3.0) * sumAc / np.where(ok, sumA, 1)[:, None], fc)
-        Sf[idx] = np.where(ok[:, None], 0.5 * sumN, 0.0)
+    if not nf:
+        return Cf, Sf
+    kmin, kmax = int(sizes.min()), int(sizes.max())
+    ks = [kmin] if kmin == kmax else np.unique(sizes)
+    chunk = 32768
+    tasks = []
+    for k in ks:
+        k = int(k)
+        if kmin == kmax:
+            idx, m = None, nf
+        else:
+            idx = np.nonzero(sizes == k)[0]
+            m = len(idx)
+        for lo in range(0, m, chunk):
+            tasks.append((idx, k, lo, min(lo + chunk, m)))
+    nw = max(1, min(4, int(os.environ.get("OMP_NUM_THREADS", 4))))
+    if len(tasks) > 1 and nw > 1:
+        with ThreadPoolExecutor(min(nw, len(tasks))) as ex:
+            list(ex.map(lambda t: _face_chunk(points, flat, offs, t[0], t[1], Cf, Sf, t[2], t[3]), tasks))
+    else:
+        for t in tasks:
+            _face_chunk(points, flat, offs, t[0], t[1], Cf, Sf, t[2], t[3])
     return Cf, Sf
 
 
 def cell_geometry(nCells, owner, neighbour, Cf, Sf):
     """Cell centres and volumes, as primitiveMeshTools::makeCellCentresAndVols (owner pass, then neighbour pass;
-    np.add.at applies its updates sequentially in index order, like the C++ loops)."""
+    single concatenated np.bincount applies updates sequentially in index order, bitwise identical to np.add.at)."""
     nInt = len(neighbour)
-    nFacesPerCell = np.bincount(owner, minlength=nCells) + np.bincount(neighbour, minlength=nCells)
-    cEst = np.zeros((nCells, 3))
-    np.add.at(cEst, owner, Cf)
-    np.add.at(cEst, neighbour, Cf[:nInt])
+    nO = len(owner)
+    all_c = np.concatenate((owner, neighbour))
+    nFacesPerCell = np.bincount(all_c, minlength=nCells)
+    cEst = np.empty((nCells, 3))
+    w = np.empty(len(all_c), np.float64)
+    for j in range(3):
+        w[:nO] = Cf[:, j]
+        w[nO:] = Cf[:nInt, j]
+        cEst[:, j] = np.bincount(all_c, weights=w, minlength=nCells)
     cEst /= nFacesPerCell[:, None]
 
-    pyrO = _dot(Sf, Cf - cEst[owner])
-    pyrN = _dot(Sf[:nInt], cEst[neighbour] - Cf[:nInt])
-    pcO = (3.0 / 4.0) * Cf + (1.0 / 4.0) * cEst[owner]
-    pcN = (3.0 / 4.0) * Cf[:nInt] + (1.0 / 4.0) * cEst[neighbour]
-    C = np.zeros((nCells, 3))
-    V = np.zeros(nCells)
-    np.add.at(C, owner, pyrO[:, None] * pcO)
-    np.add.at(V, owner, pyrO)
-    np.add.at(C, neighbour, pyrN[:, None] * pcN)
-    np.add.at(V, neighbour, pyrN)
+    cEstO = cEst[owner]
+    cEstN = cEst[neighbour]
+    pyrO = _dot(Sf, Cf - cEstO)
+    pyrN = _dot(Sf[:nInt], cEstN - Cf[:nInt])
+    pcO = (3.0 / 4.0) * Cf + (1.0 / 4.0) * cEstO
+    pcN = (3.0 / 4.0) * Cf[:nInt] + (1.0 / 4.0) * cEstN
+    w[:nO] = pyrO
+    w[nO:] = pyrN
+    V = np.bincount(all_c, weights=w, minlength=nCells)
+    C = np.empty((nCells, 3))
+    for j in range(3):
+        np.multiply(pyrO, pcO[:, j], out=w[:nO])
+        np.multiply(pyrN, pcN[:, j], out=w[nO:])
+        C[:, j] = np.bincount(all_c, weights=w, minlength=nCells)
     ok = np.abs(V) > VSMALL
     C = np.where(ok[:, None], C / np.where(ok, V, 1)[:, None], cEst)
     return C, V * (1.0 / 3.0)
@@ -203,19 +261,23 @@ class Mesh:
         # surfaceInterpolation / basicFvGeometryScheme, same operation order
         self.magSf = _mag(self.Sf)
         nHat = self.Sf / self.magSf[:, None]
-        dOwn = np.abs(_dot(self.Sf, self.Cf - self.C[o]))
-        dNei = np.abs(_dot(self.Sf, self.C[n] - self.Cf))
+        Co = self.C[o]
+        Cn = self.C[n]
+        dOwn = np.abs(_dot(self.Sf, self.Cf - Co))
+        dNei = np.abs(_dot(self.Sf, Cn - self.Cf))
         self.weights = dNei / (dOwn + dNei)
-        delta = self.C[n] - self.C[o]
+        delta = Cn - Co
         self.delta = delta
-        self.deltaCoeffs = 1.0 / _mag(delta)
+        magDelta = _mag(delta)
+        self.deltaCoeffs = 1.0 / magDelta
         nd = _dot(nHat, delta)
-        self.nonOrthDeltaCoeffs = 1.0 / np.maximum(nd, 0.05 * _mag(delta))
+        self.nonOrthDeltaCoeffs = 1.0 / np.maximum(nd, 0.05 * magDelta)
         self.nonOrthCorrectionVectors = nHat - delta * self.nonOrthDeltaCoeffs[:, None]
 
         # boundary patches (empty patches carry no faces in the finite-volume system)
+        boundary_entries = foamio.read_boundary(pm / "boundary")
         self.patches = []
-        for name, d in foamio.read_boundary(pm / "boundary"):
+        for name, d in boundary_entries:
             p = Patch(name, d["type"], d["startFace"], d["nFaces"], dict=d)
             s = slice(p.start, p.start + p.size)
             if p.type == "empty":
@@ -246,7 +308,7 @@ class Mesh:
 
         # solution directions: a direction is solved unless every face normal in it belongs to an empty patch
         emptyDirs = np.zeros(3)
-        for name, d in foamio.read_boundary(pm / "boundary"):
+        for name, d in boundary_entries:
             if d["type"] == "empty":
                 s = slice(d["startFace"], d["startFace"] + d["nFaces"])
                 emptyDirs += np.abs(Sf[s]).sum(0)

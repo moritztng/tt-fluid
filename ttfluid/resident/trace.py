@@ -17,9 +17,9 @@ Running the solver's numpy code on `T` operands records a linear program of thre
 
 The algorithm stays written once, in solver/ttcfd: the trace is what it does, in its own operation order.
 """
-import hashlib
 import numbers
 import sys
+import zlib
 
 import numpy as np
 
@@ -58,6 +58,7 @@ class Tracer:
         self.space = []             # space of every register
         self._imm = {}
         self._const = {}
+        self._const_crc = {}
         self._label = 0
         self.trips = {}             # loop label -> typical passes (placement hint only, see Machine._place)
         self.index_space = {}       # id(index array) -> Space of the gather result
@@ -94,14 +95,24 @@ class Tracer:
     def const(self, values, space):
         v = np.ascontiguousarray(values, self.dtype).ravel()
         assert v.size == space.n, (v.size, space)
-        if v.size and np.all(v == v[0]) and not np.signbit(v[0]):
+        if v.size and not np.signbit(v[0]) and (v.size == 1 or (v[0] == v[1] and v[0] == v[-1] and bool(np.all(v == v[0])))):
             return self.imm(v[0])
-        key = (space.name, hashlib.blake2b(v.view(np.uint8), digest_size=16).digest())
-        if key not in self._const:
-            r = self.reg(space)
-            self.code.append(("const", r, v))
-            self._const[key] = r
-        return self._const[key]
+        raw = v.view(np.uint8)
+        key = (space.name, zlib.crc32(raw))
+        bucket = self._const_crc.get(key)
+        if bucket is not None:
+            for r, existing in bucket:
+                if np.array_equal(raw, existing.view(np.uint8)):
+                    return r
+        if v.base is not None:
+            v = v.copy()
+        r = self.reg(space)
+        self.code.append(("const", r, v))
+        if bucket is None:
+            self._const_crc[key] = [(r, v)]
+        else:
+            bucket.append((r, v))
+        return r
 
     def ew(self, op, *args):
         sp = [self.space[a] for a in args]
@@ -227,11 +238,13 @@ class T:
             # leading axis is this space (numpy aligns from the right: only when the ranks say so)
             if x.ndim == len(self.shape) or x.ndim > self.c.ndim:
                 c = _obj(x.shape[1:])
-                # one transposing pass, then a contiguous column per constant (a strided column copy each was
-                # 29 % of a 65M chip's trace)
-                xt = np.ascontiguousarray(np.moveaxis(x, 0, -1), tr.dtype) if x.ndim > 1 else x
-                for idx in np.ndindex(*x.shape[1:]):
-                    c[idx] = tr.const(xt[idx].copy() if x.ndim > 1 else x, sp)
+                # one transposing pass, then a contiguous column per constant (const() copies only on a miss)
+                if x.ndim == 2 and x.shape[1] == 1:
+                    c[0] = tr.const(x[:, 0], sp)
+                else:
+                    xt = np.ascontiguousarray(np.moveaxis(x, 0, -1), tr.dtype) if x.ndim > 1 else x
+                    for idx in np.ndindex(*x.shape[1:]):
+                        c[idx] = tr.const(xt[idx] if x.ndim > 1 else x, sp)
                 return sp, c
         # no leading axis: trailing constants (immediates)
         c = _obj(x.shape)

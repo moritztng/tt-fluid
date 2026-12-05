@@ -698,7 +698,8 @@ def _used_pages(arr):
     """Which 4-KB blocks of np.save's file of arr hold a non-zero byte, the first (it has the header) left out."""
     b = np.ascontiguousarray(arr).reshape(-1).view(np.uint8)[PAGE - len(_npy_head(arr)):]
     n = len(b) // PAGE
-    return np.r_[b[:n * PAGE].reshape(n, PAGE).any(1), b[n * PAGE:].any() if len(b) > n * PAGE else np.zeros(0, bool)]
+    head = b[:n * PAGE].view(np.uint64).reshape(n, PAGE // 8).any(1) if n else np.zeros(0, bool)
+    return np.r_[head, b[n * PAGE:].any()] if len(b) > n * PAGE else head
 
 
 def _save_sparse(f, arr, used=None):
