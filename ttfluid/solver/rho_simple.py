@@ -175,7 +175,12 @@ class RhoSimpleFoam(SimpleFoam):
         return self.ops.interp(cells, patches), cells, patches
 
     def _flux(self, v, vb):
-        return self.ops.interp(self.rho, self.rho_b) * self.ops.flux(v, vb)
+        rhof = self.ops.interp(self.rho, self.rho_b)
+        vf = self.ops.flux(v, vb)
+        out = rhof * vf
+        if self.transonic:
+            self._last_flux = (out, rhof, vf)
+        return out
 
     def _phid(self, phiHbyA):
         """transonic: phid = interpolate(psi) / interpolate(rho) phiHbyA carries p in the pressure equation, and
@@ -183,7 +188,13 @@ class RhoSimpleFoam(SimpleFoam):
         if not self.transonic:
             return None
         ops, th, p0 = self.ops, self.thermo, self.p_offset
-        per_rho = ops.per(phiHbyA, ops.interp(self.rho, self.rho_b))
+        last = getattr(self, "_last_flux", None)
+        self._last_flux = None
+        if last is not None and phiHbyA is last[0]:
+            per_rho = last[2]
+        else:
+            rhof = last[1] if last is not None else ops.interp(self.rho, self.rho_b)
+            per_rho = ops.per(phiHbyA, rhof)
         psip = ops.interp(th.psi * (th.p.internal + p0), {k: v * (th.p.bc[k].value + p0) for k, v in th.psi_b.items()})
         return ops.interp(th.psi, th.psi_b) * per_rho, psip * per_rho
 
