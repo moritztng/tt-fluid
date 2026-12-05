@@ -14,10 +14,10 @@ Use the `ttfluid` CLI to validate OpenFOAM cases, check Tenstorrent hardware hea
 | `ttfluid schema [CMD] --json` | Machine-readable CLI schema, supported solvers, turbulence models, BCs, and exit codes |
 | `ttfluid --help-json` | Alias for `ttfluid schema --json` |
 | `ttfluid doctor --json` | Check Python packages, Tenstorrent sysfs visibility and AICLK MHz, and optional OpenFOAM tools |
-| `ttfluid validate CASE --json` | Zero-compute OpenFOAM case validator with file/key fix hints and `--chips`/`--arch` profile recommendation |
+| `ttfluid validate CASE --json` | Zero-compute OpenFOAM case validator with file/key fix hints, structured unread-key warnings (`code`, `file`, `key`, `value`, `why`, `fix`), and `--chips`/`--arch` profile recommendation |
 | `ttfluid inspect CASE --json` | Mesh stats, solver, time directories, written fields, force/Cd/Cl history, and ParaView `.foam` status |
-| `ttfluid check CASE [-n N] [--write DIR] [--resume] --json` | Run on CPU emulator (no hardware required); `--preflight` runs zero-compute validation |
-| `ttfluid run CASE [-n N] [--arch bh\|bh12\|wh] [--chips K] [--write DIR] [--resume] --json` | Run on Tenstorrent hardware (pass runner flags after `--`) |
+| `ttfluid check CASE [-n N] [--profile auto\|sram\|dram-amg] [--arch auto\|bh\|bh12\|wh] [--show-plan] [--write DIR] [--resume] --json` | Run on CPU emulator (no hardware required); `--preflight` runs zero-compute validation; `--show-plan` prints resolved plan and exits 0 |
+| `ttfluid run CASE [-n N] [--profile auto\|sram\|dram-amg] [--arch auto\|bh\|bh12\|wh] [--chips K] [--show-plan] [--write DIR] [--resume] --json` | Run on Tenstorrent hardware with auto-profile (`sram <= 50k` cells/chip, else `dram-amg`), read-only sysfs auto-arch, auto `forceCoeffs` detection, and instant divergence triage on exit code `5` (explicit `-- <runner flags>` override profile defaults) |
 | `ttfluid status [DIR] --json` | Read `.ttfluid_receipt.json` and `ttfluid_runs.jsonl` for residuals, forces, verdict, and resume command |
 
 ## Unified JSON Envelope
@@ -48,7 +48,8 @@ Usage errors, bad flags, missing cases, unsupported features, divergence, and un
 ## Workflow
 
 1. Run `ttfluid doctor --json` to verify `numpy`/`scipy` and check whether Tenstorrent cards and `ttnn`/`torch` are available. Never assume hardware is ready without checking `data.tenstorrent`.
-2. Run `ttfluid validate <CASE> --json` before running any solve. If `exit_code == 3`, apply the exact hints in `data.issues` and re-validate.
-3. Run a short CPU emulator check with `ttfluid check <CASE> -n 5 --write <OUT_DIR> --json` to verify residuals (`data.residuals`) and ParaView `.foam` stub generation (`data.foam_file`).
-4. For Tenstorrent hardware runs, verify `AICLK >= 1300 MHz` on Blackhole cards (`data.tenstorrent.cards[].aiclk_mhz`), follow `data.recommended_profile` from `validate`, and pass `--resume` for idempotent re-runs using `.ttfluid_receipt.json`.
-5. Use `ttfluid status <OUT_DIR> --json` and `ttfluid inspect <OUT_DIR> --json` to read residuals, forces (`Cd`/`Cl`), and the ParaView handoff command (`paraview <OUT_DIR>/<case_name>.foam`).
+2. Run `ttfluid validate <CASE> --json` before running any solve. If `exit_code == 3`, apply the exact hints in `data.issues` and re-validate. Review structured `warnings` (`data.unread_keys`) so unread or ignored OpenFOAM dictionary entries never surprise you.
+3. Preview the execution plan with `ttfluid run <CASE> -n 100 --profile auto --show-plan --json` (`verdict.status == "plan"`, exit `0`) to confirm `profile` (`sram` vs `dram-amg`), auto-detected `arch`, `forces_object`, `memory_estimate`, and resolved `runner_flags`.
+4. Run a short CPU emulator check with `ttfluid check <CASE> -n 5 --write <OUT_DIR> --json` to verify residuals (`data.residuals`) and ParaView `.foam` stub generation (`data.foam_file`).
+5. For Tenstorrent hardware runs, verify `AICLK >= 1300 MHz` on Blackhole cards (`data.tenstorrent.cards[].aiclk_mhz`), rely on `--profile auto` (or explicit `--profile sram|dram-amg`), and pass `--resume` for idempotent re-runs using `.ttfluid_receipt.json`. If a run diverges (`exit_code == 5`), inspect `verdict.triage` (`failing_iteration`, `non_finite_fields`, `last_finite_jump`, `hints`) and apply `next_actions`.
+6. Use `ttfluid status <OUT_DIR> --json` and `ttfluid inspect <OUT_DIR> --json` to read residuals, forces (`Cd`/`Cl`), and the ParaView handoff command (`paraview <OUT_DIR>/<case_name>.foam`).

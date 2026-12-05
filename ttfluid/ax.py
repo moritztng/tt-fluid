@@ -42,9 +42,9 @@ ENVELOPE_SCHEMA = {
     "command": "string: subcommand name (validate, doctor, inspect, run, check, status, schema, cli)",
     "exit_code": "integer: deterministic exit code (0, 2, 3, 4, 5, 6)",
     "data": "object: command-specific structured payload",
-    "verdict": "object: {status: string, summary: string} machine-readable outcome",
+    "verdict": "object: {status: string, summary: string, triage?: object} machine-readable outcome",
     "next_actions": "array[string]: concrete follow-up commands or fixes",
-    "warnings": "array[string]: non-fatal warnings",
+    "warnings": "array[string|object]: non-fatal warnings (structured {code, file, key, value, why, fix} or string)",
     "error": "object|null: {code: string, message: string, details?: any} on failure",
 }
 
@@ -195,6 +195,7 @@ def capability_matrix():
             | set(supported.FVOPTIONS_INCOMPRESSIBLE)
         ),
         "architectures": ["bh", "bh12", "wh"],
+        "profiles": ["auto", "sram", "dram-amg"],
         "chip_counts": [1, 2, 4, 8, 16, 32],
     }
 
@@ -298,13 +299,15 @@ def read_runs_jsonl(path):
     return rows
 
 
-def receipt_matches(receipt, *, command, case, iterations, arch, chips):
+def receipt_matches(receipt, *, command, case, iterations, arch, chips, profile=None):
     """Return True if a completed receipt matches the requested run parameters."""
     if not isinstance(receipt, dict):
         return False
     if not receipt.get("ok"):
         return False
     if receipt.get("status") not in ("converged", "completed", "ok"):
+        return False
+    if profile is not None and receipt.get("profile") is not None and receipt.get("profile") != profile:
         return False
     return (
         receipt.get("command") == command
