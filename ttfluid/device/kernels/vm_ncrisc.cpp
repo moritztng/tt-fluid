@@ -57,7 +57,7 @@ enum : uint32_t { W_NDONE = 1000, W_ABORT = 1004, W_CDONE = 1008, NH = 32 };   /
 
 // hsplit: BRISC sends a halo to receivers [0, h), NCRISC to [h, nrecv); h splits the values about in half. t = the
 // halo section [nrecv, (core, off, n, lanes...)...]
-static inline uint32_t hsplit_at(const uint32_t* t) {
+static __attribute__((noinline, optimize("Os"))) uint32_t hsplit_at(const uint32_t* t) {
     const uint32_t nr = t[0];
     uint32_t total = 0, p = 1;
     for (uint32_t r = 0; r < nr; ++r) {
@@ -273,7 +273,8 @@ void kernel_main() {
 #endif
         const uint32_t** sp = sp_[b];
         uint32_t* sn = sn_[b];
-        const uint32_t base = T[qi];
+        const uint32_t base_raw = T[qi], base = base_raw & 0x7fffffffu;
+        const bool pinned = (base_raw >> 31) != 0;
 #ifdef CFD_WIDE
         const uint32_t* H = T + qi + 2;   // CFD_WIDE: whole-word offsets
 #else
@@ -281,10 +282,15 @@ void kernel_main() {
 #endif
         for (uint32_t k = 0; k < ns; ++k) {
             const uint32_t j = k * tm + t;
-            const uint32_t a = t < tm ? base + H[j] : 0, n = t < tm ? H[j + 1] - H[j] : 0;
+            const uint32_t n = t < tm ? H[j + 1] - H[j] : 0;
             sn[k] = n;
             if (!n) {
                 sp[k] = nullptr;
+                continue;
+            }
+            const uint32_t a = base + H[j];
+            if (pinned) {
+                sp[k] = T + a;
                 continue;
             }
             uint32_t o = (core * TBP * 1024 + a) * 4;
@@ -542,7 +548,7 @@ void kernel_main() {
         }
     };
 
-    auto fail = [&](uint32_t why) {
+    auto fail = [&](uint32_t why) __attribute__((noinline, cold)) {
         if (hdr[32] == 0) {
             hdr[32] = why;
             hdr[33] = pc;
@@ -574,7 +580,19 @@ void kernel_main() {
     // Dispatch a 1,024-lane dense gather across up to 5 RISCs (NCRISC, BRISC, UNPACK, MATH, PACK) with disjoint
     // contiguous lane slices; waits for every active helper before returning so halo/zero overlays stay bit-exact.
     auto dense_tile = [&](const uint32_t* gs, const uint16_t* ix, uint32_t* o,
-                          uint32_t nN, uint32_t nB, uint32_t nU, uint32_t nM, uint32_t nP) __attribute__((noinline)) -> bool {
+                          uint32_t nN, uint32_t nB, uint32_t nU, uint32_t nM, uint32_t nP, uint32_t hw1 = (64u << 16), bool last = false) __attribute__((noinline)) -> bool {
+        const bool dz = ((hw1 >> 30) & 1) != 0;
+        if (last) {
+            const uint32_t n16 = (hw1 >> 16) & 0x7fu;
+            if (n16 && n16 < 64u) {
+                const uint32_t q16 = (n16 * 13u) >> 6;
+                nB = nU = nM = nP = q16 * 16u;
+                nN = (n16 - 4u * q16) * 16u;
+            }
+        }
+        const uint32_t zpos = ((hw1 >> 29) & 1) ? (NT * 1024u - 1u) : 1023u;
+        uint32_t zsav = 0;
+        if (dz) { zsav = gs[zpos]; const_cast<uint32_t*>(gs)[zpos] = 0; }
         uint32_t off = nN;
 #ifdef CFD_BMBOX
         if (nB) {
@@ -637,6 +655,7 @@ void kernel_main() {
 #ifdef CFD_DMP_P
         if (nP && !WAIT_UNTIL(S[D_PDONE] == pseq, 24)) return false;
 #endif
+        if (dz) const_cast<uint32_t*>(gs)[zpos] = zsav;
         return true;
     };
 #endif
@@ -800,8 +819,9 @@ void kernel_main() {
                     const uint32_t gt = (w >> 16) & 0xff;
                     uint32_t gowe = gt ? gt - 1 : 0;
 #endif
+                    const bool pinned_g = (T[q0] >> 31) != 0;
                     for (uint32_t t = 0; t < tm; ++t) {
-                        noc_async_read_barrier();   // tile t's tables (and the last flush of tile t - 1)
+                        if (!pinned_g) noc_async_read_barrier();   // tile t's tables (and the last flush of tile t - 1)
                         sp = sp_[t & 1], sn = sn_[t & 1];
                         if (t + 1 < tm) load_tile(q0, 2 * nparts + 1, t + 1, (t + 1) & 1, tm);
                         uint32_t* const dt = dst + WT * t;   // CFD_WIDE: entries carry the lane within tile t
@@ -829,7 +849,7 @@ void kernel_main() {
 #endif
                             constexpr uint32_t dN = 1024 - dB - dU, dM = 0, dP = 0;
 #endif
-                            if (!dense_tile(gs, ix, o, dN, dB, dU, dM, dP)) { run = false; break; }
+                            if (!dense_tile(gs, ix, o, dN, dB, dU, dM, dP, T[q0 + 1], t + 1 == tm)) { run = false; break; }
                             scatter(hbuf(parts[1]), sp[1], sn[1], dt);
                             for (uint32_t e = 0; e < sn[2]; ++e) dt[sp[2][e]] = 0;
                         } else
@@ -1355,7 +1375,7 @@ void kernel_main() {
 #endif
                                     constexpr uint32_t pN = 1024 - pB - pU, pM = 0, pP = 0;
 #endif
-                                    if (!dense_tile(A + sd * 1024, reinterpret_cast<const uint16_t*>(sp[0]), pd, pN, pB, pU, pM, pP)) {
+                                    if (!dense_tile(A + sd * 1024, reinterpret_cast<const uint16_t*>(sp[0]), pd, pN, pB, pU, pM, pP, T[qi + 1], t + 1 == tm)) {
                                         run = false;
                                         break;
                                     }

@@ -31,7 +31,7 @@ DEV = HERE / "kernels"
 # per arch: worker grid, CB bytes the auto placement may use, CBs per core and the DRAM read alignment
 # (NOC_DRAM_READ_ALIGNMENT_BYTES). Blackhole on ttnn 0.68: 11x10 Tensix on p150a/p300c (`bh`), 12x10 on a
 # 120-core Blackhole Galaxy chip (`bh12`), 1.5 MB L1, 64 CBs. The L1 CB region is read from the opened device (L1_CB).
-ARCH = dict(wh=((8, 9), 1_300_000, 32, 32), bh=((11, 10), 1_370_000, 64, 64), bh12=((12, 10), 1_370_000, 64, 64))
+ARCH = dict(wh=((8, 9), 1_300_000, 32, 32), bh=((11, 10), 1_450_000, 64, 64), bh12=((12, 10), 1_450_000, 64, 64))
 ap = argparse.ArgumentParser()
 ap.add_argument("what", choices=["synth", "case"])
 ap.add_argument("n", type=int, nargs="?", default=5)
@@ -105,11 +105,12 @@ ap.add_argument("--gcache", type=int, default=-1, help="as run_vm.py: N gather t
 ap.add_argument("--icache", type=int, default=1, help="as run_vm.py: compute skips a repeated op _init (CFD_ICACHE)")
 ap.add_argument("--sched", type=int, default=3, help="as run_vm.py: 1 greedy reorder of each fused run's blocks so values die early, 2 greedy or depth-first, 3 (default) the same at min-store cut points (Machine(sched=K))")
 ap.add_argument("--dedup", type=int, default=0, help="as run_vm.py: a fused run streams each DRAM page once (1: allocate scratch tiles; 2: borrow dead L1 tiles at +0 L1)")
-ap.add_argument("--span", type=int, default=0, help="1 with --l1 N: a split gather whose window and whole residue read one "
+ap.add_argument("--span", type=int, default=None, help="1 with --l1 N: a split gather whose window and whole residue read one "
                 "DRAM-homed vector reads an L1 copy of it (one reserved L1 slot of T tiles, filled by a copy block when the vector "
                 "changes), which --tabdense then serves like any L1 vector (Machine(span=1)); 2: a served gather with an L1 destination is "
                 "one reader page too, not a block and a gather op; 3: the span shares colour 0 with the Krylov loops (no extra L1 slot; "
                 "copies inserted only outside innermost loops and coloured first); values unchanged")
+ap.add_argument("--tabpin", type=int, default=None, help="words per core of smallest streamed gather tables to pin directly in L1 (cb_tab); 0 off (bit-exact)")
 ap.add_argument("--tabdense", type=int, default=None, help="N > 0 with --tabstream: a reader-patched map with at least N local residue entries (default: 530 on --arch bh/bh12 with --tabstream, 0 otherwise; 0 disables) "
                 "per tile on a core is streamed as a dense destination-ordered uint16 index table (512 words a tile) and the reader "
                 "gathers the page in one pass with no window read (CFD_DENSE; encode.py tab_dense). The same page values. "
@@ -188,7 +189,7 @@ for k, h in [("jointred", "krylov.JOINT + Machine(joint_red=True)"), ("cg1", "kr
              ("fusepart", "Machine(fusepart=True)"), ("gsplit", "Machine(gsplit=True)"), ("wplace", "Machine(wplace=True)"),
              ("bcast", "Machine(bcast_run=True)"), ("bgather", "Machine(bgather=True)"), ("bscal", "Machine(bscal=True)"),
              ("bjoint", "krylov.BJOINT (pair with --jointred 1)"), ("cse", "Machine(cse_ir=1..4): value numbering over traced IR (1 basic, 2 content-id index arrays, 3 CFG/dominator-aware, 4 + pull_gather through ew DAGs), bit-exact"), ("narrow", "bf16 in-place DRAM constants (Machine(narrow=True), C_LDRH)")]:
-    ap.add_argument("--" + k, type=int, default=0, help="as run_vm.py: " + h)
+    ap.add_argument("--" + k, type=int, default=None if k in ("cse", "bscal", "jointred", "bjoint") else 0, help="as run_vm.py: " + h)
 ap.add_argument("--gtile", type=int, default=0, help="1 (with --tabstream): a gather whose next sync hands it to a tile loop that reads it "
                 "plainly posts one token per finished tile and compute waits once per pass, so the loop starts on tile 0 "
                 "while NCRISC fills the rest (encode.py gtile). Encoded into the streams: needs a lowering. Same values")
@@ -201,7 +202,7 @@ ap.add_argument("--phase", action="store_true", help="per-SIMPLE-phase device cy
 ap.add_argument("--phase-levels", action="store_true", help="--phase with the multigrid cycle's coarse levels as phases p_l1, p_l2, p_l3 "
                 "(--amg-kind matched with --amg-shape; the markers split blocks, so compare the sum with a --phase run)")
 ap.add_argument("--cap", type=int, default=32, help="as run_vm.py: scratch cap, live one-tile values per fused run")
-ap.add_argument("--lsplit", type=int, default=0, help="1: a vector that holds an L1 colour across a Krylov loop it is not used in is parked in DRAM "
+ap.add_argument("--lsplit", type=int, default=None, help="1: a vector that holds an L1 colour across a Krylov loop it is not used in is parked in DRAM "
                 "for the loop, so the loop's own vectors take the colour (Machine(lsplit)); 2: also a colour holder the loop touches less often than "
                 "a vector it left in DRAM (the solve's own solution register). Data movement only: same values. Needs a lowering")
 ap.add_argument("--gsmin", type=float, default=0.0, help="F > 0: a gather map is split into a shifted block plus a patch of the rest only if its commonest shift (or its zero fill) covers at least the share F of the values the map writes; below it the gather writes every lane (Machine(gsmin=F)). "
@@ -210,20 +211,20 @@ ap.add_argument("--hpack", type=int, default=0, help="1 (with --sliced): a core'
                 "so a halo send list is a few long runs (Machine(hpack=True)). Changes the lane order, so reductions sum in another order: not bitwise against 0")
 ap.add_argument("--gbatch", type=int, default=0, help="1: group outer-body single-source gathers by source before halo allocation "
                 "(cuts halo slots and L1 span fills), serve pending DRAM halos and pseg patched loads from the L1 span (Machine(gbatch=True)), bit-exact")
-ap.add_argument("--tdefer", type=int, default=0, help="1: defer narrow (nt < cur_nt) outer-body vector blocks and split gathers to post in _segments "
+ap.add_argument("--tdefer", type=int, default=None, help="1: defer narrow (nt < cur_nt) outer-body vector blocks and split gathers to post in _segments "
                 "so narrow ELL tail slices / patches do not chop full-width fused runs (Machine(tdefer=True)), bit-exact")
 ap.add_argument("--span-homes", type=int, default=0, help="1: allow equal-size vectors with disjoint intra-segment spans to share a physical L1/DRAM slot "
                 "(Machine(span_homes=True); frees an L1 colour inside Krylov loops, bit-exact)")
-ap.add_argument("--kfold", type=int, default=0, help="1: a DRAM constant page that holds one bit pattern (zeros, ones, ...) is not streamed: a per-core "
+ap.add_argument("--kfold", type=int, default=None, help="1: a DRAM constant page that holds one bit pattern (zeros, ones, ...) is not streamed: a per-core "
                 "table in one more arena tile tells the reader to skip it and compute to fill the slot (Machine(kfold)). Same values. Needs a lowering")
 ap.add_argument("--kfold-broken", type=int, default=0, help="test arms of --kfold on core 0, the result has to differ: 1 a page that is not uniform "
                 "is coded as uniform, 2 every non-zero palette value is one ulp off")
-ap.add_argument("--deadpass", type=int, default=0, help="1: bitwise-exact two-range cell_mask split + whole-pass live-tile bitmap skipping dead tile-passes "
+ap.add_argument("--deadpass", type=int, default=None, help="1: bitwise-exact two-range cell_mask split + whole-pass live-tile bitmap skipping dead tile-passes "
                 "across compute, N_STREAM, and B_SINK (table in arena tile CFD_DPT). Same values. Needs a lowering")
 ap.add_argument("--deadpass-broken", type=int, default=0, help="test arms of --deadpass, the result has to differ: 1 flips one live tile bit to dead on core 0; "
                 "2 drops the masked tail tile(s) of split cell_mask loops")
-ap.add_argument("--pseg", type=int, default=0, help="as run_vm.py: a split gather joins its fused run as one reader-patched page (Machine(pseg)); 3..5 need --tabstream (mesh has no trid); 5 applies inside Krylov loops only, leaving outer-body gathers open for --span 3. Default 0 keeps the built images unchanged")
-ap.add_argument("--os", type=int, default=0, help="1: BRISC built for size (#pragma GCC optimize Os), 2: NCRISC too, for a program over the kernel config buffer")
+ap.add_argument("--pseg", type=int, default=None, help="as run_vm.py: a split gather joins its fused run as one reader-patched page (Machine(pseg)); 3..5 need --tabstream (mesh has no trid); 5 applies inside Krylov loops only, leaving outer-body gathers open for --span 3. Default 0 keeps the built images unchanged")
+ap.add_argument("--os", type=int, default=None, help="1: BRISC built for size (#pragma GCC optimize Os), 2: NCRISC too, for a program over the kernel config buffer")
 ap.add_argument("--stock-sfpu", action="store_true", help="disable Blackhole fast SFPU ops (CFD_STOCK_SFPU), for A/B comparison")
 ap.add_argument("--sfpu-break", action="store_true", help=argparse.SUPPRESS)   # broken-arm test: zero fast SFPU tile fold (CFD_BREAK_SFPU)
 ap.add_argument("--prof", action="store_true", help="census build: per-op cycles of every interpreter (CFD_PROF), means over all K x 72 cores")
@@ -267,6 +268,34 @@ if a.tsort is None and not a.from_images:
 _auto_tabdense = a.tabdense is None and not a.from_images
 if _auto_tabdense:
     a.tabdense = 530 if (a.arch in ("bh", "bh12") and a.tabstream and not a.wide) else 0
+_bh_auto = (not a.from_images) and a.arch in ("bh", "bh12")
+_bh_ts = _bh_auto and a.tabstream and not a.wide
+_auto_bjoint = (not a.from_images) and (a.bjoint is None)
+if a.cse is None:
+    a.cse = 4 if _bh_auto else 0
+if a.bscal is None:
+    a.bscal = 1 if _bh_auto else 0
+if a.jointred is None:
+    a.jointred = 1 if _bh_auto else 0
+if a.bjoint is None:
+    a.bjoint = 1 if (_bh_auto and not a.tabstream) else 0
+if a.pseg is None:
+    a.pseg = 5 if _bh_ts else 0
+if a.lsplit is None:
+    a.lsplit = 1 if _bh_ts else 0
+if a.span is None:
+    a.span = 3 if _bh_ts else 0
+if a.tdefer is None:
+    a.tdefer = 1 if _bh_ts else 0
+if a.kfold is None:
+    a.kfold = 1 if _bh_ts else 0
+if a.deadpass is None:
+    a.deadpass = 1 if _bh_ts else 0
+if a.os is None:
+    a.os = 1 if (a.bscal and a.arch in ("bh", "bh12")) else 0
+_auto_tabpin = (a.tabpin is None) and _bh_ts
+if a.tabpin is None:
+    a.tabpin = 0
 from ttfluid.lower.image import check_free  # noqa: E402
 for out in (a.images, a.save, a.mcache and not Path(a.mcache).exists() and a.mcache):
     if out:   # fail before a lowering that can take an hour, not after it
@@ -366,7 +395,7 @@ if a.floor:   # likewise: an image from before the flag is the program of --floo
     LOWER["floor"] = 1
 # flags added since: in LOWER only when not at their default, so an image or --save without them still matches
 LOWER.update({k: getattr(a, k) for k in ("cse", "dedup", "narrow", "amg", "amg_kind", "amg_shape", "amg_stack", "amg_vec", "ptiles", "lsched", "sliced", "amg_smoothed", "amg_lag",
-                                         "amg_lag_warm", "amg_depth", "amg_min_core", "amg_global", "amg_chunk", "hlate", "hre", "gtile", "vpre", "vpost", "vcoarse", "vgamma", "forces", "pseg", "lsplit", "span", "hpack", "gsmin", "gbatch", "order", "span_homes", "tdefer", "kfold", "kfold_broken", "deadpass", "deadpass_broken", "usolve", "tsolve", "ucad", "uomega", "usolve_break") if getattr(a, k) != ap.get_default(k)})
+                                         "amg_lag_warm", "amg_depth", "amg_min_core", "amg_global", "amg_chunk", "hlate", "hre", "gtile", "vpre", "vpost", "vcoarse", "vgamma", "forces", "pseg", "lsplit", "span", "hpack", "gsmin", "gbatch", "order", "span_homes", "tdefer", "kfold", "kfold_broken", "deadpass", "deadpass_broken", "usolve", "tsolve", "ucad", "uomega", "usolve_break") if getattr(a, k) != (0 if ap.get_default(k) is None else ap.get_default(k))})
 assert a.pseg < 3 or a.tabstream, "--pseg 3, 4 patch many pages per stream: the reader does that with --tabstream only"
 ELL_ORDER = slot_order(a.layout, a.order)   # of every per-slot array: the trace, the images, a state's phi
 IMG = None
@@ -415,6 +444,10 @@ if a.from_images:   # the device run from per-chip images (lower/image_dev.py): 
         a.tsort = int(IMG.shared["flags"].get("tsort", 0))
     if a.tabdense is None:
         a.tabdense = int(IMG.shared["flags"].get("tabdense", 0))
+    if not a.bscal and IMG.shared["flags"].get("bscal"):
+        a.bscal = int(IMG.shared["flags"]["bscal"])
+        if not a.os and a.arch in ("bh", "bh12"):
+            a.os = 1
     mp = m.maps
     NPL = len(getattr(mp, "plans", [None]))
     chip = lambda g: g // P
@@ -649,7 +682,7 @@ else:
         import ttfluid.resident.tabstream
         ST.methods(ttfluid.resident.tabstream, ["stream"])
         with ST("encode"):
-            E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers)
+            E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin)
 
         def fit_page(E):   # --l1 auto sizes the code ring too: it must hold the longest tile loop at once
             if a.l1 == "auto" and a.page and E.loop_pages >= a.page:
@@ -663,13 +696,22 @@ else:
             k = max(0, int((a.l1_bytes - (cb_bytes(E, full_gcache=True) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
             while True:
                 m.place(k, print)
-                E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers)
+                E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin)
                 fit_page(E)
                 cb = cb_bytes(E, full_gcache=True)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
                 if cb <= a.l1_bytes or k == 0:
                     break
                 k -= 1
+        if _auto_tabpin and E.tab_stream is not None and not ttfluid.resident.encode.WIDE:
+            _cb_now = cb_bytes(E, full_gcache=True)
+            # cb_bytes overestimates by ~6.4 KB on BH; target 1_458_000 B (safe below L1_CB=1_461_760)
+            _spare = max(0, (1_458_000 if a.arch in ("bh", "bh12") else a.l1_bytes) - _cb_now)
+            _pin_w = min(12000, _spare // 4)
+            if _pin_w >= 256:
+                a.tabpin = _pin_w
+                E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=_pin_w)
+                print("tabpin auto: %d words/core pinned in L1 (CB bytes %d)" % (_pin_w, cb_bytes(E, full_gcache=True)), flush=True)
         if a.tabdense:
             S_ = E.tab_stream
             print("tabdense %d: %d twin maps, %d of %d (core, twin) tables dense, L1 table %d words, blob %d words a core (staging %d w / %d B)" % (
