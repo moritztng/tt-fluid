@@ -564,7 +564,38 @@ class Encoded:
                     b(desc(r))
             return loop, lds, sts, dm_pos
 
+        _sp_max = {k: (int(v.max()) if len(v) else 0) for k, v in m.lay.lane.items()} if hasattr(m, "lay") and hasattr(m.lay, "lane") else {}
+        _fold_set = set(getattr(m, "fold", ()))
+        _fold_max = ((m.chip_cores - 1) if (m.red2 and m.P // m.chip_cores <= 256) else (m.P - 1))
+        _pre_set = set(getattr(m, "pre", ()))
+        def _reg_max_lane(r):
+            if r == "__anchor__":
+                return 0
+            if r in _fold_set:
+                return _fold_max
+            if isinstance(r, int) and 0 <= r < len(m.space):
+                sp = m.space[r]
+                if sp.stack:
+                    return 1024
+                if sp.name == "scalar":
+                    return 0
+                if sp.name == "scratch":
+                    return 1024 if r in _pre_set else 0
+                return _sp_max.get(sp.name, 1024)
+            return 1024
+        def _fold_is_nf1(ins):
+            if not _sp_max:
+                return False
+            uops = ins[1]
+            rds = [u[2] for u in uops if u[0] in ("ld", "lds", "rvf")]
+            ldr = [u for u in uops if u[0] == "ldr"]
+            sts = [r for _, r in ins[2]]
+            if any(vec(r) for r in rds + sts) or bool(ldr) or any(u[0] == "lds" for u in uops):
+                return False
+            return all(_reg_max_lane(r) < 256 for r in rds)
+
         def body(ins):
+            _fnf1 = 0x1000 if _fold_is_nf1(ins) else 0
             c(W(C_ACQ))
             for u in ins[1]:
                 k = u[0]
@@ -598,7 +629,7 @@ class Encoded:
                 elif k == "un":
                     c(W(C_UN[u[1]], u[2]))
                 elif k == "fold":
-                    c(W(C_FOLD, u[1]))
+                    c(W(C_FOLD, u[1]) | _fnf1)
                 else:
                     raise NotImplementedError(k)
             c(W(C_COMMIT))
