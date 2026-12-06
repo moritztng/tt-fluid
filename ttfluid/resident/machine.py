@@ -1055,8 +1055,8 @@ class _Fuser:
     """Turns a run of ew/copy IR instructions into blocks. Values are registers (an IR register's value does not
     outlive its redefinition, so a register names one value at a time)."""
 
-    def __init__(self, run, live_after, imm, nslot=NSLOT):
-        self.run, self.live_after, self.imm, self.nslot = run, live_after, imm, nslot
+    def __init__(self, run, live_after, imm, nslot=NSLOT, stacks=None):
+        self.run, self.live_after, self.imm, self.nslot, self.stacks = run, live_after, imm, nslot, stacks or {}
         self.uses = defaultdict(list)       # reg -> positions that read it
         self.defpos = defaultdict(list)
         for k, ins in enumerate(run):
@@ -1087,7 +1087,7 @@ class _Fuser:
             if r is not None and r in self.dirty and self.used_after(r, k - 1):
                 self.stores.append((s, r))
         if self.uops:
-            if not any(u[0] in ("ld", "rvf") for u in self.uops):
+            if not any(u[0] in ("ld", "lds", "rvf") for u in self.uops):
                 self.uops.insert(0, ("ld", self.nslot - 1, "__anchor__"))   # orders PACK after UNPACK's waits
             self.blocks.append(("blk", self.uops, self.stores))
         self._new()
@@ -1113,6 +1113,9 @@ class _Fuser:
     def _need(self, k, ins):
         if ins[0] == "bcast":   # read from L1 by rvf, not loaded
             return [], [], 1
+        if ins[0] == "bsum":    # read from L1 by lds, accumulator + scratch when S > 1
+            S_, _ = self.stacks[ins[2]]
+            return [], [], (2 if S_ > 1 else 1)
         op = ins[0] == "ew" and ins[2]
         args = list(dict.fromkeys(ins[3:] if ins[0] == "ew" else ins[2:3]))
         missing = [a for a in args if self._where(a) is None]
@@ -1124,6 +1127,8 @@ class _Fuser:
         return missing, args, (0 if reuse else 1) + extra
 
     def add(self, k, ins):
+        if ins[0] == "bsum" and ins[2] in self.dirty:
+            self._end(k)
         missing, args, nout = self._need(k, ins)
         free = self._free_slots(k, set(args))
         if len(missing) + nout > len(free):
@@ -1151,6 +1156,16 @@ class _Fuser:
         if ins[0] == "bcast":
             s = free.pop(0)
             self.uops.append(("rvf", s, ins[2]))
+        elif ins[0] == "bsum":
+            S_, w_ = self.stacks[ins[2]]
+            s = free.pop(0)
+            self.uops.append(("lds", s, ins[2], 0))
+            if S_ > 1:
+                t = free.pop(0)
+                for j_ in range(1, S_):
+                    self.uops.append(("lds", t, ins[2], j_ * w_))
+                    self.uops.append(("op", "add", s, s, t))
+                self.slot[t] = None
         elif ins[0] == "copy":
             a = ins[2]
             if dying:
@@ -2075,7 +2090,8 @@ class Machine:
 
         def fuse(ins_list, live):
             if ins_list:
-                mir.extend(_Fuser(list(ins_list), live, self.imm, self.nslot).finish())
+                stacks = {x[2]: self.space[x[2]].stack[1:] for x in ins_list if x[0] == "bsum"}
+                mir.extend(_Fuser(list(ins_list), live, self.imm, self.nslot, stacks=stacks).finish())
 
         def flush():
             if not run:
@@ -2089,7 +2105,7 @@ class Machine:
                 groups, S, V = [], [], []
                 for ins in run:
                     if not self.is_vec(ins[1]):      # scalars and patch vectors: one tile, run once
-                        if ins[1] in _ews_reads(V) | {x[1] for x in V}:
+                        if ins[1] in _ews_reads(V) | {x[1] for x in V} or (ins[0] == "bsum" and ins[2] in {x[1] for x in V}):
                             groups += [S, V]
                             S, V = [], []
                         S.append(ins)
@@ -2104,7 +2120,7 @@ class Machine:
                     if len(ts) > 1:
                         for x in g:
                             assert all(self.size(y) == self.size(x[1]) or self.sliced and self.size(y) >= self.loop(x)
-                                       for y in _ews_reads([x]) if self.is_vec(y)), x
+                                       for y in _ews_reads([x]) if self.is_vec(y) and x[0] != "bsum"), x
                         if self.sliced:   # a fold step reads the ops around it: consecutive runs, in order
                             for x in g:
                                 if split and split[-1] and split[-1][0] in g and self.loop(split[-1][0]) == self.loop(x):
@@ -2125,6 +2141,12 @@ class Machine:
                 continue
             op = ins[0]
             if op in ("ew", "copy"):
+                run.append(ins)
+                run_end = idx
+                continue
+            if op == "bsum":
+                if any(x[1] == ins[2] for x in run):
+                    flush()
                 run.append(ins)
                 run_end = idx
                 continue

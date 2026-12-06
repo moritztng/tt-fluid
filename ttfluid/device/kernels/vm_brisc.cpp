@@ -316,6 +316,44 @@ static __attribute__((noinline)) void cfd_fab_shut(CfdBCtx& c, WorkerToFabricEdm
 }
 #endif
 
+#if !defined(CFD_MESH) || defined(CFD_BSCAL)
+static __attribute__((noinline, optimize("Os"))) bool cfd_bscal(
+        const uint32_t* B, uint32_t& pc, volatile tt_l1_ptr uint32_t* A, volatile tt_l1_ptr uint32_t* hdr) {
+    const uint32_t end = pc + 1 + B[pc];
+    ++pc;
+    float D[8];
+    while (pc < end) {
+        const uint32_t u = B[pc++];
+        const uint32_t a = (u >> 8) & 0xf, b = (u >> 12) & 0xf, c = (u >> 16) & 0xf, d = (u >> 20) & 0xf;
+        switch (u & 0x7f) {
+            case S_LD: D[a] = fbits(A[B[pc++] * 1024]); break;
+            case S_FILL: D[a] = fbits(B[pc++]); break;
+            case S_ST: A[B[pc++] * 1024] = ubits(D[a]); break;
+            case S_ADD: D[a] = D[b] + D[c]; break;
+            case S_SUB: D[a] = D[b] - D[c]; break;
+            case S_MUL: D[a] = D[b] * D[c]; break;
+            case S_DIV: D[a] = D[b] / D[c]; break;
+            case S_MAX: D[a] = D[b] > D[c] ? D[b] : D[c]; break;
+            case S_MIN: D[a] = D[b] < D[c] ? D[b] : D[c]; break;
+            case S_WHERE: D[a] = D[b] != 0.f ? D[c] : D[d]; break;
+            case S_CPD: D[b] = D[a]; break;
+            case S_NEG: D[a] = -D[a]; break;
+            case S_ABS: D[a] = D[a] < 0.f ? -D[a] : D[a]; break;
+            case S_GTZ: D[a] = D[a] > 0.f ? 1.f : 0.f; break;
+            case S_GEZ: D[a] = D[a] >= 0.f ? 1.f : 0.f; break;
+            case S_LTZ: D[a] = D[a] < 0.f ? 1.f : 0.f; break;
+            case S_LEZ: D[a] = D[a] <= 0.f ? 1.f : 0.f; break;
+            case S_EQZ: D[a] = D[a] == 0.f ? 1.f : 0.f; break;
+            case S_NEZ: D[a] = D[a] != 0.f ? 1.f : 0.f; break;
+            case S_MAD: D[a] = D[d] + D[b] * D[c]; break;
+            case S_MSB: D[a] = D[d] - D[b] * D[c]; break;
+            default: hdr[20] = 0xBAD10000u | u; pc = end; return false;
+        }
+    }
+    return true;
+}
+#endif
+
 void kernel_main() {
 #ifdef CFD_TRACE
     const uint32_t tre_ = get_timestamp_32b();   // kernel entry: compute starts after it, a stale start from the last run before it
@@ -1309,41 +1347,10 @@ void kernel_main() {
                 if (rem && run && !wbar(29)) run = false;
                 break;
             }
-#if !defined(CFD_MESH) || defined(CFD_BSCAL)   // a mesh build carries the soft-float only with --bscal 1 (kernel config buffer)
-            case B_SCAL: {   // bscal: a scalar block on lane 0 in soft-float, the compute ops' encoding (encode.py)
-                const uint32_t end = pc + 1 + B[pc];
-                ++pc;
-                float D[8];
-                while (pc < end) {
-                    const uint32_t u = B[pc++];
-                    const uint32_t a = (u >> 8) & 0xf, b = (u >> 12) & 0xf, c = (u >> 16) & 0xf, d = (u >> 20) & 0xf;
-                    switch (u & 0x7f) {
-                        case S_LD: D[a] = fbits(A[B[pc++] * 1024]); break;
-                        case S_FILL: D[a] = fbits(B[pc++]); break;
-                        case S_ST: A[B[pc++] * 1024] = ubits(D[a]); break;
-                        case S_ADD: D[a] = D[b] + D[c]; break;
-                        case S_SUB: D[a] = D[b] - D[c]; break;
-                        case S_MUL: D[a] = D[b] * D[c]; break;
-                        case S_DIV: D[a] = D[b] / D[c]; break;
-                        case S_MAX: D[a] = D[b] > D[c] ? D[b] : D[c]; break;
-                        case S_MIN: D[a] = D[b] < D[c] ? D[b] : D[c]; break;
-                        case S_WHERE: D[a] = D[b] != 0.f ? D[c] : D[d]; break;
-                        case S_CPD: D[b] = D[a]; break;
-                        case S_NEG: D[a] = -D[a]; break;
-                        case S_ABS: D[a] = D[a] < 0.f ? -D[a] : D[a]; break;
-                        case S_GTZ: D[a] = D[a] > 0.f ? 1.f : 0.f; break;
-                        case S_GEZ: D[a] = D[a] >= 0.f ? 1.f : 0.f; break;
-                        case S_LTZ: D[a] = D[a] < 0.f ? 1.f : 0.f; break;
-                        case S_LEZ: D[a] = D[a] <= 0.f ? 1.f : 0.f; break;
-                        case S_EQZ: D[a] = D[a] == 0.f ? 1.f : 0.f; break;
-                        case S_NEZ: D[a] = D[a] != 0.f ? 1.f : 0.f; break;
-                        case S_MAD: D[a] = D[d] + D[b] * D[c]; break;
-                        case S_MSB: D[a] = D[d] - D[b] * D[c]; break;
-                        default: hdr[20] = 0xBAD10000u | u; fail(9); run = false; pc = end; break;
-                    }
-                }
+#if !defined(CFD_MESH) || defined(CFD_BSCAL)   // outlined in cfd_bscal (-Os) so --bscal 1 fits the kernel config buffer
+            case B_SCAL:
+                if (!cfd_bscal(B, pc, A, hdr)) { fail(9); run = false; }
                 break;
-            }
 #endif
             case B_PH:
 #ifdef CFD_PHASE
