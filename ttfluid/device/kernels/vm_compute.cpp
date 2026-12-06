@@ -682,7 +682,7 @@ static __attribute__((noinline)) void cfd_sfpu_div(uint32_t b, uint32_t c, uint3
 #endif
 }
 
-static __attribute__((noinline)) void cfd_sfpu_fold(uint32_t a) {
+static __attribute__((noinline)) void cfd_sfpu_fold(uint32_t a, bool nf1) {
     constexpr uint32_t FP32 = InstrModLoadStore::FP32;
     _llk_math_eltwise_binary_sfpu_start_<DST_SYNC_MODE>(a);
     ckernel::instrn_buffer[0] = TT_OP_REPLAY(0, 6, 0, 1);
@@ -692,7 +692,7 @@ static __attribute__((noinline)) void cfd_sfpu_fold(uint32_t a) {
     ckernel::instrn_buffer[0] = TT_OP_SFPADD(p_sfpu::LREG5, p_sfpu::LCONST_1, p_sfpu::LREG6, p_sfpu::LREG5, 0);
     ckernel::instrn_buffer[0] = TT_OP_SFPADD(p_sfpu::LREG0, p_sfpu::LCONST_1, p_sfpu::LREG1, p_sfpu::LREG0, 0);
     ckernel::instrn_buffer[0] = TT_OP_SFPADD(p_sfpu::LREG4, p_sfpu::LCONST_1, p_sfpu::LREG5, p_sfpu::LREG4, 0);
-#if defined(CFD_NFACES) && (CFD_NFACES == 1)
+    if (nf1) {
     // Face 0 only (rows 0..15, 256 floats): u=0 in L0..L3, u=2 in L4..L7 in ONE pass!
     ckernel::instrn_buffer[0] = TT_OP_SFPLOAD(p_sfpu::LREG0, FP32, ADDR_MOD_7, 0);
     ckernel::instrn_buffer[0] = TT_OP_SFPLOAD(p_sfpu::LREG1, FP32, ADDR_MOD_7, 4);
@@ -709,7 +709,7 @@ static __attribute__((noinline)) void cfd_sfpu_fold(uint32_t a) {
     ckernel::instrn_buffer[0] = TT_OP_SFPNOP;
     ckernel::instrn_buffer[0] = TT_OP_SFPADD(p_sfpu::LREG0, p_sfpu::LCONST_1, p_sfpu::LREG4, p_sfpu::LREG0, 0);
     ckernel::instrn_buffer[0] = TT_OP_SFPNOP;
-#else
+    } else {
     static constexpr uint8_t U[4] = {0, 2, 16, 18};
     for (uint32_t i = 0; i < 4; ++i) {
         const uint32_t u = U[i], l = u + 32u;
@@ -735,7 +735,7 @@ static __attribute__((noinline)) void cfd_sfpu_fold(uint32_t a) {
     ckernel::instrn_buffer[0] = TT_OP_SFPLOAD(p_sfpu::LREG2, FP32, ADDR_MOD_7, 16);
     ckernel::instrn_buffer[0] = TT_OP_SFPLOAD(p_sfpu::LREG3, FP32, ADDR_MOD_7, 18);
     ckernel::instrn_buffer[0] = TT_OP_REPLAY(0, 6, 0, 0);
-#endif
+    }
     for (uint32_t sh = 4; sh > 0; sh >>= 1) {
         ckernel::instrn_buffer[0] = TT_OP_SFPMOV(0, p_sfpu::LREG0, p_sfpu::LREG1, 0);
         for (uint32_t k = 0; k < sh; ++k) {
@@ -1341,7 +1341,13 @@ void kernel_main() {
             case C_ABS: MATH(({ SFI_AM(); cfd_sfpu_un(a, a, TT_OP_SFPABS(0, p_sfpu::LREG0, p_sfpu::LREG0, 1)); })); break;
             // a = b != 0 ? c : d
             case C_WHERE: MATH(({ SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st)); cfd_sfpu_where(a, b, c, d, sfpu_st); })); break;
-            case C_FOLD: MATH(({ SFI_AM(); cfd_sfpu_fold(a); })); break;
+            case C_FOLD: MATH(({ SFI_AM(); cfd_sfpu_fold(a,
+#if defined(CFD_NFACES) && (CFD_NFACES == 1)
+                true
+#else
+                (w & 0x1000u) != 0u
+#endif
+            ); })); break;
 #else
             case C_ADD: SFI(C_ADD, add_binary_tile_init()); add_binary_tile(b, c, a); break;
             case C_SUB: SFI(C_SUB, sub_binary_tile_init()); sub_binary_tile(b, c, a); break;
