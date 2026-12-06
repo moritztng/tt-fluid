@@ -705,8 +705,9 @@ else:
                 k -= 1
         if _auto_tabpin and E.tab_stream is not None and not ttfluid.resident.encode.WIDE:
             _cb_now = cb_bytes(E, full_gcache=True)
-            # cb_bytes overestimates by ~6.4 KB on BH; target 1_458_000 B (safe below L1_CB=1_461_760)
-            _spare = max(0, (1_458_000 if a.arch in ("bh", "bh12") else a.l1_bytes) - _cb_now)
+            # cb_bytes overestimates by ~6.4 KB on BH; target 1_458_000 B only when using the default BH budget
+            _tabpin_cap = 1_458_000 if (a.arch in ("bh", "bh12") and a.l1_bytes == ARCH[a.arch][1]) else a.l1_bytes
+            _spare = max(0, _tabpin_cap - _cb_now)
             _pin_w = min(12000, _spare // 4)
             if _pin_w >= 256:
                 a.tabpin = _pin_w
