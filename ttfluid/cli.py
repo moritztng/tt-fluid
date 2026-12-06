@@ -75,8 +75,9 @@ SRAM = [
 DRAM_AMG = [
     "--layout", "rcb", "--wplace", "3", "--tabstream", "--lsched", "--phase", "--sliced", "--fuse",
     "--cse", "4", "--gbatch", "1", "--hlate", "1", "--tsort", "1",
-    "--l1", "3", "--lsplit", "1", "--tabdense", "530", "--span", "3", "--span-homes", "1",
-    "--pseg", "4", "--dedup", "2", "--tdefer", "1", "--deadpass", "1", "--kfold", "1", "--gcache", "4",
+    "--l1", "auto", "--lsplit", "1", "--span", "3", "--span-homes", "1",
+    "--pseg", "4", "--dedup", "2", "--tdefer", "1", "--deadpass", "1", "--kfold", "1", "--gcache", "-1",
+    "--page", "32", "--nwin", "2560",
     "--amg", "--amg-kind", "matched", "--amg-stack", "--amg-chunk", "3",
 ]
 P300_SUBSYSTEMS = {"0x0044", "0x0045", "0x0046"}

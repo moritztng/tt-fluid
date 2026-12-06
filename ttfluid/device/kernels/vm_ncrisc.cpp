@@ -20,9 +20,7 @@
 #if defined(CFD_TGTS) || defined(CFD_DU) || defined(CFD_PU)
 #define CFD_TMBOX 1
 #endif
-#if defined(CFD_DENSE) || !defined(CFD_WIDE)
 #include "vm_gather.h"
-#endif
 
 // gather entries dest << XS | src (ttres/encode.py): 16-bit lanes, or CFD_WIDE (T > 64 tiles a core) 22-bit sources
 // and the destination lane within its tile (tabstream only: the stream walks one destination tile at a time, WT)
@@ -167,6 +165,7 @@ void kernel_main() {
     constexpr uint32_t xg = a_ncode.next_compile_time_args_offset() + 1;
     constexpr uint32_t cb_gc = get_compile_time_arg_val(xg), NGC = get_compile_time_arg_val(xg + 1);
     uint32_t gcd[NGC ? NGC : 1], gct[NGC ? NGC : 1], gcn = 0, gmiss = 0;
+    uint8_t gidx[NGC > 8 && NGC <= 255 ? 128 : 1] = {};
     // the last tile hit: consecutive values of a part mostly read one source tile, so most skip the tag search
     uint32_t gld = 0xffffffffu, glt = 0;
     const volatile uint32_t* glp = nullptr;
@@ -349,7 +348,17 @@ void kernel_main() {
                 return;
             }
             uint32_t j = 0;
-            while (j < NGC && !(gcd[j] == d && gct[j] == t)) ++j;
+            if constexpr (NGC > 8 && NGC <= 255) {
+                const uint32_t h = (t ^ d ^ (d >> 7)) & 127u;
+                const uint32_t cand = gidx[h];
+                if (cand < NGC && gcd[cand] == d && gct[cand] == t) {
+                    j = cand;
+                } else {
+                    while (j < NGC && !(gcd[j] == d && gct[j] == t)) ++j;
+                }
+            } else {
+                while (j < NGC && !(gcd[j] == d && gct[j] == t)) ++j;
+            }
             if (j == NGC) {
                 while ((gpin[gcn >> 5] >> (gcn & 31)) & 1) gcn = gcn + 1 == NGC ? 0 : gcn + 1;   // patch()'s live tile pointers
                 j = gcn;
@@ -367,6 +376,7 @@ void kernel_main() {
                 gct[j] = t;
                 ++gmiss;
             }
+            if constexpr (NGC > 8 && NGC <= 255) gidx[(t ^ d ^ (d >> 7)) & 127u] = static_cast<uint8_t>(j);
             gld = d, glt = t;
             glp = reinterpret_cast<volatile uint32_t*>(get_write_ptr(cb_gc) + j * 4096);
             *dst = glp[i & 1023];
@@ -390,20 +400,7 @@ void kernel_main() {
 #ifndef CFD_WIDE
         cfd_scatter8(src, xs, n, out);
 #else
-        uint32_t e = 0;
-        for (; e + 4 <= n; e += 4) {
-            const uint32_t x0 = xs[e], x1 = xs[e + 1], x2 = xs[e + 2], x3 = xs[e + 3];
-            const uint32_t v0 = src[x0 & XI], v1 = src[x1 & XI], v2 = src[x2 & XI], v3 = src[x3 & XI];
-            out[x0 >> XS] = v0;
-            out[x1 >> XS] = v1;
-            out[x2 >> XS] = v2;
-            out[x3 >> XS] = v3;
-        }
-        for (; e < n; ++e) {
-            const uint32_t x = xs[e];
-            out[x >> XS] = src[x & XI];
-        }
-        asm volatile("" ::: "memory");   // the page is pushed (or the tile used) after this
+        cfd_scatter8_wide(src, xs, n, out);
 #endif
     };
 #ifdef CFD_HRUN
@@ -442,6 +439,68 @@ void kernel_main() {
         // xs[e..e + 3] all are
         if constexpr (NGC != 0) {
             uint32_t e = 0, dummy;
+#ifdef CFD_WIDE
+            uint32_t pf_slot = 0xffffffffu, pf_t = 0;
+            const uint32_t gc_base = get_write_ptr(cb_gc);
+            while (e < n) {
+                const uint32_t tb = xs[e] & XT;
+                uint32_t cur_slot = 0xffffffffu;
+                const uint32_t* cp = nullptr;
+                if (pf_slot != 0xffffffffu) {
+#ifdef CFD_TRID
+                    tbar(TID_GC);
+#else
+                    noc_async_read_barrier();
+#endif
+                    gcd[pf_slot] = d;
+                    gct[pf_slot] = pf_t;
+                    ++gmiss;
+                    if constexpr (NGC > 8 && NGC <= 255) gidx[(pf_t ^ d ^ (d >> 7)) & 127u] = static_cast<uint8_t>(pf_slot);
+                    cur_slot = pf_slot;
+                    gld = d, glt = pf_t;
+                    glp = reinterpret_cast<volatile uint32_t*>(gc_base + pf_slot * 4096);
+                    cp = const_cast<const uint32_t*>(glp);
+                    pf_slot = 0xffffffffu;
+                } else {
+                    value(d, xs[e] & XI, reinterpret_cast<volatile uint32_t*>(&dummy));
+                    cp = const_cast<const uint32_t*>(glp);
+                    cur_slot = (reinterpret_cast<uint32_t>(cp) - gc_base) >> 12;
+                }
+                uint32_t e1 = e + 1;
+                while (e1 + 8 <= n && (xs[e1 + 7] & XT) == tb) e1 += 8;
+                while (e1 < n && (xs[e1] & XT) == tb) ++e1;
+                if (e1 < n && NGC >= 2) {
+                    const uint32_t t_nxt = (xs[e1] & XT) >> 10;
+                    uint32_t j = 0;
+                    if constexpr (NGC > 8 && NGC <= 255) {
+                        const uint32_t cand = gidx[(t_nxt ^ d ^ (d >> 7)) & 127u];
+                        if (cand < NGC && gcd[cand] == d && gct[cand] == t_nxt) j = cand;
+                        else while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
+                    } else {
+                        while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
+                    }
+                    if (j == NGC) {
+                        if (gcn == cur_slot) gcn = gcn + 1 == NGC ? 0 : gcn + 1;
+                        j = gcn;
+                        gcn = gcn + 1 == NGC ? 0 : gcn + 1;
+#ifdef CFD_TRID
+                        noc_async_read_set_trid(TID_GC);
+                        noc_async_read(dpage(d, t_nxt), gc_base + j * 4096, 4096);
+                        noc_async_read_set_trid(0);
+#else
+                        noc_async_read(dpage(d, t_nxt), gc_base + j * 4096, 4096);
+#endif
+                        pf_slot = j;
+                        pf_t = t_nxt;
+                    }
+                }
+                asm volatile("" ::: "memory");
+                cfd_scatter8_tile_wide(cp, xs + e, e1 - e, out);
+                e = e1;
+            }
+            asm volatile("" ::: "memory");
+            return;
+#else
             while (e < n) {
                 const uint32_t tb = xs[e] & XT;
                 value(d, xs[e] & XI, reinterpret_cast<volatile uint32_t*>(&dummy));
@@ -459,6 +518,7 @@ void kernel_main() {
             }
             asm volatile("" ::: "memory");
             return;
+#endif
         }
 #endif
         if constexpr (NGC >= NT) {
@@ -999,7 +1059,7 @@ void kernel_main() {
                                 S[T_JOB + 4 * nt] = reinterpret_cast<uint32_t>(k & 1 ? hbuf(parts[k]) : A + parts[k] * 1024);
                                 S[T_JOB + 4 * nt + 1] = reinterpret_cast<uint32_t>(sp[k] + h - d);
                                 S[T_JOB + 4 * nt + 2] = d;
-                                S[T_JOB + 4 * nt + 3] = reinterpret_cast<uint32_t>(dst);
+                                S[T_JOB + 4 * nt + 3] = reinterpret_cast<uint32_t>(dt);
                                 nk[k] = h - d;
                                 ++nt;
                             }
@@ -1316,6 +1376,8 @@ void kernel_main() {
                         const bool dn = mq_ && (T[(mq_ & 0xfffff) + 1] >> 31) && t < (mq_ >> 20);
                         if (!dn) window(d, t, sh, pg);
 #else
+                        constexpr bool dn = false;
+                        (void)dn;
                         window(d, t, sh, pg);
 #endif
 #endif
@@ -1406,9 +1468,6 @@ void kernel_main() {
 #endif
 #ifdef CFD_DENSE
                             uint32_t* const pd = const_cast<uint32_t*>(pl) + lo;   // the page's lane 0
-#else
-                            constexpr bool dn = false;
-                            (void)dn;
 #endif
 #ifdef CFD_BPATCH
                             // BRISC scatters the upper (8 - CFD_BPATCH) / 8 of every L1-source local section (vm_brisc.cpp

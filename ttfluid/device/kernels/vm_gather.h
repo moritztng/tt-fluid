@@ -119,4 +119,84 @@ static __attribute__((noinline, optimize("O3"))) void cfd_scatter8(
 #endif
     asm volatile("" ::: "memory");
 }
+#else
+#if defined(__riscv_zba)
+#define CFD_WLW(r, k)    "lw " #r ", 4*" #k "(%[xs])\n"
+#define CFD_WMK(r, k)    "and " #r ", " #r ", %[mask]\n"
+#define CFD_WSR(r, k)    "srli " #r ", " #r ", 22\n"
+#define CFD_W8_SPLIT \
+    "srli s3, t0, 22\nsrli s4, t1, 22\nsrli s5, t2, 22\nsrli s6, t3, 22\n" \
+    "srli s7, t4, 22\nsrli s8, t5, 22\nsrli s9, t6, 22\nsrli s10, s2, 22\n"
+#define CFD_W4_SPLIT \
+    "srli t4, t0, 22\nsrli t5, t1, 22\nsrli t6, t2, 22\nsrli s2, t3, 22\n"
+#endif
+
+static __attribute__((noinline, optimize("O3"))) void cfd_scatter8_wide(
+    const uint32_t* src, const uint32_t* xs, uint32_t n, uint32_t* out) {
+#if defined(__riscv_zba)
+    const uint32_t mask = 0x3fffffu;
+    const uint32_t* const end = xs + (n & ~7u);
+    if (xs != end)
+        asm volatile("1:\n" CFD_S8_V(CFD_WLW) CFD_W8_SPLIT CFD_S8_V(CFD_WMK)
+                     CFD_S8_V(CFD_ADR) CFD_S8_V(CFD_LDV) CFD_S8_D(CFD_DADR) CFD_S8_ST
+                     "addi %[xs], %[xs], 32\nbne %[xs], %[end], 1b\n"
+                     : [xs] "+r"(xs) : [src] "r"(src), [out] "r"(out), [end] "r"(end), [mask] "r"(mask) : CFD_CLOB);
+    const uint32_t* const e4 = xs + ((n & 7u) & ~3u);
+    if (xs != e4)
+        asm volatile("1:\n" CFD_S4_V(CFD_WLW) CFD_W4_SPLIT CFD_S4_V(CFD_WMK)
+                     CFD_S4_V(CFD_ADR) CFD_S4_V(CFD_LDV) CFD_S4_D(CFD_DADR) CFD_S4_ST
+                     "addi %[xs], %[xs], 16\nbne %[xs], %[e4], 1b\n"
+                     : [xs] "+r"(xs) : [src] "r"(src), [out] "r"(out), [e4] "r"(e4), [mask] "r"(mask)
+                     : "t0", "t1", "t2", "t3", "t4", "t5", "t6", "s2", "memory");
+    for (uint32_t e = n & ~3u; e < n; ++e) {
+        const uint32_t x = *xs++;
+        out[x >> 22] = src[x & 0x3fffffu];
+    }
+#else
+    uint32_t e = 0;
+    for (; e + 4 <= n; e += 4) {
+        const uint32_t x0 = xs[e], x1 = xs[e + 1], x2 = xs[e + 2], x3 = xs[e + 3];
+        const uint32_t v0 = src[x0 & 0x3fffffu], v1 = src[x1 & 0x3fffffu], v2 = src[x2 & 0x3fffffu], v3 = src[x3 & 0x3fffffu];
+        out[x0 >> 22] = v0, out[x1 >> 22] = v1, out[x2 >> 22] = v2, out[x3 >> 22] = v3;
+    }
+    for (; e < n; ++e) out[xs[e] >> 22] = src[xs[e] & 0x3fffffu];
+#endif
+    asm volatile("" ::: "memory");
+}
+
+#if defined(__riscv_zba)
+#define CFD_WANDI(r, k)  "andi " #r ", " #r ", 1023\n"
+#endif
+
+static __attribute__((noinline, optimize("O3"))) void cfd_scatter8_tile_wide(
+    const uint32_t* src, const uint32_t* xs, uint32_t n, uint32_t* out) {
+#if defined(__riscv_zba)
+    const uint32_t* const end = xs + (n & ~7u);
+    if (xs != end)
+        asm volatile("1:\n" CFD_S8_V(CFD_WLW) CFD_W8_SPLIT CFD_S8_V(CFD_WANDI)
+                     CFD_S8_V(CFD_ADR) CFD_S8_V(CFD_LDV) CFD_S8_D(CFD_DADR) CFD_S8_ST
+                     "addi %[xs], %[xs], 32\nbne %[xs], %[end], 1b\n"
+                     : [xs] "+r"(xs) : [src] "r"(src), [out] "r"(out), [end] "r"(end) : CFD_CLOB);
+    const uint32_t* const e4 = xs + ((n & 7u) & ~3u);
+    if (xs != e4)
+        asm volatile("1:\n" CFD_S4_V(CFD_WLW) CFD_W4_SPLIT CFD_S4_V(CFD_WANDI)
+                     CFD_S4_V(CFD_ADR) CFD_S4_V(CFD_LDV) CFD_S4_D(CFD_DADR) CFD_S4_ST
+                     "addi %[xs], %[xs], 16\nbne %[xs], %[e4], 1b\n"
+                     : [xs] "+r"(xs) : [src] "r"(src), [out] "r"(out), [e4] "r"(e4)
+                     : "t0", "t1", "t2", "t3", "t4", "t5", "t6", "s2", "memory");
+    for (uint32_t e = n & ~3u; e < n; ++e) {
+        const uint32_t x = *xs++;
+        out[x >> 22] = src[x & 1023u];
+    }
+#else
+    uint32_t e = 0;
+    for (; e + 4 <= n; e += 4) {
+        const uint32_t x0 = xs[e], x1 = xs[e + 1], x2 = xs[e + 2], x3 = xs[e + 3];
+        const uint32_t v0 = src[x0 & 1023u], v1 = src[x1 & 1023u], v2 = src[x2 & 1023u], v3 = src[x3 & 1023u];
+        out[x0 >> 22] = v0, out[x1 >> 22] = v1, out[x2 >> 22] = v2, out[x3 >> 22] = v3;
+    }
+    for (; e < n; ++e) out[xs[e] >> 22] = src[xs[e] & 1023u];
+#endif
+    asm volatile("" ::: "memory");
+}
 #endif

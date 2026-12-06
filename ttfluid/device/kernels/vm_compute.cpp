@@ -63,16 +63,7 @@ static __attribute__((noinline, optimize("O3"))) void cfd_tsvc_run(volatile uint
 #ifndef CFD_WIDE
         cfd_scatter8(src, xs, n, out);
 #else
-        uint32_t e = 0;
-        for (; e + 4 <= n; e += 4) {
-            const uint32_t x0 = xs[e], x1 = xs[e + 1], x2 = xs[e + 2], x3 = xs[e + 3];
-            const uint32_t v0 = src[x0 & 0xffff], v1 = src[x1 & 0xffff], v2 = src[x2 & 0xffff], v3 = src[x3 & 0xffff];
-            out[x0 >> 16] = v0;
-            out[x1 >> 16] = v1;
-            out[x2 >> 16] = v2;
-            out[x3 >> 16] = v3;
-        }
-        for (; e < n; ++e) out[xs[e] >> 16] = src[xs[e] & 0xffff];
+        cfd_scatter8_wide(src, xs, n, out);
 #endif
     }
     asm volatile("" ::: "memory");
