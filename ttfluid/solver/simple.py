@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import fvc, linsolve, supported
+from . import fvc, fvm, linsolve, supported
 from .fields import FixedFluxPressure, PressureInletOutletVelocity, VolField
 from .foamio import read_dict
 from .mesh import Mesh
@@ -311,15 +311,24 @@ class SimpleFoam:
         ops, U = self.ops, self.U
         bounded, scheme = self.case.div_scheme("div(phi,U)")
         nuf, nuc, nub = self._nuEff()
-        UEqn = ops.div(self.phi, U, scheme, bounded=bounded)       # first: building it updates the patches of U
-        if stress or self.force_hook is not None:
-            gU, gUb = ops.grad(U)
-        if self.force_hook is not None:
-            res.update(self.force_hook(self.p, gUb, nub))
-        if hasattr(ops, "sub_laplacian"):
-            ops.sub_laplacian(UEqn, nuf, U)                                 # UEqn -= laplacian, never whole
-        else:
-            UEqn -= ops.laplacian(nuf, U)
+        held_here = getattr(U, "grad_held", None) is None
+        UEqn, gU_pair = _div_with_grad(ops, self.phi, U, scheme, bounded)  # first: building it updates the patches of U
+        if (stress or self.force_hook is not None) and gU_pair is None:
+            gU_pair = ops.grad(U)
+        if gU_pair is not None:
+            gU, gUb = gU_pair
+            if held_here:
+                U.grad_held = gU_pair
+        try:
+            if self.force_hook is not None:
+                res.update(self.force_hook(self.p, gUb, nub))
+            if hasattr(ops, "sub_laplacian"):
+                ops.sub_laplacian(UEqn, nuf, U)                             # UEqn -= laplacian, never whole
+            else:
+                UEqn -= ops.laplacian(nuf, U)
+        finally:
+            if held_here and gU_pair is not None:
+                U.grad_held = None
         if stress:
             T = nuc[:, None, None] * _dev2T(gU)
             Tb = {k: nub[k][:, None, None] * _dev2T(v) for k, v in gUb.items()}
@@ -573,6 +582,30 @@ class SimpleFoam:
     def write(self, case):
         for f in self.fields():
             f.write(case, self.time, f.name)
+
+
+
+def _div_with_grad(ops, phi, field, scheme, bounded):
+    """Build ops.div(phi, field, scheme, bounded=bounded) and capture (grad, grad_b) when linearUpwind computes
+    field's own grad scheme, so the caller can reuse it via field.grad_held without a second grad() pass."""
+    captured = None
+    lu_lim = getattr(ops, "lu_limit", {}).get(getattr(field, "name", None))
+    if (getattr(field, "grad_held", None) is None and scheme in fvm.LINEAR_UPWIND and lu_lim is None
+            and hasattr(ops, "e")):
+        orig_grad = ops.grad
+        def _cap(fld, limited=None):
+            nonlocal captured
+            res = orig_grad(fld, limited)
+            if fld is field and limited is None:
+                captured = res
+            return res
+        ops.grad = _cap
+        try:
+            M = ops.div(phi, field, scheme, bounded=bounded)
+        finally:
+            ops.grad = orig_grad
+        return M, captured
+    return ops.div(phi, field, scheme, bounded=bounded), None
 
 
 def _dev2T(g):
