@@ -125,12 +125,15 @@ def mules_limit(mesh, rDeltaT, psi, phi_b, corr, n_iter, psi_max=1.0, psi_min=0.
 
 
 def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0, psi_min=0.0, old=None, out=0.0,
-                    xo_int=None):
+                    xo_int=None, apply_w=None, base_aphi=None):
     """mules_limit on the cell-centric backend: the form the device runs. Every per-slot array is (nCells, S) and
     outward positive from the row's cell. x: cell values, xb: {patch: values}, fixes: {patch: whether it fixes the
     value}, phi_s: the full flux (read on patch slots only), corr: the flux correction. One gather of psi, then two
     gathers per limiter iteration (the other cell's lambda+ and lambda-); the rest is per-slot arithmetic and row
-    folds. Both sides of a face take the same minimum, so lambda is one value per face."""
+    folds. Both sides of a face take the same minimum, so lambda is one value per face.
+    Inner iterations 0..n_iter-2 fold directly into cell vectors (slp, mslm) inside a device loop without
+    materializing lam, pos, bnd_lim, mine, theirs, or lc in DRAM. When apply_w and base_aphi are provided, the final
+    iteration fuses dphi, div(dphi), and aphi += apply_w * dphi per slot without materializing lam or dphi."""
     e = ops.e
     tiny = ROOTVSMALL if ops.dtype == np.float64 else 1e-18       # OpenFOAM's ROOTVSMALL at each precision
     xo_nb = ops.nb(x) if xo_int is None else xo_int
@@ -144,30 +147,93 @@ def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0
         seen = e.internal
     mx = np.minimum(ops.rowmax(np.where(seen, xo, psi_min), x * 0 + psi_min), psi_max)
     mn = np.maximum(ops.rowmin(np.where(seen, xo, psi_max), x * 0 + psi_max), psi_min)
-    c = np.where(e.mask, corr, 0.0)
-    pos = np.where(e.side > 0, c > 0, c >= 0)     # a zero correction counts as the owner's inflow, from both sides
-    sum_p, msum_m = ops.rowsum(np.maximum(c, 0.0)), ops.rowsum(np.maximum(-c, 0.0))
+    c_int = np.where(e.internal, corr, 0.0)
+    c_bnd = np.where(e.boundary, corr, 0.0)
+    # Pre-split cell sums so inner iterations only read c_int and cell vectors (zero slot-mask/bnd_lim/lam spills).
+    int_p = int_m = blim_p = blim_m = bfix_p = bfix_m = None
+    for j in range(e.S):
+        ci = c_int[:, j]
+        cb = c_bnd[:, j]
+        cip, cim = np.maximum(ci, 0.0), np.maximum(-ci, 0.0)
+        cbp, cbm = np.maximum(cb, 0.0), np.maximum(-cb, 0.0)
+        bl = np.where(e.boundary[:, j], (phi_s[:, j] + cb) > SMALL * SMALL, False)
+        blp, blm = np.where(bl, cbp, 0.0), np.where(bl, cbm, 0.0)
+        bfp, bfm = np.where(bl, 0.0, cbp), np.where(bl, 0.0, cbm)
+        int_p = cip if int_p is None else int_p + cip
+        int_m = cim if int_m is None else int_m + cim
+        blim_p = blp if blim_p is None else blim_p + blp
+        blim_m = blm if blim_m is None else blim_m + blm
+        bfix_p = bfp if bfix_p is None else bfix_p + bfp
+        bfix_m = bfm if bfix_m is None else bfix_m + bfm
+    slp0 = int_p + blim_p
+    mslm0 = int_m + blim_m
+    sum_p = slp0 + bfix_p
+    msum_m = mslm0 + bfix_m
     x0 = x if old is None else old
-    room_up = ops.V * (rDeltaT * mx - x0 * rDeltaT) + out        # what a cell may still gain, and lose
-    room_down = ops.V * (x0 * rDeltaT - rDeltaT * mn) - out
-    bnd_lim = np.where(e.boundary, (phi_s + c) > SMALL * SMALL, False)         # a patch face is limited only where the flux leaves
+    room_up_eff = ops.V * (rDeltaT * mx - x0 * rDeltaT) + out + bfix_p    # fixed boundary inflow/outflow folded in
+    room_down_eff = ops.V * (x0 * rDeltaT - rDeltaT * mn) - out + bfix_m
     unit = lambda v: np.minimum(np.maximum(v, 0.0), 1.0)
     inv_msum_m = 1.0 / (msum_m + tiny)
     inv_sum_p = 1.0 / (sum_p + tiny)
-    lam = None
-    for it in range(n_iter):
-        if it == 0:
-            slp, mslm = sum_p, msum_m
-        else:
-            lc = lam * c
-            slp, mslm = ops.rowsum(np.maximum(lc, 0.0)), ops.rowsum(np.maximum(-lc, 0.0))
-        lam_m = unit((slp + room_up) * inv_msum_m)          # limits a cell's inflows
-        lam_p = unit((mslm + room_down) * inv_sum_p)        # limits a cell's outflows
-        mine = np.where(pos, lam_p[:, None], lam_m[:, None])                      # my outflow, or my inflow
-        theirs = np.where(pos, ops.nb(lam_m), ops.nb(lam_p))                      # is the other cell's inflow, outflow
-        # MULES monotonicity: lam_m and lam_p are non-increasing across iterations, so cand <= previous lam.
-        lam = np.where(e.internal, np.minimum(mine, theirs), np.where(bnd_lim, mine, 1.0))
-    return lam
+
+    if n_iter >= 2 and hasattr(x, "tr"):
+        from ttfluid.resident.krylov import Var, _scalar
+        tr = x.tr
+        SLP, MSLM, IT = Var(slp0), Var(mslm0), Var(_scalar(tr, 0.0))
+        LOOP = tr.new_label()
+        tr.trips[LOOP] = n_iter - 1
+        tr.label(LOOP)
+        lam_m = unit((SLP.t + room_up_eff) * inv_msum_m)
+        lam_p = unit((MSLM.t + room_down_eff) * inv_sum_p)
+        nb_m, nb_p = ops.nb(lam_m), ops.nb(lam_p)
+        slp_n = lam_p * blim_p
+        mslm_n = lam_m * blim_m
+        for j in range(e.S):
+            cj = c_int[:, j]
+            slp_n = slp_n + np.minimum(lam_p, nb_m[:, j]) * np.maximum(cj, 0.0)
+            mslm_n = mslm_n + np.minimum(lam_m, nb_p[:, j]) * np.maximum(-cj, 0.0)
+        SLP.set(slp_n)
+        MSLM.set(mslm_n)
+        IT.set(IT.t + 1.0)
+        tr.jumpif((IT.t < _scalar(tr, float(n_iter - 1) - 0.5)).c[()], LOOP)
+        slp_f, mslm_f = SLP.t, MSLM.t
+    else:
+        slp_f, mslm_f = slp0, mslm0
+        for _ in range(max(0, n_iter - 1)):
+            lam_m = unit((slp_f + room_up_eff) * inv_msum_m)
+            lam_p = unit((mslm_f + room_down_eff) * inv_sum_p)
+            nb_m, nb_p = ops.nb(lam_m), ops.nb(lam_p)
+            slp_n = lam_p * blim_p
+            mslm_n = lam_m * blim_m
+            for j in range(e.S):
+                cj = c_int[:, j]
+                slp_n = slp_n + np.minimum(lam_p, nb_m[:, j]) * np.maximum(cj, 0.0)
+                mslm_n = mslm_n + np.minimum(lam_m, nb_p[:, j]) * np.maximum(-cj, 0.0)
+            slp_f, mslm_f = slp_n, mslm_n
+
+    lam_m = unit((slp_f + room_up_eff) * inv_msum_m)          # limits a cell's inflows
+    lam_p = unit((mslm_f + room_down_eff) * inv_sum_p)        # limits a cell's outflows
+    nb_m, nb_p = ops.nb(lam_m), ops.nb(lam_p)
+    if apply_w is not None and base_aphi is not None:
+        aphi_cols = []
+        div_sum = None
+        for j in range(e.S):
+            ci = c_int[:, j]
+            cb = c_bnd[:, j]
+            di = (np.minimum(lam_p, nb_m[:, j]) * np.maximum(ci, 0.0)
+                  - np.minimum(lam_m, nb_p[:, j]) * np.maximum(-ci, 0.0))
+            bl = np.where(e.boundary[:, j], (phi_s[:, j] + cb) > SMALL * SMALL, False)
+            db = np.where(bl, lam_p * np.maximum(cb, 0.0) - lam_m * np.maximum(-cb, 0.0), cb)
+            dj = di + db
+            div_sum = dj if div_sum is None else div_sum + dj
+            aphi_cols.append(base_aphi[:, j] + dj if apply_w == 1.0 else base_aphi[:, j] + apply_w * dj)
+        return np.stack(aphi_cols, 1), div_sum / ops.V
+    c = np.where(e.mask, corr, 0.0)
+    pos = np.where(e.side > 0, c > 0, c >= 0)     # a zero correction counts as the owner's inflow, from both sides
+    bnd_lim = np.where(e.boundary, (phi_s + c) > SMALL * SMALL, False)         # a patch face is limited only where the flux leaves
+    mine = np.where(pos, lam_p[:, None], lam_m[:, None])                      # my outflow, or my inflow
+    theirs = np.where(pos, nb_m, nb_p)                                        # is the other cell's inflow, outflow
+    return np.where(e.internal, np.minimum(mine, theirs), np.where(bnd_lim, mine, 1.0))
 
 
 def smooth(ops, r, coeff, sweeps=None, tol=0.01):
@@ -755,17 +821,31 @@ class InterFoam(PimpleFoam):
                     un = un + ops.scheme_flux((back - ops.scheme_flux(back, a, self.alphar)) * -1.0, a, self.alphar)
                 a.grad_held = None
             if self.MULESCorr:
-                a10, a10b = a.internal.copy(), self._alpha_b()
-                dphi = correct(un, un - aphi, xo_int=xo_shared)
-                if corr == 0:
-                    aphi = aphi + dphi
-                else:       # every corrector after the first is under-relaxed by a half: an assignment, patch values
-                    # too, not an evaluation; a patch whose operator= does nothing (fixedValue, mixed) keeps its value
-                    a.internal = 0.5 * a.internal + 0.5 * a10
-                    for k, b in a.bc.items():
-                        if b.assignable:
-                            b.value = 0.5 * b.value + 0.5 * a10b[k]
-                    aphi = aphi + 0.5 * dphi
+                has_ca = any(isinstance(b, ContactAngle) for b in a.bc.values())
+                if ops.name == "ell" and self.limit and scalar_dt and (corr == 0 or not has_ca):
+                    w = 1.0 if corr == 0 else 0.5
+                    aphi, div_dphi = mules_limit_ell(
+                        ops, rDeltaT, a.internal, {k: b.value for k, b in a.bc.items()},
+                        {k: b.fixes_value for k, b in a.bc.items()}, un, un - aphi, self.nLimiterIter,
+                        xo_int=xo_shared, apply_w=w, base_aphi=aphi,
+                    )
+                    a.grad_held = None
+                    self._alpha_grad_pair = None
+                    self._alpha_grad_cols = None
+                    a.internal = a.internal - div_dphi * (w * inv_rDt)
+                    a.correct_bc()
+                else:
+                    a10, a10b = a.internal.copy(), self._alpha_b()
+                    dphi = correct(un, un - aphi, xo_int=xo_shared)
+                    if corr == 0:
+                        aphi = aphi + dphi
+                    else:       # every corrector after the first is under-relaxed by a half: an assignment, patch values
+                        # too, not an evaluation; a patch whose operator= does nothing (fixedValue, mixed) keeps its value
+                        a.internal = 0.5 * a.internal + 0.5 * a10
+                        for k, b in a.bc.items():
+                            if b.assignable:
+                                b.value = 0.5 * b.value + 0.5 * a10b[k]
+                        aphi = aphi + 0.5 * dphi
             else:       # the upwind flux of the current alpha is the bounded one; the rest is limited. Patches: all of it
                 aphi = un
                 a.correct_bc()      # MULES::explicitSolve opens with it: a contact-angle wall is limited once more
