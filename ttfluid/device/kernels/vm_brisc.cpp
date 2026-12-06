@@ -146,7 +146,6 @@ static __attribute__((noinline, optimize("O3"))) void cfd_bsvc_run(volatile tt_l
         cfd_scatter_u32(src, xs, n, out);
     }
     asm volatile("" ::: "memory");
-    invalidate_l1_cache();
     mb[4] = q;
 }
 #endif
@@ -212,6 +211,7 @@ static __attribute__((noinline)) bool cfd_wait_u32(
 }
 
 static __attribute__((noinline)) bool cfd_wbar(CfdBCtx& c, uint32_t why) {
+    if (ncrisc_noc_nonposted_writes_flushed(noc_index)) return true;
     const uint32_t s_ = get_timestamp_32b();
     while (!ncrisc_noc_nonposted_writes_flushed(noc_index)) {
         invalidate_l1_cache();
@@ -229,6 +229,7 @@ static __attribute__((noinline)) bool cfd_wbar(CfdBCtx& c, uint32_t why) {
 }
 
 static __attribute__((noinline)) bool cfd_rbar(CfdBCtx& c, uint32_t why) {
+    if (ncrisc_noc_reads_flushed(noc_index)) return true;
     const uint32_t s_ = get_timestamp_32b();
     while (!ncrisc_noc_reads_flushed(noc_index)) {
         invalidate_l1_cache();
@@ -242,6 +243,7 @@ static __attribute__((noinline)) bool cfd_rbar(CfdBCtx& c, uint32_t why) {
 }
 
 static __attribute__((noinline)) bool cfd_wait_cb_front(CfdBCtx& c, uint32_t cb, uint32_t why) {
+    if (cb_pages_available_at_front(cb, 1)) return true;
     const uint32_t s_ = get_timestamp_32b();
     while (!cb_pages_available_at_front(cb, 1)) {
         invalidate_l1_cache();
@@ -256,6 +258,7 @@ static __attribute__((noinline)) bool cfd_wait_cb_front(CfdBCtx& c, uint32_t cb,
 
 static __attribute__((noinline)) bool cfd_tok_cb(CfdBCtx& c, uint32_t cb, uint32_t why, bool is_sig) {
     if (is_sig) {
+        if (!cb_pages_reservable_at_back(cb, 1)) {
         const uint32_t s_ = get_timestamp_32b();
         while (!cb_pages_reservable_at_back(cb, 1)) {
             invalidate_l1_cache();
@@ -264,6 +267,7 @@ static __attribute__((noinline)) bool cfd_tok_cb(CfdBCtx& c, uint32_t cb, uint32
                 cfd_fail(c, why);
                 return false;
             }
+        }
         }
         cb_reserve_back(cb, 1);
         cb_push_back(cb, 1);
@@ -1124,21 +1128,24 @@ void kernel_main() {
                 const uint32_t scope = 1, nb = P;
 #endif
                 volatile tt_l1_ptr uint32_t* land = ST + 4096 - 4;
-                if (scope != 2) {
+                if (scope != 2 && core != 0) {
                     land[0] = A[part * 1024];
                     land[1] = nred;
                     land[2] = more ? A[part2 * 1024] : 0;
                     land[3] = more > 1 ? A[part3 * 1024] : 0;
                     noc_async_write(stage + (4096 - 4) * 4,
                                     get_noc_addr(x00 & 0xffff, x00 >> 16, sync + GB + 16 * (par * P + core)), 16);
-                    if (!wbar(22)) { run = false; break; }
                 }
                 const uint32_t bc = sync + RB + par * BW;
                 if (core == 0) {
                     uint32_t* stp = const_cast<uint32_t*>(ST);
                     if (scope != 2) {
+                        stp[0] = A[part * 1024];
+                        if (more) stp[KW] = A[part2 * 1024];
+                        if (more > 1) stp[2 * KW] = A[part3 * 1024];
+                        invalidate_l1_cache();
                         volatile tt_l1_ptr uint32_t* R = S + (GB + 16 * par * P) / 4;
-                        for (uint32_t k = 0; k < P && run; ++k) {
+                        for (uint32_t k = 1; k < P && run; ++k) {
                             if (!WAIT_EQ(&R[4 * k + 1], nred, 8)) run = false;
                             stp[k] = R[4 * k];
                             if (more) stp[KW + k] = R[4 * k + 2];
@@ -1215,6 +1222,9 @@ void kernel_main() {
                 }
                 volatile tt_l1_ptr uint32_t* Bc = S + (RB + par * BW) / 4;
                 if (!WAIT_EQ(&Bc[(BW - 16) / 4], nred, 8)) { run = false; break; }
+                if (scope != 2 && core != 0) {
+                    if (!wbar(22)) { run = false; break; }
+                }
                 if (scope == 2) {
                     invalidate_l1_cache();
                     const uint32_t* bcp = const_cast<const uint32_t*>(Bc);
