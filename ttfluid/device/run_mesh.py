@@ -1658,12 +1658,16 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
             for q in range(min(nrow, H))]
     if rows_legs is not None:
         rows, nrow = rows_legs, len(rows_legs)
+    state_fn = None
     if IMG is not None:   # chip k's DRAM homes come back from the device that ran block k
         dev_of = {DEVBLK[d]: d for d in range(K)}
         pr = image_dev.state_pages(IMG)
         home_pages = home_pages or image_dev.download_state(md, cells, grid, cores, DEVBLK, t_home, P, HPG, pr)
-        dev_state = IMG.state(lambda k: o[k * P:(k + 1) * P, 1024:].reshape(P, -1, 1024).view(np.float32),
-                              lambda k: home_pages(dev_of[k]).view(np.float32))
+        state_fn = lambda _o=o, _hp=home_pages, _do=dev_of: IMG.state(
+            lambda k: _o[k * P:(k + 1) * P, 1024:].reshape(P, -1, 1024).view(np.float32),
+            lambda k: _hp(_do[k]).view(np.float32))
+        # Overlap IMG.state unpack + np.savez with close_mesh_device when dev_state is not needed synchronously.
+        dev_state = None if (ref is None and not a.write) else state_fn()
         print("state: %d of %d home pages read, ranges %s" % (sum(h - l for l, h in pr), HPG, pr), flush=True)
         stamp("state downloaded")
     else:
@@ -1752,7 +1756,7 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
     print(json.dumps(res), flush=True)
     with open(a.out, "a") as f:
         f.write(json.dumps(res) + "\n")
-    _submit_save(state_path, {kk: np.asarray(v) for kk, v in dev_state.items()}, json.dumps(rows))
+    _submit_save(state_path, state_fn if dev_state is None else {kk: np.asarray(v) for kk, v in dev_state.items()}, json.dumps(rows))
     if res["abort"]["cores"] or not nrow:   # a run that aborted on its bounded waits is a failure, not a row
         raise SystemExit(3)
     if res["diverged"]:   # the state is saved and the row is in the result; the answer is not one
@@ -1766,6 +1770,8 @@ _SAVES = []
 
 
 def _save_state(path, state_dict, hist_json):
+    if callable(state_dict):
+        state_dict = {kk: np.asarray(v) for kk, v in state_dict().items()}
     np.savez(path, **state_dict, hist=hist_json, ell_order=ELL_ORDER)
     stamp("state saved")
 
