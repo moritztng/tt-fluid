@@ -670,6 +670,9 @@ void kernel_main() {
     volatile tt_l1_ptr uint32_t* go = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(sem_go);
     volatile tt_l1_ptr uint32_t* in = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(sem_in);
     const uint32_t x00 = get_common_arg_val<uint32_t>(xy0);
+    uint32_t xy_tab[128];
+    for (uint32_t j = 0; j < P && j < 128; ++j) xy_tab[j] = get_common_arg_val<uint32_t>(xy0 + j);
+    auto get_xy = [&](uint32_t j) -> uint32_t { return j < 128 ? xy_tab[j] : get_common_arg_val<uint32_t>(xy0 + j); };
     cfd_sem_inc(x00, sem_in, 1);
     // a multicast rectangle is given start -> end in the direction its NoC travels: NoC 1 runs the other way
     const uint64_t mc_base = noc_index == 0 ? get_noc_multicast_addr(mx0, my0, mx1, my1, 0)
@@ -906,11 +909,20 @@ void kernel_main() {
                     // CBs into the header)
                     constexpr uint32_t HCAP = 4096 - 8;
                     uint32_t p = hb[s] + 1, so = 0;
+                    uint32_t sem_xy[32], sem_addr[32];
                     for (uint32_t r = 0; r < nrecv && run; ++r) {
                         const uint32_t rc = T[p], off = T[p + 1], n = T[p + 2];
                         p += 3;
                         const uint32_t* ix = T + p;   // one word per lane, runs marked (encode.py runs())
-                        const uint32_t xy = get_common_arg_val<uint32_t>(xy0 + (rc & 0xffff));
+                        const uint32_t xy = get_xy(rc & 0xffff);
+                        if (r < 32) {
+                            sem_xy[r] = xy;
+                            uint32_t sa = sync + 16 * s;
+#ifdef CFD_MESH
+                            if (rc >> 31) sa = sync + E0 + 16 * s;
+#endif
+                            sem_addr[r] = sa;
+                        }
                         for (uint32_t c0 = 0; c0 < n;) {
                             const uint32_t dw = hoff[s] + off + c0;
                             so = ((so + 3) & ~3u) + (dw & 3);   // NoC: source and destination agree mod 16 B
@@ -989,7 +1001,7 @@ void kernel_main() {
                             // via the gateway (run start, off rebased)
                             if (rc >> 31) dst = shadow + (nh0 % CFD_NSH * SHS + ((rc >> 16) & 0x7fff) * 4 + off + c0) * 4;
 #endif
-                            noc_async_write(stage + so * 4, get_noc_addr(xy & 0xffff, xy >> 16, dst), cn * 4);
+                            noc_async_write_one_packet(stage + so * 4, get_noc_addr(xy & 0xffff, xy >> 16, dst), cn * 4);
                             so += cn, c0 += cn;
                         }
                         p += n;
@@ -998,16 +1010,21 @@ void kernel_main() {
                     bool okb;
                     PSUB(14, okb = wbar(21));
                     if (!okb) { run = false; break; }
-                    p = hb[s] + 1;
-                    for (uint32_t r = 0; r < nrecv; ++r) {
-                        const uint32_t rc = T[p], n = T[p + 2];
-                        p += 3 + n;
-                        const uint32_t xy = get_common_arg_val<uint32_t>(xy0 + (rc & 0xffff));
-                        uint32_t sem = sync + 16 * s;
+                    if (nrecv <= 32) {
+                        for (uint32_t r = 0; r < nrecv; ++r)
+                            noc_semaphore_inc(get_noc_addr(sem_xy[r] & 0xffffu, sem_xy[r] >> 16, sem_addr[r]), 1);
+                    } else {
+                        p = hb[s] + 1;
+                        for (uint32_t r = 0; r < nrecv; ++r) {
+                            const uint32_t rc = T[p], n = T[p + 2];
+                            p += 3 + n;
+                            const uint32_t xy = get_xy(rc & 0xffff);
+                            uint32_t sem = sync + 16 * s;
 #ifdef CFD_MESH
-                        if (rc >> 31) sem = sync + E0 + 16 * s;   // the gateway's member count
+                            if (rc >> 31) sem = sync + E0 + 16 * s;   // the gateway's member count
 #endif
-                        cfd_sem_inc(xy, sem, 1);
+                            noc_semaphore_inc(get_noc_addr(xy & 0xffffu, xy >> 16, sem), 1);
+                        }
                     }
                 }
 #ifdef CFD_MESH
@@ -1133,7 +1150,7 @@ void kernel_main() {
                     land[1] = nred;
                     land[2] = more ? A[part2 * 1024] : 0;
                     land[3] = more > 1 ? A[part3 * 1024] : 0;
-                    noc_async_write(stage + (4096 - 4) * 4,
+                    noc_async_write_one_packet(stage + (4096 - 4) * 4,
                                     get_noc_addr(x00 & 0xffff, x00 >> 16, sync + GB + 16 * (par * P + core)), 16);
                 }
                 const uint32_t bc = sync + RB + par * BW;

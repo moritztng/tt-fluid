@@ -173,6 +173,9 @@ void kernel_main() {
     ginv();
     const auto t_const = TensorAccessor(a_const, get_common_arg_val<uint32_t>(5), 4096);
     const auto t_home = TensorAccessor(a_home, get_common_arg_val<uint32_t>(xy0 + P), 4096);
+    uint32_t xy_tab[128];
+    for (uint32_t j = 0; j < P && j < 128; ++j) xy_tab[j] = get_common_arg_val<uint32_t>(xy0 + j);
+    auto get_xy = [&](uint32_t j) -> uint32_t { return j < 128 ? xy_tab[j] : get_common_arg_val<uint32_t>(xy0 + j); };
     const uint32_t zero = get_write_ptr(cb_rs), scr = zero + 4096;
     constexpr uint32_t DA = NOC_DRAM_READ_ALIGNMENT_BYTES;   // a DRAM read keeps its address mod DA: 32 B WH, 64 B BH
     constexpr uint32_t PS = 4096 + DA;
@@ -1490,7 +1493,7 @@ void kernel_main() {
                 ++hcnt[s];
                 for (uint32_t j = 0; j < nsend[s]; ++j) {
                     const uint32_t sj = senders[s][j];
-                    const uint32_t xy = get_common_arg_val<uint32_t>(xy0 + (sj & 0x7fff));
+                    const uint32_t xy = get_xy(sj & 0x7fff);
 #ifdef CFD_MESH
                     // a sender on another chip: credit the gateway that relays it (cons[s], vm_brisc.cpp)
                     const uint32_t at = sj & 0x8000 ? CFD_CONS : 512;
