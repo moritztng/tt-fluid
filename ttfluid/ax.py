@@ -90,9 +90,42 @@ def _sanitize_json(obj):
     return obj
 
 
+_JSON_STREAM = None
+
+
+def isolate_json_stdout():
+    """Route OS fd 1 to fd 2 so C/C++ UMD/tt-metal stdout cannot corrupt --json output.
+
+    Preserves non-fd-1 Python streams (e.g. pytest capsys or StringIO).
+    Does not restore fd 1 before exit so C++ atexit destructors also write to stderr.
+    """
+    global _JSON_STREAM
+    if _JSON_STREAM is not None:
+        return _JSON_STREAM
+    if sys.stdout is not sys.__stdout__:
+        return None
+    try:
+        fd = sys.stdout.fileno()
+    except (AttributeError, OSError, ValueError):
+        return None
+    if fd != 1:
+        return None
+    sys.stdout.flush()
+    sys.stderr.flush()
+    saved_fd = os.dup(1)
+    os.dup2(2, 1)
+    _JSON_STREAM = os.fdopen(saved_fd, "w", encoding="utf-8", buffering=1)
+    return _JSON_STREAM
+
+
 def emit_json(payload, stream=None):
     """Write one clean strict RFC 8259 JSON envelope to stdout."""
-    out = sys.stdout if stream is None else stream
+    if stream is not None:
+        out = stream
+    elif _JSON_STREAM is not None and sys.stdout is sys.__stdout__:
+        out = _JSON_STREAM
+    else:
+        out = sys.stdout
     out.write(json.dumps(_sanitize_json(payload), indent=2, default=str, allow_nan=False) + "\n")
     out.flush()
 

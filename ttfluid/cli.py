@@ -38,6 +38,7 @@ from ttfluid.ax import (
     ensure_foam_stub,
     envelope,
     introspect_parser,
+    isolate_json_stdout,
     json_requested,
     read_receipt,
     receipt_matches,
@@ -72,7 +73,7 @@ SRAM = [
 ]
 # Lowering flags for large cases (> 50k cells/chip): DRAM table streaming + matched aggregation AMG (Stack-5 defaults).
 DRAM_AMG = [
-    "--layout", "rcb", "--tabstream", "--lsched", "--phase", "--sliced", "--fuse",
+    "--layout", "rcb", "--wplace", "3", "--tabstream", "--lsched", "--phase", "--sliced", "--fuse",
     "--cse", "4", "--gbatch", "1", "--hlate", "1", "--tsort", "1",
     "--l1", "3", "--lsplit", "1", "--tabdense", "530", "--span", "3", "--span-homes", "1",
     "--pseg", "4", "--dedup", "2", "--tdefer", "1", "--deadpass", "1", "--kfold", "1", "--gcache", "4",
@@ -520,6 +521,19 @@ def _format_human_run_summary(cmd, case, iterations, parsed, wall_s, ax_code, fo
             for k, v in parsed["forces"].items()
         )
         lines.append(f"  forces: {fstr}")
+    ms_list = parsed.get("ms_device") or []
+    aiclk_list = parsed.get("aiclk") or []
+    if ms_list or aiclk_list:
+        hw_parts = []
+        if ms_list and isinstance(ms_list[-1], (int, float)):
+            hw_parts.append(f"device={ms_list[-1] / 1000.0:.3f}s")
+        if aiclk_list and isinstance(aiclk_list[-1], dict):
+            cmin = aiclk_list[-1].get("min")
+            cmax = aiclk_list[-1].get("max")
+            if cmin is not None and cmax is not None:
+                hw_parts.append(f"AICLK={cmin}-{cmax} MHz" if cmin != cmax else f"AICLK={cmin} MHz")
+        if hw_parts:
+            lines.append("  hardware: " + "  ".join(hw_parts))
     if ax_code == EXIT_SOLVER:
         if triage is not None:
             lines.append(format_human_divergence_triage(triage))
@@ -874,7 +888,7 @@ def _handle_run_or_check(a, extra, ap, is_json):
             error=err_obj,
         )
         emit_json(payload)
-    elif raised_exit or ax_code != EXIT_OK:
+    elif should_write_receipt or ax_code != EXIT_OK:
         summary_text = _format_human_run_summary(
             a.cmd, case, a.iterations, parsed, wall_s, ax_code, foam_file, resume_cmd, triage=triage
         )
@@ -894,6 +908,8 @@ def main(argv=None):
         argv, extra = argv[:i], argv[i + 1:]
 
     is_json = json_requested(argv)
+    if is_json:
+        isolate_json_stdout()
     ap = _build_parser(json_mode=is_json)
 
     # Support `ttfluid --help-json` or `ttfluid <cmd> --help-json` before required-arg enforcement
