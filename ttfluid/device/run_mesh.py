@@ -673,7 +673,7 @@ else:
         code = (a.page * 1024 if a.page else pad(len(E.c))) + pad(len(E.b)) + (a.nwin * 4 if a.nwin else pad(len(E.n)))
         ts = 2 * (4096 + 2560) if E.tab_stream else 0
         ts += 4096 if E.tab_stream and (a.bpatch != 0 or any(gshare())) else 0      # cb_sync may grow a page for the mailboxes
-        _l1_hi = (a.l1 == "auto") or (a.l1 is not None and a.l1.isdigit() and int(a.l1) >= 12)
+        _l1_hi = (a.l1 == "auto" and a.l1_bytes >= 1_000_000) or (a.l1 is not None and a.l1.isdigit() and int(a.l1) >= 12)
         _gc0 = a.arch in ("bh", "bh12") and a.tabstream and mm.T <= 16 and _l1_hi and not ttfluid.resident.encode.WIDE
         gc = a.gcache if a.gcache >= 0 else (0 if _gc0 else (mm.T + 1 if full_gcache else min(6, mm.T + 1)))
         return mm.ntiles * 4096 + code + pad(E.tab.shape[1] + gw_pad) + fixed + rings + mesh + gc * 4096 + ts + (0 if mm.ndram else 2048 * min(a.narrow, 2))
@@ -1185,7 +1185,7 @@ cbs += [cbd(CB_XR, 1, 512 + 2 * K * XB), cbd(CB_SH, 1, NSH * SHS * 4), cbd(CB_FH
 if a.narrow and not m.ndram:
     cbs += [cbd(i, 1, 2048, ttnn.bfloat16) for i in (CB_H, CB_OH)[:a.narrow]]
 if a.gcache < 0:   # at T 39 a 6-tile cache re-read each U-solve source ~30 times (k2 Small: 8x the k4 sweep time)
-    _l1_hi = (a.l1 == "auto") or (a.l1 is not None and a.l1.isdigit() and int(a.l1) >= 12)
+    _l1_hi = (a.l1 == "auto" and a.l1_bytes >= 1_000_000) or (a.l1 is not None and a.l1.isdigit() and int(a.l1) >= 12)
     if a.arch in ("bh", "bh12") and a.tabstream and m.T <= 16 and _l1_hi and not ttfluid.resident.encode.WIDE:
         a.gcache = 0
     else:
