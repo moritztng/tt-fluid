@@ -12,7 +12,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 # pitzDaily on two Blackhole chips of four cores each: two tiles a vector, DRAM homes, streamed tables, as a large case
 FLAGS = ("--arch bh --mesh 1,2 --cores 4 --layout rcb --strips --wplace 2 --gw 1 --nsh 1 --page 16 --nwin 8192 --tabstream --tsort 1 "
-         "--lsched --phase --sliced --fuse --cse 1 --hlate 1 --l1 1 --min-free-gb 1").split()
+         "--lsched --phase --sliced --fuse --cse 1 --hlate 1 --l1 1 --tabpin 0 --min-free-gb 1").split()
 
 
 def lower(d, *extra, n=50):
