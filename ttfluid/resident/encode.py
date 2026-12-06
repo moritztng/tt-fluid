@@ -581,7 +581,7 @@ class Encoded:
                         assert u[3] % 8 == 0 and u[4] is None
                         c(W(C_LDRH, u[1], phase_h(u[3])))
                     else:
-                        c(W(C_LDR, u[1], page_phase(u[3]) if u[2] is not None else 0))
+                        c(W(C_LDR, u[1], page_phase(u[3]) if u[2] is not None else 0) | ((1 << 16) if u[4] is not None else 0))
                 elif k == "fill":
                     c(W(C_FILL, u[1]), f32bits(u[2]))
                 elif k == "rvf":
