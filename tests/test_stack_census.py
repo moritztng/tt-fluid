@@ -33,9 +33,9 @@ STACKS = {"default": "--l1 3 --lsplit 1".split(),
           "jacobi3": "--l1 2 --lsplit 2 --usolve jacobi3 --tsolve jacobi --ucad 2 --uomega 1.0 --deadpass 1 --kfold 1".split()}
 # (cell operations, lowered instructions, one-tile registers held from entry, one-tile registers alive beside the
 # multigrid setup) with the floor exit, and without it
-PINS = {("pitzDaily", "default"): ((3141, 2745, 25, 18), (3126, 2700, 25, 18)),
+PINS = {("pitzDaily", "default"): ((3141, 2718, 25, 18), (3126, 2676, 25, 18)),
         ("pitzDaily", "jacobi3"): ((3073, 2389, 25, 18), (3070, 2373, 25, 18)),
-        ("smallBC", "default"): ((3839, 2968, 33, 22), (3824, 2922, 33, 22)),
+        ("smallBC", "default"): ((3839, 2946, 33, 22), (3824, 2906, 33, 22)),
         ("smallBC", "jacobi3"): ((3771, 2613, 33, 22), (3768, 2597, 33, 22))}
 
 
