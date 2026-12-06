@@ -511,8 +511,10 @@ def fold_constants(code, space, dtype):
             else:
                 out.append(("reduce", r, ins[2], rn(ins[3])))
         elif op == "copy":
-            if ins[1] in cand:
-                continue   # proved zero-state: already 0.0 and never modified
+            # Only drop zero-state copies for cell-space vectors; keeping one-tile patch copies preserves their
+            # post-multigrid kill point so they do not stay live across the multigrid setup (+4 KB L1/reg).
+            if ins[1] in cand and space[ins[1]] is not SCALAR and not space[ins[1]].name.startswith("patch:"):
+                continue
             out.append(("copy", ins[1], rn(ins[2])))
         elif op == "jumpif":
             out.append(("jumpif", rn(ins[1]), ins[2]))
