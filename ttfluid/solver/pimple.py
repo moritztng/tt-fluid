@@ -321,9 +321,21 @@ class PimpleFoam(SimpleFoam):
                         diag_ref = diag * self.pref[0]
                     else:
                         src_ref, diag_ref = None, diag
-                    p_skel = ("static", diag_ref, off, bdiag, bsrc, src_ref)
+                    diag_sum = diag_ref + ops.rowsum(bdiag)
+                    p_skel = ("static", diag_ref, off, bdiag, bsrc, src_ref, diag_sum)
                 else:
-                    p_skel = ("dyn", gms, diag, off)
+                    static_ic = all(type(b).__name__ in ("ZeroGradient", "FixedValue", "FixedGradient",
+                                                         "FixedFluxPressure", "Empty", "Symmetry",
+                                                         "SymmetryPlane", "Wedge", "Cyclic")
+                                    for b in p.bc.values())
+                    diag_sum = None
+                    if static_ic:
+                        update_coeffs(p)
+                        ic0, bc0 = ops._bc_coeffs(p, "gradient")
+                        bdiag0, _ = ops._scale_bc(gms, ic0, bc0)
+                        diag_ref = diag * self.pref[0] if self.pref is not None else diag
+                        diag_sum = diag_ref + ops.rowsum(bdiag0)
+                    p_skel = ("dyn", gms, diag, off, diag_sum)
             cache = (id(UEqn), rAU, rAtU, rAtUf, ddt_term, dr_f, p_skel)
             self._piso_cache = cache
         _, rAU, rAtU, rAtUf, ddt_term, dr_f, p_skel = cache
@@ -345,11 +357,12 @@ class PimpleFoam(SimpleFoam):
             divHbyA = V[:, 0] * ops.surface_integrate(phiHbyA)
             pEqn = lap = EllMatrix(ops, p)
             if p_skel[0] == "static":
-                _, diag_ref, off, bdiag, bsrc, src_ref = p_skel
+                _, diag_ref, off, bdiag, bsrc, src_ref, diag_sum = p_skel
                 pEqn.diag, pEqn.off, pEqn.bdiag, pEqn.bsrc = diag_ref, off, bdiag, bsrc
+                pEqn._diag_sum = diag_sum
                 pEqn.source = src_ref + divHbyA if src_ref is not None else divHbyA
             else:
-                _, gms, diag, off = p_skel
+                _, gms, diag, off, diag_sum = p_skel
                 update_coeffs(p)
                 ic, bc = ops._bc_coeffs(p, "gradient")
                 bdiag, bsrc = ops._scale_bc(gms, ic, bc)
@@ -360,6 +373,7 @@ class PimpleFoam(SimpleFoam):
                 else:
                     pEqn.diag = diag
                     pEqn.source = divHbyA
+                pEqn._diag_sum = diag_sum
             self._phase("p_solve")
             r = pEqn.solve(self.case.solver_controls(name), symmetric=True, elliptic=True)
             res.setdefault("p", r)

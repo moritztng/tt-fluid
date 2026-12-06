@@ -972,6 +972,7 @@ class EllMatrix:
         self.bsrc = np.zeros((e.nCells, e.S) + cw, dt)
         self.source = np.zeros((e.nCells,) + cw, dt)
         self.fluxCorr = None
+        self._diag_sum = None
 
     def _sub(self, k, b):
         a = getattr(self, k)
@@ -989,6 +990,7 @@ class EllMatrix:
                 setattr(self, k, a + sgn * b)
         if o.fluxCorr is not None:
             self.fluxCorr = sgn * o.fluxCorr if self.fluxCorr is None else self.fluxCorr + sgn * o.fluxCorr
+        self._diag_sum = None
         return self
 
     def __iadd__(self, o):
@@ -1029,6 +1031,7 @@ class EllMatrix:
         D = D - self._rs(bmin)
         self.diag = D
         self.source = self.source + _b(D - D0, x) * x
+        self._diag_sum = None
 
     def A(self):
         return (self.diag + self.bdiag_av()) / self.e.V
@@ -1081,6 +1084,7 @@ class EllMatrix:
         self.bdiag[cells] = 0
         self.bsrc[cells] = 0
         self.source[cells] = self.diag[cells] * values
+        self._diag_sum = None
 
     def solve(self, controls, symmetric=False, elliptic=False):
         psi = self.psi
@@ -1112,7 +1116,7 @@ class EllMatrix:
         else:
             perfs = []
             for c in comps:
-                diag = self.diag + self.bdiag_c(0 if c is None else c)
+                diag = self._diag_sum if (c is None and self._diag_sum is not None) else self.diag + self.bdiag_c(0 if c is None else c)
                 b = bsrc if c is None else bsrc[:, c]
                 A = _EllOp(diag, offc(c), self.ops.cnbr, self.ops.rowsum, self.ops.rowdot)
                 if self.ops.device is not None and (symmetric or self.ops.device_all):   # SpMV on the chip

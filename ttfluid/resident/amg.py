@@ -406,14 +406,22 @@ def attach(tr, levels, cells, stack=False, owner=None):
         L.fspaces = [Space(f"amg{l + 1}f" + (str(c) if len(L.nF) > 1 else ""), n, cells=leader[fc])
                      for c, (n, fc) in enumerate(zip(L.nF, L.fcells))]
         L.gchunks = L.mchunks = None
-        if owner is not None and (stack or l >= 1):
+        if owner is not None:
             from .sa import _chunks
-            sI, sk = np.nonzero(L.mask)
-            if len(sI):
-                L.gchunks, L.C = _chunks(f"amg{l + 1}g", L.space, leader, np.asarray(owner), sI, sk, L.nbr[sI, sk])
-            mI, mk = np.nonzero(L.Mw > 0)
-            if len(mI):
-                L.mchunks, _ = _chunks(f"amg{l + 1}m", L.space, leader, np.asarray(owner), mI, mk, L.M[mI, mk])
+            own_arr = np.asarray(owner)
+            max_rows = int(np.bincount(own_arr[leader]).max(initial=0)) if len(leader) else 0
+            # Auto-stack l == 0 when the stacked space fits in one tile per core (<= 1024 lanes);
+            # larger l == 0 spaces stay unstacked unless --amg-stack is requested so off stays in L1.
+            stack_g = stack or l >= 1 or (max_rows * L.S <= 1024)
+            stack_m = stack or l >= 1 or (max_rows * L.M.shape[1] <= 1024)
+            if stack_g:
+                sI, sk = np.nonzero(L.mask)
+                if len(sI):
+                    L.gchunks, L.C = _chunks(f"amg{l + 1}g", L.space, leader, own_arr, sI, sk, L.nbr[sI, sk])
+            if stack_m:
+                mI, mk = np.nonzero(L.Mw > 0)
+                if len(mI):
+                    L.mchunks, _ = _chunks(f"amg{l + 1}m", L.space, leader, own_arr, mI, mk, L.M[mI, mk])
         L.Mcols = [np.ascontiguousarray(L.M[:, j]) for j in range(L.M.shape[1])]
         for a in [L.M, L.nbr] + L.Mcols:
             tr.index_space[id(a)] = L.space
