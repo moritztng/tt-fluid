@@ -161,6 +161,55 @@ enum : uint32_t {
 };
 constexpr uint32_t TILE = 0x80;   // op bit: the tile operand is offset by the tile loop counter
 
+#if defined(ARCH_BLACKHOLE) && !defined(CFD_STOCK_SFPU)
+#define CFD_FAST_COPY 1
+#if defined(TRISC_UNPACK)
+static inline void cfd_u_copy_enter() {
+    TTI_SETC16(SRCA_SET_Base_ADDR32, 0x0);
+    TTI_RDCFG(p_gpr_unpack::UNPACK_STRIDE, UNP0_ADDR_CTRL_ZW_REG_1_Zstride_ADDR32);
+    TT_SETDMAREG(
+        0,
+        LOWER_HALFWORD((FACE_C_DIM * FACE_R_DIM * 4) << UNP0_ADDR_CTRL_ZW_REG_1_Zstride_SHAMT),
+        0,
+        LO_16(p_gpr_unpack::TMP_LO));
+    TTI_WRCFG(p_gpr_unpack::TMP_LO, p_cfg::WRCFG_32b, UNP0_ADDR_CTRL_ZW_REG_1_Zstride_ADDR32);
+    cfg_reg_rmw_tensix<THCON_SEC0_REG2_Unpack_if_sel_cntx0_RMW>(1);
+    cfg_reg_rmw_tensix<THCON_SEC0_REG2_Unpack_if_sel_cntx1_RMW>(1);
+}
+
+static inline void cfd_u_copy_exit() {
+    TTI_STALLWAIT(p_stall::STALL_CFG, p_stall::UNPACK);
+    TTI_WRCFG(p_gpr_unpack::UNPACK_STRIDE, p_cfg::WRCFG_32b, UNP0_ADDR_CTRL_ZW_REG_1_Zstride_ADDR32);
+    cfg_reg_rmw_tensix<THCON_SEC0_REG2_Unpack_if_sel_cntx0_RMW>(0);
+    cfg_reg_rmw_tensix<THCON_SEC0_REG2_Unpack_if_sel_cntx1_RMW>(0);
+    cfg_reg_rmw_tensix<THCON_SEC0_REG5_Dest_cntx0_address_RMW>(4 * 16);
+    cfg_reg_rmw_tensix<THCON_SEC0_REG5_Dest_cntx1_address_RMW>(4 * 16);
+    TTI_SETC16(SRCA_SET_Base_ADDR32, 0x4);
+}
+
+static inline void cfd_u_copy_tile(const uint32_t addr, const uint32_t dst_idx, const uint32_t dest_off) {
+    const uint32_t dst_byte_addr = 16u * (4u + dest_off + (dst_idx << 6));
+    wait_for_next_context(2);
+    volatile uint32_t tt_reg_ptr* cfg = get_cfg_pointer();
+    if (unp_cfg_context == 0) {
+        cfg[THCON_SEC0_REG3_Base_address_ADDR32] = addr;
+        cfg_reg_rmw_tensix<THCON_SEC0_REG5_Dest_cntx0_address_RMW>(dst_byte_addr);
+    } else {
+        cfg[THCON_SEC0_REG3_Base_cntx1_address_ADDR32] = addr;
+        cfg_reg_rmw_tensix<THCON_SEC0_REG5_Dest_cntx1_address_RMW>(dst_byte_addr);
+    }
+    semaphore_post(semaphore::UNPACK_SYNC);
+    wait_for_dest_available();
+    TTI_STALLWAIT(p_stall::STALL_UNPACK, p_stall::TRISC_CFG | p_stall::UNPACK0);
+    TTI_SETADCZW(0b011, 0, 0, 0, 0, 0b1111);
+    ckernel::ckernel_template::run();
+    t6_semaphore_get(semaphore::UNPACK_SYNC);
+    t6_semaphore_post<p_stall::UNPACK0>(semaphore::UNPACK_TO_DEST);
+    switch_config_context(unp_cfg_context);
+}
+#endif
+#endif
+
 #if defined(ARCH_BLACKHOLE) && !defined(CFD_STOCK_SFPU) && defined(TRISC_MATH)
 #define CFD_FAST_SFPU 1
 constexpr uint32_t C_FAST_UNI = 0x100u;
@@ -842,8 +891,24 @@ void kernel_main() {
     // SFPU inits key on the op (exp, div, ... program shared SFPU constants, so any other op re-inits)
     uint32_t ci = 0xffffffffu;
     MATH(uint32_t si = 0xffffffffu;)
+#ifdef CFD_FAST_COPY
+    UNPACK(uint32_t unp_dest_off = 0u;)
+    PACK(TTI_SEMINIT(15, 0, p_stall::SEMAPHORE_6);)
+#define LDI(cb) do { if (ci != 1u) { copy_tile_to_dst_init_short(cb_v); UNPACK((cfd_u_copy_enter())); ci = 1u; } } while (0)
+#define LDX() do { if (ci == 1u) { UNPACK((cfd_u_copy_exit())); } ci = 0xffffffffu; } while (0)
+#define CFD_COPY_TILE(addr_expr, dst_idx) do { \
+    MATH((t6_semaphore_post<p_stall::MATH | p_stall::WAIT_SFPU>(semaphore::MATH_DONE))); \
+    UNPACK(({ \
+        TTI_SEMWAIT(p_stall::STALL_UNPACK | p_stall::STALL_SYNC, semaphore::t6_sem(semaphore::MATH_DONE), p_stall::STALL_ON_ZERO); \
+        t6_semaphore_get<p_stall::UNPACK0>(semaphore::MATH_DONE); \
+        cfd_u_copy_tile((addr_expr), (dst_idx), unp_dest_off); \
+    })); \
+    MATH((math::math_unpack_to_dest_tile_ready())); \
+} while (0)
+#else
 #define LDI(cb) do { if (ci != 1u) { copy_tile_to_dst_init_short(cb_v); ci = 1u; } } while (0)
 #define LDX() (ci = 0xffffffffu)
+#endif
 #define SFI(k, init) MATH(({ if (si != (k)) { init; si = (k); } }))
 #else
     MATH(uint32_t si = 0xffffffffu;)
@@ -916,16 +981,49 @@ void kernel_main() {
         switch (op) {
             case C_END: run = false; break;
             case C_ACQ: tile_regs_acquire(); break;
-            case C_COMMIT: tile_regs_commit(); tile_regs_wait(); break;
-            case C_REL: tile_regs_release(); break;
-            case C_LD: LDI(cb_v); copy_tile(cb_v, (w >> 16) + to, a); break;
+            case C_COMMIT:
+                tile_regs_commit();
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
+                UNPACK((unp_dest_off ^= DEST_REGISTER_HALF_SIZE));
+#endif
+                tile_regs_wait();
+                break;
+            case C_REL:
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
+                PACK(({
+                    TTI_STALLWAIT(p_stall::STALL_SYNC, p_stall::PACK);
+                    t6_semaphore_get<p_stall::NONE>(semaphore::MATH_PACK);
+                    flip_packer_dest_offset_id();
+                    select_packer_dest_registers<DST_SYNC_MODE>();
+                }));
+#else
+                tile_regs_release();
+#endif
+                break;
+            case C_LD:
+                LDI(cb_v);
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
+                CFD_COPY_TILE(
+                    get_local_cb_interface(cb_v).fifo_rd_ptr + ((w >> 16) + to) * get_local_cb_interface(cb_v).fifo_page_size - 1u,
+                    a);
+#else
+                copy_tile(cb_v, (w >> 16) + to, a);
+#endif
+                break;
             case C_LDS: {   // offset load: the unpacker reads the tile from a 16-byte-unit shifted L1 address
                 const int32_t units = static_cast<int32_t>(CW(pc));
                 ++pc;
                 LDI(cb_v);
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
+                CFD_COPY_TILE(
+                    get_local_cb_interface(cb_v).fifo_rd_ptr + static_cast<uint32_t>(units) +
+                        ((w >> 16) + to) * get_local_cb_interface(cb_v).fifo_page_size - 1u,
+                    a);
+#else
                 UNPACK((get_local_cb_interface(cb_v).fifo_rd_ptr += units));
                 copy_tile(cb_v, (w >> 16) + to, a);
                 UNPACK((get_local_cb_interface(cb_v).fifo_rd_ptr -= units));
+#endif
                 break;
             }
             case C_ST: pack_tile<true>(a, cb_v, (w >> 16) + to); break;
@@ -939,6 +1037,8 @@ void kernel_main() {
                     SFI(C_FILL, fill_tile_init());
                     fill_tile_bitcast(a, KF[k - 1]);
 #endif
+                   
+                   
                     break;
                 }
             }
@@ -954,9 +1054,13 @@ void kernel_main() {
                 cb_wait_front(cb_in, 1);
                 U_LDR_SYNC();
                 LDI(cb_in);
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
+                CFD_COPY_TILE(get_local_cb_interface(cb_in).fifo_rd_ptr + ph - 1u, a);
+#else
                 UNPACK((get_local_cb_interface(cb_in).fifo_rd_ptr += ph));
                 copy_tile(cb_in, 0, a);
                 UNPACK((get_local_cb_interface(cb_in).fifo_rd_ptr -= ph));
+#endif
                 cb_pop_front(cb_in, 1);
                 break;
             }
@@ -965,6 +1069,7 @@ void kernel_main() {
                 TWAIT(cb_in);
                 cb_wait_front(cb_in, 1);
                 U_LDR_SYNC();
+                LDX();
                 copy_tile_to_dst_init_short_with_dt(cb_in, CFD_NARROW);
                 UNPACK((get_local_cb_interface(CFD_NARROW).fifo_rd_ptr = get_local_cb_interface(cb_in).fifo_rd_ptr + b));
                 copy_tile(CFD_NARROW, 0, a);
@@ -1049,6 +1154,7 @@ void kernel_main() {
                 SFI(C_FILL, fill_tile_init());
                 fill_tile_bitcast(a, imm);
 #endif
+               
                 break;
             }
             case C_RVF: {
@@ -1059,6 +1165,7 @@ void kernel_main() {
                 SFI(C_FILL, fill_tile_init());
                 fill_tile_bitcast(a, v);
 #endif
+               
                 break;
             }
             // binary: a = b op c
@@ -1092,6 +1199,7 @@ void kernel_main() {
 #endif
                     if (!fused) cfd_sfpu_bin(2u, a, b, c, sfpu_st);
                 }));
+               
                 break;
             case C_CPD:
                 MATH(({
@@ -1113,6 +1221,7 @@ void kernel_main() {
 #endif
                     if (!fused) cfd_sfpu_cpd(a, b);
                 }));
+               
                 break;
             case C_NEG: MATH(({ SFI_AM(); cfd_sfpu_un(a, a, TT_OP_SFPMOV(0, p_sfpu::LREG0, p_sfpu::LREG0, 1)); })); break;
             case C_ABS: MATH(({ SFI_AM(); cfd_sfpu_un(a, a, TT_OP_SFPABS(0, p_sfpu::LREG0, p_sfpu::LREG0, 1)); })); break;
@@ -1156,12 +1265,20 @@ void kernel_main() {
                 MATH((cfd_sfpu_cold(op, a, b, c, d, si)));
                 break;
             case C_TOK:
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
+                PACK((t6_semaphore_post<p_stall::PACK>(semaphore::UNPACK_MATH_DONE)));
+                UNPACK(({
+                    while (semaphore_read(semaphore::UNPACK_MATH_DONE) == 0) {}
+                    semaphore_get(semaphore::UNPACK_MATH_DONE);
+                }));
+#else
                 PWAIT(cb_tok);
                 cb_reserve_back(cb_tok, 1);   // PACK
                 cb_push_back(cb_tok, 1);
                 TWAIT(cb_tok);
                 cb_wait_front(cb_tok, 1);     // UNPACK
                 cb_pop_front(cb_tok, 1);
+#endif
                 break;
             case C_SIGB: PWAIT(cb_cb); cb_reserve_back(cb_cb, 1); cb_push_back(cb_cb, 1); S_CLR(); break;
             case C_SIGN: PWAIT(cb_cn); cb_reserve_back(cb_cn, 1); cb_push_back(cb_cn, 1); S_CLR(); break;
