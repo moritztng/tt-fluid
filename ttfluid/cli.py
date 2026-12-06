@@ -726,6 +726,20 @@ def _handle_run_or_check(a, extra, ap, is_json):
     raw_rc = 0
     exc_caught = None
 
+    # Snapshot module globals that run_mesh.py mutates at import/top-level so in-process
+    # callers (and multi-test suites) never inherit stale Krylov/trace/solver flags.
+    import ttfluid.resident.krylov as _krylov
+    import ttfluid.resident.machine as _machine
+    import ttfluid.resident.trace as _trace
+    import ttfluid.solver.linsolve as _linsolve
+    _saved_globals = (
+        (_krylov, ("JOINT", "CG1", "BJOINT", "USOLVE", "TSOLVE", "UCAD", "UOMEGA", "UBREAK")),
+        (_trace, ("FIELD_MAJOR",)),
+        (_linsolve, ("FLOOR",)),
+        (_machine, ("rcb",)),
+    )
+    _saved_vals = [(mod, k, getattr(mod, k)) for mod, keys in _saved_globals for k in keys]
+
     with contextlib.redirect_stdout(stdout_tee), contextlib.redirect_stderr(stderr_tee):
         try:
             runpy.run_module("ttfluid.device.run_mesh", run_name="__main__")
@@ -734,6 +748,9 @@ def _handle_run_or_check(a, extra, ap, is_json):
             raw_rc = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
         except Exception as exc:
             exc_caught = exc
+        finally:
+            for mod, k, v in _saved_vals:
+                setattr(mod, k, v)
     stdout_tee.flush()
     stderr_tee.flush()
 

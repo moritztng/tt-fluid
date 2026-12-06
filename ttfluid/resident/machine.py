@@ -4486,7 +4486,9 @@ class Machine:
         only, so each output some compute block, gather or halo reads as a whole tile is broadcast right after it by a
         compute block of rvf's (alpha and beta of a Krylov step; the exit flag and carried scalars need none)."""
         phys = self.phys
-        small = lambda r: isinstance(r, int) and not self.is_vec(r) and phys[r] < DBASE
+        # True SCALAR registers only: narrow patch vectors also have not is_vec(r) (1 tile),
+        # but carry distinct per-face values across lanes and must not run lane-0-only on BRISC.
+        small = lambda r: isinstance(r, int) and self.space[r] is SCALAR and phys[r] < DBASE
 
         def ok(x):
             if x[0] != "blk" or not x[2] or not all(small(r) for _, r in x[2]):
