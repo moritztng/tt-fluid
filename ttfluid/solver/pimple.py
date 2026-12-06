@@ -324,7 +324,7 @@ class PimpleFoam(SimpleFoam):
                     diag_sum = diag_ref + ops.rowsum(bdiag)
                     p_skel = ("static", diag_ref, off, bdiag, bsrc, src_ref, diag_sum)
                 else:
-                    static_ic = all(type(b).__name__ in ("ZeroGradient", "FixedValue", "FixedGradient",
+                    static_ic = all(type(b).__name__ in ("ZeroGradient", "FixedValue", "TotalPressure", "FixedGradient",
                                                          "FixedFluxPressure", "Empty", "Symmetry",
                                                          "SymmetryPlane", "Wedge", "Cyclic")
                                     for b in p.bc.values())

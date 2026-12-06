@@ -893,7 +893,7 @@ class InterFoam(PimpleFoam):
                 gms = rAUf * e.magSf
                 off = np.where(e.internal, e.dco * gms, 0)
                 diag = -ops.rowsum(off)
-                static_ic = all(type(b).__name__ in ("ZeroGradient", "FixedValue", "FixedGradient",
+                static_ic = all(type(b).__name__ in ("ZeroGradient", "FixedValue", "TotalPressure", "FixedGradient",
                                                      "FixedFluxPressure", "Empty", "Symmetry",
                                                      "SymmetryPlane", "Wedge", "Cyclic")
                                 for b in p.bc.values())
