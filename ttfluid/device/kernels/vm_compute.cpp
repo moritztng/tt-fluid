@@ -644,6 +644,42 @@ static __attribute__((noinline)) void cfd_sfpu_min(uint32_t b, uint32_t c, uint3
 #endif
 }
 
+
+template <uint32_t OP>
+static inline void cfd_sfpu_cmp_face() {
+    const sfpi::vFloat zero = 0.0f;
+    const sfpi::vFloat one = 1.0f;
+    for (int d = 0; d < 8; ++d) {
+        sfpi::vFloat v = sfpi::dst_reg[0];
+        if constexpr (OP == C_GTZ) {
+            v_if(v > 0.0f) { v = one; } v_else { v = zero; } v_endif;
+        } else if constexpr (OP == C_GEZ) {
+            v_if(v >= 0.0f) { v = one; } v_else { v = zero; } v_endif;
+        } else if constexpr (OP == C_LTZ) {
+            v_if(v >= 0.0f) { v = zero; } v_else { v = one; } v_endif;
+        } else if constexpr (OP == C_LEZ) {
+            v_if(v > 0.0f) { v = zero; } v_else { v = one; } v_endif;
+        } else if constexpr (OP == C_EQZ) {
+            v_if(v == 0.0f) { v = one; } v_else { v = zero; } v_endif;
+        } else {
+            v_if(v == 0.0f) { v = zero; } v_else { v = one; } v_endif;
+        }
+        sfpi::dst_reg[0] = v;
+        sfpi::dst_reg++;
+    }
+}
+
+template <uint32_t OP>
+static __attribute__((noinline)) void cfd_sfpu_cmp_op(uint32_t a) {
+#if defined(CFD_NFACES) && (CFD_NFACES == 1)
+    _llk_math_eltwise_unary_sfpu_start_<DST_SYNC_MODE>(a);
+    cfd_sfpu_cmp_face<OP>();
+    _llk_math_eltwise_unary_sfpu_done_();
+#else
+    _llk_math_eltwise_unary_sfpu_params_<false>(cfd_sfpu_cmp_face<OP>, a, VectorMode::RC);
+#endif
+}
+
 static __attribute__((noinline)) void cfd_sfpu_div(uint32_t b, uint32_t c, uint32_t a) {
     sfpi::vConstFloatPrgm0 = 2.0f;
 #if defined(CFD_NFACES) && (CFD_NFACES == 1)
@@ -752,12 +788,21 @@ static __attribute__((noinline, optimize("Os"))) void cfd_sfpu_cold(
         case C_TANH: SFI_C(C_TANH, tanh_tile_init<false>()); tanh_tile<false>(a); break;
         case C_LOG: SFI_C(C_LOG, log_tile_init<false>()); log_tile<false>(a); break;
         case C_EXP: SFI_C(C_EXP, (exp_tile_init<false, false>())); exp_tile<false, false>(a); break;
+#ifdef CFD_FAST_SFPU
+        case C_GTZ: cfd_sfpu_cmp_op<C_GTZ>(a); break;
+        case C_GEZ: cfd_sfpu_cmp_op<C_GEZ>(a); break;
+        case C_LTZ: cfd_sfpu_cmp_op<C_LTZ>(a); break;
+        case C_LEZ: cfd_sfpu_cmp_op<C_LEZ>(a); break;
+        case C_EQZ: cfd_sfpu_cmp_op<C_EQZ>(a); break;
+        case C_NEZ: cfd_sfpu_cmp_op<C_NEZ>(a); break;
+#else
         case C_GTZ: SFI_C(C_GTZ, gtz_tile_init()); gtz_tile(a); break;
         case C_GEZ: SFI_C(C_GEZ, gez_tile_init()); gez_tile(a); break;
         case C_LTZ: SFI_C(C_LTZ, ltz_tile_init()); ltz_tile(a); break;
         case C_LEZ: SFI_C(C_LEZ, lez_tile_init()); lez_tile(a); break;
         case C_EQZ: SFI_C(C_EQZ, eqz_tile_init()); eqz_tile(a); break;
         case C_NEZ: SFI_C(C_NEZ, nez_tile_init()); nez_tile(a); break;
+#endif
 #ifndef CFD_FAST_SFPU
         case C_FOLD:
             SFI_C(C_FOLD, (sfpu_reduce_init<PoolType::SUM, DataFormat::Float32>()));
@@ -955,6 +1000,8 @@ void kernel_main() {
     MATH(uint32_t si = 0xffffffffu;)
 #ifdef CFD_FAST_COPY
     UNPACK(uint32_t unp_dest_off = 0u;)
+    UNPACK(const uint32_t v_rd_base = get_local_cb_interface(cb_v).fifo_rd_ptr - 1u;)
+    PACK(const uint32_t v_wr_base = get_local_cb_interface(cb_v).fifo_wr_ptr - 1u;)
     PACK(TTI_SEMINIT(15, 0, p_stall::SEMAPHORE_6);)
 #define LDI(cb) do { if (ci != 1u) { copy_tile_to_dst_init_short(cb_v); UNPACK((cfd_u_copy_enter())); ci = 1u; } } while (0)
 #define LDX() do { if (ci == 1u) { UNPACK((cfd_u_copy_exit())); } ci = 0xffffffffu; } while (0)
@@ -1065,9 +1112,7 @@ void kernel_main() {
             case C_LD:
                 LDI(cb_v);
 #if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
-                CFD_COPY_TILE(
-                    get_local_cb_interface(cb_v).fifo_rd_ptr + ((w >> 16) + to) * get_local_cb_interface(cb_v).fifo_page_size - 1u,
-                    a);
+                CFD_COPY_TILE(v_rd_base + (((w >> 16) + to) << 8), a);
 #else
                 copy_tile(cb_v, (w >> 16) + to, a);
 #endif
@@ -1077,10 +1122,7 @@ void kernel_main() {
                 ++pc;
                 LDI(cb_v);
 #if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
-                CFD_COPY_TILE(
-                    get_local_cb_interface(cb_v).fifo_rd_ptr + static_cast<uint32_t>(units) +
-                        ((w >> 16) + to) * get_local_cb_interface(cb_v).fifo_page_size - 1u,
-                    a);
+                CFD_COPY_TILE(v_rd_base + static_cast<uint32_t>(units) + (((w >> 16) + to) << 8), a);
 #else
                 UNPACK((get_local_cb_interface(cb_v).fifo_rd_ptr += units));
                 copy_tile(cb_v, (w >> 16) + to, a);
@@ -1089,15 +1131,19 @@ void kernel_main() {
                 break;
             }
             case C_ST:
-#if defined(CFD_NFACES) && (CFD_NFACES == 1) && defined(ARCH_BLACKHOLE)
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE) && defined(ARCH_BLACKHOLE)
                 PACK(({
-                    const uint32_t addr = get_local_cb_interface(cb_v).fifo_wr_ptr + (((w >> 16) + to) << 8) - 1u;
+                    const uint32_t addr = v_wr_base + (((w >> 16) + to) << 8);
                     set_dst_write_addr(a);
                     program_packer_destination(addr);
+#if defined(CFD_NFACES) && (CFD_NFACES == 1)
                     TTI_PACR(p_pacr::CFG_CTXT_0, p_pacr::NO_ROW_PAD_ZERO, p_pacr::DST_ACCESS_NORMAL_MODE, ADDR_MOD_0, p_pacr::ADDR_CNT_CTXT_0, p_pacr::P_ZERO_OUTPUT_DISABLED, p_pacr::ALL_INTF_ACTIVE, 0, 0, 0, 0, 0);
                     TTI_PACR(p_pacr::CFG_CTXT_0, p_pacr::NO_ROW_PAD_ZERO, p_pacr::DST_ACCESS_NORMAL_MODE, ADDR_MOD_0, p_pacr::ADDR_CNT_CTXT_0, p_pacr::P_ZERO_OUTPUT_DISABLED, p_pacr::ALL_INTF_ACTIVE, 0, 0, 0, 0, 0);
                     TTI_PACR(p_pacr::CFG_CTXT_0, p_pacr::NO_ROW_PAD_ZERO, p_pacr::DST_ACCESS_NORMAL_MODE, ADDR_MOD_0, p_pacr::ADDR_CNT_CTXT_0, p_pacr::P_ZERO_OUTPUT_DISABLED, p_pacr::ALL_INTF_ACTIVE, 0, 0, 0, 0, 0);
                     TTI_PACR(p_pacr::CFG_CTXT_0, p_pacr::NO_ROW_PAD_ZERO, p_pacr::DST_ACCESS_NORMAL_MODE, ADDR_MOD_1, p_pacr::ADDR_CNT_CTXT_0, p_pacr::P_ZERO_OUTPUT_DISABLED, p_pacr::ALL_INTF_ACTIVE, 0, 0, 0, 0, 1);
+#else
+                    ckernel::ckernel_template::run();
+#endif
                     TTI_SETADCZW(p_setadc::PAC, 0, 0, 0, 0, 0b0101);
                 }));
 #else
