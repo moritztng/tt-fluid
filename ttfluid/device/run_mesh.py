@@ -1298,10 +1298,9 @@ def _auto_nfaces():
         if lanes and max(lanes) < 256:
             return 1
     else:
-        for sp in m.spaces.values():
-            if sp.per_core and max(sp.per_core) >= 256:
-                return 4
-        return 1
+        lanes = [int(v.max()) for v in m.lay.lane.values() if len(v)]
+        if lanes and max(lanes) < 256:
+            return 1
     return 4
 
 
