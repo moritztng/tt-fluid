@@ -148,9 +148,8 @@ def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0
     pos = np.where(e.side > 0, c > 0, c >= 0)     # a zero correction counts as the owner's inflow, from both sides
     sum_p, msum_m = ops.rowsum(np.maximum(c, 0.0)), ops.rowsum(np.maximum(-c, 0.0))
     x0 = x if old is None else old
-    V_rDt = ops.V * rDeltaT
-    room_up = V_rDt * (mx - x0) + out                           # what a cell may still gain, and lose
-    room_down = V_rDt * (x0 - mn) - out
+    room_up = ops.V * (rDeltaT * mx - x0 * rDeltaT) + out        # what a cell may still gain, and lose
+    room_down = ops.V * (x0 * rDeltaT - rDeltaT * mn) - out
     bnd_lim = np.where(e.boundary, (phi_s + c) > SMALL * SMALL, False)         # a patch face is limited only where the flux leaves
     unit = lambda v: np.minimum(np.maximum(v, 0.0), 1.0)
     inv_msum_m = 1.0 / (msum_m + tiny)
