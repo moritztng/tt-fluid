@@ -1232,6 +1232,7 @@ print("L1 bytes per core %d of %d (sync %d, shadow %d)" % (l1, L1_CB, SYNCB, NSH
 assert l1 <= L1_CB, "CBs %d B per core, %d B over the %d B L1 CB region: shrink --gcache / --nwin / --ring" % (l1, l1 - L1_CB, L1_CB)
 if a.l1_check:   # no upload: one-row DRAM tensors (an interleaved accessor's compile-time args carry no shape), so
     # the program built from them is the run's own, kernels, defines and runtime args alike; limit 0 ends every kernel at entry
+    dump_tiles = nv
     t_arena, t_c, t_b, t_n, t_tab, t_const, t_hist, t_out, t_home, t_blob = (to_dev(np.zeros((K, 1024), np.uint32)) for _ in range(10))
     TBP, a.limit = 1, 0
 elif IMG is not None:   # chip by chip: chip k's arrays are built from its image files only while it is uploaded
@@ -1254,10 +1255,11 @@ elif IMG is not None:   # chip by chip: chip k's arrays are built from its image
     stamp("images uploaded (arena, consts, home, blob, tab)")
     t_c, t_b, t_n = (to_dev(np.tile(code[k], (K, 1))) for k in "cbn")
     t_hist = to_dev(np.zeros((K * H, 16), np.uint32))
-    # vm_brisc.cpp unconditionally writes every core's full CFD_HDRB + abytes row of t_out at END
+    dump_tiles = image_dev.state_l1_tiles(IMG) if not a.legs else nv
     t_out = ttnn.allocate_tensor_on_device(
-        ttnn.Shape([P, 1024 + nv * 1024]), ttnn.uint32, ttnn.ROW_MAJOR_LAYOUT, md, ttnn.DRAM_MEMORY_CONFIG)
+        ttnn.Shape([P, 1024 + dump_tiles * 1024]), ttnn.uint32, ttnn.ROW_MAJOR_LAYOUT, md, ttnn.DRAM_MEMORY_CONFIG)
 else:
+    dump_tiles = nv
     arena = pad16(E.arena.reshape(K * P, -1))
     tabp = pad16(tabarr)
     HPG = max(m.hpages, 1)
@@ -1284,7 +1286,8 @@ defs = [("CFD_PROF", "1")] * a.prof + [("CFD_STOP", str(a.stop))] * bool(a.stop)
        ([("CFD_GW_MULTI", str(GW_PLANS)), ("CFD_MGW", str(MGW))] if GW_PLANS > 1 else []) + \
        ([("CFD_TABSTREAM", str(CB_TS))] if a.tabstream else []) + ([("CFD_WIDE", "1")] if ttfluid.resident.encode.WIDE else []) + ([("CFD_BSCAL", "1")] if a.bscal else []) + ([("CFD_OS", str(a.os))] if a.os else []) + \
        ([("CFD_KFOLD", str(m.kfold_tile))] if getattr(m, "kfold_tile", None) is not None else []) + \
-       ([("CFD_DPT", str(m.dp_tile))] if getattr(m, "dp_tile", None) is not None else [])
+       ([("CFD_DPT", str(m.dp_tile))] if getattr(m, "dp_tile", None) is not None else []) + \
+       ([("CFD_DUMP_TILES", str(dump_tiles))] if dump_tiles != nv else [])
 
 
 def _auto_nfaces():

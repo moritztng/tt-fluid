@@ -494,7 +494,12 @@ void kernel_main() {
 #ifndef CFD_HDRB
 #define CFD_HDRB 4096   // --trace appends the agents' event records after the 4 KB header
 #endif
-    const auto t_out = TensorAccessor(a_out, out_addr, CFD_HDRB + abytes);
+#ifdef CFD_DUMP_TILES
+    constexpr uint32_t dump_bytes = CFD_DUMP_TILES * 4096;
+#else
+    constexpr uint32_t dump_bytes = abytes;
+#endif
+    const auto t_out = TensorAccessor(a_out, out_addr, CFD_HDRB + dump_bytes);
     const auto t_home = TensorAccessor(a_home, get_common_arg_val<uint32_t>(xy0 + P), 4096);
     const uint32_t bscr = get_write_ptr(cb_bs);
     constexpr uint32_t DA = NOC_DRAM_READ_ALIGNMENT_BYTES;   // a DRAM read keeps its address mod DA: 32 B WH, 64 B BH
@@ -1492,6 +1497,6 @@ void kernel_main() {
     hdr[34] = S[W_ABORT];
     const uint64_t dst = cfd_ta_addr(t_out, core);
     noc_async_write(get_write_ptr(cb_hdr), dst, CFD_HDRB);
-    noc_async_write(arena, dst + CFD_HDRB, abytes);
+    if constexpr (dump_bytes > 0) noc_async_write(arena, dst + CFD_HDRB, dump_bytes);
     wbar(25);
 }
