@@ -580,7 +580,7 @@ class Encoded:
                 if sp.name == "scalar":
                     return 0
                 if sp.name == "scratch":
-                    return 1024 if r in _pre_set else 0
+                    return 1024
                 return _sp_max.get(sp.name, 1024)
             return 1024
         def _fold_is_nf1(ins):
