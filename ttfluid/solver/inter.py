@@ -124,7 +124,8 @@ def mules_limit(mesh, rDeltaT, psi, phi_b, corr, n_iter, psi_max=1.0, psi_min=0.
     return Surf(lam, lam_b)
 
 
-def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0, psi_min=0.0, old=None, out=0.0):
+def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0, psi_min=0.0, old=None, out=0.0,
+                    xo_int=None):
     """mules_limit on the cell-centric backend: the form the device runs. Every per-slot array is (nCells, S) and
     outward positive from the row's cell. x: cell values, xb: {patch: values}, fixes: {patch: whether it fixes the
     value}, phi_s: the full flux (read on patch slots only), corr: the flux correction. One gather of psi, then two
@@ -132,39 +133,41 @@ def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0
     folds. Both sides of a face take the same minimum, so lambda is one value per face."""
     e = ops.e
     tiny = ROOTVSMALL if ops.dtype == np.float64 else 1e-18       # OpenFOAM's ROOTVSMALL at each precision
-    fixed = e.boundary & (ops.bslots({k: np.full(e.ghost[k].stop - e.ghost[k].start, float(v)) for k, v in fixes.items()},
-                                     ops.V) > 0)
-    xo = np.where(e.internal, ops.nb(x), ops.bslots(xb, x))
-    seen = e.internal | fixed
+    xo_nb = ops.nb(x) if xo_int is None else xo_int
+    if any(fixes.values()):
+        fixed = e.boundary & (ops.bslots({k: np.full(e.ghost[k].stop - e.ghost[k].start, float(v))
+                                          for k, v in fixes.items()}, ops.V) > 0)
+        xo = np.where(e.internal, xo_nb, ops.bslots(xb, x))
+        seen = e.internal | fixed
+    else:
+        xo = xo_nb
+        seen = e.internal
     mx = np.minimum(ops.rowmax(np.where(seen, xo, psi_min), x * 0 + psi_min), psi_max)
     mn = np.maximum(ops.rowmin(np.where(seen, xo, psi_max), x * 0 + psi_max), psi_min)
     c = np.where(e.mask, corr, 0.0)
     pos = np.where(e.side > 0, c > 0, c >= 0)     # a zero correction counts as the owner's inflow, from both sides
-    sum_p, msum_m = ops.rowsum(np.where(pos, c, 0.0)), ops.rowsum(np.where(pos, 0.0, -c))
+    sum_p, msum_m = ops.rowsum(np.maximum(c, 0.0)), ops.rowsum(np.maximum(-c, 0.0))
     x0 = x if old is None else old
-    room_up = ops.V * (rDeltaT * mx - x0 * rDeltaT) + out        # what a cell may still gain, and lose
-    room_down = ops.V * (x0 * rDeltaT - rDeltaT * mn) - out
-    leaves = (phi_s + c) > SMALL * SMALL          # a patch face is limited only where the flux leaves
+    V_rDt = ops.V * rDeltaT
+    room_up = V_rDt * (mx - x0) + out                           # what a cell may still gain, and lose
+    room_down = V_rDt * (x0 - mn) - out
+    bnd_lim = np.where(e.boundary, (phi_s + c) > SMALL * SMALL, False)         # a patch face is limited only where the flux leaves
     unit = lambda v: np.minimum(np.maximum(v, 0.0), 1.0)
     inv_msum_m = 1.0 / (msum_m + tiny)
     inv_sum_p = 1.0 / (sum_p + tiny)
-    lam = c * 0 + 1.0
+    lam = None
     for it in range(n_iter):
         if it == 0:
             slp, mslm = sum_p, msum_m
         else:
             lc = lam * c
-            slp, mslm = ops.rowsum(np.where(pos, lc, 0.0)), ops.rowsum(np.where(pos, 0.0, -lc))
+            slp, mslm = ops.rowsum(np.maximum(lc, 0.0)), ops.rowsum(np.maximum(-lc, 0.0))
         lam_m = unit((slp + room_up) * inv_msum_m)          # limits a cell's inflows
         lam_p = unit((mslm + room_down) * inv_sum_p)        # limits a cell's outflows
         mine = np.where(pos, lam_p[:, None], lam_m[:, None])                      # my outflow, or my inflow
         theirs = np.where(pos, ops.nb(lam_m), ops.nb(lam_p))                      # is the other cell's inflow, outflow
-        if it == 0:
-            lam = np.where(e.internal, np.minimum(mine, theirs),
-                           np.where(e.boundary, np.where(leaves, mine, 1.0), 1.0))
-        else:
-            lam = np.where(e.internal, np.minimum(lam, np.minimum(mine, theirs)),
-                           np.where(e.boundary, np.where(leaves, np.minimum(lam, mine), lam), lam))
+        # MULES monotonicity: lam_m and lam_p are non-increasing across iterations, so cand <= previous lam.
+        lam = np.where(e.internal, np.minimum(mine, theirs), np.where(bnd_lim, mine, 1.0))
     return lam
 
 
@@ -318,8 +321,23 @@ class InterFoam(PimpleFoam):
         apply_orthogonal_fastpath(m, ops, ("U", "p_rgh", self.alpha.name, "rho"))
         self._alpha_grad = None
         self._alpha_grad_pair = None
+        self._alpha_grad_cols = None
+        self._alpha_grad_cols = None
         self._ff_cache = None
         self._piso_cache = None
+        self._dims_active = tuple(i for i, d in enumerate(m.solutionD) if d)
+        self._u_inactive_zero = (
+            ops.name == "ell"
+            and not ops.e.rot
+            and len(self._dims_active) < 3
+            and bool(np.all(self.U.internal[:, ~m.solutionD] == 0.0))
+            and all(
+                (type(b).__name__ in ("NoSlip", "ZeroGradient", "Empty", "Symmetry", "SymmetryPlane", "Wedge", "Cyclic", "Slip")
+                 or (hasattr(b, "value") and bool(np.all(np.asarray(b.value)[:, ~m.solutionD] == 0.0))
+                     and (not hasattr(b, "inletValue") or bool(np.all(np.asarray(b.inletValue)[..., ~m.solutionD] == 0.0)))))
+                for b in self.U.bc.values()
+            )
+        )
         a = _lookup(c.solution["solvers"], self.alpha.name)
         self.nAlphaCorr, self.nLimiterIter = int(_scalar(a["nAlphaCorr"])), int(_scalar(a.get("nLimiterIter"), 3))
         self.cAlpha, self.nAlphaSubCycles = _scalar(a["cAlpha"]), int(_scalar(a["nAlphaSubCycles"]))
@@ -555,11 +573,50 @@ class InterFoam(PimpleFoam):
     def _alpha_b(self):
         return {k: b.value for k, b in self.alpha.bc.items()}
 
-    def mixture(self, need_K=True):
+    def mixture(self, need_K=True, xf_alpha=None):
         """The interface of the current alpha: nHatf = Sf . interpolate(grad alpha) / (|.| + deltaN), curvature
         K = -div(nHatf). On a contact-angle wall the normal is turned to the angle first."""
         self.alpha.grad_held = None
-        g, gb = self.ops.grad(self.alpha)
+        self._alpha_grad_cols = None
+        self._ff_cache = None
+        ops = self.ops
+        has_ca = any(isinstance(b, ContactAngle) for b in self.alpha.bc.values())
+        if ops.name == "ell" and hasattr(self.alpha.internal, "space") and not has_ca and not ops.e.rot:
+            e, a = ops.e, self.alpha
+            dims = self._dims_active if len(self._dims_active) < 3 else (0, 1, 2)
+            xf = ops.interp(a.internal, self._alpha_b()) if xf_alpha is None else xf_alpha
+            inv_V = (1.0 / e.V).astype(ops.dtype)
+            g_cols = [ops.rowsum(e.Sf[..., d] * xf) * inv_V for d in dims]
+            self._alpha_grad_cols = {d: g_cols[i] for i, d in enumerate(dims)}
+            if len(dims) == 3:
+                self._alpha_grad = np.stack(g_cols, 1)
+            else:
+                self._alpha_grad = None
+            self._alpha_grad_pair = None
+            if not need_K:
+                # nHatf is only read on interior slots (compression flux) when need_K=False: skip gb and bslots.
+                f_cols = [ops.interp(gc, internal_only=True) for gc in g_cols]
+                dot_ff = sum(fc * fc for fc in f_cols)
+                dot_fS = sum(fc * e.Sf[..., d] for fc, d in zip(f_cols, dims))
+                self.nHatf = dot_fS / (np.sqrt(dot_ff) + self.deltaN)
+                return
+            gb_cols = [{} for _ in dims]
+            for k, b in a.bc.items():
+                p = b.patch
+                nf = p.nf.astype(ops.dtype)
+                sn = b.snGrad()
+                gi_cols = [gc[p.faceCells] for gc in g_cols]
+                ndg = sum(nf[:, d] * gi_cols[i] for i, d in enumerate(dims))
+                diff = sn - ndg
+                for i, d in enumerate(dims):
+                    gb_cols[i][k] = (gi_cols[i] + nf[:, d] * diff).astype(ops.dtype)
+            f_cols = [ops.interp(gc, gbc) for gc, gbc in zip(g_cols, gb_cols)]
+            dot_ff = sum(fc * fc for fc in f_cols)
+            dot_fS = sum(fc * e.Sf[..., d] for fc, d in zip(f_cols, dims))
+            self.nHatf = dot_fS / (np.sqrt(dot_ff) + self.deltaN)
+            self.K = -ops.surface_integrate(self.nHatf)
+            return
+        g, gb = ops.grad(self.alpha)
         turned = False
         for k, b in self.alpha.bc.items():
             if isinstance(b, ContactAngle):
@@ -567,10 +624,9 @@ class InterFoam(PimpleFoam):
                 turned = True
         self._alpha_grad = g
         self._alpha_grad_pair = None if turned else (g, gb)
-        self._ff_cache = None
-        self.nHatf = self.ops.unit_flux(g, gb, self.deltaN)
+        self.nHatf = ops.unit_flux(g, gb, self.deltaN)
         if need_K:
-            self.K = -self.ops.surface_integrate(self.nHatf)
+            self.K = -ops.surface_integrate(self.nHatf)
 
     def _nu_of(self, x):
         """mixture.nu() of a phase fraction: mu / rho of the fraction clipped to [0, 1]."""
@@ -592,13 +648,14 @@ class InterFoam(PimpleFoam):
                 _calculated(self.mesh, "mu", self._nu_of(a) * rho(a), {k: self._nu_of(v) * rb[k] for k, v in ab.items()}))
 
     # ---- alpha -------------------------------------------------------------------------------------------------
-    def _limit(self, rDeltaT, un, corr, **explicit):
+    def _limit(self, rDeltaT, un, corr, xo_int=None, **explicit):
         """The MULES lambda of a flux correction, in the backend's own form (face loop, or cell-centric slots)."""
         ops, a = self.ops, self.alpha
         if ops.name == "face":
             return mules_limit(self.mesh, rDeltaT, a, un.b, corr, self.nLimiterIter, **explicit)
         return mules_limit_ell(ops, rDeltaT, a.internal, {k: b.value for k, b in a.bc.items()},
-                               {k: b.fixes_value for k, b in a.bc.items()}, un, corr, self.nLimiterIter, **explicit)
+                               {k: b.fixes_value for k, b in a.bc.items()}, un, corr, self.nLimiterIter,
+                               xo_int=xo_int, **explicit)
 
     def alpha_step(self, rDeltaT, a0, need_K=True, phic=None):
         """alphaEqn.H over one step of 1 / rDeltaT from the old level a0: returns its alpha flux. With MULESCorr an
@@ -612,11 +669,12 @@ class InterFoam(PimpleFoam):
         scalar_dt = np.ndim(rDeltaT) == 0
         inv_rDt = (1.0 / rDeltaT) if scalar_dt else None
 
-        def correct(base, dphi):
+        def correct(base, dphi, xo_int=None):
             """MULES::correct: alpha moved by the limited part of a flux correction, which is returned."""
-            dphi = dphi * (self._limit(rDeltaT, base, dphi) if self.limit else 1.0)
+            dphi = dphi * (self._limit(rDeltaT, base, dphi, xo_int=xo_int) if self.limit else 1.0)
             a.grad_held = None
             self._alpha_grad_pair = None
+            self._alpha_grad_cols = None
             if scalar_dt:
                 a.internal = a.internal - ops.surface_integrate(dphi) * inv_rDt
             else:
@@ -630,39 +688,76 @@ class InterFoam(PimpleFoam):
             # fvMatrix::solve reads <name>Final in the final outer corrector (alphaControls, read above, never does)
             final = getattr(self, "final", True) and _lookup(self.case.solution["solvers"], a.name + "Final")
             M.solve(self.case.solver_controls(a.name + "Final" if final else a.name))
-            aphi = upwind = ops.scheme_flux(phi, a, None)       # the matrix's flux: phi times the upwind value of the new alpha
-            if self.prev_corr and self.corr0 is not None:
-                aphi = aphi + correct(aphi, self.corr0)
-            self.mixture(need_K=False)
-        for corr in range(self.nAlphaCorr):
-            if self._alpha_grad_pair is not None:
-                a.grad_held = self._alpha_grad_pair
-            un = ops.scheme_flux(phi, a, van_leer)
-            if self.compress and self.alphar is None:      # phir alpha (1 - alpha) on the faces, phir = phic nHatf
-                lin = ops.interp(a.internal)
-                un = un + ops.interior(phic * self.nHatf * (lin * -1.0 + 1.0) * lin)
-            elif self.compress and ops.name == "ell" and getattr(self.alphar, "of_values", False):
-                # Fused compression flux for value-only limiters (interfaceCompression): shares nb(alpha) and limiter(xP, xN)
-                # across both flux() passes and skips unused boundary-slot gathers (back is zero on boundaries).
+            if (ops.name == "ell" and hasattr(a.internal, "space")
+                    and not (self.prev_corr and self.corr0 is not None)):
                 e, x = ops.e, a.internal
                 xo, own = ops.nb(x), e.side > 0
                 xP, xN = np.where(own, x[:, None], xo), np.where(own, xo, x[:, None])
-                lim = self.alphar(xP, xN)
-                back = ops.interior(phic * self.nHatf) * -1.0
                 dx = xP - xN
-                w1 = (lim * e.wown + (1.0 - lim) * (e.side * back >= 0)).astype(ops.dtype)
-                f1 = np.where(e.internal, back * (w1 * dx + xN), 0)
-                flux2 = (back - f1) * -1.0
-                w2 = (lim * e.wown + (1.0 - lim) * (e.side * flux2 >= 0)).astype(ops.dtype)
-                un = un + np.where(e.internal, flux2 * (w2 * dx + xN), 0)
-            elif self.compress:     # flux(-flux(-phir, 1 - alpha), alpha), both by div(phirb,alpha)'s scheme. A limiter
-                # sees the same r and the same cell values for 1 - alpha as for alpha, so alpha's weights serve both
-                back = ops.interior(phic * self.nHatf) * -1.0
-                un = un + ops.scheme_flux((back - ops.scheme_flux(back, a, self.alphar)) * -1.0, a, self.alphar)
-            a.grad_held = None
+                bv = ops.bslots(self._alpha_b(), x)
+                w = (e.side * phi >= 0)
+                aphi = upwind = np.where(e.internal, phi * (w * dx + xN), np.where(e.boundary, phi * bv, 0.0))
+                xf_a = np.where(e.mask, np.where(e.boundary, bv, e.wown * dx + xN), 0.0)
+                self.mixture(need_K=False, xf_alpha=xf_a)
+            else:
+                aphi = upwind = ops.scheme_flux(phi, a, None)       # the matrix's flux: phi times the upwind value of the new alpha
+                if self.prev_corr and self.corr0 is not None:
+                    aphi = aphi + correct(aphi, self.corr0)
+                self.mixture(need_K=False)
+        for corr in range(self.nAlphaCorr):
+            xo_shared = None
+            if (ops.name == "ell" and hasattr(a.internal, "space") and self._alpha_grad_cols is not None
+                    and self.compress and self.alphar is None):
+                # Fused vanLeer + linear interface-compression flux: one nb(alpha) gather, active-dim grad gathers,
+                # single up_self select, and shared xP/xN for both vanLeer and linear compression.
+                e, x = ops.e, a.internal
+                xo_shared = ops.nb(x)
+                own = e.side > 0
+                xP, xN = np.where(own, x[:, None], xo_shared), np.where(own, xo_shared, x[:, None])
+                phiO = e.side * phi
+                up_self = np.where(own, phiO > 0, phiO <= 0)
+                gradcf = None
+                for d, gc in self._alpha_grad_cols.items():
+                    d_d = np.where(own, e.dCC[..., d], -e.dCC[..., d])
+                    gup = np.where(up_self, gc[:, None], ops.nb(gc))
+                    term = d_d * gup
+                    gradcf = term if gradcf is None else gradcf + term
+                dx = xP - xN
+                w = ops._limited_weight(-dx, gradcf, phiO, van_leer)
+                lin = e.wown * dx + xN
+                bv = ops.bslots(self._alpha_b(), x)
+                un = np.where(e.internal,
+                              phi * (w * dx + xN) + phic * self.nHatf * (lin * -1.0 + 1.0) * lin,
+                              np.where(e.boundary, phi * bv, 0.0))
+            else:
+                if self._alpha_grad_pair is not None:
+                    a.grad_held = self._alpha_grad_pair
+                un = ops.scheme_flux(phi, a, van_leer)
+                if self.compress and self.alphar is None:      # phir alpha (1 - alpha) on the faces, phir = phic nHatf
+                    lin = ops.interp(a.internal, internal_only=True) if ops.name == "ell" else ops.interp(a.internal)
+                    un = un + ops.interior(phic * self.nHatf * (lin * -1.0 + 1.0) * lin)
+                elif self.compress and ops.name == "ell" and getattr(self.alphar, "of_values", False):
+                    # Fused compression flux for value-only limiters (interfaceCompression): shares nb(alpha) and limiter(xP, xN)
+                    # across both flux() passes and skips unused boundary-slot gathers (back is zero on boundaries).
+                    e, x = ops.e, a.internal
+                    xo, own = ops.nb(x), e.side > 0
+                    xP, xN = np.where(own, x[:, None], xo), np.where(own, xo, x[:, None])
+                    lim = self.alphar(xP, xN)
+                    back = ops.interior(phic * self.nHatf) * -1.0
+                    dx = xP - xN
+                    w1 = (lim * e.wown + (1.0 - lim) * (e.side * back >= 0)).astype(ops.dtype)
+                    f1 = np.where(e.internal, back * (w1 * dx + xN), 0)
+                    flux2 = (back - f1) * -1.0
+                    w2 = (lim * e.wown + (1.0 - lim) * (e.side * flux2 >= 0)).astype(ops.dtype)
+                    un = un + np.where(e.internal, flux2 * (w2 * dx + xN), 0)
+                elif self.compress:     # flux(-flux(-phir, 1 - alpha), alpha), both by div(phirb,alpha)'s scheme. A limiter
+                    # sees the same r and the same cell values for 1 - alpha as for alpha, so alpha's weights serve both
+                    back = ops.interior(phic * self.nHatf) * -1.0
+                    un = un + ops.scheme_flux((back - ops.scheme_flux(back, a, self.alphar)) * -1.0, a, self.alphar)
+                a.grad_held = None
             if self.MULESCorr:
                 a10, a10b = a.internal.copy(), self._alpha_b()
-                dphi = correct(un, un - aphi)
+                dphi = correct(un, un - aphi, xo_int=xo_shared)
                 if corr == 0:
                     aphi = aphi + dphi
                 else:       # every corrector after the first is under-relaxed by a half: an assignment, patch values
@@ -777,6 +872,16 @@ class InterFoam(PimpleFoam):
             # contact-angle wall (its gradient and value); the density and the viscosity are of the wall value before
             self.mixture(need_K=True)
 
+    def _old_flux(self, U0, U0b, level=0):
+        if self._u_inactive_zero and hasattr(U0, "space"):
+            ops, e = self.ops, self.ops.e
+            acc = None
+            for d in self._dims_active:
+                term = e.Sf[..., d] * ops.interp(U0[:, d], {k: v[:, d] for k, v in U0b.items()})
+                acc = term if acc is None else acc + term
+            return acc
+        return super()._old_flux(U0, U0b, level)
+
     def _ddt(self, f, rDeltaT, old, c):
         """fvm::ddt(rho, U); the turbulence fields carry the density with `density variable` only. Euler only, so c
         is 1."""
@@ -809,6 +914,85 @@ class InterFoam(PimpleFoam):
             mu = mu + rho.internal * nut.internal
             mub = {k: v + rho.bc[k].value * nut.bc[k].value for k, v in mub.items()}
         _, scheme = self.case.div_scheme("div(rhoPhi,U)")
+        fast_2d = (
+            self._u_inactive_zero
+            and hasattr(U.internal, "space")
+            and getattr(U, "grad_held", None) is None
+            and not ops.grad_limit.get("U")
+            and not any(b.patch.type in ("symmetry", "symmetryPlane") for b in U.bc.values())
+        )
+        if fast_2d and scheme == "linearUpwind" and not ops.lu_limit.get("U"):
+            # 2D active-dim momentum assembly: 4 active components of grad(U) and dev2T instead of 9,
+            # direct linearUpwind assembly without 5 zero-component gathers, and direct orthogonal laplacian.
+            e = ops.e
+            dims = self._dims_active
+            update_coeffs(U)
+            inv_V = (1.0 / e.V).astype(ops.dtype)
+            xU = U.internal
+            gU_2d = {}
+            for j in dims:
+                uf_j = ops.interp(xU[:, j], {k: b.value[:, j] for k, b in U.bc.items()})
+                for k_ax in dims:
+                    gU_2d[(k_ax, j)] = ops.rowsum(e.Sf[..., k_ax] * uf_j) * inv_V
+            gUb_2d = {(k_ax, j): {} for k_ax in dims for j in dims}
+            for k, b in U.bc.items():
+                patch = b.patch
+                nf = patch.nf.astype(ops.dtype)
+                sn = b.snGrad()
+                for j in dims:
+                    gi_j = {d: gU_2d[(d, j)][patch.faceCells] for d in dims}
+                    ndg = sum(nf[:, d] * gi_j[d] for d in dims)
+                    diff = sn[:, j] - ndg
+                    for d in dims:
+                        gUb_2d[(d, j)][k] = (gi_j[d] + nf[:, d] * diff).astype(ops.dtype)
+            UEqn = EllMatrix(ops, U)
+            own = e.side > 0
+            phiO = np.where(own, self.rhoPhi, -self.rhoPhi)
+            wO = (phiO >= 0).astype(ops.dtype)
+            wS = np.where(own, wO, 1 - wO)
+            UEqn.off = np.where(e.internal, self.rhoPhi * (1 - wS), 0)
+            UEqn.diag = ops.rowsum(np.where(e.internal, wS * self.rhoPhi, 0))
+            ic, bc = ops._bc_coeffs(U, "value")
+            pf = np.where(e.boundary, self.rhoPhi, 0)
+            UEqn.bdiag, UEqn.bsrc = ops._scale_bc(pf, ic, bc)
+            up_self = np.where(own, phiO > 0, phiO <= 0)
+            d_up = {d: np.where(up_self, e.dself[..., d], e.dother[..., d]) for d in dims}
+            lu_src = {}
+            for j in dims:
+                corr_j = None
+                for d in dims:
+                    gdj = gU_2d[(d, j)]
+                    term = d_up[d] * np.where(up_self, gdj[:, None], ops.nb(gdj))
+                    corr_j = term if corr_j is None else corr_j + term
+                lu_src[j] = -ops.rowsum(np.where(e.internal, self.rhoPhi * corr_j, 0))
+            muf = ops.interp(mu, mub)
+            if ops.lap_limit.get("U") == "orthogonal":
+                gms = muf * e.magSf
+                lap_off = np.where(e.internal, e.dco * gms, 0)
+                UEqn.off = UEqn.off - lap_off
+                UEqn.diag = UEqn.diag + ops.rowsum(lap_off)
+                ic_g, bc_g = ops._bc_coeffs(U, "gradient")
+                bdiag_g, bsrc_g = ops._scale_bc(gms, ic_g, bc_g)
+                UEqn.bdiag = UEqn.bdiag - bdiag_g
+                UEqn.bsrc = UEqn.bsrc - bsrc_g
+            else:
+                UEqn -= ops.laplacian(muf, U)
+            tr = sum(gU_2d[(d, d)] for d in dims)
+            tr_b = {k: sum(gUb_2d[(d, d)][k] for d in dims) for k in U.bc}
+            two_thirds = ops.dtype(2.0 / 3.0)
+            tot_src = {}
+            for j in dims:
+                acc = None
+                for i in dims:
+                    t_ij = mu * (gU_2d[(j, i)] - two_thirds * tr if i == j else gU_2d[(j, i)])
+                    tb_ij = {k: mub[k] * (gUb_2d[(j, i)][k] - two_thirds * tr_b[k] if i == j else gUb_2d[(j, i)][k])
+                             for k in U.bc}
+                    term = e.Sf[..., i] * ops.interp(t_ij, tb_ij)
+                    acc = term if acc is None else acc + term
+                tot_src[j] = lu_src[j] + self.mesh.V * ops.surface_integrate(acc)
+            z = self.mesh.V * ops.dtype(0.0)
+            add_source(UEqn, np.stack([tot_src[c] if c in tot_src else z for c in range(3)], 1))
+            return UEqn
         if getattr(U, "grad_held", None) is None:
             update_coeffs(U)
             gU, gUb = ops.grad(U)
@@ -825,6 +1009,25 @@ class InterFoam(PimpleFoam):
             ops.sub_laplacian(UEqn, muf, U)
         else:
             UEqn -= ops.laplacian(muf, U)
+        if self._u_inactive_zero and hasattr(U.internal, "space"):
+            e = ops.e
+            dims = self._dims_active
+            tr = sum(gU[:, d, d] for d in dims)
+            tr_b = {k: sum(gUb[k][:, d, d] for d in dims) for k in gUb}
+            two_thirds = ops.dtype(2.0 / 3.0)
+            Sf_T = {}
+            for j in dims:
+                acc = None
+                for i in dims:
+                    t_ij = mu * (gU[:, j, i] - two_thirds * tr if i == j else gU[:, j, i])
+                    tb_ij = {k: mub[k] * (gUb[k][:, j, i] - two_thirds * tr_b[k] if i == j else gUb[k][:, j, i])
+                             for k in gUb}
+                    term = e.Sf[..., i] * ops.interp(t_ij, tb_ij)
+                    acc = term if acc is None else acc + term
+                Sf_T[j] = self.mesh.V * ops.surface_integrate(acc)
+            z = self.mesh.V * ops.dtype(0.0)
+            add_source(UEqn, np.stack([Sf_T[c] if c in Sf_T else z for c in range(3)], 1))
+            return UEqn
         T = mu[:, None, None] * _dev2T(gU)
         Tb = {k: mub[k][:, None, None] * _dev2T(v) for k, v in gUb.items()}
         add_source(UEqn, self.mesh.V[:, None] * ops.surface_integrate(ops.flux_tensor(T, Tb)))
@@ -904,18 +1107,45 @@ class InterFoam(PimpleFoam):
                     bdiag0, _ = ops._scale_bc(gms, ic0, bc0)
                     diag_sum = diag + ops.rowsum(bdiag0)
                 p_skel = (gms, diag, off, diag_sum)
-            cache = (id(UEqn), rAU, rAUf, phig, phi_invar, p_skel)
+            inv_rAUf_magSf = {k: 1.0 / (m.patch[k].magSf * ops.patch_flux(rAUf, k))
+                              for k, b in p.bc.items() if type(b) is FixedGradient}
+            cache = (id(UEqn), rAU, rAUf, phig, phi_invar, p_skel, inv_rAUf_magSf)
             self._piso_cache = cache
-        _, rAU, rAUf, phig, phi_invar, p_skel = cache
+        _, rAU, rAUf, phig, phi_invar, p_skel, inv_rAUf_magSf = cache
 
-        HbyA = rAU[:, None] * UEqn.H()
-        HbyAb = {k: HbyA[b.patch.faceCells] if b.assignable else b.value.copy() for k, b in U.bc.items()}
-        phiHbyA = ops.flux(HbyA, HbyAb) + phi_invar
+        use_2d = self._u_inactive_zero and hasattr(U.internal, "space")
+        if use_2d:
+            dims = self._dims_active
+            e = ops.e
+            xU = U.internal
+            av = UEqn.bdiag_av()
+            inv_V = (1.0 / e.V).astype(ops.dtype)
+            h_cols = {}
+            for d in dims:
+                xd = xU[:, d]
+                offx_d = ops.rowsum(np.where(e.internal, UEqn.off * ops.nb(xd), 0.0))
+                bsrc_d = ops.rowsum(UEqn.bsrc[..., d]) if UEqn.bsrc.ndim == 3 else ops.rowsum(UEqn.bsrc)
+                hd = ((av - UEqn.bdiag_c(d)) * xd - offx_d + UEqn.source[:, d] + bsrc_d) * inv_V
+                h_cols[d] = rAU * hd
+            z_cell = rAU * ops.dtype(0.0)
+            HbyA = np.stack([h_cols[c] if c in h_cols else z_cell for c in range(3)], 1)
+            phiHbyA = None
+            for d in dims:
+                hb_d = {k: h_cols[d][b.patch.faceCells] if b.assignable else b.value[:, d] for k, b in U.bc.items()}
+                term = e.Sf[..., d] * ops.interp(h_cols[d], hb_d)
+                phiHbyA = term if phiHbyA is None else phiHbyA + term
+            phiHbyA = phiHbyA + phi_invar
+        else:
+            HbyA = rAU[:, None] * UEqn.H()
+            HbyAb = {k: HbyA[b.patch.faceCells] if b.assignable else b.value.copy() for k, b in U.bc.items()}
+            phiHbyA = ops.flux(HbyA, HbyAb) + phi_invar
         for k, b in p.bc.items():        # constrainPressure: fixedFluxPressure takes the gradient that closes the flux
             if type(b) is FixedGradient:     # not zeroGradient, a subclass: that patch keeps its gradient
                 q = m.patch[k]
-                b.gradient = ((ops.patch_flux(phiHbyA, k) - fvm._dot(q.Sf, U.bc[k].value))
-                              / (q.magSf * ops.patch_flux(rAUf, k)))
+                if type(U.bc[k]).__name__ == "NoSlip":
+                    b.gradient = ops.patch_flux(phiHbyA, k) * inv_rAUf_magSf[k]
+                else:
+                    b.gradient = (ops.patch_flux(phiHbyA, k) - fvm._dot(q.Sf, U.bc[k].value)) * inv_rAUf_magSf[k]
         if p_skel is not None:
             gms, diag, off, diag_sum = p_skel
             update_coeffs(p)
@@ -936,8 +1166,26 @@ class InterFoam(PimpleFoam):
         self._phase("flux")
         flux = pEqn.flux()
         self.phi = phiHbyA - flux
-        U.internal[:] = HbyA + rAU[:, None] * ops.reconstruct(phig - flux, rAUf)
-        U.internal[:, ~m.solutionD] = 0.0
+        if use_2d:
+            e = ops.e
+            if ops._rec is None:
+                n_rec = np.where(e.mask[..., None], e.Sf / np.where(e.mask, e.magSf, 1)[..., None], 0)
+                off_rec = np.diag((~m.solutionD).astype(float))
+                ops._rec = (n_rec, np.linalg.inv((n_rec[..., :, None] * e.Sf[..., None, :]).sum(1) + off_rec) - off_rec)
+            n_rec, inv_rec = ops._rec
+            s_rec = np.where(e.mask, (phig - flux) / np.where(e.mask, rAUf, 1.0), 0.0)
+            b_rec = {d: ops.rowsum(n_rec[..., d] * s_rec) for d in dims}
+            u_new = {}
+            for i in dims:
+                rec_i = None
+                for j in dims:
+                    t = inv_rec[:, i, j] * b_rec[j]
+                    rec_i = t if rec_i is None else rec_i + t
+                u_new[i] = h_cols[i] + rAU * rec_i
+            U.internal[:] = np.stack([u_new[c] if c in u_new else z_cell for c in range(3)], 1)
+        else:
+            U.internal[:] = HbyA + rAU[:, None] * ops.reconstruct(phig - flux, rAUf)
+            U.internal[:, ~m.solutionD] = 0.0
         U.correct_bc()
 
     def write(self, case, time=None):
