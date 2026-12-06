@@ -506,6 +506,22 @@ static inline bool cfd_slot_dead(const volatile uint32_t* P, uint32_t mask, uint
 
 // Tile sum reduction into lane [0, 0] (bitwise identical to sfpu_reduce<COL> + sfpu_reduce<ROW> at lane 0,
 // skipping rows 1..31 that C_FOLD never reads; also drops ~4 KB of LLK sfpu_reduce code from trisc1).
+
+static inline void cfd_sfpu_div_face(const uint dst_in0, const uint dst_in1, const uint dst_out) {
+    constexpr uint S = 32;
+    for (int d = 0; d < 8; ++d) {
+        sfpi::vFloat in0 = sfpi::dst_reg[dst_in0 * S];
+        sfpi::vFloat in1 = sfpi::dst_reg[dst_in1 * S];
+        sfpi::dst_reg[dst_out * S] = in0 * ckernel::sfpu::_sfpu_reciprocal_<2>(in1);
+        sfpi::dst_reg++;
+    }
+}
+
+static __attribute__((noinline)) void cfd_sfpu_div(uint32_t b, uint32_t c, uint32_t a) {
+    sfpi::vConstFloatPrgm0 = 2.0f;
+    _llk_math_eltwise_binary_sfpu_params_<false>(cfd_sfpu_div_face, b, c, a, VectorMode::RC);
+}
+
 static __attribute__((noinline)) void cfd_sfpu_fold(uint32_t a) {
     constexpr uint32_t FP32 = InstrModLoadStore::FP32;
     _llk_math_eltwise_binary_sfpu_start_<DST_SYNC_MODE>(a);
@@ -571,7 +587,9 @@ static __attribute__((noinline, optimize("Os"))) void cfd_sfpu_cold(
 #define SFI_C(k, init) init
 #endif
     switch (op) {
+#ifndef CFD_FAST_SFPU
         case C_DIV: SFI_C(C_DIV, div_binary_tile_init()); div_binary_tile(b, c, a); break;
+#endif
         case C_MAX: SFI_C(C_MAX, binary_max_tile_init()); binary_max_tile(b, c, a); break;
         case C_MIN: SFI_C(C_MIN, binary_min_tile_init()); binary_min_tile(b, c, a); break;
         case C_MAD: SFI_C(C_MAD, addcmul_tile_init()); addcmul_tile<DataFormat::Float32>(d, b, c, a, 0x3f800000u); break;
@@ -1068,7 +1086,11 @@ void kernel_main() {
             // a = b != 0 ? c : d
             case C_WHERE: SFI(C_WHERE, where_tile_init()); where_tile<DataFormat::Float32>(b, c, d, a); break;
 #endif
+#ifdef CFD_FAST_SFPU
+            case C_DIV: MATH(({ SFI_AM(); cfd_sfpu_div(b, c, a); })); break;
+#else
             case C_DIV:
+#endif
             case C_MAX:
             case C_MIN:
             case C_MAD:

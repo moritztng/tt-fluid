@@ -2428,6 +2428,20 @@ class Machine:
         for j, ins in enumerate(mir):
             if depth[j] >= 2:
                 resident |= set(_mir_uses(ins)) & consts
+        if self.T == 1:
+            # Small 1-tile/core cases (e.g. pitzDaily) have abundant spare L1; keep depth>=1 constants resident to eliminate B_FETCH.
+            d1_cnt = {}
+            for j, ins in enumerate(mir):
+                if depth[j] >= 1:
+                    for r in _mir_uses(ins):
+                        if r in consts and r not in resident:
+                            d1_cnt[r] = d1_cnt.get(r, 0) + 1
+            budget = max(0, 120 - sum(self.size(r) for r in resident))
+            for r, _ in sorted(d1_cnt.items(), key=lambda kv: -kv[1]):
+                sz = self.size(r)
+                if sz <= budget:
+                    resident.add(r)
+                    budget -= sz
         stream = consts - resident
         out, fetched, seg_start = [], {}, 0
         self.fetched_from = {}
