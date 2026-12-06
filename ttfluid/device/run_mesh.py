@@ -110,7 +110,7 @@ ap.add_argument("--span", type=int, default=0, help="1 with --l1 N: a split gath
                 "changes), which --tabdense then serves like any L1 vector (Machine(span=1)); 2: a served gather with an L1 destination is "
                 "one reader page too, not a block and a gather op; 3: the span shares colour 0 with the Krylov loops (no extra L1 slot; "
                 "copies inserted only outside innermost loops and coloured first); values unchanged")
-ap.add_argument("--tabdense", type=int, default=0, help="N > 0 with --tabstream: a reader-patched map with at least N local residue entries "
+ap.add_argument("--tabdense", type=int, default=None, help="N > 0 with --tabstream: a reader-patched map with at least N local residue entries (default: 530 on --arch bh/bh12 with --tabstream, 0 otherwise; 0 disables) "
                 "per tile on a core is streamed as a dense destination-ordered uint16 index table (512 words a tile) and the reader "
                 "gathers the page in one pass with no window read (CFD_DENSE; encode.py tab_dense). The same page values. "
                 "530 is the measured break-even on BH (6.45 cycles a dense lane against 12.1 a residue entry)")
@@ -264,6 +264,9 @@ ap.add_argument("--workers-break", action="store_true", help=argparse.SUPPRESS) 
 a = ap.parse_args()
 if a.tsort is None and not a.from_images:
     a.tsort = int(a.tabstream)
+_auto_tabdense = a.tabdense is None and not a.from_images
+if _auto_tabdense:
+    a.tabdense = 530 if (a.arch in ("bh", "bh12") and a.tabstream and not a.wide) else 0
 from ttfluid.lower.image import check_free  # noqa: E402
 for out in (a.images, a.save, a.mcache and not Path(a.mcache).exists() and a.mcache):
     if out:   # fail before a lowering that can take an hour, not after it
@@ -357,6 +360,8 @@ if a.blocks:
     LOWER["blocks"] = True
 if a.tsort:   # images and --save files from before the flag have unsorted tables, so 0 stays out of LOWER
     LOWER["tsort"] = 1
+if a.tabdense:
+    LOWER["tabdense"] = a.tabdense
 if a.floor:   # likewise: an image from before the flag is the program of --floor 0
     LOWER["floor"] = 1
 # flags added since: in LOWER only when not at their default, so an image or --save without them still matches
@@ -408,6 +413,8 @@ if a.from_images:   # the device run from per-chip images (lower/image_dev.py): 
         print("images lowered with --phase: CFD_PHASE on", flush=True)
     if a.tsort is None:   # CFD_TSORT reads four entries per cached tile: only right on tables lowered sorted
         a.tsort = int(IMG.shared["flags"].get("tsort", 0))
+    if a.tabdense is None:
+        a.tabdense = int(IMG.shared["flags"].get("tabdense", 0))
     mp = m.maps
     NPL = len(getattr(mp, "plans", [None]))
     chip = lambda g: g // P
@@ -436,7 +443,7 @@ else:
     elif a.mcache and os.path.exists(a.mcache):
         with mcache_open("rb") as f:
             saved, prog, m = pickle.load(f)
-        saved, low = ({k: v for k, v in d.items() if k != "tsort"} for d in (saved, LOWER))   # tsort is in the encoding, not the Machine
+        saved, low = ({k: v for k, v in d.items() if k not in ("tsort", "tabdense")} for d in (saved, LOWER))   # tsort/tabdense are in the encoding, not the Machine
         assert saved == low, ("--mcache: lowering flags differ", {k: (saved.get(k), low[k]) for k in low if saved.get(k) != low[k]})
         print("machine from %s in %.1f s" % (a.mcache, time.time() - t0), flush=True)
     else:
@@ -1557,7 +1564,7 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
         h[:, w] += h[:, w + 400] << 32
     root = [k * P for k in range(K)]
     gws = sorted(gtab)
-    res = dict(jointred=a.jointred, cg1=a.cg1, fold1=a.fold1, fusepart=a.fusepart, gsplit=a.gsplit, wplace=a.wplace, bcast=a.bcast, ring=a.ring, page=a.page, nwin=a.nwin, sched=a.sched, dedup=a.dedup, tsort=a.tsort, bpatch=a.bpatch, bgts=a.bgts, tgts=a.tgts, tpat=a.tpat, dshare=a.dshare, pshare=a.pshare, sprefetch=a.sprefetch, usolve=a.usolve, tsolve=a.tsolve, ucad=a.ucad, uomega=a.uomega, gtile=a.gtile, amg=a.amg, amg_kind=a.amg_kind, amg_shape=a.amg_shape, amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, hoist=a.hoist, tabstream=a.tabstream, state_in=a.state_in, gcache=a.gcache, icache=a.icache, red2=m.red2, redm=m.redm, red2_joint=a.red2_joint, fuse=a.fuse, what=a.what, n=a.n, chips=umd, mesh=[R, C], K=K, layout=a.layout, T=m.T, l1_vec=a.l1, ndram=m.ndram, narrow=a.narrow, case=a.case,
+    res = dict(tabdense=a.tabdense, jointred=a.jointred, cg1=a.cg1, fold1=a.fold1, fusepart=a.fusepart, gsplit=a.gsplit, wplace=a.wplace, bcast=a.bcast, ring=a.ring, page=a.page, nwin=a.nwin, sched=a.sched, dedup=a.dedup, tsort=a.tsort, bpatch=a.bpatch, bgts=a.bgts, tgts=a.tgts, tpat=a.tpat, dshare=a.dshare, pshare=a.pshare, sprefetch=a.sprefetch, usolve=a.usolve, tsolve=a.tsolve, ucad=a.ucad, uomega=a.uomega, gtile=a.gtile, amg=a.amg, amg_kind=a.amg_kind, amg_shape=a.amg_shape, amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, hoist=a.hoist, tabstream=a.tabstream, state_in=a.state_in, gcache=a.gcache, icache=a.icache, red2=m.red2, redm=m.redm, red2_joint=a.red2_joint, fuse=a.fuse, what=a.what, n=a.n, chips=umd, mesh=[R, C], K=K, layout=a.layout, T=m.T, l1_vec=a.l1, ndram=m.ndram, narrow=a.narrow, case=a.case,
                plan=info, sizes=E.sizes(), l1=l1, cores=P, pack=a.pack, rows=nrow, walls=walls, ticks=ticks,
                ms_device=[max(t) / amax / 1e3 for t in ticks], aiclk=clks, aiclk_suspect=suspect,
                same_history_all_chips=bool(all(np.array_equal(hist_all[0, :nrow], hist_all[k, :nrow]) for k in range(K))),
