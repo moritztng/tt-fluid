@@ -135,6 +135,77 @@ def bpatch_auto(loc, bpatch_min):
     return (4 if lm >= bpatch_min else 0), lm
 
 
+
+def _map_weights(E, n_maps, wide):
+    """Static loop-nested execution weight per map id from E.n (for hot-map-first L1 pinning)."""
+    w = [0.0] * n_maps
+    N = getattr(E, "n", None)
+    if N is None or len(N) == 0:
+        return w
+    N = [int(x) for x in N]
+    nlen = len(N)
+    sm = 0x3ff if wide else 0xfff
+    loops = []
+    ops = []
+    pc = 0
+    while pc < nlen:
+        word = N[pc]
+        op = word & 0xff
+        ops.append((pc, op, word))
+        pc += 1
+        if op in (0, 1, 2, 3, 4):
+            pass
+        elif op == 5:  # N_GATHER
+            np_ = (word >> 8) & 0xf
+            pc += 2 + 2 * np_
+        elif op == 6:  # N_HALO
+            pc += 2
+        elif op == 7:  # N_JMP
+            tgt = N[pc]
+            if tgt < pc - 1:
+                loops.append((tgt, pc - 1))
+            pc += 1
+        elif op == 8:  # N_BRT
+            tgt = N[pc + 1]
+            if tgt < pc - 1:
+                loops.append((tgt, pc - 1))
+            pc += 2
+        elif op == 9:  # N_STREAM
+            ne = N[pc] & 0xffff
+            pc += 1
+            for _ in range(ne):
+                k = N[pc + 1] & 0xf
+                pc += 2 + 2 * k
+        elif op == 10:  # N_CODE
+            pc += 2
+        elif op == 11:  # N_CODEAT
+            pc += 1
+        else:
+            break
+    for pc0, op, word in ops:
+        if op not in (5, 9):
+            continue
+        depth = sum(1 for lo, hi in loops if lo <= pc0 <= hi)
+        wt = 10.0 ** min(depth, 6)
+        if op == 5:  # N_GATHER (blocking on tile 0 -> 2x priority)
+            mid = N[pc0 + 2]
+            if 0 <= mid < n_maps:
+                w[mid] += 2.0 * wt
+        else:  # N_STREAM
+            ne = N[pc0 + 1] & 0xffff
+            p_ = pc0 + 2
+            for _ in range(ne):
+                w1 = N[p_ + 1]
+                k = w1 & 0xf
+                m1 = (w1 >> 4) & sm
+                if m1 > 0:
+                    mid = m1 - 1
+                    if 0 <= mid < n_maps:
+                        w[mid] += wt
+                p_ += 2 + 2 * k
+    return w
+
+
 def stream(E, sort=False, dense=None, brk=0, workers=8, pin_words=0):
     """dense: [(map, shift, min local entries a tile[, force_tm])]: twin j is map nm + j, the same entries as its map,
     stored dense on a core when the local residue entries per tile reach the minimum (encode.py points the pages whose
@@ -154,6 +225,8 @@ def stream(E, sort=False, dense=None, brk=0, workers=8, pin_words=0):
     _map_dsp = [m.maps.maps[orig_][0].name for orig_ in range(nm)]
     nparts += [nparts[de[0]] for de in dense]
     assert all(nparts[nm + j] == 1 for j in range(len(dense))), "a dense twin has one part"
+
+    map_w = _map_weights(E, len(nparts), wide) if pin_words > 0 else None
 
     def _core(i):
         tab = E.tab[i]
@@ -201,7 +274,9 @@ def stream(E, sort=False, dense=None, brk=0, workers=8, pin_words=0):
                 nc_dst = int(_sp_cnt[_map_dsp[orig]][gcore])
                 in_last = nc_dst - (tm - 1) * 1024
                 if 0 < in_last < 1024:
-                    n16_last = (in_last + 15) // 16
+                    max_l_last = (int(_lane("l", secs[0][1].astype(np.int64)).max()) + 1 - (tm - 1) * 1024) if len(secs[0][1]) else 0
+                    if max_l_last <= in_last:
+                        n16_last = (in_last + 15) // 16
                 # guard exact DA=64 CB_TS staging (TSB_BYTES) and section offset width; fall back to sparse if a tile overflows
                 H_try, off_try = [], 0
                 for si_, (kind_, ent_) in enumerate(secs_eff):
@@ -284,7 +359,7 @@ def stream(E, sort=False, dense=None, brk=0, workers=8, pin_words=0):
         L += tab[int(E.tab_halo[i]) - d:E.tab_len[i]].tolist()   # not the padding up to the longest core's table
         B_arr = np.concatenate(B_chunks) if B_chunks else np.zeros(0, np.uint32)
         if pin_words > 0 and len(B_arr):
-            # Pin smallest / 1-tile maps directly in L1 (cb_tab) after the halo section; bit 31 of L[q] marks L1-resident.
+            # Pin hottest maps (by static loop-weighted refs per word) directly in L1 (cb_tab); bit 31 of L[q] marks L1-resident.
             cands = []
             for mid in range(len(nparts)):
                 hdr = L[1 + mid]
@@ -294,10 +369,10 @@ def stream(E, sort=False, dense=None, brk=0, workers=8, pin_words=0):
                 next_base = len(B_arr) if mid + 1 == len(nparts) else L[L[1 + mid + 1] & 0xfffff]
                 mlen = next_base - base_m
                 if mlen > 0:
-                    cands.append((tm_m, mlen, q, base_m))
+                    cands.append((-map_w[mid] / mlen, tm_m, mlen, q, base_m))
             cands.sort()
             used_pin = 0
-            for tm_m, mlen, q, base_m in cands:
+            for _score, tm_m, mlen, q, base_m in cands:
                 if used_pin + mlen > pin_words:
                     continue
                 l1_off = len(L)
