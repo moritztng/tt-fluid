@@ -92,11 +92,11 @@ def test_fuser_bsum_fusion_bit_exact():
 def test_run_mesh_wave5_auto_defaults_and_compat():
     """run_mesh.py enables Wave-5 Blackhole defaults and preserves pre-Wave-5 image compatibility."""
     rm_src = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text()
-    assert "1_450_000" in rm_src
+    assert "1_458_000" in rm_src
     assert "a.cse = 4 if _bh_auto else 0" in rm_src
     assert "a.bscal = 1 if _bh_auto else 0" in rm_src
     assert "a.jointred = 1 if _bh_auto else 0" in rm_src
-    assert "a.bjoint = 1 if (_bh_auto and not a.tabstream) else 0" in rm_src
+    assert "a.bjoint = 1 if _bh_auto else 0" in rm_src
     assert "a.pseg = 5 if _bh_ts else 0" in rm_src
     assert "0 if ap.get_default(k) is None else ap.get_default(k)" in rm_src
 
