@@ -85,13 +85,21 @@ static __attribute__((noinline, optimize("O3"))) void cfd_tsvc_run(volatile uint
 static __attribute__((noinline, optimize("O3"))) void cfd_dsvc_run(
     volatile uint32_t* dmb, uint32_t off_idx, uint32_t done_idx, uint32_t q) {
     const uint32_t spec = dmb[off_idx];
-    const uint32_t len = spec >> 16;
+    const uint32_t len = (spec >> 16) & 0x7fffu;
     if (len) {
         const uint32_t off = spec & 0xffffu;
-        cfd_gather16(reinterpret_cast<const uint32_t*>(dmb[0]),
-                     reinterpret_cast<const uint16_t*>(dmb[1]) + off,
-                     len,
-                     reinterpret_cast<uint32_t*>(dmb[2]) + off);
+#ifndef CFD_WIDE
+        if (spec >> 31)
+            cfd_scatter8(reinterpret_cast<const uint32_t*>(dmb[0]),
+                         reinterpret_cast<const uint32_t*>(dmb[1]) + off,
+                         len,
+                         reinterpret_cast<uint32_t*>(dmb[2]));
+        else
+#endif
+            cfd_gather16(reinterpret_cast<const uint32_t*>(dmb[0]),
+                         reinterpret_cast<const uint16_t*>(dmb[1]) + off,
+                         len,
+                         reinterpret_cast<uint32_t*>(dmb[2]) + off);
     }
     asm volatile("" ::: "memory");
     dmb[done_idx] = q;

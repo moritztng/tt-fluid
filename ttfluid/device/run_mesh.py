@@ -63,7 +63,7 @@ ap.add_argument("--pack", type=int, default=1, help="with --cores on a device: t
                 "copy j on the j-th tile of the grid that the --cores rectangle cuts (12 cores on a Galaxy Blackhole: up to 10 "
                 "rows of 12). Each copy has its own state, history and result row (.cJ); the kernels and constants are shared")
 ap.add_argument("--l1", default=None)
-ap.add_argument("--ring", type=int, default=4, help="as run_vm.py: pages in the DRAM reader and writer rings")
+ap.add_argument("--ring", type=int, default=0, help="as run_vm.py: pages in the DRAM reader and writer rings (0 = auto: 4, grown up to 8 from spare L1 headroom on bh/bh12)")
 ap.add_argument("--l1-bytes", type=int, default=None, help="CB bytes per core the auto placement may use (default: per --arch)")
 ap.add_argument("--arch", default="wh", choices=list(ARCH), help="wh: Wormhole n150/Galaxy chips; bh: Blackhole 11x10 (p150a/p300c); bh12: Blackhole 12x10 (Galaxy 120-core)")
 ap.add_argument("--hist", type=int, default=4096)
@@ -1109,7 +1109,7 @@ if a.nwin:
 CB_V, CB_CC, CB_BC_, CB_NC_, CB_TAB, CB_HALO, CB_SYNC, CB_STAGE = range(8)
 CB_TOK, CB_CB, CB_BC, CB_CN, CB_NC, CB_BN, CB_NB, CB_DONE, CB_HDR = range(8, 17)
 CB_IN, CB_OUT, CB_RS, CB_BS, CB_GC, CB_XR, CB_SH, CB_FH, CB_TS, CB_H, CB_OH = range(17, 28)
-RING = a.ring
+RING = a.ring if a.ring else 4
 XB = 16 if m.red2 else 12 * PP   # all-gather block per chip (vm_brisc.cpp): its chip sum, or P partials per sum (up to 3)
 KW = -(-K * P // 4) * 4   # partials stride, 16-B aligned (vm_brisc.cpp KW)
 BW = 4 * (3 if m.redm else 1) * (-(-max(K, P) // 4) * 4) + 16 if m.red2 else 8 * KW + 16   # broadcast region: up to 3 sums of K chip sums under red2 joint; room for a pair without red2
@@ -1190,7 +1190,27 @@ if a.gcache < 0:   # at T 39 a 6-tile cache re-read each U-solve source ~30 time
         a.gcache = 0
     else:
         a.gcache = max(0, min(m.T + 1, (L1_CB - sum(c.total_size for c in cbs)) // 4096))
-    print("gcache %d slots (T %d)" % (a.gcache, m.T), flush=True)
+    if a.ring == 0 and m.ndram and a.arch in ("bh", "bh12"):
+        # Grow RING up to 8 using spare L1 headroom (keeping at least min(4, T+1) gcache slots when gcache > 0).
+        _min_gc = min(4, m.T + 1) if a.gcache > 0 else 0
+        _base = sum(c.total_size for c in cbs) - RING * (4096 + DA + 4096)
+        _step = 4096 + DA + 4096
+        _max_r = min(8, (L1_CB - _base - (_min_gc * 4096 if _min_gc else 64)) // _step)
+        if _max_r > RING:
+            RING = _max_r
+            a.ring = RING
+            for _ci, _c in enumerate(cbs):
+                if _c.format_descriptors and _c.format_descriptors[0].buffer_index == CB_IN:
+                    cbs[_ci] = cbd(CB_IN, RING, 4096 + DA, ttnn.float32)
+                elif _c.format_descriptors and _c.format_descriptors[0].buffer_index == CB_OUT:
+                    cbs[_ci] = out_cb(RING)
+            if a.gcache > 0:
+                a.gcache = max(_min_gc, min(m.T + 1, (L1_CB - sum(c.total_size for c in cbs)) // 4096))
+    if a.ring == 0:
+        a.ring = RING
+    print("gcache %d slots (T %d, ring %d)" % (a.gcache, m.T, RING), flush=True)
+elif a.ring == 0:
+    a.ring = RING
 cbs += [cbd(CB_GC, max(a.gcache, 1), 4096 if a.gcache else 64)]
 l1 = sum(c.total_size for c in cbs)
 print("L1 bytes per core %d of %d (sync %d, shadow %d)" % (l1, L1_CB, SYNCB, NSH * SHS * 4), flush=True)
