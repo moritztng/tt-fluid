@@ -282,10 +282,20 @@ def cycle(A, levels):
         CNT.set(c1 * (c1 < float(k)))
         ops = sa.Ops(levels, levels.lmax, A.d, A.off, A.nbr, tr.dtype.type, shape=levels.vshape,
                      coarse=[(dv.t, [v.t for v in ov] if levels[0].gspaces else ov[0].t) for dv, ov in store])
-    elif getattr(levels, "lmax", None) is not None:      # smoothed aggregation (program.SALevels)
-        ops = sa.Ops(levels, levels.lmax, A.d, A.off, A.nbr, tr.dtype.type, shape=levels.vshape)
     else:
-        ops = amg.Ops(levels, A.d, A.off, A.nbr, tr.dtype.type)
+        # Exact SSA cache: when PISO or non-orthogonal correctors reuse the identical traced
+        # (A.d, A.off) SSA registers, coarse Galerkin operators are bit-identical and reused.
+        key = (id(levels), A.d.c[()], tuple(A.off.c.ravel()))
+        cache = getattr(tr, "_amg_ops_cache", None)
+        if cache is None:
+            cache = tr._amg_ops_cache = {}
+        ops = cache.get(key)
+        if ops is None:
+            if getattr(levels, "lmax", None) is not None:      # smoothed aggregation (program.SALevels)
+                ops = sa.Ops(levels, levels.lmax, A.d, A.off, A.nbr, tr.dtype.type, shape=levels.vshape)
+            else:
+                ops = amg.Ops(levels, A.d, A.off, A.nbr, tr.dtype.type)
+            cache[key] = ops
     ops.mark = getattr(tr, "phase_level", None)
     return ops
 

@@ -893,7 +893,17 @@ class InterFoam(PimpleFoam):
                 gms = rAUf * e.magSf
                 off = np.where(e.internal, e.dco * gms, 0)
                 diag = -ops.rowsum(off)
-                p_skel = (gms, diag, off)
+                static_ic = all(type(b).__name__ in ("ZeroGradient", "FixedValue", "FixedGradient",
+                                                     "FixedFluxPressure", "Empty", "Symmetry",
+                                                     "SymmetryPlane", "Wedge", "Cyclic")
+                                for b in p.bc.values())
+                diag_sum = None
+                if static_ic:
+                    update_coeffs(p)
+                    ic0, bc0 = ops._bc_coeffs(p, "gradient")
+                    bdiag0, _ = ops._scale_bc(gms, ic0, bc0)
+                    diag_sum = diag + ops.rowsum(bdiag0)
+                p_skel = (gms, diag, off, diag_sum)
             cache = (id(UEqn), rAU, rAUf, phig, phi_invar, p_skel)
             self._piso_cache = cache
         _, rAU, rAUf, phig, phi_invar, p_skel = cache
@@ -907,10 +917,11 @@ class InterFoam(PimpleFoam):
                 b.gradient = ((ops.patch_flux(phiHbyA, k) - fvm._dot(q.Sf, U.bc[k].value))
                               / (q.magSf * ops.patch_flux(rAUf, k)))
         if p_skel is not None:
-            gms, diag, off = p_skel
+            gms, diag, off, diag_sum = p_skel
             update_coeffs(p)
             pEqn = EllMatrix(ops, p)
             pEqn.off, pEqn.diag = off, diag
+            pEqn._diag_sum = diag_sum
             ic, bc = ops._bc_coeffs(p, "gradient")
             pEqn.bdiag, pEqn.bsrc = ops._scale_bc(gms, ic, bc)
             pEqn.source = m.V * ops.surface_integrate(phiHbyA)
