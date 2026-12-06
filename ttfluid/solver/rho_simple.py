@@ -11,7 +11,7 @@ from . import fvc, fvm, supported
 from .fields import REGISTRY, FixedFluxPressure, VolField
 from .foamio import exists, read_dict, read_field
 from .ops import add_source
-from .simple import SimpleFoam, _scalar
+from .simple import SimpleFoam, _div_with_grad, _scalar
 from .thermo import Thermo
 
 
@@ -256,7 +256,8 @@ class RhoSimpleFoam(SimpleFoam):
         he, p = th.he, th.p
         th.T.correct_bc()      # the energy patches' updateCoeffs evaluate T's first
         bounded, scheme = self.case.div_scheme(f"div(phi,{he.name})")
-        EEqn = ops.div(self.phi, he, scheme, bounded=bounded)
+        held_here = getattr(he, "grad_held", None) is None
+        EEqn, ghe_pair = _div_with_grad(ops, self.phi, he, scheme, bounded)
         work = th.work
         p0 = self.p_offset
         K = 0.5 * _sqr(U.internal) + ((p.internal + p0) / self.rho if work else 0.0)
@@ -269,10 +270,16 @@ class RhoSimpleFoam(SimpleFoam):
         EEqn.source = EEqn.source - self._explicit_div_kf(Kf, K, Kb, scheme, bounded)
         a, ab = th.alphaEff(*self.alphat())
         af = ops.interp(a, ab)
-        if hasattr(ops, "sub_laplacian"):
-            ops.sub_laplacian(EEqn, af, he)
-        else:
-            EEqn -= ops.laplacian(af, he)
+        if held_here and ghe_pair is not None:
+            he.grad_held = ghe_pair
+        try:
+            if hasattr(ops, "sub_laplacian"):
+                ops.sub_laplacian(EEqn, af, he)
+            else:
+                EEqn -= ops.laplacian(af, he)
+        finally:
+            if held_here and ghe_pair is not None:
+                he.grad_held = None
         src = self._energy_source(K)
         if src is not None:
             EEqn.source = EEqn.source + ops.V * src
