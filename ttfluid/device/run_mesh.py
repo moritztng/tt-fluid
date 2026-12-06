@@ -669,7 +669,8 @@ else:
         mm = E.m
         pad = lambda n: -(-n // 16) * 64
         fixed = 4096 + 16384 + 8 * 64 * 32 + 32 + 4096 + -(-mm.hwords * 4 // 64) * 64
-        rings = (a.ring * (4096 + DA) + a.ring * 4096 + 4096 + 32 * DA) if mm.ndram else 256
+        _r = a.ring if a.ring else 4
+        rings = (_r * (4096 + DA) + _r * 4096 + 4096 + 32 * DA) if mm.ndram else 256
         mesh = 8192 + 512 + 2 * K * (16 if mm.red2 else 12 * PP) + NSH * SHS * 4 + 512
         code = (a.page * 1024 if a.page else pad(len(E.c))) + pad(len(E.b)) + (a.nwin * 4 if a.nwin else pad(len(E.n)))
         ts = 2 * (4096 + 2560) if E.tab_stream else 0
