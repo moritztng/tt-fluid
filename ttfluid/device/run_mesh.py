@@ -673,7 +673,8 @@ else:
         code = (a.page * 1024 if a.page else pad(len(E.c))) + pad(len(E.b)) + (a.nwin * 4 if a.nwin else pad(len(E.n)))
         ts = 2 * (4096 + 2560) if E.tab_stream else 0
         ts += 4096 if E.tab_stream and (a.bpatch != 0 or any(gshare())) else 0      # cb_sync may grow a page for the mailboxes
-        _gc0 = a.arch in ("bh", "bh12") and a.tabstream and mm.T <= 16 and not ttfluid.resident.encode.WIDE
+        _l1_hi = (a.l1 == "auto") or (a.l1 is not None and a.l1.isdigit() and int(a.l1) >= 12)
+        _gc0 = a.arch in ("bh", "bh12") and a.tabstream and mm.T <= 16 and _l1_hi and not ttfluid.resident.encode.WIDE
         gc = a.gcache if a.gcache >= 0 else (0 if _gc0 else (mm.T + 1 if full_gcache else min(6, mm.T + 1)))
         return mm.ntiles * 4096 + code + pad(E.tab.shape[1] + gw_pad) + fixed + rings + mesh + gc * 4096 + ts + (0 if mm.ndram else 2048 * min(a.narrow, 2))
 
@@ -697,7 +698,7 @@ else:
                 print("l1 auto: --page raised to %d (a tile loop spans %d code pages)" % (a.page, E.loop_pages), flush=True)
 
         fit_page(E)
-        _tab_res = 120_000 if (_auto_tabpin and a.arch in ("bh", "bh12") and m.T > 1 and not ttfluid.resident.encode.WIDE) else 0
+        _tab_res = 100_000 if (_auto_tabpin and a.arch in ("bh", "bh12") and m.T > 1 and not ttfluid.resident.encode.WIDE) else 0
         _l1_tgt = a.l1_bytes - _tab_res
         if a.l1 == "auto" and cb_bytes(E, full_gcache=True) > _l1_tgt:   # as run_vm.py: as many vector slots in L1 as fit
             k = max(0, int((_l1_tgt - (cb_bytes(E, full_gcache=True) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
@@ -1183,7 +1184,8 @@ cbs += [cbd(CB_XR, 1, 512 + 2 * K * XB), cbd(CB_SH, 1, NSH * SHS * 4), cbd(CB_FH
 if a.narrow and not m.ndram:
     cbs += [cbd(i, 1, 2048, ttnn.bfloat16) for i in (CB_H, CB_OH)[:a.narrow]]
 if a.gcache < 0:   # at T 39 a 6-tile cache re-read each U-solve source ~30 times (k2 Small: 8x the k4 sweep time)
-    if a.arch in ("bh", "bh12") and a.tabstream and m.T <= 16 and not ttfluid.resident.encode.WIDE:
+    _l1_hi = (a.l1 == "auto") or (a.l1 is not None and a.l1.isdigit() and int(a.l1) >= 12)
+    if a.arch in ("bh", "bh12") and a.tabstream and m.T <= 16 and _l1_hi and not ttfluid.resident.encode.WIDE:
         a.gcache = 0
     else:
         a.gcache = max(0, min(m.T + 1, (L1_CB - sum(c.total_size for c in cbs)) // 4096))
