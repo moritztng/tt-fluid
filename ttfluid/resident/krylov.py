@@ -329,9 +329,12 @@ def amg_pcg(A, x, b, c, levels):
     SINCE = Var(_scalar(tr, 0.0)) if (rst > 0 and rst_every > 0) else None
     if c.minIter <= 0:
         tr.jumpif(_converged(r0, r0, c).c[()], END)
+    if rst == 0 and maxit <= 0:
+        tr.jump(END)
     tr.trips[LOOP] = 10
     tr.label(LOOP)
-    tr.jumpif((IT.t >= float(maxit)).c[()], END)
+    if rst > 0:
+        tr.jumpif((IT.t >= float(maxit)).c[()], END)
     r = R.t
     w = ops.vcycle(r)
     rho = r @ w
@@ -354,6 +357,8 @@ def amg_pcg(A, x, b, c, levels):
         since = SINCE.t + 1.0
         SINCE.set(since)
         done = np.maximum(done, since >= float(rst_every))
+    if rst == 0:
+        done = np.maximum(done, it >= float(maxit))
     tr.jumpif(done.c[()], CHECK)
     tr.jump(LOOP)
     if rst > 0:
