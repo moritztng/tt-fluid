@@ -93,16 +93,17 @@ def _by_src_tile(ent, bounds):
     return ent
 
 
-DENSE = 1 << 31   # header word 1 of a map (the halo mask): its local section is a dense uint16 index table
+DENSE = 1 << 31
+DENSE_Z = 1 << 30
+DENSE_ZF = 1 << 29   # header word 1 of a map (the halo mask): its local section is a dense uint16 index table
 
 
-def dense_index(ent, tm, shift):
+def dense_index(ent, tm, shift, z_fill=0):
     """The source word index of every lane of tiles [0, tm): the local residue entry's source where the lane has
     one, lane + shift elsewhere when shift is an int (what the window read; its own lane where that falls outside the
-    16-bit span of the source: a lane no consumer reads, memu._shifted), or 0 when shift is None or "zero" (a non-split
-    or zero-fill 1-part gather: every non-local lane is in the halo or zero section and is overwritten after gather16)."""
+    16-bit span of the source: a lane no consumer reads, memu._shifted), or z_fill when shift is None or "zero"."""
     if shift is None or shift == "zero":
-        idx = np.zeros(tm * 1024, dtype=np.int64)
+        idx = np.full(tm * 1024, z_fill, dtype=np.int64)
     else:
         lane = np.arange(tm * 1024, dtype=np.int64)
         idx = lane + shift
@@ -134,7 +135,7 @@ def bpatch_auto(loc, bpatch_min):
     return (4 if lm >= bpatch_min else 0), lm
 
 
-def stream(E, sort=False, dense=None, brk=0, workers=8):
+def stream(E, sort=False, dense=None, brk=0, workers=8, pin_words=0):
     """dense: [(map, shift, min local entries a tile[, force_tm])]: twin j is map nm + j, the same entries as its map,
     stored dense on a core when the local residue entries per tile reach the minimum (encode.py points the pages whose
     window and residue come from one L1 vector at the twin). force_tm > 0: when dense, extend the dense table to at
@@ -148,6 +149,9 @@ def stream(E, sort=False, dense=None, brk=0, workers=8):
     P, T, nm = len(E.tab), m.T, len(m.maps.tab)      # E's rows: every core, or the cores of Encoded(cores=)
     nparts = [t["nparts"] for t in m.maps.tab]
     wide = _enc.WIDE
+    # Exact active cell count on each core for each map's destination space (for last-tile dense trimming)
+    _sp_cnt = {nm_: np.bincount(own_, minlength=m.P) for nm_, own_ in m.lay.owner.items()}
+    _map_dsp = [m.maps.maps[orig_][0].name for orig_ in range(nm)]
     nparts += [nparts[de[0]] for de in dense]
     assert all(nparts[nm + j] == 1 for j in range(len(dense))), "a dense twin has one part"
 
@@ -172,6 +176,7 @@ def stream(E, sort=False, dense=None, brk=0, workers=8):
             per_tile = np.zeros(tm, np.int64)
             loc_tile = np.zeros(tm, np.int64)
             secs_eff = secs
+            dz, n16_last = False, 64
             if dn:
                 if dsh == "zero":
                     # _split_gathers dropped the map's zero list (relying on the preceding fill(0) block),
@@ -180,12 +185,29 @@ def stream(E, sort=False, dense=None, brk=0, workers=8):
                     occ[_lane("l", secs[0][1].astype(np.int64))] = True
                     occ[_lane("h", secs[1][1].astype(np.int64))] = True
                     secs_eff = [secs[0], secs[1], ("z", np.flatnonzero(~occ).astype(np.uint32))]
+                n16_last = 64
+                dz_idx = 0
+                if dsh in (None, "zero") and len(secs_eff[2][1]) > 0:
+                    loc_src = secs[0][1].astype(np.int64) & _xm()
+                    mx_src = int(loc_src.max()) if len(loc_src) else -1
+                    if mx_src < 1023:
+                        dz, dz_idx = True, 1023
+                        secs_eff = [secs_eff[0], secs_eff[1], ("z", np.zeros(0, np.uint32))]
+                    elif T > 1 and mx_src < T * 1024 - 1:
+                        dz, dz_idx = True, T * 1024 - 1
+                        secs_eff = [secs_eff[0], secs_eff[1], ("z", np.zeros(0, np.uint32))]
+                # Trim last tile (t == tm - 1) to ceil(active_cells_in_last_tile / 16) chunks of 16 lanes
+                gcore = int(E.cores[i])
+                nc_dst = int(_sp_cnt[_map_dsp[orig]][gcore])
+                in_last = nc_dst - (tm - 1) * 1024
+                if 0 < in_last < 1024:
+                    n16_last = (in_last + 15) // 16
                 # guard exact DA=64 CB_TS staging (TSB_BYTES) and section offset width; fall back to sparse if a tile overflows
                 H_try, off_try = [], 0
                 for si_, (kind_, ent_) in enumerate(secs_eff):
                     if si_ == 0:
                         H_try += (off_try + np.arange(tm) * 512).tolist()
-                        off_try += 512 * tm
+                        off_try += 512 * (tm - 1) + n16_last * 8
                     else:
                         b_ = np.searchsorted(_lane(kind_, ent_.astype(np.int64)), np.arange(tm + 1) * 1024)
                         H_try += (off_try + b_[:tm]).tolist()
@@ -212,11 +234,12 @@ def stream(E, sort=False, dense=None, brk=0, workers=8):
                     assert nparts[mid] == 1 and kind == "l" and len(np.unique(lanes)) == len(lanes)
                     loc_tile += np.diff(bounds)
                     H += (b_len - base + np.arange(tm) * 512).tolist()
-                    idx = dense_index(ent, tm, dsh)
+                    idx = dense_index(ent, tm, dsh, z_fill=dz_idx if dz else 0)
                     if brk and i == 0:
                         ln = lanes[:2 * (min(brk, len(lanes) // 2))]
                         idx[ln[0::2]], idx[ln[1::2]] = idx[ln[1::2]].copy(), idx[ln[0::2]].copy()
-                    h_arr = np.asarray(_half(idx), np.uint32)
+                    n_keep = (tm - 1) * 512 + n16_last * 8
+                    h_arr = np.asarray(_half(idx[:n_keep * 2]), np.uint32)
                     B_chunks.append(h_arr)
                     b_len += len(h_arr)
                     per_tile += 512
@@ -252,7 +275,7 @@ def stream(E, sort=False, dense=None, brk=0, workers=8):
                     stg_b = tb
                 assert tb <= TSB_BYTES, f"core {i} map {mid} tile {t}: aligned staging {tb} B > CB_TS {TSB_BYTES} B"
             # section offsets: two uint16 a word, or (WIDE: a map may hold more than 65,536 entries on a core) one a word
-            L += [base, sum(1 << k for k, (_, nh) in enumerate(counts) if nh) | (DENSE if dn else 0)] + (H if wide else _half(H))
+            L += [base, sum(1 << k for k, (_, nh) in enumerate(counts) if nh) | (DENSE if dn else 0) | ((DENSE_Z | (DENSE_ZF if dz_idx > 1023 else 0)) if (dn and dz) else 0) | ((n16_last if dn else 64) << 16)] + (H if wide else _half(H))
             if mid < nm:
                 loc_i.append(loc_tile[loc_tile > 0])
             stg = max(stg, int(per_tile.max()) if T else 0)
@@ -260,6 +283,27 @@ def stream(E, sort=False, dense=None, brk=0, workers=8):
         h_off = len(L) + d
         L += tab[int(E.tab_halo[i]) - d:E.tab_len[i]].tolist()   # not the padding up to the longest core's table
         B_arr = np.concatenate(B_chunks) if B_chunks else np.zeros(0, np.uint32)
+        if pin_words > 0 and len(B_arr):
+            # Pin smallest / 1-tile maps directly in L1 (cb_tab) after the halo section; bit 31 of L[q] marks L1-resident.
+            cands = []
+            for mid in range(len(nparts)):
+                hdr = L[1 + mid]
+                q, tm_m = hdr & 0xfffff, hdr >> 20
+                base_m = L[q]
+                # map length is H[-1]: next map's base or len(B_arr)
+                next_base = len(B_arr) if mid + 1 == len(nparts) else L[L[1 + mid + 1] & 0xfffff]
+                mlen = next_base - base_m
+                if mlen > 0:
+                    cands.append((tm_m, mlen, q, base_m))
+            cands.sort()
+            used_pin = 0
+            for tm_m, mlen, q, base_m in cands:
+                if used_pin + mlen > pin_words:
+                    continue
+                l1_off = len(L)
+                L[q] = (1 << 31) | l1_off
+                L += B_arr[base_m:base_m + mlen].tolist()
+                used_pin += mlen
         return np.array(L, np.uint32), B_arr, h_off, stg, stg_b, loc_i, nd_i
 
     if RUNSTATS is None and P > 1:
@@ -324,22 +368,24 @@ def _walk_cursor(tab, mid, nparts, T):
 def _walk_stream(L, B, mid, nparts, T):
     q, tm = int(L[1 + mid]) & 0xFFFFF, int(L[1 + mid]) >> 20
     kinds = ["l", "h"] * nparts + ["z"]
-    base, nh = int(L[q]), len(kinds) * tm + 1
+    base_raw, nh = int(L[q]), len(kinds) * tm + 1
+    src_arr = L if (base_raw >> 31) else B
+    base = base_raw & 0x7FFFFFFF
     if _enc.WIDE:
         H = base + np.asarray(L[q + 2:q + 2 + nh], np.int64)
     else:
         w = np.asarray(L[q + 2:q + 2 + (nh + 1) // 2], np.int64)
         H = base + np.stack([w & 0xFFFF, w >> 16], 1).ravel()[:nh]
-    if int(L[q + 1]) & DENSE:   # 'd': the tile's 512 index words as stored
+    if int(L[q + 1]) & DENSE:   # 'd': the tile's dense index words as stored
         kinds[0] = "d"
-    return [[(kind, int(x)) for k, kind in enumerate(kinds) for x in B[H[k * tm + t]:H[k * tm + t + 1]]] if t < tm
+    return [[(kind, int(x)) for k, kind in enumerate(kinds) for x in src_arr[H[k * tm + t]:H[k * tm + t + 1]]] if t < tm
             else [] for t in range(T)]
 
 
 def _undense(tile, t, shift):
     """a dense tile as the reader applies it, checked against the residue walk: (lane, source) of every lane"""
     w = np.array([x for k, x in tile if k == "d"], np.int64)
-    assert len(w) == 512
+    assert 0 < len(w) <= 512
     return np.stack([w & 0xFFFF, w >> 16], 1).ravel()
 
 
@@ -358,21 +404,32 @@ def check(E, S, tab=None):
             if any(k == "d" for tile in b for k, _ in tile):
                 # a dense map: every lane's index is its residue source, or the window's lane; the rest as stored
                 sh = S["dense"][mid - nm][1]
+                q_m = int(S["l1"][i][1 + mid]) & 0xFFFFF
+                hw1 = int(S["l1"][i][q_m + 1])
+                dz = bool(hw1 & DENSE_Z)
+                z_fill = (m.T * 1024 - 1) if (hw1 & DENSE_ZF) else (1023 if dz else 0)
                 for t, (ta, tb) in enumerate(zip(a, b)):
                     if not tb:
                         assert not ta
                         continue
                     idx = _undense(tb, t, sh)
+                    n_lanes = len(idx)
                     if sh is None or sh == "zero":
-                        want = np.zeros(1024, dtype=np.int64)
+                        want = np.full(n_lanes, z_fill, dtype=np.int64)
                     else:
-                        lane = t * 1024 + np.arange(1024)
+                        lane = t * 1024 + np.arange(n_lanes)
                         want = np.where((lane + sh >= 0) & (lane + sh < 1 << 16), lane + sh, lane)
                     for k, x in ta:
                         if k == "l":
-                            want[(x >> 16) - t * 1024] = x & 0xFFFF
+                            li = (x >> 16) - t * 1024
+                            if li < n_lanes:
+                                want[li] = x & 0xFFFF
                     assert (idx == want).all(), f"core {i} map {mid} tile {t}: dense index differs"
-                    if sh == "zero":
+                    if dz:
+                        assert sorted(e for e in ta if e[0] == "h") == sorted(e for e in tb if e[0] == "h"), \
+                            f"core {i} map {mid}: halo walk differs"
+                        assert not any(k == "z" for k, _ in tb), f"core {i} map {mid}: DENSE_Z should have empty z"
+                    elif sh == "zero":
                         assert sorted(e for e in ta if e[0] == "h") == sorted(e for e in tb if e[0] == "h"), \
                             f"core {i} map {mid}: halo walk differs"
                         occ = {x >> 16 for k, x in ta if k in ("l", "h")}
@@ -386,8 +443,8 @@ def check(E, S, tab=None):
             assert a == b, f"core {i} map {mid}: streamed walk differs"
         h0, h1 = int(E.tab_halo_cursor[i] if hasattr(E, "tab_halo_cursor") else E.tab_halo[i]), S["halo_off"][i]
         d = _hdir(E, i)
-        n = len(S["l1"][i]) - h1
-        assert (S["l1"][i][h1 - d:].astype(np.int64) == tab[i][h0 - d:h0 + n]).all() and not tab[i][h0 + n:].any()
+        n = int(E.tab_len[i]) - h0
+        assert (S["l1"][i][h1 - d:h1 + n].astype(np.int64) == tab[i][h0 - d:h0 + n]).all() and not tab[i][h0 + n:].any()
     return True
 
 
