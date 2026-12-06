@@ -9,7 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BASE = (
     "--arch bh --mesh 1,1 --cores 2 --layout rcb --tiles 12 --wplace 2 --gw 1 --nsh 1 "
-    "--page 16 --nwin 1024 --tabstream --lsched --phase --sliced --fuse --cse 1 --hlate 1 --min-free-gb 0"
+    "--page 16 --nwin 1024 --tabstream --lsched --phase --sliced --fuse --cse 1 --hlate 1 "
+    "--tabpin 0 --bscal 0 --jointred 0 --pseg 0 --lsplit 0 --span 0 --tdefer 0 --kfold 0 --deadpass 0 --min-free-gb 0"
 ).split()
 
 
@@ -95,3 +96,21 @@ def test_l1_auto_raises_page_to_hold_the_longest_tile_loop():
     # A fixed --l1 keeps the refusal.
     rc_fix, out_fix = _plan("--l1", 3, "--page", 1, "--plan")
     assert rc_fix != 0 and "--page must exceed it" in out_fix, out_fix[-2000:]
+
+
+def test_tabpin_auto_respects_explicit_l1_bytes():
+    # Auto --tabpin on BH must never exceed an explicit --l1-bytes cap.
+    r = subprocess.run(
+        [sys.executable, "-m", "ttfluid.device.run_mesh", "synth", "1",
+         "--arch", "bh", "--mesh", "1,1", "--cores", "2", "--layout", "rcb", "--tiles", "12",
+         "--wplace", "2", "--gw", "1", "--nsh", "1", "--page", "16", "--nwin", "1024",
+         "--tabstream", "--lsched", "--phase", "--sliced", "--fuse", "--cse", "1", "--hlate", "1",
+         "--min-free-gb", "0", "--l1", "auto", "--l1-bytes", "260000", "--plan"],
+        cwd=ROOT, env=dict(os.environ, PYTHONPATH=str(ROOT)), capture_output=True, text=True, timeout=180,
+    )
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out[-2000:]
+    assert _cb_est(out) <= 260000, out[-2000:]
+    m = re.search(r"tabpin auto: \d+ words/core pinned in L1 \(CB bytes (\d+)\)", out)
+    if m:
+        assert int(m.group(1)) <= 260000, out[-2000:]
