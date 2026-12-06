@@ -789,24 +789,41 @@ class RAS:
         """A cell quantity times the density (itself for constant density, whose equations are per unit mass)."""
         return x if self.fluid is None else self.fluid.rho * x
 
-    def transport(self, phi, f, D, D_b, weighted=False):
+    def transport(self, phi, f, D, D_b, weighted=False, grad_f=None):
         """ddt(f) + div(phi, f) - laplacian(D, f), the left side of every model equation (D: cell and patch values of
         the diffusivity; ddt only under a transient solver; weighted=True when D is already rho*diffusivity)."""
+        from .simple import _div_with_grad
         ops = self.ops
+        has_uc = False
         for n, b in f.bc.items():           # kLowReWallFunction::updateCoeffs, when OpenFOAM builds the k matrix
             if isinstance(b, KLowReWallFunction):
                 b.value = self.k_lowre_wall(n, b)
-        eq = ops.div(phi, f, self.div[f.name][1], bounded=self.div[f.name][0])
-        if self.ddt is not None:
-            eq += self.ddt(f)
-        if self.fluid is not None and not weighted:
-            D, D_b = self.fluid.rho * D, {n: self.fluid.rho_b[n] * v for n, v in D_b.items()}
-        Df = ops.interp(D, D_b)
-        if hasattr(ops, "sub_laplacian"):
-            ops.sub_laplacian(eq, Df, f)                 # eq -= laplacian, never whole
-        else:
-            eq -= ops.laplacian(Df, f)
-        self._ddt(eq, f)
+                has_uc = True
+            elif getattr(b, "update_coeffs", None) is not None:
+                has_uc = True
+        held_here = getattr(f, "grad_held", None) is None
+        pre_held = held_here and grad_f is not None and not has_uc
+        if pre_held:
+            f.grad_held = grad_f
+        gf_pair = None
+        try:
+            bounded, scheme = self.div[f.name]
+            eq, gf_pair = _div_with_grad(ops, phi, f, scheme, bounded)
+            if held_here and not pre_held and gf_pair is not None:
+                f.grad_held = gf_pair
+            if self.ddt is not None:
+                eq += self.ddt(f)
+            if self.fluid is not None and not weighted:
+                D, D_b = self.fluid.rho * D, {n: self.fluid.rho_b[n] * v for n, v in D_b.items()}
+            Df = ops.interp(D, D_b)
+            if hasattr(ops, "sub_laplacian"):
+                ops.sub_laplacian(eq, Df, f)             # eq -= laplacian, never whole
+            else:
+                eq -= ops.laplacian(Df, f)
+            self._ddt(eq, f)
+        finally:
+            if held_here and (pre_held or gf_pair is not None):
+                f.grad_held = None
         return eq
 
     def _small(self):
@@ -1166,11 +1183,11 @@ class KOmegaSST(RAS):
             else:
                 D = aO * rho_nut + self.fluid.mu
                 D_b = {n: aO_b[n] * rho_nut_b[n] + self.fluid.mu_b[n] for n in aO_b}
-            eq = self.transport(phi, omega, D, D_b, weighted=True)
+            eq = self.transport(phi, omega, D, D_b, weighted=True, grad_f=(go, gob))
         else:
             D = aO * nut.internal + nu
             D_b = {n: aO_b[n] * nut.bc[n].value + nub[n] for n in aO_b}
-            eq = self.transport(phi, omega, D, D_b)
+            eq = self.transport(phi, omega, D, D_b, grad_f=(go, gob))
         add_source(eq, ops.V * rhow(gamma * GbyNu))
         eq += ops.SuSp(rhow((2.0 / 3.0) * gamma * divU), omega)
         eq += ops.Sp(rhow(beta * om), omega)
@@ -1193,11 +1210,11 @@ class KOmegaSST(RAS):
             else:
                 D = aK * rho_nut + self.fluid.mu
                 D_b = {n: aK_b[n] * rho_nut_b[n] + self.fluid.mu_b[n] for n in aK_b}
-            eq = self.transport(phi, k, D, D_b, weighted=True)
+            eq = self.transport(phi, k, D, D_b, weighted=True, grad_f=(gk, gkb))
         else:
             D = aK * nut.internal + nu
             D_b = {n: aK_b[n] * nut.bc[n].value + nub[n] for n in aK_b}
-            eq = self.transport(phi, k, D, D_b)
+            eq = self.transport(phi, k, D, D_b, grad_f=(gk, gkb))
         om = omega.internal
         eq_src = np.minimum(G, (self.c1 * self.betaStar) * k.internal * om)
         add_source(eq, ops.V * rhow(eq_src))

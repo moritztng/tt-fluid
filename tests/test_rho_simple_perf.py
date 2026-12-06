@@ -88,3 +88,33 @@ def test_simple_consistent_reuses_grad_p_and_matches_fp64():
         v1 = getattr(s_opt, name).internal
         v2 = getattr(s_ref, name).internal
         assert np.allclose(v1, v2, rtol=1e-13, atol=1e-13), name
+
+
+def test_momentum_reuses_linear_upwind_grad_and_restores_grad_held():
+    """SimpleFoam.momentum() reuses linearUpwind's grad(U) for stress and sub_laplacian, restoring grad_held=None."""
+    case = Path(__file__).resolve().parents[1] / "cases" / "pitzDaily"
+    s = simple.SimpleFoam(str(case), backend="ell", dtype=np.float64, log=lambda *a: None)
+    calls = []
+    orig_grad = s.ops.grad
+
+    def counting_grad(field, limited=None):
+        if field is s.U:
+            calls.append(field.grad_held is not None)
+        return orig_grad(field, limited)
+
+    s.ops.grad = counting_grad
+    res = {}
+    eq = s.momentum(res)
+    assert s.U.grad_held is None
+    assert calls[0] is False and all(calls[1:]), f"expected 1 computed grad(U) then cache hits, got {calls}"
+
+    # Verify exact match against reference with grad_held disabled
+    s_ref = simple.SimpleFoam(str(case), backend="ell", dtype=np.float64, log=lambda *a: None)
+    orig_ref_grad = s_ref.ops.grad
+    def uncached_grad(field, limited=None):
+        field.grad_held = None
+        return orig_ref_grad(field, limited)
+    s_ref.ops.grad = uncached_grad
+    eq_ref = s_ref.momentum({})
+    assert np.array_equal(eq.diag, eq_ref.diag)
+    assert np.array_equal(eq.source, eq_ref.source)
