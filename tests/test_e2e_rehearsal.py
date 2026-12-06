@@ -171,3 +171,52 @@ def test_autonomous_agent_e2e_loop_cpu_strict_json(tmp_path):
     assert st_env["ok"] is True
     assert st_env["data"]["status"] == "completed"
     assert st_env["data"]["foam_file"] == str(foam_file)
+
+
+def test_json_mode_isolates_os_fd1_from_cpp_leaks():
+    """C/C++ writes to OS fd 1 (including atexit) must route to stderr in --json mode."""
+    code = r"""
+import atexit, os, ttfluid.cli as cli
+_orig = cli.run_doctor
+def _wrapped(*a, **kw):
+    os.write(1, b"UMD startup fd1 leak\n")
+    atexit.register(lambda: os.write(1, b"UMD atexit fd1 leak\n"))
+    return _orig(*a, **kw)
+cli.run_doctor = _wrapped
+cli.main(["doctor", "--json"])
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = _strict_loads(proc.stdout)
+    assert payload["ok"] is True
+    assert payload["command"] == "doctor"
+    assert "UMD startup fd1 leak" in proc.stderr
+    assert "UMD atexit fd1 leak" in proc.stderr
+
+
+def test_dram_amg_profile_includes_wplace_for_span3():
+    """DRAM_AMG uses --span 3, which requires --wplace to avoid AssertionError on large cases."""
+    from ttfluid import cli
+
+    assert "--span" in cli.DRAM_AMG
+    assert "--wplace" in cli.DRAM_AMG
+    wplace_idx = cli.DRAM_AMG.index("--wplace")
+    assert int(cli.DRAM_AMG[wplace_idx + 1]) >= 1
+
+
+def test_human_run_summary_printed_on_normal_exit_ok(tmp_path):
+    """Normal successful human run/check must print completion summary and ParaView handoff."""
+    case = tmp_path / "pitzDaily"
+    out_dir = tmp_path / "out_human"
+    shutil.copytree(PITZ, case)
+
+    r = _run_cli("check", str(case), "-n", "1", "--profile", "auto", "--write", str(out_dir))
+    assert r.returncode == 0
+    assert "ttfluid check [ok] pitzDaily" in r.stdout
+    assert "paraview:" in r.stdout
+    assert (out_dir / "pitzDaily.foam").is_file()
