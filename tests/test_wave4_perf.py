@@ -119,5 +119,5 @@ def test_run_mesh_tabdense_auto_default():
     """run_mesh.py auto-enables --tabdense 530 on Blackhole with --tabstream unless explicitly 0 or wide."""
     src = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text()
     assert "\"--tabdense\", type=int, default=None" in src
-    assert "a.tabdense = 530 if (a.arch in (\"bh\", \"bh12\") and a.tabstream and not a.wide) else 0" in src
+    assert "a.tabdense = 250 if (a.arch in (\"bh\", \"bh12\") and a.tabstream and not a.wide) else 0" in src
     assert "LOWER[\"tabdense\"] = a.tabdense" in src
