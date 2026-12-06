@@ -1185,7 +1185,11 @@ void kernel_main() {
                         if (!run) break;
                     }
 #ifdef CFD_MESH
-                    if (scope != 1) {
+                    if (K == 1 && scope == 2) {
+                        stp[0] = A[part * 1024];
+                        if (more) stp[KW] = A[part2 * 1024];
+                        if (more > 1) stp[2 * KW] = A[part3 * 1024];
+                    } else if (K > 1 && scope != 1) {
                         // chip blocks: own block into slot pid, the row's by multicast, then the row's blocks down
                         // and up the column; then all K blocks in partition order
                         MESH_T(tr);

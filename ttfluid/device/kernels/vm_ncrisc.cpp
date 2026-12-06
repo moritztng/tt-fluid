@@ -873,7 +873,88 @@ void kernel_main() {
                             constexpr uint32_t dN = 1024 - dB - dU, dM = 0, dP = 0;
 #endif
                             if (!dense_tile(gs, ix, o, dN, dB, dU, dM, dP, T[q0 + 1], t + 1 == tm)) { run = false; break; }
-                            scatter(hbuf(parts[1]), sp[1], sn[1], dt);
+                            {
+                                const uint32_t* const hs = hbuf(parts[1]);
+                                const uint32_t nh = sn[1];
+                                uint32_t hN = nh;
+#ifdef CFD_BMBOX
+                                bool hb = false;
+                                if (nh >= 32) {
+#if defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && !defined(CFD_WIDE)
+                                    const uint32_t q5 = nh / 5;
+                                    S[D_SRC] = reinterpret_cast<uint32_t>(hs);
+                                    S[D_IX] = reinterpret_cast<uint32_t>(sp[1]);
+                                    S[D_OUT] = reinterpret_cast<uint32_t>(dt);
+                                    const uint32_t hP = nh - q5;
+                                    S[D_POFF] = 0x80000000u | hP | (q5 << 16);
+                                    const uint32_t hM = hP - q5;
+                                    S[D_MOFF] = 0x80000000u | hM | (q5 << 16);
+                                    const uint32_t hB = hM - q5;
+                                    S[M_JOB] = reinterpret_cast<uint32_t>(hs);
+                                    S[M_JOB + 1] = reinterpret_cast<uint32_t>(sp[1] + hB);
+                                    S[M_JOB + 2] = q5;
+                                    S[M_JOB + 3] = reinterpret_cast<uint32_t>(dt);
+                                    S[M_N] = 1;
+                                    const uint32_t hU = hB - q5;
+                                    S[T_JOB] = reinterpret_cast<uint32_t>(hs);
+                                    S[T_JOB + 1] = reinterpret_cast<uint32_t>(sp[1] + hU);
+                                    S[T_JOB + 2] = q5;
+                                    S[T_JOB + 3] = reinterpret_cast<uint32_t>(dt);
+                                    S[T_N] = 1;
+                                    hN = hU;
+                                    asm volatile("" ::: "memory");
+                                    S[D_MSEQ] = ++mseq;
+                                    S[D_PSEQ] = ++pseq;
+                                    S[M_SEQ] = ++bseq;
+                                    S[T_SEQ] = ++tseq;
+                                    hb = true;
+#elif defined(CFD_TMBOX)
+                                    const uint32_t q3 = nh / 3;
+                                    const uint32_t hB = nh - q3;
+                                    S[M_JOB] = reinterpret_cast<uint32_t>(hs);
+                                    S[M_JOB + 1] = reinterpret_cast<uint32_t>(sp[1] + hB);
+                                    S[M_JOB + 2] = nh - hB;
+                                    S[M_JOB + 3] = reinterpret_cast<uint32_t>(dt);
+                                    S[M_N] = 1;
+                                    const uint32_t hU = hB - q3;
+                                    S[T_JOB] = reinterpret_cast<uint32_t>(hs);
+                                    S[T_JOB + 1] = reinterpret_cast<uint32_t>(sp[1] + hU);
+                                    S[T_JOB + 2] = q3;
+                                    S[T_JOB + 3] = reinterpret_cast<uint32_t>(dt);
+                                    S[T_N] = 1;
+                                    hN = hU;
+                                    asm volatile("" ::: "memory");
+                                    S[M_SEQ] = ++bseq;
+                                    S[T_SEQ] = ++tseq;
+                                    hb = true;
+#else
+                                    const uint32_t hB = nh >> 1;
+                                    S[M_JOB] = reinterpret_cast<uint32_t>(hs);
+                                    S[M_JOB + 1] = reinterpret_cast<uint32_t>(sp[1] + hB);
+                                    S[M_JOB + 2] = nh - hB;
+                                    S[M_JOB + 3] = reinterpret_cast<uint32_t>(dt);
+                                    S[M_N] = 1;
+                                    hN = hB;
+                                    asm volatile("" ::: "memory");
+                                    S[M_SEQ] = ++bseq;
+                                    hb = true;
+#endif
+                                }
+#endif
+                                scatter(hs, sp[1], hN, dt);
+#ifdef CFD_BMBOX
+                                if (hb) {
+                                    if (!WAIT_UNTIL(S[M_DONE] == bseq, 21)) { run = false; break; }
+#ifdef CFD_TMBOX
+                                    if (!WAIT_UNTIL(S[T_DONE] == tseq, 22)) { run = false; break; }
+#endif
+#if defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && !defined(CFD_WIDE)
+                                    if (!WAIT_UNTIL(S[D_MDONE] == mseq, 23)) { run = false; break; }
+                                    if (!WAIT_UNTIL(S[D_PDONE] == pseq, 24)) { run = false; break; }
+#endif
+                                }
+#endif
+                            }
                             for (uint32_t e = 0; e < sn[2]; ++e) dt[sp[2][e]] = 0;
                         } else
 #endif
@@ -1332,7 +1413,7 @@ void kernel_main() {
 #ifdef CFD_BPATCH
                             // BRISC scatters the upper (8 - CFD_BPATCH) / 8 of every L1-source local section (vm_brisc.cpp
                             // bsvc); this core does the rest, then waits for its DONE before the page is pushed
-                            uint32_t nj = 0, nkeep[8];
+                            uint32_t nj = 0, nkeep[8], hkeep[8];
 #ifdef CFD_TPAT
                             // compute's UNPACK is a third thread on the page: it takes CFD_TPAT / 8 of every share BRISC
                             // gets a part of, out of what is left to this core (the T mailbox of CFD_TGTS; UNPACK waits for
@@ -1340,9 +1421,10 @@ void kernel_main() {
                             uint32_t nt = 0;
 #endif
                             for (uint32_t k = 0; k < np_ && !dn; ++k) {
-                                const uint32_t sd = N[p + 2 + 2 * k], n = sn[2 * k];
+                                const uint32_t sd = N[p + 2 + 2 * k], n = sn[2 * k], nh = sn[2 * k + 1];
                                 nkeep[k] = n;
-                                if ((sd >> 28) == 0 && n >= 32) {
+                                hkeep[k] = nh;
+                                if ((sd >> 28) == 0 && n >= 32 && nj < 15) {
                                     const uint32_t h = n * CFD_BPATCH / 8;
                                     S[M_JOB + 4 * nj] = reinterpret_cast<uint32_t>(A + sd * 1024);
                                     S[M_JOB + 4 * nj + 1] = reinterpret_cast<uint32_t>(sp[2 * k] + h);
@@ -1361,6 +1443,15 @@ void kernel_main() {
                                         ++nt;
                                     }
 #endif
+                                }
+                                if (nh >= 32 && nj < 15) {
+                                    const uint32_t hh = nh * CFD_BPATCH / 8;
+                                    S[M_JOB + 4 * nj] = reinterpret_cast<uint32_t>(hbuf(N[p + 3 + 2 * k]));
+                                    S[M_JOB + 4 * nj + 1] = reinterpret_cast<uint32_t>(sp[2 * k + 1] + hh);
+                                    S[M_JOB + 4 * nj + 2] = nh - hh;
+                                    S[M_JOB + 4 * nj + 3] = reinterpret_cast<uint32_t>(pl);
+                                    hkeep[k] = hh;
+                                    ++nj;
                                 }
                             }
                             if (nj) {
@@ -1417,7 +1508,82 @@ void kernel_main() {
                                 cyc[kk_] += t1_ - t0_, cnt[kk_] += sn[2 * k];
 #endif
                                 const uint32_t* h = hbuf(N[p + 3 + 2 * k]);
+#ifdef CFD_BPATCH
+                                if (dn) {
+                                    const uint32_t nh = sn[2 * k + 1];
+                                    if (nh >= 32) {
+#if defined(CFD_TMBOX) && defined(CFD_PSHARE) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && !defined(CFD_WIDE)
+                                        const uint32_t q5 = nh / 5;
+                                        S[D_SRC] = reinterpret_cast<uint32_t>(h);
+                                        S[D_IX] = reinterpret_cast<uint32_t>(sp[2 * k + 1]);
+                                        S[D_OUT] = reinterpret_cast<uint32_t>(const_cast<uint32_t*>(pl));
+                                        const uint32_t hP = nh - q5;
+                                        S[D_POFF] = 0x80000000u | hP | (q5 << 16);
+                                        const uint32_t hM = hP - q5;
+                                        S[D_MOFF] = 0x80000000u | hM | (q5 << 16);
+                                        const uint32_t hB = hM - q5;
+                                        S[M_JOB] = reinterpret_cast<uint32_t>(h);
+                                        S[M_JOB + 1] = reinterpret_cast<uint32_t>(sp[2 * k + 1] + hB);
+                                        S[M_JOB + 2] = q5;
+                                        S[M_JOB + 3] = reinterpret_cast<uint32_t>(pl);
+                                        S[M_N] = 1;
+                                        const uint32_t hU = hB - q5;
+                                        S[T_JOB] = reinterpret_cast<uint32_t>(h);
+                                        S[T_JOB + 1] = reinterpret_cast<uint32_t>(sp[2 * k + 1] + hU);
+                                        S[T_JOB + 2] = q5;
+                                        S[T_JOB + 3] = reinterpret_cast<uint32_t>(pl);
+                                        S[T_N] = 1;
+                                        asm volatile("" ::: "memory");
+                                        S[D_MSEQ] = ++mseq;
+                                        S[D_PSEQ] = ++pseq;
+                                        S[M_SEQ] = ++bseq;
+                                        S[T_SEQ] = ++tseq;
+                                        scatter(h, sp[2 * k + 1], hU, const_cast<uint32_t*>(pl));
+                                        if (!WAIT_UNTIL(S[M_DONE] == bseq, 21)) { run = false; break; }
+                                        if (!WAIT_UNTIL(S[T_DONE] == tseq, 22)) { run = false; break; }
+                                        if (!WAIT_UNTIL(S[D_MDONE] == mseq, 23)) { run = false; break; }
+                                        if (!WAIT_UNTIL(S[D_PDONE] == pseq, 24)) { run = false; break; }
+#elif defined(CFD_TMBOX) && defined(CFD_PSHARE)
+                                        const uint32_t q3 = nh / 3;
+                                        const uint32_t hB = nh - q3;
+                                        S[M_JOB] = reinterpret_cast<uint32_t>(h);
+                                        S[M_JOB + 1] = reinterpret_cast<uint32_t>(sp[2 * k + 1] + hB);
+                                        S[M_JOB + 2] = nh - hB;
+                                        S[M_JOB + 3] = reinterpret_cast<uint32_t>(pl);
+                                        S[M_N] = 1;
+                                        const uint32_t hU = hB - q3;
+                                        S[T_JOB] = reinterpret_cast<uint32_t>(h);
+                                        S[T_JOB + 1] = reinterpret_cast<uint32_t>(sp[2 * k + 1] + hU);
+                                        S[T_JOB + 2] = q3;
+                                        S[T_JOB + 3] = reinterpret_cast<uint32_t>(pl);
+                                        S[T_N] = 1;
+                                        asm volatile("" ::: "memory");
+                                        S[M_SEQ] = ++bseq;
+                                        S[T_SEQ] = ++tseq;
+                                        scatter(h, sp[2 * k + 1], hU, const_cast<uint32_t*>(pl));
+                                        if (!WAIT_UNTIL(S[M_DONE] == bseq, 21)) { run = false; break; }
+                                        if (!WAIT_UNTIL(S[T_DONE] == tseq, 22)) { run = false; break; }
+#else
+                                        const uint32_t hh = nh * CFD_BPATCH / 8;
+                                        S[M_JOB] = reinterpret_cast<uint32_t>(h);
+                                        S[M_JOB + 1] = reinterpret_cast<uint32_t>(sp[2 * k + 1] + hh);
+                                        S[M_JOB + 2] = nh - hh;
+                                        S[M_JOB + 3] = reinterpret_cast<uint32_t>(pl);
+                                        S[M_N] = 1;
+                                        asm volatile("" ::: "memory");
+                                        S[M_SEQ] = ++bseq;
+                                        scatter(h, sp[2 * k + 1], hh, const_cast<uint32_t*>(pl));
+                                        if (!WAIT_UNTIL(S[M_DONE] == bseq, 21)) { run = false; break; }
+#endif
+                                    } else {
+                                        scatter(h, sp[2 * k + 1], nh, const_cast<uint32_t*>(pl));
+                                    }
+                                } else {
+                                    scatter(h, sp[2 * k + 1], hkeep[k], const_cast<uint32_t*>(pl));
+                                }
+#else
                                 scatter(h, sp[2 * k + 1], sn[2 * k + 1], const_cast<uint32_t*>(pl));
+#endif
 #ifdef CFD_PROF
                                 cyc[22] += get_timestamp_32b() - t1_, cnt[22] += sn[2 * k + 1];
 #endif
