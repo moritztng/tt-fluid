@@ -584,7 +584,7 @@ void kernel_main() {
         const bool dz = ((hw1 >> 30) & 1) != 0;
         if (last) {
             const uint32_t n16 = (hw1 >> 16) & 0x7fu;
-            if (n16 < 64u) {
+            if (n16 && n16 < 64u) {
                 const uint32_t q16 = (n16 * 13u) >> 6;
                 nB = nU = nM = nP = q16 * 16u;
                 nN = (n16 - 4u * q16) * 16u;
