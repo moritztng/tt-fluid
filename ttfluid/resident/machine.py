@@ -298,20 +298,230 @@ EWF = {"add": np.add, "sub": np.subtract, "mul": np.multiply, "div": np.divide, 
 
 
 def fold_constants(code, space, dtype):
-    """ew over immediates only -> immediate (registers keep their numbers: the ew becomes an imm)."""
+    """Constant folding + algebraic zero/identity simplification + optimistic zero-state propagation.
+    Eliminates dead empty-dimension arithmetic/gathers (e.g. U[:, ~solutionD], zero Sf/dCC/dlim components)
+    and uniform-mask selects (where(1, a, b) -> a) before CSE/lowering."""
     F = np.dtype(dtype).type
-    imm = {}
-    out = []
     defs = Counter(d for ins in code for d in _uses_defs(ins)[1])
+    base_imm = {ins[1]: F(ins[2]) for ins in code if ins[0] == "imm" and defs[ins[1]] == 1}
+    base_zconst = {ins[1] for ins in code if ins[0] == "const" and defs[ins[1]] == 1 and not np.any(ins[2])}
+
+    # Optimistic fixed-point proof of identically-zero state registers:
+    # A state register initialized to all 0.0 whose only subsequent definitions are copies from
+    # provably-zero values remains 0.0 at every program point on every iteration (by induction).
+    state_writes = {}
+    cand = set()
     for ins in code:
-        if ins[0] == "imm":
-            imm[ins[1]] = F(ins[2])
-        elif ins[0] == "ew" and defs[ins[1]] == 1 and all(a in imm for a in ins[3:]):
-            with np.errstate(all="ignore"):
-                v = F(EWF[ins[2]](*[imm[a] for a in ins[3:]]))
-            imm[ins[1]] = v
-            ins = ("imm", ins[1], float(v))
-        out.append(ins)
+        if ins[0] == "state" and not np.any(ins[2]):
+            cand.add(ins[1])
+            state_writes[ins[1]] = []
+    for ins in code:
+        if ins[0] == "state":
+            continue
+        for d in _uses_defs(ins)[1]:
+            if d in cand:
+                if ins[0] == "copy":
+                    state_writes[d].append(ins[2])
+                else:
+                    cand.discard(d)
+
+    def _analyze(zero_states):
+        imm = dict(base_imm)
+        for r in base_zconst:
+            imm[r] = F(0.0)
+        for r in zero_states:
+            imm[r] = F(0.0)
+        alias = {}
+
+        def R(r):
+            while r in alias:
+                r = alias[r]
+            return r
+
+        for ins in code:
+            op = ins[0]
+            if op == "ew" and defs[ins[1]] == 1:
+                r, fn = ins[1], ins[2]
+                args = [R(a) for a in ins[3:]]
+                if all(a in imm for a in args):
+                    with np.errstate(all="ignore"):
+                        imm[r] = F(EWF[fn](*[imm[a] for a in args]))
+                elif fn == "mul":
+                    a, b = args
+                    if (a in imm and imm[a] == 0.0) or (b in imm and imm[b] == 0.0):
+                        imm[r] = F(0.0)
+                    elif a in imm and imm[a] == 1.0 and defs[b] == 1 and space[b] is space[r]:
+                        alias[r] = b
+                    elif b in imm and imm[b] == 1.0 and defs[a] == 1 and space[a] is space[r]:
+                        alias[r] = a
+                elif fn == "add":
+                    a, b = args
+                    if a in imm and imm[a] == 0.0 and defs[b] == 1 and space[b] is space[r]:
+                        alias[r] = b
+                    elif b in imm and imm[b] == 0.0 and defs[a] == 1 and space[a] is space[r]:
+                        alias[r] = a
+                elif fn == "sub":
+                    a, b = args
+                    if b in imm and imm[b] == 0.0 and defs[a] == 1 and space[a] is space[r]:
+                        alias[r] = a
+                    elif a == b:
+                        imm[r] = F(0.0)
+                elif fn == "div":
+                    a, b = args
+                    if a in imm and imm[a] == 0.0:
+                        imm[r] = F(0.0)
+                    elif b in imm and imm[b] == 1.0 and defs[a] == 1 and space[a] is space[r]:
+                        alias[r] = a
+                elif fn == "where":
+                    c, a, b = args
+                    if c in imm:
+                        src = a if imm[c] != 0.0 else b
+                        if src in imm:
+                            imm[r] = imm[src]
+                        elif defs[src] == 1 and space[src] is space[r]:
+                            alias[r] = src
+                    elif a == b:
+                        if a in imm:
+                            imm[r] = imm[a]
+                        elif defs[a] == 1 and space[a] is space[r]:
+                            alias[r] = a
+                elif fn in ("max", "min") and args[0] == args[1]:
+                    a = args[0]
+                    if a in imm:
+                        imm[r] = imm[a]
+                    elif defs[a] == 1 and space[a] is space[r]:
+                        alias[r] = a
+            elif op == "gather" and defs[ins[1]] == 1:
+                if all(R(s) in imm and imm[R(s)] == 0.0 for s, _, _ in ins[2]):
+                    imm[ins[1]] = F(0.0)
+            elif op == "bsum" and defs[ins[1]] == 1:
+                a = R(ins[2])
+                if a in imm and imm[a] == 0.0:
+                    imm[ins[1]] = F(0.0)
+            elif op == "reduce" and defs[ins[1]] == 1:
+                a = R(ins[3])
+                if a in imm:
+                    v = imm[a]
+                    imm[ins[1]] = F(v * space[ins[3]].n) if ins[2] == "sum" else v
+        return imm, alias
+
+    while True:
+        imm, alias = _analyze(cand)
+        def R(r):
+            while r in alias:
+                r = alias[r]
+            return r
+        bad = {r for r in cand if any(not (R(s) in imm and imm[R(s)] == 0.0) for s in state_writes[r])}
+        if not bad:
+            break
+        cand -= bad
+
+    # Ensure a dedicated imm(0.0) register exists if we substitute zero_states or zero_consts.
+    z0 = next((r for r, v in base_imm.items() if v == 0.0), None)
+    need_z0 = bool(cand or base_zconst)
+    out = []
+    if need_z0 and z0 is None:
+        z0 = len(space)
+        space.append(SCALAR)
+        out.append(("imm", z0, 0.0))
+
+    def rn(r):
+        r = R(r)
+        if r in cand:
+            return z0
+        return r
+
+    # Any register read as a non-zero gather source must stay in its non-SCALAR space (gather cannot read SCALAR).
+    gather_keep = set()
+    for ins in code:
+        if ins[0] == "gather" and ins[1] not in imm:
+            for s, _, _ in ins[2]:
+                rs = R(s)
+                if not (rs in imm and imm[rs] == 0.0):
+                    gather_keep.add(rs)
+                    gather_keep.add(s)
+
+    # Registers that become true immediates (not state regs or non-zero gather sources).
+    folded_imm = {r: v for r, v in imm.items() if r not in cand and r not in base_imm and r not in gather_keep}
+    for r in folded_imm:
+        space[r] = SCALAR
+
+    for ins in code:
+        op = ins[0]
+        if op == "state":
+            out.append(ins)
+        elif op == "const":
+            if ins[1] in folded_imm:
+                out.append(("imm", ins[1], 0.0))
+            else:
+                out.append(ins)
+        elif op == "imm":
+            out.append(ins)
+        elif op == "ew":
+            r = ins[1]
+            if r in alias:
+                continue
+            if r in folded_imm:
+                out.append(("imm", r, float(folded_imm[r])))
+            else:
+                out.append(("ew", r, ins[2]) + tuple(rn(a) for a in ins[3:]))
+        elif op == "gather":
+            r = ins[1]
+            if r in folded_imm:
+                out.append(("imm", r, 0.0))
+            else:
+                # Never leave a SCALAR imm(0.0) inside a partially-zero gather; drop zero parts if disjoint from earlier parts.
+                parts = []
+                covered = None
+                for s, dst, pos in ins[2]:
+                    rs = R(s)
+                    if rs in imm and imm[rs] == 0.0:
+                        if not parts:
+                            continue   # leading zero part is a no-op (gather zero-inits unwritten lanes)
+                        if covered is None:
+                            covered = np.zeros(space[r].n, bool)
+                            for _, pd, _ in parts:
+                                covered[pd] = True
+                        if not covered[dst].any():
+                            continue
+                        # Overwrites an earlier non-zero lane with 0.0: keep original non-SCALAR source if available
+                        assert space[s] is not SCALAR, (ins, s)
+                        parts.append((s, dst, pos))
+                        covered[dst] = True
+                    else:
+                        assert space[rs] is not SCALAR, (ins, rs)
+                        parts.append((rs, dst, pos))
+                        if covered is not None:
+                            covered[dst] = True
+                if not parts:
+                    space[r] = SCALAR
+                    out.append(("imm", r, 0.0))
+                else:
+                    out.append(("gather", r, parts))
+        elif op == "bsum":
+            r = ins[1]
+            if r in folded_imm:
+                out.append(("imm", r, 0.0))
+            else:
+                out.append(("bsum", r, rn(ins[2])))
+        elif op == "reduce":
+            r = ins[1]
+            if r in folded_imm:
+                out.append(("imm", r, float(folded_imm[r])))
+            else:
+                out.append(("reduce", r, ins[2], rn(ins[3])))
+        elif op == "copy":
+            if ins[1] in cand:
+                continue   # proved zero-state: already 0.0 and never modified
+            out.append(("copy", ins[1], rn(ins[2])))
+        elif op == "jumpif":
+            out.append(("jumpif", rn(ins[1]), ins[2]))
+        elif op == "out":
+            out.append(("out", ins[1], rn(ins[2])))
+        elif op == "keep":
+            out.append(("keep", sorted({r if r in cand else rn(r) for r in ins[1]})))
+        else:
+            out.append(ins)
     return out
 
 
