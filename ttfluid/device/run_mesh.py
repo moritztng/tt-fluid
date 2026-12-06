@@ -127,7 +127,7 @@ ap.add_argument("--bgts", type=int, default=None, help="K in 1..7: BRISC scatter
 ap.add_argument("--tgts", type=int, default=None, help="J in 1..7: compute's UNPACK copies the top J / 8 of every L1-source and halo section of a "
                 "--tabstream GATHER tile (of what --bgts leaves NCRISC) from inside its waits (CFD_TGTS, a second mailbox); 0 off. Bit-exact. "
                 "Unset: see --bgts")
-ap.add_argument("--tpat", type=int, default=0, help="J in 1..7: compute's UNPACK also takes J / 8 of the local L1-source lanes of every page "
+ap.add_argument("--tpat", type=int, default=None, help="J in 1..7: compute's UNPACK also takes J / 8 of the local L1-source lanes of every page "
                 "NCRISC patches or gathers in a STREAM op (dense or sparse), out of what --bpatch leaves NCRISC (CFD_TPAT, the --tgts "
                 "mailbox: UNPACK waits for that very page and copies from inside the wait); 0 off. A run flag. Data movement only: bit-exact")
 ap.add_argument("--dshare", default="auto", help="N,B,U,M,P (five non-negative ints summing to 64, 16-lane chunks): per-RISC shares of dense "
@@ -339,7 +339,7 @@ def gshare():
     """(--bgts, --tgts) as given (one alone leaves the other off), or the default when both are unset: the measured
     share of a GATHER tile on Blackhole with streamed 16-bit tables, 6 / 3; 0 / 0 everywhere else. Needs encode.WIDE set."""
     if a.bgts is None and a.tgts is None:
-        return (6, 3) if a.arch.startswith("bh") and a.tabstream and not ttfluid.resident.encode.WIDE else (0, 0)
+        return (6, 3) if a.arch.startswith("bh") and a.tabstream else (0, 0)
     return a.bgts or 0, a.tgts or 0
 
 
@@ -682,7 +682,11 @@ else:
 
     ttfluid.resident.encode.WIDE = a.wide or m.T > 64   # over 65,536 lanes a core: 22-bit gather entries (ttfluid/resident/encode.py)
     assert a.tabstream or not ttfluid.resident.encode.WIDE, "T=%d > 64 needs --tabstream" % m.T
-    assert not (ttfluid.resident.encode.WIDE and (a.tgts or a.gtile)), "--tgts / --gtile hand over 16-bit gather entries (vm_compute tsvc): not with wide ones"
+    if ttfluid.resident.encode.WIDE and a.tabdense:
+        print("WIDE (T=%d > 64): disabling --tabdense %d (dense tables are 16-bit only)" % (m.T, a.tabdense), flush=True)
+        a.tabdense = 0
+        LOWER.pop("tabdense", None)
+    assert not (ttfluid.resident.encode.WIDE and a.gtile), "--gtile hands over 16-bit gather entries: not with wide ones"
     stream_chips = bool((a.images or a.preflight) and not (a.save or a.load))
     if not a.load:
         ST.methods(Encoded, ["_tables", "_arena"])
@@ -1117,15 +1121,24 @@ BW = 4 * (3 if m.redm else 1) * (-(-max(K, P) // 4) * 4) + 16 if m.red2 else 8 *
 GB = 1024 if 1024 + 32 * P <= 4000 else 4096   # vm_brisc.cpp gather slots: before the fixed words at 4000, or after
 RB = 4096 if GB == 1024 else GB + 32 * P       # reduction broadcast
 E0 = RB + 2 * BW    # mesh words to E0 + 1616
-if a.bpatch is None or a.bpatch < 0:
+_auto_bpatch = a.bpatch is None or a.bpatch < 0
+if _auto_bpatch:
     loc = E.tab_stream["loc"] if isinstance(E.tab_stream, dict) else None   # None: no streamed tables, or images lowered before they recorded it
     a.bpatch, lm = bpatch_auto(loc, a.bpatch_min)
+    if a.bpatch and ttfluid.resident.encode.WIDE and a.arch.startswith("bh"):
+        a.bpatch = 6
     print("--bpatch auto: %.1f local residue entries per patched map tile (min %.0f) -> %d" % (lm, a.bpatch_min, a.bpatch)
           + (" (these images do not record the entries: lower again, or pass --bpatch 4)" if E.tab_stream and not loc else ""), flush=True)
 _auto_gshare = a.bgts is None and a.tgts is None
 if _auto_gshare:
     print("--bgts / --tgts auto: %d / %d" % gshare(), flush=True)
 a.bgts, a.tgts = gshare()
+if a.tpat is None:
+    if ttfluid.resident.encode.WIDE and a.arch.startswith("bh") and a.tabstream and a.bpatch >= 4 and a.tgts:
+        a.tpat = min(3, a.bpatch - 1)
+        print("--tpat auto: %d (WIDE)" % a.tpat, flush=True)
+    else:
+        a.tpat = 0
 assert 0 <= a.bpatch < 8 and not (a.bpatch and not a.tabstream), "--bpatch K: 1..7 with --tabstream"
 assert 0 <= a.bgts < 8 and not (a.bgts and not a.tabstream), "--bgts K: 1..7 with --tabstream"
 assert not a.tsort or a.tabstream, "--tsort 1 needs --tabstream"

@@ -27,9 +27,7 @@
 #if defined(CFD_BPATCH) || defined(CFD_BGTS) || defined(CFD_DB) || defined(CFD_PB)
 #define CFD_BMBOX 1
 #endif
-#if (defined(CFD_DENSE) && defined(CFD_BMBOX)) || !defined(CFD_WIDE)
 #include "vm_gather.h"
-#endif
 
 // gather entries dest << XS | src, halo send words runlen << HS | src (ttres/encode.py; CFD_WIDE: T > 64 tiles a core)
 #ifdef CFD_WIDE
@@ -114,16 +112,7 @@ static inline void cfd_scatter_u32(
 #ifndef CFD_WIDE
     cfd_scatter8(src, xs, n, out);
 #else
-    uint32_t e = 0;
-    for (; e + 4 <= n; e += 4) {
-        const uint32_t x0 = xs[e], x1 = xs[e + 1], x2 = xs[e + 2], x3 = xs[e + 3];
-        const uint32_t v0 = src[x0 & XI], v1 = src[x1 & XI], v2 = src[x2 & XI], v3 = src[x3 & XI];
-        out[x0 >> XS] = v0;
-        out[x1 >> XS] = v1;
-        out[x2 >> XS] = v2;
-        out[x3 >> XS] = v3;
-    }
-    for (; e < n; ++e) out[xs[e] >> XS] = src[xs[e] & XI];
+    cfd_scatter8_wide(src, xs, n, out);
 #endif
 }
 
