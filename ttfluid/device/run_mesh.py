@@ -135,6 +135,7 @@ ap.add_argument("--dshare", default="auto", help="N,B,U,M,P (five non-negative i
                 "when --bgts/--tgts/--tpat are unset; off: legacy --bgts/--tgts. Bit-exact")
 ap.add_argument("--pshare", default="", help="N,B,U,M,P (five non-negative ints summing to 64, 16-lane chunks): per-RISC shares of dense "
                 "STREAM tiles (CFD_PSHARE). Empty: same as --dshare when --dshare is set, else --bpatch/--tpat. Bit-exact")
+ap.add_argument("--nfaces", type=int, default=0, help="compute tile faces (0 auto, 1 when max live lane < 256 and P <= 256, 4 full). Bit-exact")
 ap.add_argument("--sprefetch", type=int, default=1, help="1 (with --tabstream): double-buffer N_STREAM table reads into CB_TS's second staging slot, "
                 "push landed unpatched slots early, and pre-issue the next unpatched window read behind dense_tile/patch (CFD_SPREFETCH). 0 off. Bit-exact")
 ap.add_argument("--usolve", default="bicgstab", choices=["bicgstab", "bicgstab3", "bicgstab3s", "jacobi3", "mr3"],
@@ -1286,6 +1287,27 @@ defs = [("CFD_PROF", "1")] * a.prof + [("CFD_STOP", str(a.stop))] * bool(a.stop)
        ([("CFD_DPT", str(m.dp_tile))] if getattr(m, "dp_tile", None) is not None else [])
 
 
+def _auto_nfaces():
+    if a.nfaces in (1, 4):
+        return a.nfaces
+    if m.T != 1 or m.ndram != 0 or P > 256 or a.narrow:
+        return 4
+    if IMG is not None:
+        c0 = IMG.chip(0)
+        lanes = [int(c0[k].max()) for k in c0.keys() if k.startswith("lane/") and len(c0[k])]
+        if lanes and max(lanes) < 256:
+            return 1
+    else:
+        for sp in m.spaces.values():
+            if sp.per_core and max(sp.per_core) >= 256:
+                return 4
+        return 1
+    return 4
+
+
+nfaces_eff = _auto_nfaces()
+
+
 def kd(src, ct, cfg, rt=None, crt=None, rng=None):
     k = ttnn.KernelDescriptor(kernel_source=str(DEV / src), source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
                               core_ranges=ttnn.CoreRangeSet([rng or TILES[0]["grid"]]), compile_time_args=list(ct), config=cfg)
@@ -1316,6 +1338,7 @@ def kd(src, ct, cfg, rt=None, crt=None, rng=None):
         ([("CFD_GTILE", "1")] if a.gtile and src == "vm_ncrisc.cpp" else []) + \
         ([("CFD_NARROW", str(CB_H))] if a.narrow and src == "vm_compute.cpp" else []) + \
         ([("CFD_NARROW_OUT", str(CB_OH))] if a.narrow >= 2 and src == "vm_compute.cpp" else []) + \
+        ([("CFD_NFACES", str(nfaces_eff))] if nfaces_eff == 1 and src == "vm_compute.cpp" else []) + \
         ([("CFD_STOCK_SFPU", "1")] if a.stock_sfpu and src == "vm_compute.cpp" else []) + \
         ([("CFD_BREAK_SFPU", "1")] if a.sfpu_break and src == "vm_compute.cpp" else [])
     return k
