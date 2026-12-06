@@ -565,13 +565,18 @@ void kernel_main() {
 #define WAIT_UNTIL(cond, why)                                                    \
     ({                                                                           \
         bool ok_ = true;                                                         \
-        const uint32_t s_ = get_timestamp_32b();                                 \
-        while (!(cond)) {                                                        \
+        if (!(cond)) {                                                           \
             invalidate_l1_cache();                                               \
-            if (S[W_ABORT] || get_timestamp_32b() - s_ > limit) {                \
-                fail(why);                                                       \
-                ok_ = false;                                                     \
-                break;                                                           \
+            if (!(cond)) {                                                       \
+                const uint32_t s_ = get_timestamp_32b();                         \
+                while (!(cond)) {                                                \
+                    invalidate_l1_cache();                                       \
+                    if (S[W_ABORT] || get_timestamp_32b() - s_ > limit) {        \
+                        fail(why);                                               \
+                        ok_ = false;                                             \
+                        break;                                                   \
+                    }                                                            \
+                }                                                                \
             }                                                                    \
         }                                                                        \
         ok_;                                                                     \
@@ -585,9 +590,13 @@ void kernel_main() {
         if (last) {
             const uint32_t n16 = (hw1 >> 16) & 0x7fu;
             if (n16 && n16 < 64u) {
-                const uint32_t q16 = (n16 * 13u) >> 6;
-                nB = nU = nM = nP = q16 * 16u;
-                nN = (n16 - 4u * q16) * 16u;
+                const uint32_t nh = (nB != 0) + (nU != 0) + (nM != 0) + (nP != 0);
+                const uint32_t q16 = n16 / (nh + 1u);
+                if (nB) nB = q16 * 16u;
+                if (nU) nU = q16 * 16u;
+                if (nM) nM = q16 * 16u;
+                if (nP) nP = q16 * 16u;
+                nN = (n16 - nh * q16) * 16u;
             }
         }
         const uint32_t zpos = ((hw1 >> 29) & 1) ? (NT * 1024u - 1u) : 1023u;
@@ -643,6 +652,7 @@ void kernel_main() {
         if (nU) S[T_SEQ] = ++tseq;
 #endif
         if (nN) cfd_gather16(gs, ix, nN, o);
+        invalidate_l1_cache();
 #ifdef CFD_BMBOX
         if (nB && !WAIT_UNTIL(S[M_DONE] == bseq, 21)) return false;
 #endif

@@ -1139,6 +1139,7 @@ assert not (dshare or pshare) or (a.tabstream and a.tabdense), "--dshare/--pshar
 has_dm = bool((dshare and dshare[3]) or (pshare and pshare[3]))
 has_dp = bool((dshare and dshare[4]) or (pshare and pshare[4]))
 has_dmp = has_dm or has_dp
+has_ldr_psync = bool(has_dmp and np.any((E.c & 0xff) == ttfluid.resident.encode.C_LDR) and np.any(((E.c & 0xff) == ttfluid.resident.encode.C_LDR) & ((E.c & (1 << 16)) != 0)))
 need_mb = bool(a.bpatch or a.bgts or a.tgts or (dshare and (dshare[1] or dshare[2])) or (pshare and (pshare[1] or pshare[2])) or has_dmp)
 need_tmb = bool(a.tgts or (dshare and dshare[2]) or (pshare and pshare[2]) or has_dmp)
 GW_PLANS = int(info.get("gw_plans", 1))
@@ -1263,6 +1264,7 @@ def kd(src, ct, cfg, rt=None, crt=None, rng=None):
         ([("CFD_DMP", "1")] if has_dmp and src in ("vm_ncrisc.cpp", "vm_brisc.cpp", "vm_compute.cpp") else []) + \
         ([("CFD_DMP_M", "1")] if has_dm and src in ("vm_ncrisc.cpp", "vm_compute.cpp") else []) + \
         ([("CFD_DMP_P", "1")] if has_dp and src in ("vm_ncrisc.cpp", "vm_compute.cpp") else []) + \
+        ([("CFD_LDR_PSYNC", "1")] if src == "vm_compute.cpp" and has_ldr_psync else []) + \
         ([("CFD_PMP_M", "1")] if pshare and pshare[3] and src == "vm_compute.cpp" else []) + \
         ([("CFD_PMP_P", "1")] if pshare and pshare[4] and src == "vm_compute.cpp" else []) + \
         ([("CFD_GTILE", "1")] if a.gtile and src == "vm_ncrisc.cpp" else []) + \
