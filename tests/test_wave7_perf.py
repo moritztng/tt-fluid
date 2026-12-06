@@ -44,6 +44,8 @@ def test_run_mesh_auto_ring_sizing():
     src = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text()
     assert "ap.add_argument(\"--ring\", type=int, default=0" in src
     assert "RING = a.ring if a.ring else 4" in src
+    assert "_r0 = a.ring if a.ring else 4" in src
+    assert "ring=a.ring or 4" in src
     assert "_max_r = min(8," in src
     assert "if a.ring == 0:\n        a.ring = RING" in src
 
