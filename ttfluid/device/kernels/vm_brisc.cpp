@@ -132,7 +132,21 @@ static inline void cfd_scatter_u32(
 // Out-of-line B-patch/gather worker at -O3 so wait loops only emit a 2-instruction sequence check
 // (keeps brisc.elf small and avoids -Os register serialization on the gather loop).
 static __attribute__((noinline, optimize("O3"))) void cfd_bsvc_run(volatile tt_l1_ptr uint32_t* mb, uint32_t q) {
-    for (uint32_t j = 0, nj = mb[8]; j < nj; ++j) {
+    const uint32_t nj = mb[8];
+#if defined(CFD_DENSE) && defined(CFD_DMP)
+    if (nj >> 31) {
+        const volatile tt_l1_ptr uint32_t* dmb = mb - 80;
+        const uint32_t off = nj & 0xffffu, len = (nj >> 16) & 0x7fffu;
+        cfd_gather16(reinterpret_cast<const uint32_t*>(dmb[0]),
+                     reinterpret_cast<const uint16_t*>(dmb[1]) + off,
+                     len,
+                     reinterpret_cast<uint32_t*>(dmb[2]) + off);
+        asm volatile("" ::: "memory");
+        mb[4] = q;
+        return;
+    }
+#endif
+    for (uint32_t j = 0; j < nj; ++j) {
         const uint32_t* src = reinterpret_cast<const uint32_t*>(mb[12 + 4 * j]);
         const uint32_t* xs = reinterpret_cast<const uint32_t*>(mb[12 + 4 * j + 1]);
         const uint32_t n = mb[12 + 4 * j + 2];
@@ -1345,8 +1359,8 @@ void kernel_main() {
                     for (uint32_t j = 0; j < k; ++j, ++i) {
                         // bit 27 (encode.NARROW): compute packed a bf16 page (C_STWH), its first 2048 B are the page
                         const uint32_t dd = dsc[s];
-                        noc_async_write(rp, cfd_ta_addr(t_home, core * HP + (dd & 0x7ffffff) + t, 0),
-                                        (dd >> 27) & 1 ? 2048 : 4096);
+                        noc_async_write_one_packet(rp, cfd_ta_addr(t_home, core * HP + (dd & 0x7ffffff) + t, 0),
+                                                   (dd >> 27) & 1 ? 2048 : 4096);
                         rp += 4096;
                         if (++s == n) {
                             s = 0;

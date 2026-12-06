@@ -137,11 +137,12 @@ def bpatch_auto(loc, bpatch_min):
 
 
 def _map_weights(E, n_maps, wide):
-    """Static loop-nested execution weight per map id from E.n (for hot-map-first L1 pinning)."""
+    """Static loop-nested (weight, max_depth) per map id from E.n (for hot-map-first L1 pinning)."""
     w = [0.0] * n_maps
+    d = [0] * n_maps
     N = getattr(E, "n", None)
     if N is None or len(N) == 0:
-        return w
+        return w, d
     N = [int(x) for x in N]
     nlen = len(N)
     sm = 0x3ff if wide else 0xfff
@@ -191,6 +192,8 @@ def _map_weights(E, n_maps, wide):
             mid = N[pc0 + 2]
             if 0 <= mid < n_maps:
                 w[mid] += 2.0 * wt
+                if depth > d[mid]:
+                    d[mid] = depth
         else:  # N_STREAM
             ne = N[pc0 + 1] & 0xffff
             p_ = pc0 + 2
@@ -202,8 +205,10 @@ def _map_weights(E, n_maps, wide):
                     mid = m1 - 1
                     if 0 <= mid < n_maps:
                         w[mid] += wt
+                        if depth > d[mid]:
+                            d[mid] = depth
                 p_ += 2 + 2 * k
-    return w
+    return w, d
 
 
 def stream(E, sort=False, dense=None, brk=0, workers=8, pin_words=0):
@@ -226,7 +231,7 @@ def stream(E, sort=False, dense=None, brk=0, workers=8, pin_words=0):
     nparts += [nparts[de[0]] for de in dense]
     assert all(nparts[nm + j] == 1 for j in range(len(dense))), "a dense twin has one part"
 
-    map_w = _map_weights(E, len(nparts), wide) if pin_words > 0 else None
+    map_w, map_d = _map_weights(E, len(nparts), wide) if pin_words > 0 else (None, None)
 
     def _core(i):
         tab = E.tab[i]
@@ -369,10 +374,10 @@ def stream(E, sort=False, dense=None, brk=0, workers=8, pin_words=0):
                 next_base = len(B_arr) if mid + 1 == len(nparts) else L[L[1 + mid + 1] & 0xfffff]
                 mlen = next_base - base_m
                 if mlen > 0:
-                    cands.append((-map_w[mid] / mlen, tm_m, mlen, q, base_m))
+                    cands.append((-map_d[mid], -map_w[mid] / mlen, tm_m, mlen, q, base_m))
             cands.sort()
             used_pin = 0
-            for _score, tm_m, mlen, q, base_m in cands:
+            for _d, _score, tm_m, mlen, q, base_m in cands:
                 if used_pin + mlen > pin_words:
                     continue
                 l1_off = len(L)
