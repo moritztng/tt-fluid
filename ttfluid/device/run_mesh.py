@@ -31,7 +31,7 @@ DEV = HERE / "kernels"
 # per arch: worker grid, CB bytes the auto placement may use, CBs per core and the DRAM read alignment
 # (NOC_DRAM_READ_ALIGNMENT_BYTES). Blackhole on ttnn 0.68: 11x10 Tensix on p150a/p300c (`bh`), 12x10 on a
 # 120-core Blackhole Galaxy chip (`bh12`), 1.5 MB L1, 64 CBs. The L1 CB region is read from the opened device (L1_CB).
-ARCH = dict(wh=((8, 9), 1_300_000, 32, 32), bh=((11, 10), 1_450_000, 64, 64), bh12=((12, 10), 1_450_000, 64, 64))
+ARCH = dict(wh=((8, 9), 1_300_000, 32, 32), bh=((11, 10), 1_458_000, 64, 64), bh12=((12, 10), 1_458_000, 64, 64))
 ap = argparse.ArgumentParser()
 ap.add_argument("what", choices=["synth", "case"])
 ap.add_argument("n", type=int, nargs="?", default=5)
@@ -104,7 +104,7 @@ ap.add_argument("--gcache", type=int, default=-1, help="as run_vm.py: N gather t
                "so a DRAM-homed gather source is fetched once per part whatever T is; fewer if the L1 is short")
 ap.add_argument("--icache", type=int, default=1, help="as run_vm.py: compute skips a repeated op _init (CFD_ICACHE)")
 ap.add_argument("--sched", type=int, default=3, help="as run_vm.py: 1 greedy reorder of each fused run's blocks so values die early, 2 greedy or depth-first, 3 (default) the same at min-store cut points (Machine(sched=K))")
-ap.add_argument("--dedup", type=int, default=0, help="as run_vm.py: a fused run streams each DRAM page once (1: allocate scratch tiles; 2: borrow dead L1 tiles at +0 L1)")
+ap.add_argument("--dedup", type=int, default=None, help="as run_vm.py: a fused run streams each DRAM page once (1: allocate scratch tiles; 2: borrow dead L1 tiles at +0 L1)")
 ap.add_argument("--span", type=int, default=None, help="1 with --l1 N: a split gather whose window and whole residue read one "
                 "DRAM-homed vector reads an L1 copy of it (one reserved L1 slot of T tiles, filled by a copy block when the vector "
                 "changes), which --tabdense then serves like any L1 vector (Machine(span=1)); 2: a served gather with an L1 destination is "
@@ -209,7 +209,7 @@ ap.add_argument("--gsmin", type=float, default=0.0, help="F > 0: a gather map is
                 "0: the split from 24 covered values a core. Needs a lowering. Same values: bit-exact")
 ap.add_argument("--hpack", type=int, default=0, help="1 (with --sliced): a core's cells that other cores read sort behind its interior cells inside each face-count class, grouped by receiver set, "
                 "so a halo send list is a few long runs (Machine(hpack=True)). Changes the lane order, so reductions sum in another order: not bitwise against 0")
-ap.add_argument("--gbatch", type=int, default=0, help="1: group outer-body single-source gathers by source before halo allocation "
+ap.add_argument("--gbatch", type=int, default=None, help="1: group outer-body single-source gathers by source before halo allocation "
                 "(cuts halo slots and L1 span fills), serve pending DRAM halos and pseg patched loads from the L1 span (Machine(gbatch=True)), bit-exact")
 ap.add_argument("--tdefer", type=int, default=None, help="1: defer narrow (nt < cur_nt) outer-body vector blocks and split gathers to post in _segments "
                 "so narrow ELL tail slices / patches do not chop full-width fused runs (Machine(tdefer=True)), bit-exact")
@@ -278,7 +278,11 @@ if a.bscal is None:
 if a.jointred is None:
     a.jointred = 1 if _bh_auto else 0
 if a.bjoint is None:
-    a.bjoint = 1 if (_bh_auto and not a.tabstream) else 0
+    a.bjoint = 1 if _bh_auto else 0
+if a.dedup is None:
+    a.dedup = 2 if _bh_ts else 0
+if a.gbatch is None:
+    a.gbatch = 1 if _bh_ts else 0
 if a.pseg is None:
     a.pseg = 5 if _bh_ts else 0
 if a.lsplit is None:
@@ -669,7 +673,8 @@ else:
         code = (a.page * 1024 if a.page else pad(len(E.c))) + pad(len(E.b)) + (a.nwin * 4 if a.nwin else pad(len(E.n)))
         ts = 2 * (4096 + 2560) if E.tab_stream else 0
         ts += 4096 if E.tab_stream and (a.bpatch != 0 or any(gshare())) else 0      # cb_sync may grow a page for the mailboxes
-        gc = a.gcache if a.gcache >= 0 else (mm.T + 1 if full_gcache else min(6, mm.T + 1))
+        _gc0 = a.arch in ("bh", "bh12") and a.tabstream and mm.T <= 16 and not ttfluid.resident.encode.WIDE
+        gc = a.gcache if a.gcache >= 0 else (0 if _gc0 else (mm.T + 1 if full_gcache else min(6, mm.T + 1)))
         return mm.ntiles * 4096 + code + pad(E.tab.shape[1] + gw_pad) + fixed + rings + mesh + gc * 4096 + ts + (0 if mm.ndram else 2048 * min(a.narrow, 2))
 
 
@@ -692,15 +697,17 @@ else:
                 print("l1 auto: --page raised to %d (a tile loop spans %d code pages)" % (a.page, E.loop_pages), flush=True)
 
         fit_page(E)
-        if a.l1 == "auto" and cb_bytes(E, full_gcache=True) > a.l1_bytes:   # as run_vm.py: as many vector slots in L1 as fit
-            k = max(0, int((a.l1_bytes - (cb_bytes(E, full_gcache=True) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
+        _tab_res = 120_000 if (_auto_tabpin and a.arch in ("bh", "bh12") and m.T > 1 and not ttfluid.resident.encode.WIDE) else 0
+        _l1_tgt = a.l1_bytes - _tab_res
+        if a.l1 == "auto" and cb_bytes(E, full_gcache=True) > _l1_tgt:   # as run_vm.py: as many vector slots in L1 as fit
+            k = max(0, int((_l1_tgt - (cb_bytes(E, full_gcache=True) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
             while True:
                 m.place(k, print)
                 E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin)
                 fit_page(E)
                 cb = cb_bytes(E, full_gcache=True)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
-                if cb <= a.l1_bytes or k == 0:
+                if cb <= (_l1_tgt if k >= 6 else a.l1_bytes) or k == 0:
                     break
                 k -= 1
         if _auto_tabpin and E.tab_stream is not None and not ttfluid.resident.encode.WIDE:
@@ -1176,7 +1183,10 @@ cbs += [cbd(CB_XR, 1, 512 + 2 * K * XB), cbd(CB_SH, 1, NSH * SHS * 4), cbd(CB_FH
 if a.narrow and not m.ndram:
     cbs += [cbd(i, 1, 2048, ttnn.bfloat16) for i in (CB_H, CB_OH)[:a.narrow]]
 if a.gcache < 0:   # at T 39 a 6-tile cache re-read each U-solve source ~30 times (k2 Small: 8x the k4 sweep time)
-    a.gcache = max(0, min(m.T + 1, (L1_CB - sum(c.total_size for c in cbs)) // 4096))
+    if a.arch in ("bh", "bh12") and a.tabstream and m.T <= 16 and not ttfluid.resident.encode.WIDE:
+        a.gcache = 0
+    else:
+        a.gcache = max(0, min(m.T + 1, (L1_CB - sum(c.total_size for c in cbs)) // 4096))
     print("gcache %d slots (T %d)" % (a.gcache, m.T), flush=True)
 cbs += [cbd(CB_GC, max(a.gcache, 1), 4096 if a.gcache else 64)]
 l1 = sum(c.total_size for c in cbs)
@@ -1704,11 +1714,13 @@ def _submit_save(path, state_dict, hist_json):
     _SAVES.append(_SAVER.submit(_save_state, path, state_dict, hist_json))
 
 
+_exit_ok = False
 try:
     main()
     if diverged_cases:   # a process with a diverged case fails like a single diverged run, after every case has run
         print("status 4: %d of %d cases diverged (%s)" % (len(diverged_cases), a.cases, " ".join(diverged_cases)), flush=True)
         raise SystemExit(4)
+    _exit_ok = True
 finally:   # a failed build or run must still release the mesh, or the interpreter hangs at exit
     ttnn.close_mesh_device(md)
     if FAB:
@@ -1718,3 +1730,7 @@ finally:   # a failed build or run must still release the mesh, or the interpret
             _SAVES.pop(0).result()
     finally:
         _SAVER.shutdown(wait=True)
+if _exit_ok:
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)

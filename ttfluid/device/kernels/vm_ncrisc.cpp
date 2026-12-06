@@ -117,6 +117,7 @@ void kernel_main() {
     // pages of cb_ccode, a slot only once compute released it (sync word W_CREL, written by compute's PACK)
     constexpr uint32_t CR = get_compile_time_arg_val(17);
     constexpr uint32_t cb_ccode = get_compile_time_arg_val(18);
+    const uint32_t ccode1 = CR ? get_write_ptr(cb_ccode) + CR * 1024 : 0;
     constexpr uint32_t W_CREL = 1012;
 #ifdef CFD_BMBOX
     // B-patch mailbox: the last 256 B of cb_sync (vm_brisc.cpp bsvc; a single chip's cb_sync is 8 KB under CFD_BPATCH)
@@ -269,8 +270,9 @@ void kernel_main() {
     uint32_t* sn = sn_[0];
     // issue the reads of tile t of sections [qi, qi + ns * (tm + 1)) of the L1 index into buffer b (pointers
     // sp_[b], sizes sn_[b]); noc_async_read_barrier() (CFD_TRID: or tbar(TID_TAB + b)) before use. t >= tm: no entries
-    auto load_tile = [&](uint32_t qi, uint32_t ns, uint32_t t, uint32_t b, uint32_t tm) {
+    auto load_tile = [&](uint32_t qi, uint32_t ns, uint32_t t, uint32_t b, uint32_t tm) -> bool {
         uint32_t st = ts0 + b * TSB;
+        bool issued = false;
 #ifdef CFD_TRID
         noc_async_read_set_trid(TID_TAB + b);
 #endif
@@ -301,7 +303,8 @@ void kernel_main() {
             sp[k] = reinterpret_cast<const uint32_t*>(st);
             for (uint32_t r = n * 4, d = st; r;) {
                 const uint32_t w = o & 4095, c = r < 4096 - w ? r : 4096 - w;
-                noc_async_read(t_blob.get_noc_addr(o >> 12, 0) + w, d, c);
+                noc_async_read_one_packet(t_blob.get_noc_addr(o >> 12, 0) + w, d, c);
+                issued = true;
                 o += c, d += c, r -= c;
             }
             st = (st + n * 4 + DA - 1) & ~(DA - 1);
@@ -309,6 +312,7 @@ void kernel_main() {
 #ifdef CFD_TRID
         noc_async_read_set_trid(0);
 #endif
+        return issued;
     };
 #endif
 
@@ -531,23 +535,23 @@ void kernel_main() {
             const int32_t pi = o >> 11;
             const uint32_t w = static_cast<uint32_t>(o) & 2047;
             dst += (2 * sh) & (DA - 1);
-            if (pi >= 0 && pi < static_cast<int32_t>(NT)) noc_async_read(dpage(d, pi) + w, dst, 2048 - w);
+            if (pi >= 0 && pi < static_cast<int32_t>(NT)) noc_async_read_one_packet(dpage(d, pi) + w, dst, 2048 - w);
             if (w && pi + 1 >= 0 && pi + 1 < static_cast<int32_t>(NT))
-                noc_async_read(dpage(d, pi + 1), dst + 2048 - w, w);
+                noc_async_read_one_packet(dpage(d, pi + 1), dst + 2048 - w, w);
             return;
         }
         const int32_t o = static_cast<int32_t>(t * 4096) + 4 * sh;
         dst += (4 * sh) & (DA - 1);
         if (k == 3) {
-            noc_async_read(get_noc_addr(zero), dst, 4096);
+            noc_async_read_one_packet(get_noc_addr(zero), dst, 4096);
         } else if (k == 0) {
-            noc_async_read(get_noc_addr(arena + d * 4096 + o), dst, 4096);
+            noc_async_read_one_packet(get_noc_addr(arena + d * 4096 + o), dst, 4096);
         } else {
             const int32_t pi = o >> 12;
             const uint32_t w = static_cast<uint32_t>(o) & 4095;
-            if (pi >= 0 && pi < static_cast<int32_t>(NT)) noc_async_read(dpage(d, pi) + w, dst, 4096 - w);
+            if (pi >= 0 && pi < static_cast<int32_t>(NT)) noc_async_read_one_packet(dpage(d, pi) + w, dst, 4096 - w);
             if (w && pi + 1 >= 0 && pi + 1 < static_cast<int32_t>(NT))
-                noc_async_read(dpage(d, pi + 1), dst + 4096 - w, w);
+                noc_async_read_one_packet(dpage(d, pi + 1), dst + 4096 - w, w);
         }
     };
 
@@ -606,6 +610,25 @@ void kernel_main() {
         uint32_t zsav = 0;
         if (dz) { zsav = gs[zpos]; const_cast<uint32_t*>(gs)[zpos] = 0; }
         uint32_t off = nN;
+#ifdef CFD_DMP
+        if (nB || nU || nM || nP) {
+            S[D_SRC] = reinterpret_cast<uint32_t>(gs);
+            S[D_IX] = reinterpret_cast<uint32_t>(ix);
+            S[D_OUT] = reinterpret_cast<uint32_t>(o);
+#ifdef CFD_BMBOX
+            if (nB) { S[M_N] = 0x80000000u | off | (nB << 16); off += nB; }
+#endif
+#ifdef CFD_TMBOX
+            if (nU) { S[T_N] = 0x80000000u | off | (nU << 16); off += nU; }
+#endif
+#ifdef CFD_DMP_M
+            if (nM) { S[D_MOFF] = off | (nM << 16); off += nM; }
+#endif
+#ifdef CFD_DMP_P
+            if (nP) { S[D_POFF] = off | (nP << 16); off += nP; }
+#endif
+        }
+#else
 #ifdef CFD_BMBOX
         if (nB) {
             S[M_JOB] = reinterpret_cast<uint32_t>(gs);
@@ -626,22 +649,9 @@ void kernel_main() {
             off += nU;
         }
 #endif
-#ifdef CFD_DMP
-        if (nM || nP) {
-            S[D_SRC] = reinterpret_cast<uint32_t>(gs);
-            S[D_IX] = reinterpret_cast<uint32_t>(ix);
-            S[D_OUT] = reinterpret_cast<uint32_t>(o);
-#ifdef CFD_DMP_M
-            if (nM) { S[D_MOFF] = off | (nM << 16); off += nM; }
-#endif
-#ifdef CFD_DMP_P
-            if (nP) { S[D_POFF] = off | (nP << 16); off += nP; }
-#endif
-        }
 #endif
         (void)off; (void)nB; (void)nU; (void)nM; (void)nP;
         asm volatile("" ::: "memory");
-        invalidate_l1_cache();
 #ifdef CFD_DMP_M
         if (nM) S[D_MSEQ] = ++mseq;
 #endif
@@ -1033,12 +1043,12 @@ void kernel_main() {
                 uint32_t qi = 0, tm = 0;
 #if defined(CFD_SPREFETCH) && !defined(CFD_TRID) && !defined(CFD_DEFER)
                 uint32_t pbuf = 0;
-                bool pflight = false, pre_win = false;
+                bool pflight = false, pflight_dram = false, pre_win = false;
                 auto pf_load = [&](uint32_t pp, uint32_t tt, uint32_t b) {
                     const uint32_t mw = N[pp + 1];
                     const uint32_t npk = mw & 0xf;
                     const uint32_t ent = T[(mw >> 4) & SM];
-                    load_tile(ent & 0xfffff, 2 * npk + 1, tt, b, ent >> 20);
+                    pflight_dram = load_tile(ent & 0xfffff, 2 * npk + 1, tt, b, ent >> 20);
                     pflight = true;
                 };
                 auto next_pat_after = [&](uint32_t tc, uint32_t ec, uint32_t pc_, uint32_t& nt_o, uint32_t& pp_o) -> bool {
@@ -1247,8 +1257,11 @@ void kernel_main() {
 #endif
 #elif defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_DEFER)
                             // earlier unpatched slots + this page's window (if !dn) + prefetched table in sp_[pbuf]
-                            PSUB(16, noc_async_read_barrier());
+                            if (pend > 1 || !dn || pflight_dram) {
+                                PSUB(16, noc_async_read_barrier());
+                            }
                             pflight = false;
+                            pflight_dram = false;
                             const uint32_t cur_b = pbuf;
                             np_ = N[p + 1] & 0xf;
                             sp = sp_[cur_b], sn = sn_[cur_b];
@@ -1563,25 +1576,30 @@ void kernel_main() {
             case N_CODE: {
                 const uint32_t chi = N[pc], want = N[pc + 1];
                 pc += 2;
-                while (ccur < chi) {
-                    if (!WAIT_UNTIL(cpushed - S[W_CREL] < CR && cb_pages_reservable_at_back(cb_ccode, 1), 20)) {
-                        run = false;
-                        break;
+                while (run && ccur < want) {
+                    invalidate_l1_cache();
+                    uint32_t avail = CR - (cpushed - S[W_CREL]);
+                    if (avail == 0 || !cb_pages_reservable_at_back(cb_ccode, 1)) {
+                        if (ccur >= chi) break;
+                        if (!WAIT_UNTIL(cpushed - S[W_CREL] < CR && cb_pages_reservable_at_back(cb_ccode, 1), 20)) {
+                            run = false;
+                            break;
+                        }
+                        avail = CR - (cpushed - S[W_CREL]);
                     }
-                    cb_reserve_back(cb_ccode, 1);
-                    noc_async_read(t_code.get_noc_addr(0, ccur * 1024), get_write_ptr(cb_ccode), 1024);
+                    const uint32_t wp = get_write_ptr(cb_ccode);
+                    uint32_t k = want - ccur;
+                    if (k > avail) k = avail;
+                    const uint32_t to_end = (ccode1 - wp) >> 10;
+                    if (k > to_end) k = to_end;
+                    if (k > 16u) k = 16u;
+                    while (k > 1u && !cb_pages_reservable_at_back(cb_ccode, k)) --k;
+                    cb_reserve_back(cb_ccode, k);
+                    noc_async_read_one_packet(t_code.get_noc_addr(0, ccur * 1024), wp, k * 1024);
                     noc_async_read_barrier();
-                    cb_push_back(cb_ccode, 1);
-                    ++ccur;
-                    ++cpushed;
-                }
-                while (run && ccur < want && cpushed - S[W_CREL] < CR && cb_pages_reservable_at_back(cb_ccode, 1)) {
-                    cb_reserve_back(cb_ccode, 1);   // look-ahead (encode look): only into free slots, never a wait
-                    noc_async_read(t_code.get_noc_addr(0, ccur * 1024), get_write_ptr(cb_ccode), 1024);
-                    noc_async_read_barrier();
-                    cb_push_back(cb_ccode, 1);
-                    ++ccur;
-                    ++cpushed;
+                    cb_push_back(cb_ccode, k);
+                    ccur += k;
+                    cpushed += k;
                 }
                 break;
             }

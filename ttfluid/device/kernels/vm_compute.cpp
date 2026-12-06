@@ -35,7 +35,21 @@
 #if defined(CFD_TMBOX) && defined(TRISC_UNPACK)
 // Out-of-line UNPACK gather helper at -O3: TWAIT only checks the sequence word inline.
 static __attribute__((noinline, optimize("O3"))) void cfd_tsvc_run(volatile uint32_t* mb, uint32_t q) {
-    for (uint32_t j = 0, nj = mb[8]; j < nj; ++j) {
+    const uint32_t nj = mb[8];
+#if defined(CFD_DENSE) && defined(CFD_DMP)
+    if (nj >> 31) {
+        const volatile uint32_t* dmb = mb - 16;
+        const uint32_t off = nj & 0xffffu, len = (nj >> 16) & 0x7fffu;
+        cfd_gather16(reinterpret_cast<const uint32_t*>(dmb[0]),
+                     reinterpret_cast<const uint16_t*>(dmb[1]) + off,
+                     len,
+                     reinterpret_cast<uint32_t*>(dmb[2]) + off);
+        asm volatile("" ::: "memory");
+        mb[4] = q;
+        return;
+    }
+#endif
+    for (uint32_t j = 0; j < nj; ++j) {
         const uint32_t* src = reinterpret_cast<const uint32_t*>(mb[12 + 4 * j]);
         const uint32_t* xs = reinterpret_cast<const uint32_t*>(mb[12 + 4 * j + 1]);
         const uint32_t n = mb[12 + 4 * j + 2];
@@ -517,6 +531,33 @@ static inline void cfd_sfpu_div_face(const uint dst_in0, const uint dst_in1, con
     }
 }
 
+
+template <bool IS_MAX>
+static inline void cfd_sfpu_minmax_face(const uint dst_in0, const uint dst_in1, const uint dst_out) {
+    constexpr uint S = 32;
+    for (int d = 0; d < 8; ++d) {
+        sfpi::vFloat x = sfpi::dst_reg[dst_in0 * S];
+        sfpi::vFloat y = sfpi::dst_reg[dst_in1 * S];
+        if constexpr (IS_MAX) {
+            v_if(x < y) { x = y; }
+            v_endif;
+        } else {
+            v_if(x > y) { x = y; }
+            v_endif;
+        }
+        sfpi::dst_reg[dst_out * S] = x;
+        sfpi::dst_reg++;
+    }
+}
+
+static __attribute__((noinline)) void cfd_sfpu_max(uint32_t b, uint32_t c, uint32_t a) {
+    _llk_math_eltwise_binary_sfpu_params_<false>(cfd_sfpu_minmax_face<true>, b, c, a, VectorMode::RC);
+}
+
+static __attribute__((noinline)) void cfd_sfpu_min(uint32_t b, uint32_t c, uint32_t a) {
+    _llk_math_eltwise_binary_sfpu_params_<false>(cfd_sfpu_minmax_face<false>, b, c, a, VectorMode::RC);
+}
+
 static __attribute__((noinline)) void cfd_sfpu_div(uint32_t b, uint32_t c, uint32_t a) {
     sfpi::vConstFloatPrgm0 = 2.0f;
     _llk_math_eltwise_binary_sfpu_params_<false>(cfd_sfpu_div_face, b, c, a, VectorMode::RC);
@@ -590,8 +631,10 @@ static __attribute__((noinline, optimize("Os"))) void cfd_sfpu_cold(
 #ifndef CFD_FAST_SFPU
         case C_DIV: SFI_C(C_DIV, div_binary_tile_init()); div_binary_tile(b, c, a); break;
 #endif
+#ifndef CFD_FAST_SFPU
         case C_MAX: SFI_C(C_MAX, binary_max_tile_init()); binary_max_tile(b, c, a); break;
         case C_MIN: SFI_C(C_MIN, binary_min_tile_init()); binary_min_tile(b, c, a); break;
+#endif
         case C_MAD: SFI_C(C_MAD, addcmul_tile_init()); addcmul_tile<DataFormat::Float32>(d, b, c, a, 0x3f800000u); break;
         case C_MSB: SFI_C(C_MAD, addcmul_tile_init()); addcmul_tile<DataFormat::Float32>(d, b, c, a, 0xbf800000u); break;
         case C_SQRT: SFI_C(C_SQRT, sqrt_tile_init()); sqrt_tile<false>(a); break;
@@ -1088,11 +1131,13 @@ void kernel_main() {
 #endif
 #ifdef CFD_FAST_SFPU
             case C_DIV: MATH(({ SFI_AM(); cfd_sfpu_div(b, c, a); })); break;
+            case C_MAX: MATH(({ SFI_AM(); cfd_sfpu_max(b, c, a); })); break;
+            case C_MIN: MATH(({ SFI_AM(); cfd_sfpu_min(b, c, a); })); break;
 #else
             case C_DIV:
-#endif
             case C_MAX:
             case C_MIN:
+#endif
             case C_MAD:
             case C_MSB:
             case C_SQRT:
