@@ -38,7 +38,7 @@ NARROW = 1 << 27        # desc bit: a bf16 constant page (vm_ncrisc window)
 C_LDK = 46              # C_LDR of a constant page the fold table may serve (Machine kfold): bits 12 up = the
 #                         constant's page offset; a non-zero code of page offset + tile fills the slot, no page comes
 C_TBEGM = 47
-C_BSUM = 48             # fused bsum: dst s = sum_{k=0..S-1} lds(r, k*w) using scratch t; word 1 = S | (w//4)<<16            # masked tile loop (--deadpass): bits 8..15 = t0, bits 16..31 = t1; next word = dpid | body_words << 16
+C_BSUM, C_ALD, C_CSTR, C_CST, C_STR = 48, 49, 50, 51, 52             # fused bsum: dst s = sum_{k=0..S-1} lds(r, k*w) using scratch t; word 1 = S | (w//4)<<16            # masked tile loop (--deadpass): bits 8..15 = t0, bits 16..31 = t1; next word = dpid | body_words << 16
 FOLD = 1 << 26          # desc bit: the reader skips the pages of this constant that the fold table codes (vm_ncrisc)
 TILE = 0x80     # op bit: tile operand += loop counter
 # BRISC
@@ -598,9 +598,14 @@ class Encoded:
 
         def body(ins):
             _fnf1 = 0x1000 if _fold_is_nf1(ins) else 0
-            c(W(C_ACQ))
             uops_ = ins[1]
-            ui_ = 0
+            if uops_ and uops_[0][0] == "ld":
+                u0 = uops_[0]
+                c(W(C_ALD, u0[1]) | tf(u0[2]) | phys[u0[2]] << 16)
+                ui_ = 1
+            else:
+                c(W(C_ACQ))
+                ui_ = 0
             while ui_ < len(uops_):
                 u = uops_[ui_]
                 if (u[0] == "lds" and u[3] == 0 and ui_ + 2 < len(uops_)
@@ -652,13 +657,28 @@ class Encoded:
                     c(W(C_FOLD, u[1]) | _fnf1)
                 else:
                     raise NotImplementedError(k)
-            c(W(C_COMMIT))
-            for s, r in ins[2]:
-                if phys[r] >= DBASE:
-                    c(W(C_STWH if r in m.narrow_home else C_STW, s))
-                else:
-                    c(W(C_ST, s) | tf(r) | phys[r] << 16)
-            c(W(C_REL))
+            sts = ins[2]
+            if len(sts) == 1 and phys[sts[0][1]] < DBASE:
+                s, r = sts[0]
+                c(W(C_CSTR, s) | tf(r) | phys[r] << 16)
+            elif len(sts) >= 2 and phys[sts[0][1]] < DBASE and phys[sts[-1][1]] < DBASE:
+                s0, r0 = sts[0]
+                c(W(C_CST, s0) | tf(r0) | phys[r0] << 16)
+                for s, r in sts[1:-1]:
+                    if phys[r] >= DBASE:
+                        c(W(C_STWH if r in m.narrow_home else C_STW, s))
+                    else:
+                        c(W(C_ST, s) | tf(r) | phys[r] << 16)
+                s1, r1 = sts[-1]
+                c(W(C_STR, s1) | tf(r1) | phys[r1] << 16)
+            else:
+                c(W(C_COMMIT))
+                for s, r in sts:
+                    if phys[r] >= DBASE:
+                        c(W(C_STWH if r in m.narrow_home else C_STW, s))
+                    else:
+                        c(W(C_ST, s) | tf(r) | phys[r] << 16)
+                c(W(C_REL))
 
         def pad():
             if page:

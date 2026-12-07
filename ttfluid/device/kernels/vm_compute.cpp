@@ -164,7 +164,7 @@ enum : uint32_t {
     C_END = 0, C_ACQ, C_COMMIT, C_REL, C_LD, C_ST, C_FILL, C_RVF,
     C_ADD, C_SUB, C_MUL, C_DIV, C_MAX, C_MIN, C_WHERE, C_CPD,
     C_NEG, C_ABS, C_SQRT, C_TANH, C_LOG, C_EXP, C_GTZ, C_GEZ, C_LTZ, C_LEZ, C_EQZ, C_NEZ,
-    C_FOLD, C_TOK, C_SIGB, C_SIGN, C_WAITB, C_WAITN, C_JMP, C_BRT, C_LDS, C_TBEG, C_TEND, C_LDR, C_STW, C_MAD, C_MSB, C_LDRH, C_STWH, C_PH, C_LDK, C_TBEGM, C_BSUM
+    C_FOLD, C_TOK, C_SIGB, C_SIGN, C_WAITB, C_WAITN, C_JMP, C_BRT, C_LDS, C_TBEG, C_TEND, C_LDR, C_STW, C_MAD, C_MSB, C_LDRH, C_STWH, C_PH, C_LDK, C_TBEGM, C_BSUM, C_ALD, C_CSTR, C_CST, C_STR
 };
 constexpr uint32_t TILE = 0x80;   // op bit: the tile operand is offset by the tile loop counter
 
@@ -638,11 +638,16 @@ template <typename Ptr> static inline bool cfd_slot_dead(Ptr P, uint32_t mask, u
         } else if (mop == C_FILL || mop == C_LDS) {
             if (((mw >> 8) & 0xfu) == slot) return true;
             pk += 2u;
-        } else if (mop == C_COMMIT) {
+        } else if (mop == C_CSTR) {
+            return ((mw >> 8) & 0xfu) != slot;
+        } else if (mop == C_COMMIT || mop == C_CST) {
+            if (mop == C_CST && (((mw >> 8) & 0xfu) == slot)) return false;
             ++pk;
             for (uint32_t s2 = 0; s2 < 12u && pk < plim; ++s2) {
                 const uint32_t sw = cw(pk), sop = sw & 0x7fu;
-                if (sop == C_ST || sop == C_STW || sop == C_STWH) {
+                if (sop == C_STR) {
+                    return ((sw >> 8) & 0xfu) != slot;
+                } else if (sop == C_ST || sop == C_STW || sop == C_STWH) {
                     if (((sw >> 8) & 0xfu) == slot) return false;
                     ++pk;
                 } else if (sop == C_REL) {
@@ -1178,6 +1183,9 @@ void kernel_main() {
                 tile_regs_release();
 #endif
                 break;
+            case C_ALD:
+                tile_regs_acquire();
+                [[fallthrough]];
             case C_LD:
                 LDI(cb_v);
 #if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
@@ -1211,7 +1219,7 @@ void kernel_main() {
 #ifdef CFD_FAST_SFPU
                 MATH(({ SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st)); }));
                 const uint32_t pairs = (units + 15u) >> 4;
-                const bool fast_p = pairs > 0u && pairs <= 4u;
+                const bool fast_p = pairs > 0u && pairs <= 16u;
 #endif
                 for (uint32_t k = 1u; k < S_; ++k) {
                     UNPACK(addr += units;)
@@ -1242,6 +1250,15 @@ void kernel_main() {
 #endif
                 break;
             }
+            case C_CSTR:
+            case C_CST:
+                tile_regs_commit();
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
+                UNPACK((unp_dest_off ^= DEST_REGISTER_HALF_SIZE));
+#endif
+                tile_regs_wait();
+                [[fallthrough]];
+            case C_STR:
             case C_ST:
 #if defined(CFD_FAST_COPY) && defined(CFD_ICACHE) && defined(ARCH_BLACKHOLE)
                 PACK(({
@@ -1265,6 +1282,18 @@ void kernel_main() {
 #else
                 pack_tile<true>(a, cb_v, (w >> 16) + to);
 #endif
+                if (op == C_CSTR || op == C_STR) {
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
+                    PACK(({
+                        TTI_STALLWAIT(p_stall::STALL_SYNC, p_stall::PACK);
+                        t6_semaphore_get<p_stall::NONE>(semaphore::MATH_PACK);
+                        flip_packer_dest_offset_id();
+                        select_packer_dest_registers<DST_SYNC_MODE>();
+                    }));
+#else
+                    tile_regs_release();
+#endif
+                }
                 break;
 #ifdef CFD_KFOLD
             case C_LDK: {   // C_LDR (phase 0) of constant page (w >> 12) + tile, unless the table codes it: then MATH fills
