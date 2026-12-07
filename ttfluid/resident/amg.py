@@ -540,7 +540,7 @@ class Ops:
 
     mark = None   # program.build(phase=2): called with l when the cycle's work moves to level l (a phase marker)
 
-    def __init__(self, levels, d, off, nbr, dtype=np.float32, shape=None):
+    def __init__(self, levels, d, off, nbr, dtype=np.float32, shape=None, coarse=None):
         """shape: None for the V(3,3) cycle with Chebyshev(COARSE_DEG) on the last level, or the cycle of
         tools/mgmodel.py as a dict: fine / coarse = "add" (smoother and coarse correction from the same residual),
         "post" or "sym"; k / ck smoothing steps on [lmax / a, lmax] / [lmax / ca, lmax]; kc steps on [lmax / ac,
@@ -548,9 +548,17 @@ class Ops:
         self.dtype = dtype
         self.shape = shape if shape is not None else getattr(levels, "shape", None)
         self.A = [(d, off, nbr)]
-        for L in levels:
-            d, off = galerkin(L, d, off, dtype)
-            self.A.append((d, off, L.nbr))
+        if coarse is not None:
+            for L, (dc, oc) in zip(levels, coarse):
+                if isinstance(oc, list) and not isinstance(oc, Stacked):
+                    st = Stacked(oc)
+                    st.C, st.n = L.C, L.nc
+                    oc = st
+                self.A.append((dc, oc, L.nbr))
+        else:
+            for L in levels:
+                d, off = galerkin(L, d, off, dtype)
+                self.A.append((d, off, L.nbr))
         self.levels = levels
         self.cheb = []
         for l, (d, off, _) in enumerate(self.A):
