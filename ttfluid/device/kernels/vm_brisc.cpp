@@ -1014,17 +1014,67 @@ void kernel_main() {
 #endif
                             } else {
                                 const uint32_t* L = ix + c0;
-                                for (uint32_t q0 = 0; q0 < cn; q0 += 16) {
-                                    const uint32_t m = cn - q0 < 16 ? cn - q0 : 16;
-                                    for (uint32_t j = 0; j < m; ++j) {
-                                        const uint32_t i = L[q0 + j] & HI, o = (i & 1023) * 4;
-                                        const uint32_t pg = core * (kd == 1 ? HP : CP) + v + (i >> 10);
+                                uint32_t q = 0;
+                                while (q < cn) {
+                                    uint32_t b_off = 0, n_it = 0;
+                                    uint16_t it_q0[16], it_cnt[16], it_boff[16], it_lo[16];
+                                    while (q < cn && n_it < 16) {
+                                        const uint32_t e0 = L[q];
+                                        const uint32_t i0 = e0 & HI;
+                                        const uint32_t pg0 = i0 >> 10;
+                                        const uint32_t w0 = i0 & 1023;
+                                        uint32_t run_l = e0 >> HS;
+                                        uint32_t q_end = q + 1;
+                                        uint32_t w_lo = w0, w_hi = w0;
+                                        if (run_l > 1) {
+                                            uint32_t max_l = cn - q;
+                                            if (run_l > max_l) run_l = max_l;
+                                            if (w0 + run_l > 1024) run_l = 1024 - w0;
+                                            const uint32_t rem = 16 * DA - b_off;
+                                            const uint32_t om0 = (w0 * 4) & (DA - 1);
+                                            if (om0 + 4 * run_l > rem) {
+                                                if (n_it > 0) break;
+                                                run_l = (rem - om0) >> 2;
+                                            }
+                                            q_end = q + run_l;
+                                            w_hi = w0 + run_l - 1;
+                                        } else {
+                                            const uint32_t line0 = w0 >> 4;
+                                            while (q_end < cn && (L[q_end] >> HS) <= 1) {
+                                                const uint32_t ie = L[q_end] & HI;
+                                                if ((ie >> 10) != pg0 || ((ie & 1023) >> 4) != line0) break;
+                                                const uint32_t we = ie & 1023;
+                                                if (we < w_lo) w_lo = we;
+                                                if (we > w_hi) w_hi = we;
+                                                ++q_end;
+                                            }
+                                        }
+                                        const uint32_t om = (w_lo * 4) & (DA - 1);
+                                        const uint32_t nb = (w_hi - w_lo + 1) * 4;
+                                        const uint32_t need = (om + nb + DA - 1) & ~(DA - 1);
+                                        if (b_off + need > 16 * DA) break;
+                                        const uint32_t pg = core * (kd == 1 ? HP : CP) + v + pg0;
+                                        const uint32_t o = w_lo * 4;
                                         noc_async_read(kd == 1 ? cfd_ta_addr(t_home, pg, o) : cfd_ta_addr(t_const, pg, o),
-                                                       bscr + DA * j + (o & (DA - 1)), 4);
+                                                       bscr + b_off + om, nb);
+                                        it_q0[n_it] = static_cast<uint16_t>(q);
+                                        it_cnt[n_it] = static_cast<uint16_t>(q_end - q);
+                                        it_boff[n_it] = static_cast<uint16_t>(b_off + om);
+                                        it_lo[n_it] = static_cast<uint16_t>(w_lo);
+                                        ++n_it;
+                                        b_off += need;
+                                        q = q_end;
                                     }
                                     if (!rbar(27)) { run = false; break; }
-                                    for (uint32_t j = 0; j < m; ++j)
-                                        ST[so + q0 + j] = *reinterpret_cast<volatile uint32_t*>(bscr + DA * j + ((L[q0 + j] & 1023) * 4 & (DA - 1)));
+                                    for (uint32_t j = 0; j < n_it; ++j) {
+                                        const uint32_t q0 = it_q0[j], cnt = it_cnt[j], lo = it_lo[j];
+                                        const volatile uint32_t* src = reinterpret_cast<const volatile uint32_t*>(bscr + it_boff[j]);
+                                        if (cnt > 1 && (L[q0] >> HS) > 1) {
+                                            for (uint32_t k = 0; k < cnt; ++k) ST[so + q0 + k] = src[k];
+                                        } else {
+                                            for (uint32_t k = 0; k < cnt; ++k) ST[so + q0 + k] = src[(L[q0 + k] & 1023) - lo];
+                                        }
+                                    }
                                 }
                                 if (!run) break;
                             }
