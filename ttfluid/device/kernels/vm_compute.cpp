@@ -605,7 +605,30 @@ static __attribute__((noinline)) void cfd_sfpu_where(
 
 // Conservative single-page check: returns true iff DEST slot `slot` is provably overwritten before any read or
 // discarded at C_REL without being stored by C_ST/C_STW/C_STWH. Used to fuse C_MUL(t, b, c) + C_ADD(a, a, t).
-static inline bool cfd_slot_dead(const volatile uint32_t* P, uint32_t mask, uint32_t pk, uint32_t plim, uint32_t slot) {
+#ifdef CFD_FAST_SFPU
+static __attribute__((noinline)) void cfd_sfpu_bsum_step(uint32_t a, uint32_t b, uint32_t pairs, bool init_rp) {
+    constexpr uint32_t FP32 = InstrModLoadStore::FP32;
+    _llk_math_eltwise_binary_sfpu_start_<DST_SYNC_MODE>(0);
+    if (init_rp) {
+        const uint32_t ld = TT_OP_SFPLOAD(p_sfpu::LREG0, FP32, ADDR_MOD_7, b << 6);
+        const uint32_t m0 = TT_OP_SFPLOADMACRO((0u << 2) | 1u, FP32, ADDR_MOD_6, a << 6);
+        const uint32_t m1 = TT_OP_SFPLOADMACRO((0u << 2) | 2u, FP32, ADDR_MOD_6, a << 6);
+        ckernel::instrn_buffer[0] = TT_OP_REPLAY(0, 4, 0, 1);
+        ckernel::instrn_buffer[0] = ld;
+        ckernel::instrn_buffer[0] = m0;
+        ckernel::instrn_buffer[0] = ld;
+        ckernel::instrn_buffer[0] = m1;
+    }
+    const uint32_t rp = TT_OP_REPLAY(0, 4, 0, 0);
+    for (uint32_t r = 0; r < pairs; ++r) ckernel::instrn_buffer[0] = rp;
+    ckernel::instrn_buffer[0] = TT_OP_SFPNOP;
+    ckernel::instrn_buffer[0] = TT_OP_SFPNOP;
+    ckernel::instrn_buffer[0] = TT_OP_SFPNOP;
+    _llk_math_eltwise_binary_sfpu_done_();
+}
+#endif
+
+template <typename Ptr> static inline bool cfd_slot_dead(Ptr P, uint32_t mask, uint32_t pk, uint32_t plim, uint32_t slot) {
     auto cw = [&](uint32_t i) -> uint32_t { return P[mask ? (i & mask) : i]; };
     for (uint32_t s = 0; s < 12u && pk < plim; ++s) {
         const uint32_t mw = cw(pk), mop = mw & 0x7fu;
@@ -889,7 +912,7 @@ void kernel_main() {
     init_sfpu(cb_v, cb_v);
     if constexpr (CR == 0) cb_wait_front(cb_code, 1);
     cb_wait_front(cb_v, nv);
-    const volatile uint32_t* P = reinterpret_cast<const volatile uint32_t*>(get_tile_address(cb_code, 0));
+    const auto* P = reinterpret_cast<std::conditional_t<CR == 0, const uint32_t*, const volatile uint32_t*>>(get_tile_address(cb_code, 0));
     volatile uint32_t* sw = reinterpret_cast<volatile uint32_t*>(get_tile_address(cb_sync, 0));
     uint32_t hi = 0, rel = 0;   // paged: pages acquired (virtual pc below hi * PW is readable), pages released
     volatile uint32_t* hw = reinterpret_cast<volatile uint32_t*>(get_tile_address(cb_hdr, 0));
@@ -1187,12 +1210,17 @@ void kernel_main() {
                 CFD_COPY_TILE(addr, a);
 #ifdef CFD_FAST_SFPU
                 MATH(({ SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st)); }));
+                const uint32_t pairs = (units + 15u) >> 4;
+                const bool fast_p = pairs > 0u && pairs <= 4u;
 #endif
                 for (uint32_t k = 1u; k < S_; ++k) {
                     UNPACK(addr += units;)
                     CFD_COPY_TILE(addr, b);
 #ifdef CFD_FAST_SFPU
-                    MATH(({ cfd_sfpu_bin(0u, a, a, b, sfpu_st); }));
+                    MATH(({
+                        if (fast_p) cfd_sfpu_bsum_step(a, b, pairs, k == 1u);
+                        else cfd_sfpu_bin(0u, a, a, b, sfpu_st);
+                    }));
 #else
                     SFI(C_ADD, add_binary_tile_init());
                     add_binary_tile(a, b, a);
