@@ -202,6 +202,36 @@ void kernel_main() {
 
     const uint32_t sync = get_write_ptr(cb_sync);
     volatile tt_l1_ptr uint32_t* S = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(sync);
+    constexpr uint32_t GDMB = CFD_SYNCB / 4 - 144;
+    constexpr uint32_t G_VER = GDMB + 3;
+    constexpr uint32_t glog_idx[4] = {GDMB + 7, GDMB + 11, GDMB + 14, GDMB + 15};
+    uint32_t gver_seen = 0;
+    auto gsync = [&]() {
+        if constexpr (NGC == 0) return;
+        invalidate_l1_cache();
+        const uint32_t gv = S[G_VER];
+        if (gv == gver_seen) return;
+        const uint32_t diff = gv - gver_seen;
+        if (diff <= 4u) {
+            for (uint32_t k = gver_seen; k != gv; ++k) {
+                const uint32_t v = S[glog_idx[k & 3u]];
+                if ((gc_full_d >> 28) == 1 && (gc_full_d & 0x3ffffffu) == v) gc_full_d = 0xffffffffu;
+                if ((gc_d >> 28) == 1 && (gc_d & 0x3ffffffu) == v) { gc_d = 0xffffffffu; gc_cnt = 0; }
+                if ((gld >> 28) == 1 && (gld & 0x3ffffffu) == v) gld = 0xffffffffu;
+                for (uint32_t j = 0; j < NGC; ++j) {
+                    if ((gcd[j] >> 28) == 1 && (gcd[j] & 0x3ffffffu) == v) gcd[j] = 0xffffffffu;
+                }
+            }
+        } else {
+            if ((gc_full_d >> 28) == 1) gc_full_d = 0xffffffffu;
+            if ((gc_d >> 28) == 1) { gc_d = 0xffffffffu; gc_cnt = 0; }
+            if ((gld >> 28) == 1) gld = 0xffffffffu;
+            for (uint32_t j = 0; j < NGC; ++j) {
+                if ((gcd[j] >> 28) == 1) gcd[j] = 0xffffffffu;
+            }
+        }
+        gver_seen = gv;
+    };
     uint32_t* A = reinterpret_cast<uint32_t*>(get_write_ptr(cb_v));
     const uint32_t* H = reinterpret_cast<const uint32_t*>(get_write_ptr(cb_halo));
     const uint32_t* T = reinterpret_cast<const uint32_t*>(get_write_ptr(cb_tab));
@@ -1233,7 +1263,7 @@ void kernel_main() {
                 cb_pop_front(cb_bn, 1);
                 break;
             case N_GATHER: {
-                ginv();
+                gsync();
                 const uint32_t nparts = (w >> 8) & 0xf;
 #ifdef CFD_TABSTREAM
                 {
@@ -1562,7 +1592,7 @@ void kernel_main() {
                 break;
             }
             case N_STREAM: {
-                ginv();
+                gsync();
                 // entries: src, shift << SS | (map + 1) << 4 | nparts (map + 1 = 0: no patch), then (part src, halo
                 // slot) per part
                 const uint32_t t0 = (w >> 8) & 0xff;
