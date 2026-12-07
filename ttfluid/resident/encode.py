@@ -244,6 +244,42 @@ class Encoded:
         P = pdev or m.P
         phys, hphys = m.phys, m.hphys
         c, b, n = Stream(page), Stream(), Stream()
+        c_last = [-2]   # index in c.w of a fusible 1-word compute op (invalidated on label/pad/loop-entry)
+        def c_tok():
+            if len(c.w) - 1 == c_last[0]:
+                pw = c.w[-1]
+                pop = pw & 0x7f
+                if pop in (C_CSTR, C_STR, C_CSTWR) and ((pw >> 12) & 0xf) == 0:
+                    c.w[-1] = pw | (1 << 12)
+                    c_last[0] = -2
+                    return
+                if pop == C_SIGN and ((pw >> 8) & 0xf) == 1:
+                    c.w[-1] = W(C_SIGN, 2)
+                    c_last[0] = -2
+                    return
+            c_last[0] = len(c.w)
+            c(W(C_TOK))
+        def c_sign():
+            if len(c.w) - 1 == c_last[0]:
+                pw = c.w[-1]
+                pop = pw & 0x7f
+                if pop in (C_CSTR, C_STR, C_CSTWR) and ((pw >> 12) & 0xf) == 0:
+                    c.w[-1] = pw | (2 << 12)
+                    return
+            c_last[0] = len(c.w)
+            c(W(C_SIGN))
+        def c_waitn():
+            if len(c.w) - 1 == c_last[0]:
+                pw = c.w[-1]
+                pop = pw & 0x7f
+                if pop == C_SIGN and ((pw >> 8) & 0xf) == 0:
+                    c.w[-1] = W(C_SIGN, 1)
+                    return
+                if pop in (C_CSTR, C_STR, C_CSTWR) and ((pw >> 12) & 0xf) == 2:
+                    c.w[-1] = (pw & ~(0xf << 12)) | (3 << 12)
+                    c_last[0] = -2
+                    return
+            c(W(C_WAITN))
         S = {"c": c, "b": b, "n": n}
         self.out_names = list(getattr(m.prog, "outs", ()))   # the history row's layout, wherever the outs sit
         halo_slot = lambda h: hphys[("H", h)]
@@ -528,7 +564,7 @@ class Encoded:
                     c(W(C_TBEG) | t0 << 8 | t1 << 16)
                 if waitn[0]:
                     waitn[:] = [False, len(c.w)]
-                    c(W(C_WAITN))
+                    c_waitn()
             # pages per stream / sink: a vector's tile count, 0 = T (the multigrid levels have fewer)
             tn = 0 if t1 == m.T else t1
             if ldr:
@@ -621,15 +657,75 @@ class Encoded:
                     return False
             return all(s != slot for s, _ in sts)
 
+        def _uop_rw(u):
+            k = u[0]
+            if k in ("ld", "lds", "ldr", "fill", "rvf"):
+                return (), (u[1],)
+            if k == "cpd":
+                return (u[2],), (u[1],)
+            if k == "op":
+                if u[1] in ("where", "mad", "msb"):
+                    return (u[3], u[4], u[5]), (u[2],)
+                return (u[3], u[4]), (u[2],)
+            if k in ("un", "fold"):
+                return (u[2],) if len(u) > 2 else (u[1],), (u[2],) if len(u) > 2 else (u[1],)
+            return None, None
+
+        def _fuse_mad(uops_, sts):
+            if len(uops_) < 2:
+                return uops_
+            out = list(uops_)
+            i = 0
+            while i < len(out):
+                u = out[i]
+                if u[0] == "op" and u[1] == "mul":
+                    _, _, ma, mb, mc = u
+                    j = i + 1
+                    fused = False
+                    while j < len(out):
+                        v = out[j]
+                        if v[0] == "op" and v[1] == "add":
+                            _, _, na, nb, nc = v
+                            if (nb == ma or nc == ma) and nb != nc:
+                                d_ = nc if nb == ma else nb
+                                if na == ma or _slot_dead(out, j + 1, sts, ma):
+                                    if na == d_:
+                                        out[j] = ("op", "mad", na, mb, mc, na)
+                                        del out[i]
+                                        fused = True
+                                        break
+                                    elif na == mc:
+                                        out[j] = ("op", "mad", na, mb, mc, d_)
+                                        del out[i]
+                                        fused = True
+                                        break
+                                    elif na == mb:
+                                        out[j] = ("op", "mad", na, mc, mb, d_)
+                                        del out[i]
+                                        fused = True
+                                        break
+                        rds, wrs = _uop_rw(v)
+                        if rds is None or ma in rds or ma in wrs or mb in wrs or mc in wrs:
+                            break
+                        j += 1
+                    if fused:
+                        continue
+                i += 1
+            return out
+
         def body(ins):
             _fnf1 = 0x1000 if _fold_is_nf1(ins) else 0
-            uops_ = ins[1]
+            uops_ = _fuse_mad(ins[1], ins[2])
             ui_ = 0
             need_acq = True
             if uops_:
                 u0 = uops_[0]
                 if u0[0] == "ld":
-                    c(W(C_ALD, u0[1]) | tf(u0[2]) | phys[u0[2]] << 16)
+                    if len(c.w) - 1 == c_last[0] and (c.w[-1] & 0x7f) == C_TOK:
+                        c.w[-1] = W(C_ALD, u0[1], 1) | tf(u0[2]) | phys[u0[2]] << 16
+                        c_last[0] = -2
+                    else:
+                        c(W(C_ALD, u0[1]) | tf(u0[2]) | phys[u0[2]] << 16)
                     ui_ = 1
                     need_acq = False
                 elif u0[0] == "ldr" and not kfolds(u0) and not (u0[2] is not None and (m.fetched_from.get(u0[2]) in m.narrow or u0[2] in m.narrow_home)):
@@ -661,20 +757,6 @@ class Encoded:
                 if need_acq:
                     c(W(C_ACQ))
                     need_acq = False
-                if (u[0] == "op" and u[1] == "mul" and ui_ + 1 < len(uops_)
-                        and uops_[ui_ + 1][0] == "op" and uops_[ui_ + 1][1] == "add"):
-                    _, _, ma, mb, mc = u
-                    _, _, na, nb, nc = uops_[ui_ + 1]
-                    if na == ma and ((nb == ma and nc != ma) or (nc == ma and nb != ma)) and (ma == mb or ma == mc):
-                        x_ = mb if ma == mc else mc
-                        d_ = nc if nb == ma else nb
-                        c(W(C_MAD, ma, x_, ma, d_))
-                        ui_ += 2
-                        continue
-                    elif na != ma and ((nb == na and nc == ma) or (nc == na and nb == ma)) and _slot_dead(uops_, ui_ + 2, ins[2], ma):
-                        c(W(C_MAD, na, mb, mc, na))
-                        ui_ += 2
-                        continue
                 ui_ += 1
                 k = u[0]
                 if k == "ld":
@@ -715,10 +797,10 @@ class Encoded:
             sts = ins[2]
             if len(sts) == 1 and phys[sts[0][1]] < DBASE:
                 s, r = sts[0]
-                c(W(C_CSTR, s) | tf(r) | phys[r] << 16)
+                c_last[0] = len(c.w); c(W(C_CSTR, s) | tf(r) | phys[r] << 16)
             elif len(sts) == 1 and phys[sts[0][1]] >= DBASE and sts[0][1] not in m.narrow_home:
                 s, r = sts[0]
-                c(W(C_CSTWR, s))
+                c_last[0] = len(c.w); c(W(C_CSTWR, s))
             elif len(sts) >= 2 and phys[sts[0][1]] < DBASE and phys[sts[-1][1]] < DBASE:
                 s0, r0 = sts[0]
                 c(W(C_CST, s0) | tf(r0) | phys[r0] << 16)
@@ -728,7 +810,7 @@ class Encoded:
                     else:
                         c(W(C_ST, s) | tf(r) | phys[r] << 16)
                 s1, r1 = sts[-1]
-                c(W(C_STR, s1) | tf(r1) | phys[r1] << 16)
+                c_last[0] = len(c.w); c(W(C_STR, s1) | tf(r1) | phys[r1] << 16)
             else:
                 c(W(C_COMMIT))
                 for s, r in sts:
@@ -739,6 +821,7 @@ class Encoded:
                 c(W(C_REL))
 
         def pad():
+            c_last[0] = -2
             if page:
                 while len(c.w) % PW:
                     c(W(C_JMP))
@@ -790,22 +873,26 @@ class Encoded:
                     if x[0] == "blk":
                         body(x)
                     else:
-                        c(W(C_TOK))
+                        c_tok()
                 if loop:
                     # one tile carried to the next pass (a partial); a segment's sync pass places its own tokens
                     if iop == "blk" and {r for r in lds if not vec(r)} & set(sts):
-                        c(W(C_TOK))
+                        c_tok()
                     c(W(C_TEND))
                     if dm_pos is not None:
                         bsz = len(c.w) - tpc
                         assert 0 < bsz < (1 << 16), f"C_TBEGM body too large: {bsz} words"
                         c.w[dm_pos] = dpid | bsz << 16
             elif op == "tok":
-                c(W(C_TOK))
+                c_tok()
             elif op == "sync":
                 for st, o in SYNC[(ins[1], ins[2])]:
                     if st == "c" and j - 1 in gt:
                         waitn[0] = True     # compute waits in the consumer loop instead
+                    elif st == "c" and o == C_SIGN:
+                        c_sign()
+                    elif st == "c" and o == C_WAITN:
+                        c_waitn()
                     else:
                         S[st](W(o))
             elif op == "gather" and len(ins) > 4 and ins[4] in (3, 4):
@@ -876,6 +963,7 @@ class Encoded:
                 assert len(self.out_names) <= 15, "a history row holds 15 outputs (vm_brisc B_OUT, word 15 is the row count)"
                 b(W(B_OUT, 1 if ins[1] == "outer" else 0), phys[ins[2]], self.out_names.index(ins[1]))
             elif op == "label":
+                c_last[0] = -2
                 for s in S.values():
                     s.label(ins[1])
                 if ins[1] in phase:

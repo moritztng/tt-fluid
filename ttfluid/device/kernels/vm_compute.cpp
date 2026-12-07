@@ -1185,6 +1185,15 @@ void kernel_main() {
 #endif
                 break;
             case C_ALD:
+                if (b) {
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
+                    PACK((t6_semaphore_post<p_stall::PACK>(semaphore::UNPACK_MATH_DONE)));
+                    UNPACK(({ while (semaphore_read(semaphore::UNPACK_MATH_DONE) == 0) {} semaphore_get(semaphore::UNPACK_MATH_DONE); }));
+#else
+                    PWAIT(cb_tok); cb_reserve_back(cb_tok, 1); cb_push_back(cb_tok, 1);
+                    TWAIT(cb_tok); cb_wait_front(cb_tok, 1); cb_pop_front(cb_tok, 1);
+#endif
+                }
                 tile_regs_acquire();
                 [[fallthrough]];
             case C_LD:
@@ -1297,6 +1306,7 @@ void kernel_main() {
 #else
                     tile_regs_release();
 #endif
+                    if (b) { if (b == 1u) goto do_tok; if (b == 3u) goto do_swn; goto do_sign; }
                 }
                 break;
 #ifdef CFD_KFOLD
@@ -1390,6 +1400,7 @@ void kernel_main() {
 #else
                     tile_regs_release();
 #endif
+                    if (b) { if (b == 1u) goto do_tok; if (b == 3u) goto do_swn; goto do_sign; }
                 }
                 break;
             case C_PH:
@@ -1563,6 +1574,7 @@ void kernel_main() {
                 MATH((cfd_sfpu_cold(op, a, b, c, d, si)));
                 break;
             case C_TOK:
+            do_tok:
 #if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
                 PACK((t6_semaphore_post<p_stall::PACK>(semaphore::UNPACK_MATH_DONE)));
                 UNPACK(({
@@ -1579,9 +1591,23 @@ void kernel_main() {
 #endif
                 break;
             case C_SIGB: PWAIT(cb_cb); cb_reserve_back(cb_cb, 1); cb_push_back(cb_cb, 1); S_CLR(); break;
-            case C_SIGN: PWAIT(cb_cn); cb_reserve_back(cb_cn, 1); cb_push_back(cb_cn, 1); S_CLR(); break;
+            case C_SIGN:
+                if (a) {
+                    if (a == 1u) goto do_swn;
+                    PWAIT(cb_cn); cb_reserve_back(cb_cn, 1); cb_push_back(cb_cn, 1); S_CLR();
+                    TWAIT(cb_nc); cb_wait_front(cb_nc, 1); U_BAR_SYNC(); cb_pop_front(cb_nc, 1);
+                    goto do_tok;
+                }
+            do_sign:
+                PWAIT(cb_cn); cb_reserve_back(cb_cn, 1); cb_push_back(cb_cn, 1); S_CLR();
+                break;
+            do_swn:
+                PWAIT(cb_cn); cb_reserve_back(cb_cn, 1); cb_push_back(cb_cn, 1); S_CLR();
+                goto do_waitn;
             case C_WAITB: TWAIT(cb_bc); cb_wait_front(cb_bc, 1); U_BAR_SYNC(); cb_pop_front(cb_bc, 1); break;
-            case C_WAITN: TWAIT(cb_nc); cb_wait_front(cb_nc, 1); U_BAR_SYNC(); cb_pop_front(cb_nc, 1); break;
+            case C_WAITN:
+            do_waitn:
+                TWAIT(cb_nc); cb_wait_front(cb_nc, 1); U_BAR_SYNC(); cb_pop_front(cb_nc, 1); break;
             case C_JMP: pc = CR ? (pc + PW - 1) / PW * PW : CW(pc); S_CLR(); break;
             case C_BRT: {
                 S_CLR();
