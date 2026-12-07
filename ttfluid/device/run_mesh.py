@@ -668,13 +668,20 @@ else:
     def cb_bytes(E, full_gcache=False):
         mm = E.m
         pad = lambda n: -(-n // 16) * 64
-        fixed = 4096 + 16384 + 7 * (16 if (a.page and mm.T <= 15 and not a.gtile) else 64) * 32 + 32 + 4096 + -(-mm.hwords * 4 // 64) * 64
+        _tokd = 16 if (mm.T <= 15 and not a.gtile) else 64
+        _kw = -(-K * P // 4) * 4
+        _bw = 4 * (3 if mm.redm else 1) * (-(-max(K, P) // 4) * 4) + 16 if mm.red2 else 8 * _kw + 16
+        _gb = 1024 if 1024 + 32 * P <= 4000 else 4096
+        _rb = 4096 if _gb == 1024 else _gb + 32 * P
+        _e0 = _rb + 2 * _bw
+        _syncb = -(-(_e0 + 1600 + 16 + 256 + 256 + 64) // 64) * 64
+        fixed = 16384 + 7 * _tokd * 32 + 32 + 4096 + -(-mm.hwords * 4 // 64) * 64
         _r0 = a.ring if a.ring else 4
         rings = (_r0 * (4096 + DA) + _r0 * 4096 + 4096 + 32 * DA) if mm.ndram else 256
-        mesh = 8192 + 512 + 2 * K * (16 if mm.red2 else 12 * PP) + NSH * SHS * 4 + 512
+        _xr_fh = (64 + 64) if K == 1 else (512 + 2 * K * (16 if mm.red2 else 12 * PP) + 512)
+        mesh = _syncb + _xr_fh + NSH * SHS * 4
         code = (a.page * 1024 if a.page else pad(len(E.c))) + pad(len(E.b)) + (a.nwin * 4 if a.nwin else pad(len(E.n)))
         ts = 2 * (4096 + 2560) if E.tab_stream else 0
-        ts += 4096 if E.tab_stream and (a.bpatch != 0 or any(gshare())) else 0      # cb_sync may grow a page for the mailboxes
         _l1_hi = (a.l1 == "auto" and a.l1_bytes >= 1_000_000) or (a.l1 is not None and a.l1.isdigit() and int(a.l1) >= 12)
         _gc0 = a.arch in ("bh", "bh12") and a.tabstream and mm.T <= 16 and _l1_hi and not ttfluid.resident.encode.WIDE
         gc = a.gcache if a.gcache >= 0 else (0 if _gc0 else (mm.T + 1 if full_gcache else min(6, mm.T + 1)))
@@ -725,10 +732,9 @@ else:
                 k -= 1
         if _auto_tabpin and E.tab_stream is not None and not ttfluid.resident.encode.WIDE:
             _cb_now = cb_bytes(E, full_gcache=True)
-            # cb_bytes overestimates by ~6.4 KB on BH; target 1_458_000 B only when using the default BH budget
-            _tabpin_cap = 1_459_200 if (a.arch in ("bh", "bh12") and a.l1_bytes == ARCH[a.arch][1]) else a.l1_bytes
+            _tabpin_cap = a.l1_bytes
             _spare = max(0, _tabpin_cap - _cb_now)
-            _pin_w = min(160000, _spare // 4)
+            _pin_w = min(160000, max(0, _spare - 64) // 4)
             if _pin_w >= 256:
                 a.tabpin = _pin_w
                 E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=_pin_w)
@@ -1177,7 +1183,7 @@ need_tmb = bool(a.tgts or (dshare and dshare[2]) or (pshare and pshare[2]) or ha
 GW_PLANS = int(info.get("gw_plans", 1))
 MGW = int(info.get("mgw", 1))
 # + the B-patch mailbox (vm_brisc.cpp), the T-gather one before it (vm_compute.cpp) and the 64-B D-gather mailbox
-SYNCB = -(-(E0 + 1600 + 16 * MGW + (256 if need_mb else 0) + (256 if need_tmb else 0) + (64 if has_dmp else 0)) // 4096) * 4096
+SYNCB = -(-(E0 + 1600 + 16 * MGW + (256 if need_mb else 0) + (256 if need_tmb else 0) + (64 if has_dmp else 0)) // 64) * 64
 
 
 def cbd(i, pages, page, fmt=ttnn.uint32):
@@ -1194,7 +1200,7 @@ def out_cb(ring):
     return ttnn.CBDescriptor(total_size=ring * 4096, core_ranges=grid, format_descriptors=fmts)
 
 
-TOKD = 16 if (a.page and m.T <= 15 and not a.gtile) else 64
+TOKD = 16 if (m.T <= 15 and not a.gtile) else 64
 cbs = [cbd(CB_V, nv, 4096, ttnn.float32), cbd(CB_CC, a.page, 1024) if a.page else cbd(CB_CC, 1, cbytes), cbd(CB_BC_, 1, bbytes), cbd(CB_NC_, 1, nbytes),
        cbd(CB_TAB, 1, tbytes), cbd(CB_HALO, 1, -(-m.hwords * 4 // 64) * 64), cbd(CB_SYNC, 1, SYNCB),
        cbd(CB_STAGE, 1, 16384)] + [cbd(i, TOKD, 32) for i in range(CB_TOK, CB_DONE)] + \
@@ -1204,7 +1210,7 @@ if m.ndram:
             cbd(CB_BS, 1, 16 * DA)] + ([cbd(CB_TS, 1, 2 * (4096 + 2560))] if a.tabstream else [])
 else:
     cbs += [cbd(CB_IN, 1, 64, ttnn.float32), cbd(CB_OUT, 1, 64, ttnn.float32), cbd(CB_RS, 1, 64), cbd(CB_BS, 1, 64)]
-cbs += [cbd(CB_XR, 1, 512 + 2 * K * XB), cbd(CB_SH, 1, NSH * SHS * 4), cbd(CB_FH, 1, 512)]
+cbs += [cbd(CB_XR, 1, 64 if K == 1 else 512 + 2 * K * XB), cbd(CB_SH, 1, NSH * SHS * 4), cbd(CB_FH, 1, 64 if K == 1 else 512)]
 if a.narrow and not m.ndram:
     cbs += [cbd(i, 1, 2048, ttnn.bfloat16) for i in (CB_H, CB_OH)[:a.narrow]]
 if a.gcache < 0:   # at T 39 a 6-tile cache re-read each U-solve source ~30 times (k2 Small: 8x the k4 sweep time)
