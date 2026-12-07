@@ -45,7 +45,7 @@ def test_run_mesh_wave10_auto_tuning_and_l1_reclamation():
     src = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text(encoding="utf-8")
     assert "dshare = (11, 12, 13, 14, 14)" in src
     assert "E.loop_pages < a.page // 2" in src
-    assert "TOKD = 16 if (m.T <= 15 and not a.gtile) else 64" in src
+    assert "TOKD = 16 if not a.gtile else 64" in src
     assert "64 if K == 1 else 512 + 2 * K * XB" in src
 
 
