@@ -668,7 +668,7 @@ else:
     def cb_bytes(E, full_gcache=False):
         mm = E.m
         pad = lambda n: -(-n // 16) * 64
-        _tokd = 16 if (mm.T <= 15 and not a.gtile) else 64
+        _tokd = 16 if not a.gtile else 64
         _kw = -(-K * P // 4) * 4
         _bw = 4 * (3 if mm.redm else 1) * (-(-max(K, P) // 4) * 4) + 16 if mm.red2 else 8 * _kw + 16
         _gb = 1024 if 1024 + 32 * P <= 4000 else 4096
@@ -1202,7 +1202,7 @@ def out_cb(ring):
     return ttnn.CBDescriptor(total_size=ring * 4096, core_ranges=grid, format_descriptors=fmts)
 
 
-TOKD = 16 if (m.T <= 15 and not a.gtile) else 64
+TOKD = 16 if not a.gtile else 64
 cbs = [cbd(CB_V, nv, 4096, ttnn.float32), cbd(CB_CC, a.page, 1024) if a.page else cbd(CB_CC, 1, cbytes), cbd(CB_BC_, 1, bbytes), cbd(CB_NC_, 1, nbytes),
        cbd(CB_TAB, 1, tbytes), cbd(CB_HALO, 1, -(-m.hwords * 4 // 64) * 64), cbd(CB_SYNC, 1, SYNCB),
        cbd(CB_STAGE, 1, 16384)] + [cbd(i, TOKD, 32) for i in range(CB_TOK, CB_DONE)] + \

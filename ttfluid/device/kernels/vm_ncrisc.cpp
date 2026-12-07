@@ -165,7 +165,7 @@ void kernel_main() {
     constexpr uint32_t xg = a_ncode.next_compile_time_args_offset() + 1;
     constexpr uint32_t cb_gc = get_compile_time_arg_val(xg), NGC = get_compile_time_arg_val(xg + 1);
     uint32_t gcd[NGC ? NGC : 1], gct[NGC ? NGC : 1], gcn = 0, gmiss = 0;
-    uint8_t gidx[NGC > 8 && NGC <= 255 ? 128 : 1] = {};
+    uint8_t gidx[NGC > 8 && NGC <= 255 ? 256 : 1] = {};
     // the last tile hit: consecutive values of a part mostly read one source tile, so most skip the tag search
     uint32_t gld = 0xffffffffu, glt = 0;
     const volatile uint32_t* glp = nullptr;
@@ -376,7 +376,7 @@ void kernel_main() {
                 gct[j] = t;
                 ++gmiss;
             }
-            if constexpr (NGC > 8 && NGC <= 255) gidx[(t ^ d ^ (d >> 7)) & 127u] = static_cast<uint8_t>(j);
+            if constexpr (NGC > 8 && NGC <= 255) gidx[(t ^ (d * 131u)) & 255u] = static_cast<uint8_t>(j);
             gld = d, glt = t;
             glp = reinterpret_cast<volatile uint32_t*>(get_write_ptr(cb_gc) + j * 4096);
             *dst = glp[i & 1023];
@@ -456,7 +456,7 @@ void kernel_main() {
                     gcd[pf_slot] = d;
                     gct[pf_slot] = pf_t;
                     ++gmiss;
-                    if constexpr (NGC > 8 && NGC <= 255) gidx[(pf_t ^ d ^ (d >> 7)) & 127u] = static_cast<uint8_t>(pf_slot);
+                    if constexpr (NGC > 8 && NGC <= 255) gidx[(pf_t ^ (d * 131u)) & 255u] = static_cast<uint8_t>(pf_slot);
                     cur_slot = pf_slot;
                     gld = d, glt = pf_t;
                     glp = reinterpret_cast<volatile uint32_t*>(gc_base + pf_slot * 4096);
@@ -474,7 +474,7 @@ void kernel_main() {
                     const uint32_t t_nxt = (xs[e1] & XT) >> 10;
                     uint32_t j = 0;
                     if constexpr (NGC > 8 && NGC <= 255) {
-                        const uint32_t cand = gidx[(t_nxt ^ d ^ (d >> 7)) & 127u];
+                        const uint32_t cand = gidx[(t_nxt ^ (d * 131u)) & 255u];
                         if (cand < NGC && gcd[cand] == d && gct[cand] == t_nxt) j = cand;
                         else while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
                     } else {
@@ -822,7 +822,7 @@ void kernel_main() {
                     gcd[pf_slot] = d;
                     gct[pf_slot] = pf_t;
                     ++gmiss;
-                    if constexpr (NGC > 8 && NGC <= 255) gidx[(pf_t ^ d ^ (d >> 7)) & 127u] = static_cast<uint8_t>(pf_slot);
+                    if constexpr (NGC > 8 && NGC <= 255) gidx[(pf_t ^ (d * 131u)) & 255u] = static_cast<uint8_t>(pf_slot);
                     cur_slot = pf_slot;
                     gld = d, glt = pf_t;
                     glp = reinterpret_cast<volatile uint32_t*>(gc_base + pf_slot * 4096);
@@ -836,33 +836,62 @@ void kernel_main() {
                 uint32_t e1 = e + 1;
                 while (e1 + 8 <= n && (xs[e1 + 7] & XT) == tb) e1 += 8;
                 while (e1 < n && (xs[e1] & XT) == tb) ++e1;
-                if (e1 < n && NGC >= 2) {
-                    const uint32_t t_nxt = (xs[e1] & XT) >> 10;
-                    uint32_t j = 0;
-                    if constexpr (NGC > 8 && NGC <= 255) {
-                        const uint32_t cand = gidx[(t_nxt ^ d ^ (d >> 7)) & 127u];
-                        if (cand < NGC && gcd[cand] == d && gct[cand] == t_nxt) j = cand;
-                        else while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
-                    } else {
-                        while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
-                    }
-                    if (j == NGC) {
-                        if (gcn == cur_slot) gcn = gcn + 1 == NGC ? 0 : gcn + 1;
-                        j = gcn;
-                        gcn = gcn + 1 == NGC ? 0 : gcn + 1;
+                auto prefetch_nxt = [&]() __attribute__((always_inline)) {
+                    if (e1 < n && NGC >= 2) {
+                        const uint32_t t_nxt = (xs[e1] & XT) >> 10;
+                        uint32_t j = 0;
+                        if constexpr (NGC > 8 && NGC <= 255) {
+                            const uint32_t cand = gidx[(t_nxt ^ (d * 131u)) & 255u];
+                            if (cand < NGC && gcd[cand] == d && gct[cand] == t_nxt) j = cand;
+                            else while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
+                        } else {
+                            while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
+                        }
+                        if (j == NGC) {
+                            if (gcn == cur_slot) gcn = gcn + 1 == NGC ? 0 : gcn + 1;
+                            j = gcn;
+                            gcn = gcn + 1 == NGC ? 0 : gcn + 1;
 #ifdef CFD_TRID
-                        noc_async_read_set_trid(TID_GC);
-                        noc_async_read(dpage(d, t_nxt), gc_base + j * 4096, 4096);
-                        noc_async_read_set_trid(0);
+                            noc_async_read_set_trid(TID_GC);
+                            noc_async_read(dpage(d, t_nxt), gc_base + j * 4096, 4096);
+                            noc_async_read_set_trid(0);
 #else
-                        noc_async_read(dpage(d, t_nxt), gc_base + j * 4096, 4096);
+                            noc_async_read(dpage(d, t_nxt), gc_base + j * 4096, 4096);
 #endif
-                        pf_slot = j;
-                        pf_t = t_nxt;
+                            pf_slot = j;
+                            pf_t = t_nxt;
+                        }
                     }
+                };
+                const uint32_t cnt = e1 - e;
+                if (cnt < 32) {
+                    prefetch_nxt();
+                    asm volatile("" ::: "memory");
+                    cfd_scatter8_tile_wide(cp, xs + e, cnt, out);
+                } else {
+                    const uint32_t q5 = ((cnt + 2u) * 52429u) >> 18;
+                    const uint32_t oP = cnt - q5, oM = oP - q5, oB = oM - q5, oU = oB - q5;
+                    S[D_SRC] = reinterpret_cast<uint32_t>(cp);
+                    S[D_IX] = reinterpret_cast<uint32_t>(xs + e);
+                    S[D_OUT] = reinterpret_cast<uint32_t>(out);
+                    S[D_POFF] = 0x80000000u | oP | (q5 << 16);
+                    S[D_MOFF] = 0x80000000u | oM | (q5 << 16);
+                    S[M_N] = 0xc0000000u | oB | (q5 << 16);
+                    S[T_N] = 0xc0000000u | oU | (q5 << 16);
+                    asm volatile("" ::: "memory");
+                    S[D_PSEQ] = ++pseq;
+                    S[D_MSEQ] = ++mseq;
+                    S[M_SEQ] = ++bseq;
+                    S[T_SEQ] = ++tseq;
+                    prefetch_nxt();
+                    asm volatile("" ::: "memory");
+                    cfd_scatter8_tile_wide(cp, xs + e, oU, out);
+                    invalidate_l1_cache();
+                    if (!WAIT_UNTIL(S[M_DONE] == bseq, 21)) return false;
+                    if (!WAIT_UNTIL(S[T_DONE] == tseq, 22)) return false;
+                    if (!WAIT_UNTIL(S[D_MDONE] == mseq, 23)) return false;
+                    if (!WAIT_UNTIL(S[D_PDONE] == pseq, 24)) return false;
                 }
-                asm volatile("" ::: "memory");
-                if (!scatter5(cp, xs + e, e1 - e, out, true)) return false;
                 e = e1;
             }
             asm volatile("" ::: "memory");
