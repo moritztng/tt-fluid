@@ -1002,7 +1002,8 @@ if IMG is not None and not a.l1_check:
     # constants and homes are mostly zero pages: the host writes the pages that hold a value, the chips lay the array.
     # CFD_IMG_STAGE_MB: the most the host stages of an array at a time, over all chips (two such parts are alive)
     staged = {name: image_dev.Staged(DEVBLK, *filled(name), lambda k, name=name: image_dev.chip_pages(IMG, k, P, name, STATE),
-                                     int(os.environ.get("CFD_IMG_STAGE_MB", 1536)) << 20)
+                                     int(os.environ.get("CFD_IMG_STAGE_MB", 1536)) << 20,
+                                     dense_fill=(name == "consts"))
               for name in ("consts", "home")}
 
     def with_state():   # read start state and build arena; defer Ahead(home) until after torch/ttnn import to avoid GIL/page-fault contention
@@ -1284,12 +1285,13 @@ elif IMG is not None:   # chip by chip: chip k's arrays are built from its image
     up = lambda name, out=None, ah=None: image_dev.upload_placed(
         md, cells, grid, cores, DEVBLK, staged[name], name, ah, out=out)
     t_const = up("consts", ah=ah_consts)
-    blob = ThreadPoolExecutor(1)
-    ahead["blob"] = blob.submit(host, "blob")
-    blob.shutdown(wait=False)
+    bg_up = ThreadPoolExecutor(2)
+    ahead["blob"] = bg_up.submit(host, "blob")
+    ahead["tab"] = bg_up.submit(image_dev.host_shards, md, K, DEVBLK, (P, L), lambda k, out: np.copyto(out, chip_tab(k)))
+    bg_up.shutdown(wait=False)
     t_home = up("home", ah=ahead.pop("home", None))
     t_blob = image_dev.upload(md, K, DEVBLK, *filled("blob"), "blob", ahead.pop("blob").result)
-    t_tab = image_dev.upload(md, K, DEVBLK, (P, L), lambda k, out: np.copyto(out, chip_tab(k)), "tab")
+    t_tab = image_dev.upload(md, K, DEVBLK, (P, L), lambda k, out: np.copyto(out, chip_tab(k)), "tab", ahead.pop("tab").result)
     stamp("images uploaded (arena, consts, home, blob, tab)")
     t_c, t_b, t_n = (to_dev(np.tile(code[k], (K, 1))) for k in "cbn")
     t_hist = to_dev(np.zeros((K * H, 16), np.uint32))

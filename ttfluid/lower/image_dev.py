@@ -191,8 +191,9 @@ class Staged:
     array (Ahead). part(j): its first page, the pages of a full part, its staging shape and fill, and on(k), chip
     k's marks inside it. pieces(): what the host writes, in order: the parts when sparse, else the array itself."""
 
-    def __init__(self, DEVBLK, shape, fill, pages, cap=None):
+    def __init__(self, DEVBLK, shape, fill, pages, cap=None, dense_fill=False):
         self.DEVBLK, self.full, self.fill_full, self.pages, self.cap, self.on = DEVBLK, shape, fill, pages, cap, None
+        self.dense_fill = bool(dense_fill)
         self.lock = threading.Lock()
 
     def mark(self):
@@ -269,6 +270,13 @@ class Ahead:
                         if slot is None:
                             slot = np.zeros((K * max_rows, words), np.uint32)
                             self._pool.append(slot)
+                            view = host_buffer(K, sg.DEVBLK, p.shape, p.fill, buf=slot, zeroed=True)
+                        elif sg.dense_fill:
+                            rows = p.shape[0]
+                            for d, k in enumerate(sg.DEVBLK):
+                                n_d = int(p.on(k).sum())
+                                if n_d < rows:
+                                    slot[d * rows + n_d:(d + 1) * rows].fill(0)
                             view = host_buffer(K, sg.DEVBLK, p.shape, p.fill, buf=slot, zeroed=True)
                         else:
                             view = host_buffer(K, sg.DEVBLK, p.shape, p.fill, buf=slot, zeroed=False)
