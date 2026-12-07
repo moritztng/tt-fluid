@@ -37,7 +37,8 @@ C_PH = 45               # phase marker (Encoded(phase=...)): phase id in the top
 NARROW = 1 << 27        # desc bit: a bf16 constant page (vm_ncrisc window)
 C_LDK = 46              # C_LDR of a constant page the fold table may serve (Machine kfold): bits 12 up = the
 #                         constant's page offset; a non-zero code of page offset + tile fills the slot, no page comes
-C_TBEGM = 47            # masked tile loop (--deadpass): bits 8..15 = t0, bits 16..31 = t1; next word = dpid | body_words << 16
+C_TBEGM = 47
+C_BSUM = 48             # fused bsum: dst s = sum_{k=0..S-1} lds(r, k*w) using scratch t; word 1 = S | (w//4)<<16            # masked tile loop (--deadpass): bits 8..15 = t0, bits 16..31 = t1; next word = dpid | body_words << 16
 FOLD = 1 << 26          # desc bit: the reader skips the pages of this constant that the fold table codes (vm_ncrisc)
 TILE = 0x80     # op bit: tile operand += loop counter
 # BRISC
@@ -598,7 +599,25 @@ class Encoded:
         def body(ins):
             _fnf1 = 0x1000 if _fold_is_nf1(ins) else 0
             c(W(C_ACQ))
-            for u in ins[1]:
+            uops_ = ins[1]
+            ui_ = 0
+            while ui_ < len(uops_):
+                u = uops_[ui_]
+                if (u[0] == "lds" and u[3] == 0 and ui_ + 2 < len(uops_)
+                        and uops_[ui_ + 1][0] == "lds" and uops_[ui_ + 1][2] == u[2]
+                        and uops_[ui_ + 1][1] != u[1] and uops_[ui_ + 1][3] > 0 and uops_[ui_ + 1][3] % 4 == 0
+                        and uops_[ui_ + 2] == ("op", "add", u[1], u[1], uops_[ui_ + 1][1])):
+                    s_, reg_, t_, w_ = u[1], u[2], uops_[ui_ + 1][1], uops_[ui_ + 1][3]
+                    S_ = 1
+                    while (ui_ + 2 * S_ < len(uops_)
+                           and uops_[ui_ + 2 * S_ - 1] == ("lds", t_, reg_, S_ * w_)
+                           and uops_[ui_ + 2 * S_] == ("op", "add", s_, s_, t_)):
+                        S_ += 1
+                    if S_ >= 2 and (w_ // 4) < 0x10000 and S_ < 0x10000:
+                        c(W(C_BSUM, s_, t_) | tf(reg_) | phys[reg_] << 16, S_ | ((w_ // 4) << 16))
+                        ui_ += 2 * S_ - 1
+                        continue
+                ui_ += 1
                 k = u[0]
                 if k == "ld":
                     c(W(C_LD, u[1]) | tf(u[2]) | phys[u[2]] << 16)
