@@ -174,7 +174,14 @@ void kernel_main() {
     // the last tile hit: consecutive values of a part mostly read one source tile, so most skip the tag search
     uint32_t gld = 0xffffffffu, glt = 0;
     const volatile uint32_t* glp = nullptr;
-    auto ginv = [&]() { for (uint32_t j = 0; j < NGC; ++j) gcd[j] = 0xffffffffu; gld = 0xffffffffu; };
+    uint32_t gc_full_d = 0xffffffffu, gc_d = 0xffffffffu, gc_cnt = 0;
+    auto ginv = [&]() {
+        for (uint32_t j = 0; j < NGC; ++j) gcd[j] = 0xffffffffu;
+        gld = 0xffffffffu;
+        gc_full_d = 0xffffffffu;
+        gc_d = 0xffffffffu;
+        gc_cnt = 0;
+    };
     ginv();
     const auto t_const = TensorAccessor(a_const, get_common_arg_val<uint32_t>(5), 4096);
     const auto t_home = TensorAccessor(a_home, get_common_arg_val<uint32_t>(xy0 + P), 4096);
@@ -374,6 +381,8 @@ void kernel_main() {
                     noc_async_read(dpage(d, t), get_write_ptr(cb_gc) + j * 4096, 4096);
                     noc_async_read_barrier();
 #endif
+                    if (gcd[j] == gc_full_d) gc_full_d = 0xffffffffu;
+                    if (gcd[j] == gc_d) { gc_d = 0xffffffffu; gc_cnt = 0; }
                     gcd[j] = d;
                     ++gmiss;
                 }
@@ -863,8 +872,46 @@ void kernel_main() {
     };
 #ifdef CFD_WIDE
     auto patch_s5 = [&](uint32_t d, const uint32_t* xs, uint32_t n, uint32_t* out) -> bool {
+        if (n == 0) return true;
         if ((d >> 28) == 0) return scatter5(A + d * 1024, xs, n, out, false);
 #ifdef CFD_TSORT
+        if constexpr (GC_DM) {
+            const uint32_t gc_base = get_write_ptr(cb_gc);
+            if (gc_full_d != d) {
+                bool issued = false;
+                for (uint32_t e = 0; e < n;) {
+                    const uint32_t tb = xs[e] & XT;
+                    const uint32_t t_cur = tb >> 10;
+                    if (gcd[t_cur] != d) {
+                        if (gcd[t_cur] == gc_full_d) gc_full_d = 0xffffffffu;
+                        if (d != gc_d) { gc_d = d; gc_cnt = 0; }
+#ifdef CFD_TRID
+                        noc_async_read_set_trid(TID_GC);
+                        noc_async_read(dpage(d, t_cur), gc_base + t_cur * 4096, 4096);
+                        noc_async_read_set_trid(0);
+#else
+                        noc_async_read(dpage(d, t_cur), gc_base + t_cur * 4096, 4096);
+#endif
+                        gcd[t_cur] = d;
+                        ++gmiss;
+                        if (++gc_cnt == CFD_NT) gc_full_d = d;
+                        issued = true;
+                    }
+                    uint32_t e1 = e + 1;
+                    while (e1 + 8 <= n && (xs[e1 + 7] & XT) == tb) e1 += 8;
+                    while (e1 < n && (xs[e1] & XT) == tb) ++e1;
+                    e = e1;
+                }
+                if (issued) {
+#ifdef CFD_TRID
+                    tbar(TID_GC);
+#else
+                    noc_async_read_barrier();
+#endif
+                }
+            }
+            return scatter5(reinterpret_cast<const uint32_t*>(gc_base), xs, n, out, false);
+        }
         if constexpr (NGC != 0) {
             uint32_t e = 0, dummy;
             uint32_t pf_slot = 0xffffffffu, pf_t = 0;
