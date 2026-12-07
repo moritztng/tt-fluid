@@ -35,9 +35,11 @@ def test_vm_compute_wide_tsvc_uses_22bit_scatter():
 
 def test_vm_ncrisc_wide_tgts_dt_and_gcache_opts():
     src = (KERNELS / "vm_ncrisc.cpp").read_text(encoding="utf-8")
-    # CFD_TGTS on CFD_WIDE must hand off the tile-offset pointer dt, not dst.
-    assert "S[T_JOB + 4 * nt + 3] = reinterpret_cast<uint32_t>(dt);" in src
-    assert "S[T_JOB + 4 * nt + 3] = reinterpret_cast<uint32_t>(dst);" not in src
+    # CFD_TGTS in the CFD_TABSTREAM (CFD_WIDE-capable) path must hand off the tile-offset pointer dt, not dst.
+    # The non-tabstream N_GATHER path below is guarded by !defined(CFD_WIDE) and writes to dst directly.
+    tabstream_block = src.split("#if defined(CFD_TGTS) && !defined(CFD_WIDE)", 1)[0]
+    assert "S[T_JOB + 4 * nt + 3] = reinterpret_cast<uint32_t>(dt);" in tabstream_block
+    assert "S[T_JOB + 4 * nt + 3] = reinterpret_cast<uint32_t>(dst);" not in tabstream_block
     # CFD_SPREFETCH must declare dn for CFD_WIDE builds.
     assert "bool dn = false;" in src
     # O(1) gcache hash hint and next-tile prefetch in patch() for CFD_WIDE.
