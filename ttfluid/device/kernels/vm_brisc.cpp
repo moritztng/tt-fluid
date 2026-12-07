@@ -125,11 +125,19 @@ static __attribute__((noinline, optimize("O3"))) void cfd_bsvc_run(volatile tt_l
 #if defined(CFD_DENSE) && defined(CFD_DMP)
     if (nj >> 31) {
         const volatile tt_l1_ptr uint32_t* dmb = mb - 80;
-        const uint32_t off = nj & 0xffffu, len = (nj >> 16) & 0x7fffu;
-        cfd_gather16(reinterpret_cast<const uint32_t*>(dmb[0]),
-                     reinterpret_cast<const uint16_t*>(dmb[1]) + off,
-                     len,
-                     reinterpret_cast<uint32_t*>(dmb[2]) + off);
+        const uint32_t off = nj & 0xffffu, len = (nj >> 16) & 0x3fffu;
+#ifndef CFD_WIDE
+        if (nj & 0x40000000u)
+            cfd_scatter8(reinterpret_cast<const uint32_t*>(dmb[0]),
+                         reinterpret_cast<const uint32_t*>(dmb[1]) + off,
+                         len,
+                         reinterpret_cast<uint32_t*>(dmb[2]));
+        else
+#endif
+            cfd_gather16(reinterpret_cast<const uint32_t*>(dmb[0]),
+                         reinterpret_cast<const uint16_t*>(dmb[1]) + off,
+                         len,
+                         reinterpret_cast<uint32_t*>(dmb[2]) + off);
         asm volatile("" ::: "memory");
         mb[4] = q;
         return;
