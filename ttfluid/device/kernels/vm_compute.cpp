@@ -164,7 +164,7 @@ enum : uint32_t {
     C_END = 0, C_ACQ, C_COMMIT, C_REL, C_LD, C_ST, C_FILL, C_RVF,
     C_ADD, C_SUB, C_MUL, C_DIV, C_MAX, C_MIN, C_WHERE, C_CPD,
     C_NEG, C_ABS, C_SQRT, C_TANH, C_LOG, C_EXP, C_GTZ, C_GEZ, C_LTZ, C_LEZ, C_EQZ, C_NEZ,
-    C_FOLD, C_TOK, C_SIGB, C_SIGN, C_WAITB, C_WAITN, C_JMP, C_BRT, C_LDS, C_TBEG, C_TEND, C_LDR, C_STW, C_MAD, C_MSB, C_LDRH, C_STWH, C_PH, C_LDK, C_TBEGM
+    C_FOLD, C_TOK, C_SIGB, C_SIGN, C_WAITB, C_WAITN, C_JMP, C_BRT, C_LDS, C_TBEG, C_TEND, C_LDR, C_STW, C_MAD, C_MSB, C_LDRH, C_STWH, C_PH, C_LDK, C_TBEGM, C_BSUM
 };
 constexpr uint32_t TILE = 0x80;   // op bit: the tile operand is offset by the tile loop counter
 
@@ -1173,6 +1173,44 @@ void kernel_main() {
                 UNPACK((get_local_cb_interface(cb_v).fifo_rd_ptr += units));
                 copy_tile(cb_v, (w >> 16) + to, a);
                 UNPACK((get_local_cb_interface(cb_v).fifo_rd_ptr -= units));
+#endif
+                break;
+            }
+            case C_BSUM: {
+                const uint32_t arg = CW(pc);
+                ++pc;
+                const uint32_t S_ = arg & 0xffffu, units = arg >> 16;
+                const uint32_t tile = (w >> 16) + to;
+                LDI(cb_v);
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
+                UNPACK(uint32_t addr = v_rd_base + (tile << 8);)
+                CFD_COPY_TILE(addr, a);
+#ifdef CFD_FAST_SFPU
+                MATH(({ SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st)); }));
+#endif
+                for (uint32_t k = 1u; k < S_; ++k) {
+                    UNPACK(addr += units;)
+                    CFD_COPY_TILE(addr, b);
+#ifdef CFD_FAST_SFPU
+                    MATH(({ cfd_sfpu_bin(0u, a, a, b, sfpu_st); }));
+#else
+                    SFI(C_ADD, add_binary_tile_init());
+                    add_binary_tile(a, b, a);
+#endif
+                }
+#else
+                copy_tile(cb_v, tile, a);
+                for (uint32_t k = 1u; k < S_; ++k) {
+                    UNPACK((get_local_cb_interface(cb_v).fifo_rd_ptr += k * units));
+                    copy_tile(cb_v, tile, b);
+                    UNPACK((get_local_cb_interface(cb_v).fifo_rd_ptr -= k * units));
+#ifdef CFD_FAST_SFPU
+                    MATH(({ SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st)); cfd_sfpu_bin(0u, a, a, b, sfpu_st); }));
+#else
+                    SFI(C_ADD, add_binary_tile_init());
+                    add_binary_tile(a, b, a);
+#endif
+                }
 #endif
                 break;
             }
