@@ -280,19 +280,28 @@ void kernel_main() {
         const uint32_t base_raw = T[qi], base = base_raw & 0x7fffffffu;
         const bool pinned = (base_raw >> 31) != 0;
 #ifdef CFD_WIDE
-        const uint32_t* H = T + qi + 2;   // CFD_WIDE: whole-word offsets
+        const bool u16_h = (T[qi + 1] & (1u << 28)) != 0;
+        const uint32_t* H32 = T + qi + 2;   // CFD_WIDE: uint16 when bit 28 (WIDE_U16) set, else uint32
+        const uint16_t* H16 = reinterpret_cast<const uint16_t*>(H32);
 #else
         const uint16_t* H = reinterpret_cast<const uint16_t*>(T + qi + 2);   // section k tile t at H[k * tm + t]
 #endif
         for (uint32_t k = 0; k < ns; ++k) {
             const uint32_t j = k * tm + t;
-            const uint32_t n = t < tm ? H[j + 1] - H[j] : 0;
+#ifdef CFD_WIDE
+            const uint32_t h0 = t < tm ? (u16_h ? static_cast<uint32_t>(H16[j]) : H32[j]) : 0;
+            const uint32_t h1 = t < tm ? (u16_h ? static_cast<uint32_t>(H16[j + 1]) : H32[j + 1]) : 0;
+            const uint32_t n = h1 - h0;
+#else
+            const uint32_t h0 = t < tm ? H[j] : 0;
+            const uint32_t n = t < tm ? H[j + 1] - h0 : 0;
+#endif
             sn[k] = n;
             if (!n) {
                 sp[k] = nullptr;
                 continue;
             }
-            const uint32_t a = base + H[j];
+            const uint32_t a = base + h0;
             if (pinned) {
                 sp[k] = T + a;
                 continue;
@@ -349,7 +358,7 @@ void kernel_main() {
             }
             uint32_t j = 0;
             if constexpr (NGC > 8 && NGC <= 255) {
-                const uint32_t h = (t ^ d ^ (d >> 7)) & 127u;
+                const uint32_t h = (t ^ (d * 131u)) & 255u;
                 const uint32_t cand = gidx[h];
                 if (cand < NGC && gcd[cand] == d && gct[cand] == t) {
                     j = cand;
