@@ -122,7 +122,7 @@ static inline void cfd_scatter_u32(
 // (keeps brisc.elf small and avoids -Os register serialization on the gather loop).
 static __attribute__((noinline, optimize("O3"))) void cfd_bsvc_run(volatile tt_l1_ptr uint32_t* mb, uint32_t q) {
     const uint32_t nj = mb[8];
-#if defined(CFD_DENSE) && defined(CFD_DMP)
+#if (defined(CFD_DENSE) || defined(CFD_WIDE)) && defined(CFD_DMP)
     if (nj >> 31) {
         const volatile tt_l1_ptr uint32_t* dmb = mb - 80;
         const uint32_t off = nj & 0xffffu, len = (nj >> 16) & 0x3fffu;
@@ -133,11 +133,22 @@ static __attribute__((noinline, optimize("O3"))) void cfd_bsvc_run(volatile tt_l
                          len,
                          reinterpret_cast<uint32_t*>(dmb[2]));
         else
-#endif
             cfd_gather16(reinterpret_cast<const uint32_t*>(dmb[0]),
                          reinterpret_cast<const uint16_t*>(dmb[1]) + off,
                          len,
                          reinterpret_cast<uint32_t*>(dmb[2]) + off);
+#else
+        if (nj & 0x40000000u)
+            cfd_scatter8_tile_wide(reinterpret_cast<const uint32_t*>(dmb[0]),
+                                   reinterpret_cast<const uint32_t*>(dmb[1]) + off,
+                                   len,
+                                   reinterpret_cast<uint32_t*>(dmb[2]));
+        else
+            cfd_scatter8_wide(reinterpret_cast<const uint32_t*>(dmb[0]),
+                              reinterpret_cast<const uint32_t*>(dmb[1]) + off,
+                              len,
+                              reinterpret_cast<uint32_t*>(dmb[2]));
+#endif
         asm volatile("" ::: "memory");
         mb[4] = q;
         return;

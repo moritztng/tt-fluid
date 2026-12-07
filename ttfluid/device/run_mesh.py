@@ -719,13 +719,14 @@ else:
         fit_page(E)
         _tab_res = 100_000 if (_auto_tabpin and a.arch in ("bh", "bh12") and m.T > 1 and not ttfluid.resident.encode.WIDE) else 0
         _l1_tgt = a.l1_bytes - _tab_res
-        if a.l1 == "auto" and cb_bytes(E, full_gcache=True) > _l1_tgt:   # as run_vm.py: as many vector slots in L1 as fit
-            k = max(0, int((_l1_tgt - (cb_bytes(E, full_gcache=True) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
+        _full_gc = not ttfluid.resident.encode.WIDE   # WIDE (T > 64): prefer 1+ L1 vector slot for --span 3 over pre-reserving T+1 gcache slots
+        if a.l1 == "auto" and cb_bytes(E, full_gcache=_full_gc) > _l1_tgt:   # as run_vm.py: as many vector slots in L1 as fit
+            k = max(0, int((_l1_tgt - (cb_bytes(E, full_gcache=_full_gc) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
             while True:
                 m.place(k, print)
                 E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin)
                 fit_page(E)
-                cb = cb_bytes(E, full_gcache=True)
+                cb = cb_bytes(E, full_gcache=_full_gc)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
                 if cb <= (_l1_tgt if k >= 6 else a.l1_bytes) or k == 0:
                     break
@@ -1175,8 +1176,9 @@ pshare = _parse_share(a.pshare, "--pshare") if a.pshare else dshare
 assert not (dshare or pshare) or (a.tabstream and a.tabdense), "--dshare/--pshare need --tabstream and --tabdense"
 if not a.tabstream and a.arch in ("bh", "bh12") and not ttfluid.resident.encode.WIDE and a.tgts == 0:
     a.tgts = 5
-has_dm = bool((dshare and dshare[3]) or (pshare and pshare[3]))
-has_dp = bool((dshare and dshare[4]) or (pshare and pshare[4]))
+wide_s5 = bool(ttfluid.resident.encode.WIDE and a.arch in ("bh", "bh12") and a.tabstream and a.dshare != "off" and a.bpatch and a.bgts and a.tgts)
+has_dm = bool((dshare and dshare[3]) or (pshare and pshare[3]) or wide_s5)
+has_dp = bool((dshare and dshare[4]) or (pshare and pshare[4]) or wide_s5)
 has_dmp = has_dm or has_dp
 need_mb = bool(a.bpatch or a.bgts or a.tgts or (dshare and (dshare[1] or dshare[2])) or (pshare and (pshare[1] or pshare[2])) or has_dmp)
 need_tmb = bool(a.tgts or (dshare and dshare[2]) or (pshare and pshare[2]) or has_dmp)
@@ -1366,8 +1368,8 @@ def kd(src, ct, cfg, rt=None, crt=None, rng=None):
         ([("CFD_DMP", "1")] if has_dmp and src in ("vm_ncrisc.cpp", "vm_brisc.cpp", "vm_compute.cpp") else []) + \
         ([("CFD_DMP_M", "1")] if has_dm and src in ("vm_ncrisc.cpp", "vm_compute.cpp") else []) + \
         ([("CFD_DMP_P", "1")] if has_dp and src in ("vm_ncrisc.cpp", "vm_compute.cpp") else []) + \
-        ([("CFD_PMP_M", "1")] if pshare and pshare[3] and src == "vm_compute.cpp" else []) + \
-        ([("CFD_PMP_P", "1")] if pshare and pshare[4] and src == "vm_compute.cpp" else []) + \
+        ([("CFD_PMP_M", "1")] if ((pshare and pshare[3]) or wide_s5) and src == "vm_compute.cpp" else []) + \
+        ([("CFD_PMP_P", "1")] if ((pshare and pshare[4]) or wide_s5) and src == "vm_compute.cpp" else []) + \
         ([("CFD_GTILE", "1")] if a.gtile and src == "vm_ncrisc.cpp" else []) + \
         ([("CFD_NARROW", str(CB_H))] if a.narrow and src == "vm_compute.cpp" else []) + \
         ([("CFD_NARROW_OUT", str(CB_OH))] if a.narrow >= 2 and src == "vm_compute.cpp" else []) + \
