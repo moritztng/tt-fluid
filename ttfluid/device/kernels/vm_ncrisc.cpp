@@ -201,6 +201,7 @@ void kernel_main() {
 
     const uint32_t sync = get_write_ptr(cb_sync);
     volatile tt_l1_ptr uint32_t* S = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(sync);
+#if defined(CFD_BMBOX)
     constexpr uint32_t GDMB = CFD_SYNCB / 4 - 144;
     constexpr uint32_t G_VER = GDMB + 3;
     constexpr uint32_t glog_idx[4] = {GDMB + 7, GDMB + 11, GDMB + 14, GDMB + 15};
@@ -231,6 +232,9 @@ void kernel_main() {
         }
         gver_seen = gv;
     };
+#else
+    auto gsync = [&]() { if constexpr (NGC != 0) ginv(); };
+#endif
     uint32_t* A = reinterpret_cast<uint32_t*>(get_write_ptr(cb_v));
     const uint32_t* H = reinterpret_cast<const uint32_t*>(get_write_ptr(cb_halo));
     const uint32_t* T = reinterpret_cast<const uint32_t*>(get_write_ptr(cb_tab));
