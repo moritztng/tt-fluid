@@ -38,7 +38,7 @@ NARROW = 1 << 27        # desc bit: a bf16 constant page (vm_ncrisc window)
 C_LDK = 46              # C_LDR of a constant page the fold table may serve (Machine kfold): bits 12 up = the
 #                         constant's page offset; a non-zero code of page offset + tile fills the slot, no page comes
 C_TBEGM = 47
-C_BSUM, C_ALD, C_CSTR, C_CST, C_STR = 48, 49, 50, 51, 52             # fused bsum: dst s = sum_{k=0..S-1} lds(r, k*w) using scratch t; word 1 = S | (w//4)<<16            # masked tile loop (--deadpass): bits 8..15 = t0, bits 16..31 = t1; next word = dpid | body_words << 16
+C_BSUM, C_ALD, C_CSTR, C_CST, C_STR, C_ALDR, C_CSTWR, C_AFILL, C_ABSUM = 48, 49, 50, 51, 52, 53, 54, 55, 56             # fused bsum: dst s = sum_{k=0..S-1} lds(r, k*w) using scratch t; word 1 = S | (w//4)<<16            # masked tile loop (--deadpass): bits 8..15 = t0, bits 16..31 = t1; next word = dpid | body_words << 16
 FOLD = 1 << 26          # desc bit: the reader skips the pages of this constant that the fold table codes (vm_ncrisc)
 TILE = 0x80     # op bit: tile operand += loop counter
 # BRISC
@@ -599,13 +599,22 @@ class Encoded:
         def body(ins):
             _fnf1 = 0x1000 if _fold_is_nf1(ins) else 0
             uops_ = ins[1]
-            if uops_ and uops_[0][0] == "ld":
+            ui_ = 0
+            need_acq = True
+            if uops_:
                 u0 = uops_[0]
-                c(W(C_ALD, u0[1]) | tf(u0[2]) | phys[u0[2]] << 16)
-                ui_ = 1
-            else:
-                c(W(C_ACQ))
-                ui_ = 0
+                if u0[0] == "ld":
+                    c(W(C_ALD, u0[1]) | tf(u0[2]) | phys[u0[2]] << 16)
+                    ui_ = 1
+                    need_acq = False
+                elif u0[0] == "ldr" and not kfolds(u0) and not (u0[2] is not None and (m.fetched_from.get(u0[2]) in m.narrow or u0[2] in m.narrow_home)):
+                    c(W(C_ALDR, u0[1], page_phase(u0[3]) if u0[2] is not None else 0))
+                    ui_ = 1
+                    need_acq = False
+                elif u0[0] == "fill":
+                    c(W(C_AFILL, u0[1]), f32bits(u0[2]))
+                    ui_ = 1
+                    need_acq = False
             while ui_ < len(uops_):
                 u = uops_[ui_]
                 if (u[0] == "lds" and u[3] == 0 and ui_ + 2 < len(uops_)
@@ -619,9 +628,14 @@ class Encoded:
                            and uops_[ui_ + 2 * S_] == ("op", "add", s_, s_, t_)):
                         S_ += 1
                     if S_ >= 2 and (w_ // 4) < 0x10000 and S_ < 0x10000:
-                        c(W(C_BSUM, s_, t_) | tf(reg_) | phys[reg_] << 16, S_ | ((w_ // 4) << 16))
+                        bop = C_ABSUM if need_acq else C_BSUM
+                        need_acq = False
+                        c(W(bop, s_, t_) | tf(reg_) | phys[reg_] << 16, S_ | ((w_ // 4) << 16))
                         ui_ += 2 * S_ - 1
                         continue
+                if need_acq:
+                    c(W(C_ACQ))
+                    need_acq = False
                 ui_ += 1
                 k = u[0]
                 if k == "ld":
@@ -657,10 +671,15 @@ class Encoded:
                     c(W(C_FOLD, u[1]) | _fnf1)
                 else:
                     raise NotImplementedError(k)
+            if need_acq:
+                c(W(C_ACQ))
             sts = ins[2]
             if len(sts) == 1 and phys[sts[0][1]] < DBASE:
                 s, r = sts[0]
                 c(W(C_CSTR, s) | tf(r) | phys[r] << 16)
+            elif len(sts) == 1 and phys[sts[0][1]] >= DBASE and sts[0][1] not in m.narrow_home:
+                s, r = sts[0]
+                c(W(C_CSTWR, s))
             elif len(sts) >= 2 and phys[sts[0][1]] < DBASE and phys[sts[-1][1]] < DBASE:
                 s0, r0 = sts[0]
                 c(W(C_CST, s0) | tf(r0) | phys[r0] << 16)
