@@ -194,35 +194,89 @@ def face_geometry(points, offs, flat):
     return Cf, Sf
 
 
+def _cell_pyr_chunk(owner, neighbour, Cf, Sf, cEst, wv, wc0, wc1, wc2, nO, nInt, lo, hi):
+    cEo = cEst[owner[lo:hi]]
+    cf = Cf[lo:hi]
+    sf = Sf[lo:hi]
+    pyr = sf[:, 0] * (cf[:, 0] - cEo[:, 0]) + sf[:, 1] * (cf[:, 1] - cEo[:, 1]) + sf[:, 2] * (cf[:, 2] - cEo[:, 2])
+    wv[lo:hi] = pyr
+    wc0[lo:hi] = pyr * ((3.0 / 4.0) * cf[:, 0] + (1.0 / 4.0) * cEo[:, 0])
+    wc1[lo:hi] = pyr * ((3.0 / 4.0) * cf[:, 1] + (1.0 / 4.0) * cEo[:, 1])
+    wc2[lo:hi] = pyr * ((3.0 / 4.0) * cf[:, 2] + (1.0 / 4.0) * cEo[:, 2])
+    if lo < nInt:
+        hi2 = min(hi, nInt)
+        cEn = cEst[neighbour[lo:hi2]]
+        cfn = Cf[lo:hi2]
+        sfn = Sf[lo:hi2]
+        pyrn = sfn[:, 0] * (cEn[:, 0] - cfn[:, 0]) + sfn[:, 1] * (cEn[:, 1] - cfn[:, 1]) + sfn[:, 2] * (cEn[:, 2] - cfn[:, 2])
+        wv[nO + lo:nO + hi2] = pyrn
+        wc0[nO + lo:nO + hi2] = pyrn * ((3.0 / 4.0) * cfn[:, 0] + (1.0 / 4.0) * cEn[:, 0])
+        wc1[nO + lo:nO + hi2] = pyrn * ((3.0 / 4.0) * cfn[:, 1] + (1.0 / 4.0) * cEn[:, 1])
+        wc2[nO + lo:nO + hi2] = pyrn * ((3.0 / 4.0) * cfn[:, 2] + (1.0 / 4.0) * cEn[:, 2])
+
+
 def cell_geometry(nCells, owner, neighbour, Cf, Sf):
     """Cell centres and volumes, as primitiveMeshTools::makeCellCentresAndVols (owner pass, then neighbour pass;
     single concatenated np.bincount applies updates sequentially in index order, bitwise identical to np.add.at)."""
     nInt = len(neighbour)
     nO = len(owner)
+    nAll = nO + nInt
     all_c = np.concatenate((owner, neighbour))
-    nFacesPerCell = np.bincount(all_c, minlength=nCells)
+    nw = max(1, min(4, int(os.environ.get("OMP_NUM_THREADS", 4))))
     cEst = np.empty((nCells, 3))
-    w = np.empty(len(all_c), np.float64)
-    for j in range(3):
-        w[:nO] = Cf[:, j]
-        w[nO:] = Cf[:nInt, j]
-        cEst[:, j] = np.bincount(all_c, weights=w, minlength=nCells)
-    cEst /= nFacesPerCell[:, None]
+    if nAll >= 65536 and nw > 1:
+        ws = [np.empty(nAll, np.float64) for _ in range(3)]
 
-    cEstO = cEst[owner]
-    cEstN = cEst[neighbour]
-    pyrO = _dot(Sf, Cf - cEstO)
-    pyrN = _dot(Sf[:nInt], cEstN - Cf[:nInt])
-    pcO = (3.0 / 4.0) * Cf + (1.0 / 4.0) * cEstO
-    pcN = (3.0 / 4.0) * Cf[:nInt] + (1.0 / 4.0) * cEstN
-    w[:nO] = pyrO
-    w[nO:] = pyrN
-    V = np.bincount(all_c, weights=w, minlength=nCells)
-    C = np.empty((nCells, 3))
-    for j in range(3):
-        np.multiply(pyrO, pcO[:, j], out=w[:nO])
-        np.multiply(pyrN, pcN[:, j], out=w[nO:])
-        C[:, j] = np.bincount(all_c, weights=w, minlength=nCells)
+        def _cest_task(j):
+            if j < 0:
+                return np.bincount(all_c, minlength=nCells)
+            wj = ws[j]
+            wj[:nO] = Cf[:, j]
+            wj[nO:] = Cf[:nInt, j]
+            cEst[:, j] = np.bincount(all_c, weights=wj, minlength=nCells)
+            return None
+
+        wv = np.empty(nAll, np.float64)
+        wc0, wc1, wc2 = ws
+        chunk = 32768
+        ranges = [(lo, min(lo + chunk, nO)) for lo in range(0, nO, chunk)]
+        with ThreadPoolExecutor(nw) as ex:
+            res = list(ex.map(_cest_task, (-1, 0, 1, 2)))
+            nFacesPerCell = res[0]
+            cEst /= nFacesPerCell[:, None]
+            list(ex.map(lambda r: _cell_pyr_chunk(owner, neighbour, Cf, Sf, cEst, wv, wc0, wc1, wc2, nO, nInt, r[0], r[1]), ranges))
+            C = np.empty((nCells, 3))
+
+            def _vc_task(j):
+                if j < 0:
+                    return np.bincount(all_c, weights=wv, minlength=nCells)
+                C[:, j] = np.bincount(all_c, weights=ws[j], minlength=nCells)
+                return None
+
+            V = list(ex.map(_vc_task, (-1, 0, 1, 2)))[0]
+    else:
+        nFacesPerCell = np.bincount(all_c, minlength=nCells)
+        w = np.empty(nAll, np.float64)
+        for j in range(3):
+            w[:nO] = Cf[:, j]
+            w[nO:] = Cf[:nInt, j]
+            cEst[:, j] = np.bincount(all_c, weights=w, minlength=nCells)
+        cEst /= nFacesPerCell[:, None]
+
+        cEstO = cEst[owner]
+        cEstN = cEst[neighbour]
+        pyrO = _dot(Sf, Cf - cEstO)
+        pyrN = _dot(Sf[:nInt], cEstN - Cf[:nInt])
+        pcO = (3.0 / 4.0) * Cf + (1.0 / 4.0) * cEstO
+        pcN = (3.0 / 4.0) * Cf[:nInt] + (1.0 / 4.0) * cEstN
+        w[:nO] = pyrO
+        w[nO:] = pyrN
+        V = np.bincount(all_c, weights=w, minlength=nCells)
+        C = np.empty((nCells, 3))
+        for j in range(3):
+            np.multiply(pyrO, pcO[:, j], out=w[:nO])
+            np.multiply(pyrN, pcN[:, j], out=w[nO:])
+            C[:, j] = np.bincount(all_c, weights=w, minlength=nCells)
     ok = np.abs(V) > VSMALL
     C = np.where(ok[:, None], C / np.where(ok, V, 1)[:, None], cEst)
     return C, V * (1.0 / 3.0)
@@ -259,20 +313,55 @@ class Mesh:
         o, n = self.owner[:nInt], self.neighbour
         self.Sf, self.Cf = Sf[:nInt], Cf[:nInt]
         # surfaceInterpolation / basicFvGeometryScheme, same operation order
-        self.magSf = _mag(self.Sf)
-        nHat = self.Sf / self.magSf[:, None]
-        Co = self.C[o]
-        Cn = self.C[n]
-        dOwn = np.abs(_dot(self.Sf, self.Cf - Co))
-        dNei = np.abs(_dot(self.Sf, Cn - self.Cf))
-        self.weights = dNei / (dOwn + dNei)
-        delta = Cn - Co
-        self.delta = delta
-        magDelta = _mag(delta)
-        self.deltaCoeffs = 1.0 / magDelta
-        nd = _dot(nHat, delta)
-        self.nonOrthDeltaCoeffs = 1.0 / np.maximum(nd, 0.05 * magDelta)
-        self.nonOrthCorrectionVectors = nHat - delta * self.nonOrthDeltaCoeffs[:, None]
+        nw = max(1, min(4, int(os.environ.get("OMP_NUM_THREADS", 4))))
+        if nInt >= 65536 and nw > 1:
+            self.magSf = np.empty(nInt, np.float64)
+            self.weights = np.empty(nInt, np.float64)
+            self.delta = np.empty((nInt, 3), np.float64)
+            self.deltaCoeffs = np.empty(nInt, np.float64)
+            self.nonOrthDeltaCoeffs = np.empty(nInt, np.float64)
+            self.nonOrthCorrectionVectors = np.empty((nInt, 3), np.float64)
+
+            def _int_chunk(r):
+                lo, hi = r
+                sf = self.Sf[lo:hi]
+                cf = self.Cf[lo:hi]
+                msf = _mag(sf)
+                self.magSf[lo:hi] = msf
+                nHat = sf / msf[:, None]
+                Co = self.C[o[lo:hi]]
+                Cn = self.C[n[lo:hi]]
+                dOwn = np.abs(_dot(sf, cf - Co))
+                dNei = np.abs(_dot(sf, Cn - cf))
+                self.weights[lo:hi] = dNei / (dOwn + dNei)
+                delta = Cn - Co
+                self.delta[lo:hi] = delta
+                magDelta = _mag(delta)
+                self.deltaCoeffs[lo:hi] = 1.0 / magDelta
+                nd = _dot(nHat, delta)
+                nodc = 1.0 / np.maximum(nd, 0.05 * magDelta)
+                self.nonOrthDeltaCoeffs[lo:hi] = nodc
+                self.nonOrthCorrectionVectors[lo:hi] = nHat - delta * nodc[:, None]
+
+            chunk = 32768
+            ranges = [(lo, min(lo + chunk, nInt)) for lo in range(0, nInt, chunk)]
+            with ThreadPoolExecutor(min(nw, len(ranges))) as ex:
+                list(ex.map(_int_chunk, ranges))
+        else:
+            self.magSf = _mag(self.Sf)
+            nHat = self.Sf / self.magSf[:, None]
+            Co = self.C[o]
+            Cn = self.C[n]
+            dOwn = np.abs(_dot(self.Sf, self.Cf - Co))
+            dNei = np.abs(_dot(self.Sf, Cn - self.Cf))
+            self.weights = dNei / (dOwn + dNei)
+            delta = Cn - Co
+            self.delta = delta
+            magDelta = _mag(delta)
+            self.deltaCoeffs = 1.0 / magDelta
+            nd = _dot(nHat, delta)
+            self.nonOrthDeltaCoeffs = 1.0 / np.maximum(nd, 0.05 * magDelta)
+            self.nonOrthCorrectionVectors = nHat - delta * self.nonOrthDeltaCoeffs[:, None]
 
         # boundary patches (empty patches carry no faces in the finite-volume system)
         boundary_entries = foamio.read_boundary(pm / "boundary")
