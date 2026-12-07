@@ -33,10 +33,10 @@ STACKS = {"default": "--l1 3 --lsplit 1".split(),
           "jacobi3": "--l1 2 --lsplit 2 --usolve jacobi3 --tsolve jacobi --ucad 2 --uomega 1.0 --deadpass 1 --kfold 1".split()}
 # (cell operations, lowered instructions, one-tile registers held from entry, one-tile registers alive beside the
 # multigrid setup) with the floor exit, and without it
-PINS = {("pitzDaily", "default"): ((2538, 2633, 25, 18), (2523, 2597, 25, 18)),
-        ("pitzDaily", "jacobi3"): ((2470, 2306, 25, 18), (2467, 2290, 25, 18)),
-        ("smallBC", "default"): ((3189, 2861, 33, 22), (3174, 2815, 33, 22)),
-        ("smallBC", "jacobi3"): ((3121, 2553, 33, 22), (3118, 2536, 33, 22))}
+PINS = {("pitzDaily", "default"): ((2538, 2638, 25, 18), (2523, 2602, 25, 18)),
+        ("pitzDaily", "jacobi3"): ((2470, 2310, 25, 18), (2467, 2294, 25, 18)),
+        ("smallBC", "default"): ((3189, 2867, 33, 22), (3174, 2821, 33, 22)),
+        ("smallBC", "jacobi3"): ((3121, 2559, 33, 22), (3118, 2542, 33, 22))}
 
 
 def _patch(path, patch, body):

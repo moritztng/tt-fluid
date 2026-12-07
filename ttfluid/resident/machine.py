@@ -364,8 +364,8 @@ def fold_constants(code, space, dtype):
                     a, b = args
                     if b in imm and imm[b] == 0.0 and defs[a] == 1 and space[a] is space[r]:
                         alias[r] = a
-                    elif a == b:
-                        imm[r] = F(0.0)
+                    # Do NOT fold sub(a, a) -> 0.0: program.py uses (v - v) != 0.0 as the
+                    # IEEE-754 non-finite (Inf/NaN) divergence exit guard.
                 elif fn == "div":
                     a, b = args
                     if a in imm and imm[a] == 0.0:
