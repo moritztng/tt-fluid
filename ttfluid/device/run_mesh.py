@@ -1129,6 +1129,8 @@ CB_V, CB_CC, CB_BC_, CB_NC_, CB_TAB, CB_HALO, CB_SYNC, CB_STAGE = range(8)
 CB_TOK, CB_CB, CB_BC, CB_CN, CB_NC, CB_BN, CB_NB, CB_DONE, CB_HDR = range(8, 17)
 CB_IN, CB_OUT, CB_RS, CB_BS, CB_GC, CB_XR, CB_SH, CB_FH, CB_TS, CB_H, CB_OH = range(17, 28)
 RING = a.ring if a.ring else 4
+RING_IN = RING
+RING_OUT = RING
 XB = 16 if m.red2 else 12 * PP   # all-gather block per chip (vm_brisc.cpp): its chip sum, or P partials per sum (up to 3)
 KW = -(-K * P // 4) * 4   # partials stride, 16-B aligned (vm_brisc.cpp KW)
 BW = 4 * (3 if m.redm else 1) * (-(-max(K, P) // 4) * 4) + 16 if m.red2 else 8 * KW + 16   # broadcast region: up to 3 sums of K chip sums under red2 joint; room for a pair without red2
@@ -1222,24 +1224,39 @@ if a.gcache < 0:   # at T 39 a 6-tile cache re-read each U-solve source ~30 time
     else:
         a.gcache = max(0, min(m.T + 1, (L1_CB - sum(c.total_size for c in cbs)) // 4096))
     if a.ring == 0 and m.ndram and a.arch in ("bh", "bh12"):
-        # Grow RING up to 8 using spare L1 headroom (on WIDE keep full T+1 gcache before growing ring).
-        _min_gc = (m.T + 1 if ttfluid.resident.encode.WIDE else min(4, m.T + 1)) if a.gcache > 0 else 0
+        # Grow RING up to 8 using spare L1 headroom (on WIDE keep full T gcache for GC_DM before growing ring).
+        _min_gc = (m.T if ttfluid.resident.encode.WIDE else min(4, m.T + 1)) if a.gcache > 0 else 0
         _base = sum(c.total_size for c in cbs) - RING * (4096 + DA + 4096)
         _step = 4096 + DA + 4096
         _max_r = min(8, (L1_CB - _base - (_min_gc * 4096 if _min_gc else 64)) // _step)
         if _max_r > RING:
-            RING = _max_r
+            RING = RING_IN = RING_OUT = _max_r
             a.ring = RING
             for _ci, _c in enumerate(cbs):
                 if _c.format_descriptors and _c.format_descriptors[0].buffer_index == CB_IN:
-                    cbs[_ci] = cbd(CB_IN, RING, 4096 + DA, ttnn.float32)
+                    cbs[_ci] = cbd(CB_IN, RING_IN, 4096 + DA, ttnn.float32)
                 elif _c.format_descriptors and _c.format_descriptors[0].buffer_index == CB_OUT:
-                    cbs[_ci] = out_cb(RING)
+                    cbs[_ci] = out_cb(RING_OUT)
             if a.gcache > 0:
                 a.gcache = max(_min_gc, min(m.T + 1, (L1_CB - sum(c.total_size for c in cbs)) // 4096))
+        elif ttfluid.resident.encode.WIDE and a.gcache >= m.T:
+            # On WIDE with tight L1 headroom, trade CB_OUT (double-buffered RING_OUT=2) for deeper CB_IN.
+            _ro = 2
+            _ri = min(8, (L1_CB - _base - m.T * 4096 - _ro * 4096) // (4096 + DA))
+            if _ri > RING_IN:
+                RING_IN, RING_OUT = _ri, _ro
+                RING = RING_IN
+                a.ring = RING_IN
+                for _ci, _c in enumerate(cbs):
+                    if _c.format_descriptors and _c.format_descriptors[0].buffer_index == CB_IN:
+                        cbs[_ci] = cbd(CB_IN, RING_IN, 4096 + DA, ttnn.float32)
+                    elif _c.format_descriptors and _c.format_descriptors[0].buffer_index == CB_OUT:
+                        cbs[_ci] = out_cb(RING_OUT)
+                a.gcache = max(m.T, min(m.T + 1, (L1_CB - sum(c.total_size for c in cbs)) // 4096))
     if a.ring == 0:
         a.ring = RING
-    print("gcache %d slots (T %d, ring %d)" % (a.gcache, m.T, RING), flush=True)
+    _rstr = "%d" % RING if RING_IN == RING_OUT else "%d/%d" % (RING_IN, RING_OUT)
+    print("gcache %d slots (T %d, ring %s)" % (a.gcache, m.T, _rstr), flush=True)
 elif a.ring == 0:
     a.ring = RING
 cbs += [cbd(CB_GC, max(a.gcache, 1), 4096 if a.gcache else 64)]
@@ -1384,7 +1401,7 @@ def kd(src, ct, cfg, rt=None, crt=None, rng=None):
 acc = []
 for t in (t_arena, t_c, t_b, t_n, t_tab, t_const, t_hist, t_out, t_home):
     acc += ttnn.TensorAccessorArgs(t).get_compile_time_args()
-acc += [CB_OUT, CB_BS, m.T, m.hpages, RING, a.page, CB_XR, CB_SH, SHS, CB_FH, 0, 0, bbytes]   # BWIN 0: the whole b stream
+acc += [CB_OUT, CB_BS, m.T, m.hpages, RING_OUT, a.page, CB_XR, CB_SH, SHS, CB_FH, 0, 0, bbytes]   # BWIN 0: the whole b stream
 nacc = [a.page, CB_CC]
 for t in (t_const, t_home, t_c):
     nacc += ttnn.TensorAccessorArgs(t).get_compile_time_args()
@@ -1448,7 +1465,7 @@ def chip_program(rc):
                                 CB_NB, CB_DONE, CB_HDR, nv, P, cbytes, bbytes, nbytes, tbytes, hmax] + acc,
                BCFG, rt=rt, crt=crt, rng=t["grid"]),
             kd("vm_ncrisc.cpp", [CB_V, CB_NC_, CB_TAB, CB_HALO, CB_SYNC, CB_NC, CB_CN, CB_NB, CB_BN, CB_HDR, hmax, P,
-                                 CB_IN, CB_RS, m.T, m.hpages, RING] + nacc,
+                                 CB_IN, CB_RS, m.T, m.hpages, RING_IN] + nacc,
                NCFG, rt=nrt, crt=crt, rng=t["grid"]),
             kd("vm_compute.cpp", [CB_V, CB_CC, CB_TOK, CB_CB, CB_BC, CB_CN, CB_NC, CB_DONE, CB_HDR, nv, CB_SYNC, CB_IN,
                                   CB_OUT, a.page], cc, crt=[a.limit], rng=t["grid"])]
