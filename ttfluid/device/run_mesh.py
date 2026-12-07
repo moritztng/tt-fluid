@@ -1161,6 +1161,8 @@ else:
     dshare = _parse_share(a.dshare, "--dshare")
 pshare = _parse_share(a.pshare, "--pshare") if a.pshare else dshare
 assert not (dshare or pshare) or (a.tabstream and a.tabdense), "--dshare/--pshare need --tabstream and --tabdense"
+if not a.tabstream and a.arch in ("bh", "bh12") and not ttfluid.resident.encode.WIDE and a.tgts == 0:
+    a.tgts = 5
 has_dm = bool((dshare and dshare[3]) or (pshare and pshare[3]))
 has_dp = bool((dshare and dshare[4]) or (pshare and pshare[4]))
 has_dmp = has_dm or has_dp
@@ -1307,7 +1309,24 @@ def _auto_nfaces():
     return 4
 
 
+def _auto_nrows(nf):
+    if nf != 1 or P > 192 or a.narrow or m.T != 1 or m.ndram != 0:
+        return 8
+    if IMG is not None:
+        c0 = IMG.chip(0)
+        lanes = [int(c0[k].max()) for k in c0.keys() if k.startswith("lane/") and len(c0[k])]
+    else:
+        lanes = [int(v.max()) for v in m.lay.lane.values() if len(v)]
+    if not lanes:
+        return 8
+    mx = max(lanes)
+    if mx < 192 and P <= 192:
+        return 6
+    return 8
+
+
 nfaces_eff = _auto_nfaces()
+nrows_eff = _auto_nrows(nfaces_eff)
 
 
 def kd(src, ct, cfg, rt=None, crt=None, rng=None):
@@ -1341,6 +1360,7 @@ def kd(src, ct, cfg, rt=None, crt=None, rng=None):
         ([("CFD_NARROW", str(CB_H))] if a.narrow and src == "vm_compute.cpp" else []) + \
         ([("CFD_NARROW_OUT", str(CB_OH))] if a.narrow >= 2 and src == "vm_compute.cpp" else []) + \
         ([("CFD_NFACES", str(nfaces_eff))] if nfaces_eff == 1 and src == "vm_compute.cpp" else []) + \
+        ([("CFD_NROWS", str(nrows_eff))] if nrows_eff < 8 and src == "vm_compute.cpp" else []) + \
         ([("CFD_STOCK_SFPU", "1")] if a.stock_sfpu and src == "vm_compute.cpp" else []) + \
         ([("CFD_BREAK_SFPU", "1")] if a.sfpu_break and src == "vm_compute.cpp" else [])
     return k
