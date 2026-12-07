@@ -43,8 +43,21 @@ def test_run_mesh_image_upload_prefetches_tab():
     assert "ahead.pop(\"tab\").result" in src
 
 
+def test_dram_amg_defaults_include_boxu_and_tsolve_mr():
+    """DRAM_AMG enables boxu cell ordering and 1-SpMV GMRES(1)+Jacobi (mr) while keeping SRAM untouched."""
+    from ttfluid import cli
+
+    assert "--order" in cli.DRAM_AMG
+    assert cli.DRAM_AMG[cli.DRAM_AMG.index("--order") + 1] == "boxu"
+    assert "--tsolve" in cli.DRAM_AMG
+    assert cli.DRAM_AMG[cli.DRAM_AMG.index("--tsolve") + 1] == "mr"
+    assert "--order" not in cli.SRAM
+    assert "--tsolve" not in cli.SRAM
+
+
 def test_no_em_dashes_in_wave14_touched_files():
     touched = [
+        "ttfluid/cli.py",
         "ttfluid/device/run_mesh.py",
         "ttfluid/device/kernels/vm_ncrisc.cpp",
         "ttfluid/device/kernels/vm_brisc.cpp",
