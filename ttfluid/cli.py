@@ -78,6 +78,7 @@ DRAM_AMG = [
     "--l1", "auto", "--lsplit", "1", "--span", "3", "--span-homes", "1",
     "--pseg", "4", "--dedup", "2", "--tdefer", "1", "--deadpass", "1", "--kfold", "1", "--gcache", "-1",
     "--page", "32", "--nwin", "2560",
+    "--order", "boxu", "--tsolve", "mr",
     "--amg", "--amg-kind", "matched", "--amg-stack", "--amg-chunk", "3",
 ]
 P300_SUBSYSTEMS = {"0x0044", "0x0045", "0x0046"}
