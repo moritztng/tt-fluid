@@ -96,6 +96,7 @@ def _by_src_tile(ent, bounds):
 DENSE = 1 << 31
 DENSE_Z = 1 << 30
 DENSE_ZF = 1 << 29   # header word 1 of a map (the halo mask): its local section is a dense uint16 index table
+WIDE_U16 = 1 << 28   # WIDE map with H[-1] < 65536: section offsets packed as uint16 (two per word)
 
 
 def dense_index(ent, tm, shift, z_fill=0):
@@ -354,8 +355,9 @@ def stream(E, sort=False, dense=None, brk=0, workers=8, pin_words=0):
                 if tb > stg_b:
                     stg_b = tb
                 assert tb <= TSB_BYTES, f"core {i} map {mid} tile {t}: aligned staging {tb} B > CB_TS {TSB_BYTES} B"
-            # section offsets: two uint16 a word, or (WIDE: a map may hold more than 65,536 entries on a core) one a word
-            L += [base, sum(1 << k for k, (_, nh) in enumerate(counts) if nh) | (DENSE if dn else 0) | ((DENSE_Z | (DENSE_ZF if dz_idx > 1023 else 0)) if (dn and dz) else 0) | ((n16_last if dn else 64) << 16)] + (H if wide else _half(H))
+            # section offsets: two uint16 a word whenever H[-1] < 65536 (WIDE_U16 marks packed uint16 on WIDE), else uint32
+            wide_u16 = wide and H[-1] < (1 << 16)
+            L += [base, sum(1 << k for k, (_, nh) in enumerate(counts) if nh) | (DENSE if dn else 0) | ((DENSE_Z | (DENSE_ZF if dz_idx > 1023 else 0)) if (dn and dz) else 0) | (WIDE_U16 if wide_u16 else 0) | ((n16_last if dn else 64) << 16)] + (_half(H) if (not wide or wide_u16) else H)
             if mid < nm:
                 loc_i.append(loc_tile[loc_tile > 0])
             stg = max(stg, int(per_tile.max()) if T else 0)
@@ -451,7 +453,7 @@ def _walk_stream(L, B, mid, nparts, T):
     base_raw, nh = int(L[q]), len(kinds) * tm + 1
     src_arr = L if (base_raw >> 31) else B
     base = base_raw & 0x7FFFFFFF
-    if _enc.WIDE:
+    if _enc.WIDE and not (int(L[q + 1]) & WIDE_U16):
         H = base + np.asarray(L[q + 2:q + 2 + nh], np.int64)
     else:
         w = np.asarray(L[q + 2:q + 2 + (nh + 1) // 2], np.int64)
