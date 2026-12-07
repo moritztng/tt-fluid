@@ -751,10 +751,19 @@ void kernel_main() {
         const DenseCtx dc = dense_kick(gs, ix, o, nN, nB, nU, nM, nP, hw1, last);
         return dense_finish(gs, ix, o, dc);
     };
-#if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && !defined(CFD_WIDE)
-    auto scatter5 = [&](const uint32_t* src_p, const uint32_t* xs_p, uint32_t n, uint32_t* out_p) -> bool {
+#endif
+#if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && (defined(CFD_DENSE) || defined(CFD_WIDE))
+    auto scatter5 = [&](const uint32_t* src_p, const uint32_t* xs_p, uint32_t n, uint32_t* out_p, bool tile_mode = false) -> bool {
         if (n < 32) {
-            if (n) scatter(src_p, xs_p, n, out_p);
+            if (n) {
+#ifdef CFD_WIDE
+                if (tile_mode) cfd_scatter8_tile_wide(src_p, xs_p, n, out_p);
+                else cfd_scatter8_wide(src_p, xs_p, n, out_p);
+#else
+                (void)tile_mode;
+                scatter(src_p, xs_p, n, out_p);
+#endif
+            }
             return true;
         }
         const uint32_t q5 = (n * 52429u) >> 18;
@@ -762,21 +771,105 @@ void kernel_main() {
         S[D_SRC] = reinterpret_cast<uint32_t>(src_p);
         S[D_IX] = reinterpret_cast<uint32_t>(xs_p);
         S[D_OUT] = reinterpret_cast<uint32_t>(out_p);
-        S[D_POFF] = 0x80000000u | oP | (q5 << 16);
-        S[D_MOFF] = 0x80000000u | oM | (q5 << 16);
-        S[M_N] = 0xc0000000u | oB | (q5 << 16);
-        S[T_N] = 0xc0000000u | oU | (q5 << 16);
+#ifdef CFD_WIDE
+        const uint32_t d_hi = tile_mode ? 0x80000000u : 0u;
+        const uint32_t bt_hi = tile_mode ? 0xc0000000u : 0x80000000u;
+#else
+        (void)tile_mode;
+        constexpr uint32_t d_hi = 0x80000000u;
+        constexpr uint32_t bt_hi = 0xc0000000u;
+#endif
+        S[D_POFF] = d_hi | oP | (q5 << 16);
+        S[D_MOFF] = d_hi | oM | (q5 << 16);
+        S[M_N] = bt_hi | oB | (q5 << 16);
+        S[T_N] = bt_hi | oU | (q5 << 16);
         asm volatile("" ::: "memory");
         S[D_PSEQ] = ++pseq;
         S[D_MSEQ] = ++mseq;
         S[M_SEQ] = ++bseq;
         S[T_SEQ] = ++tseq;
+#ifdef CFD_WIDE
+        if (tile_mode) cfd_scatter8_tile_wide(src_p, xs_p, oU, out_p);
+        else cfd_scatter8_wide(src_p, xs_p, oU, out_p);
+#else
         scatter(src_p, xs_p, oU, out_p);
+#endif
         invalidate_l1_cache();
         if (!WAIT_UNTIL(S[M_DONE] == bseq, 21)) return false;
         if (!WAIT_UNTIL(S[T_DONE] == tseq, 22)) return false;
         if (!WAIT_UNTIL(S[D_MDONE] == mseq, 23)) return false;
         if (!WAIT_UNTIL(S[D_PDONE] == pseq, 24)) return false;
+        return true;
+    };
+#ifdef CFD_WIDE
+    auto patch_s5 = [&](uint32_t d, const uint32_t* xs, uint32_t n, uint32_t* out) -> bool {
+        if ((d >> 28) == 0) return scatter5(A + d * 1024, xs, n, out, false);
+#ifdef CFD_TSORT
+        if constexpr (NGC != 0) {
+            uint32_t e = 0, dummy;
+            uint32_t pf_slot = 0xffffffffu, pf_t = 0;
+            const uint32_t gc_base = get_write_ptr(cb_gc);
+            while (e < n) {
+                const uint32_t tb = xs[e] & XT;
+                uint32_t cur_slot = 0xffffffffu;
+                const uint32_t* cp = nullptr;
+                if (pf_slot != 0xffffffffu) {
+#ifdef CFD_TRID
+                    tbar(TID_GC);
+#else
+                    noc_async_read_barrier();
+#endif
+                    gcd[pf_slot] = d;
+                    gct[pf_slot] = pf_t;
+                    ++gmiss;
+                    if constexpr (NGC > 8 && NGC <= 255) gidx[(pf_t ^ d ^ (d >> 7)) & 127u] = static_cast<uint8_t>(pf_slot);
+                    cur_slot = pf_slot;
+                    gld = d, glt = pf_t;
+                    glp = reinterpret_cast<volatile uint32_t*>(gc_base + pf_slot * 4096);
+                    cp = const_cast<const uint32_t*>(glp);
+                    pf_slot = 0xffffffffu;
+                } else {
+                    value(d, xs[e] & XI, reinterpret_cast<volatile uint32_t*>(&dummy));
+                    cp = const_cast<const uint32_t*>(glp);
+                    cur_slot = (reinterpret_cast<uint32_t>(cp) - gc_base) >> 12;
+                }
+                uint32_t e1 = e + 1;
+                while (e1 + 8 <= n && (xs[e1 + 7] & XT) == tb) e1 += 8;
+                while (e1 < n && (xs[e1] & XT) == tb) ++e1;
+                if (e1 < n && NGC >= 2) {
+                    const uint32_t t_nxt = (xs[e1] & XT) >> 10;
+                    uint32_t j = 0;
+                    if constexpr (NGC > 8 && NGC <= 255) {
+                        const uint32_t cand = gidx[(t_nxt ^ d ^ (d >> 7)) & 127u];
+                        if (cand < NGC && gcd[cand] == d && gct[cand] == t_nxt) j = cand;
+                        else while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
+                    } else {
+                        while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
+                    }
+                    if (j == NGC) {
+                        if (gcn == cur_slot) gcn = gcn + 1 == NGC ? 0 : gcn + 1;
+                        j = gcn;
+                        gcn = gcn + 1 == NGC ? 0 : gcn + 1;
+#ifdef CFD_TRID
+                        noc_async_read_set_trid(TID_GC);
+                        noc_async_read(dpage(d, t_nxt), gc_base + j * 4096, 4096);
+                        noc_async_read_set_trid(0);
+#else
+                        noc_async_read(dpage(d, t_nxt), gc_base + j * 4096, 4096);
+#endif
+                        pf_slot = j;
+                        pf_t = t_nxt;
+                    }
+                }
+                asm volatile("" ::: "memory");
+                if (!scatter5(cp, xs + e, e1 - e, out, true)) return false;
+                e = e1;
+            }
+            asm volatile("" ::: "memory");
+            return true;
+        }
+#endif
+        patch(d, xs, n, out);
         return true;
     };
 #endif
@@ -1115,15 +1208,20 @@ void kernel_main() {
 #endif
                         {
                         if (t + 1 < tm) load_tile(q0, 2 * nparts + 1, t + 1, (t + 1) & 1, tm);
-#if defined(CFD_DENSE) && defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && !defined(CFD_WIDE)
+#if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && (defined(CFD_DENSE) || defined(CFD_WIDE))
                         for (uint32_t k = 0; k < nparts && run; ++k) {
                             const uint32_t sd = parts[2 * k];
+#ifdef CFD_WIDE
+                            if (!patch_s5(sd, sp[2 * k], sn[2 * k], dt)) { run = false; break; }
+                            if ((sd >> 28) != 0) flush();
+#else
                             if ((sd >> 28) == 0) {
                                 if (!scatter5(A + sd * 1024, sp[2 * k], sn[2 * k], dt)) { run = false; break; }
                             } else {
                                 patch(sd, sp[2 * k], sn[2 * k], dt);
                                 flush();
                             }
+#endif
                             const uint32_t* h = hbuf(parts[2 * k + 1]);
                             if (!scatter5(h, sp[2 * k + 1], sn[2 * k + 1], dt)) { run = false; break; }
                         }
@@ -1635,7 +1733,7 @@ void kernel_main() {
                             // this very page in TWAIT(cb_in) and copies from inside that wait, vm_compute.cpp tsvc)
                             uint32_t nt = 0;
 #endif
-#if defined(CFD_DENSE) && defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_PSHARE) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && !defined(CFD_WIDE)
+#if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && ((defined(CFD_DENSE) && defined(CFD_PSHARE) && !defined(CFD_WIDE)) || defined(CFD_WIDE))
                             constexpr bool use_s5_stream = true;
 #else
                             constexpr bool use_s5_stream = false;
@@ -1731,12 +1829,16 @@ void kernel_main() {
                                     }
                                 } else
 #endif
-#if defined(CFD_DENSE) && defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_PSHARE) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && !defined(CFD_WIDE)
+#if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && ((defined(CFD_DENSE) && defined(CFD_PSHARE) && !defined(CFD_WIDE)) || defined(CFD_WIDE))
+#ifdef CFD_WIDE
+                                if (!patch_s5(sd, sp[2 * k], sn[2 * k], const_cast<uint32_t*>(pl))) { run = false; break; }
+#else
                                 if ((sd >> 28) == 0) {
                                     if (!scatter5(A + sd * 1024, sp[2 * k], sn[2 * k], const_cast<uint32_t*>(pl))) { run = false; break; }
                                 } else {
                                     patch(sd, sp[2 * k], sn[2 * k], const_cast<uint32_t*>(pl));
                                 }
+#endif
 #elif defined(CFD_BPATCH)
                                 patch(sd, sp[2 * k], nkeep[k], const_cast<uint32_t*>(pl));
 #else
@@ -1789,7 +1891,7 @@ void kernel_main() {
                                         scatter(h, sp[2 * k + 1], nh, const_cast<uint32_t*>(pl));
                                     }
                                 } else {
-#if defined(CFD_DENSE) && defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_PSHARE) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && !defined(CFD_WIDE)
+#if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && ((defined(CFD_DENSE) && defined(CFD_PSHARE) && !defined(CFD_WIDE)) || defined(CFD_WIDE))
                                     if (!scatter5(h, sp[2 * k + 1], sn[2 * k + 1], const_cast<uint32_t*>(pl))) { run = false; break; }
 #else
                                     scatter(h, sp[2 * k + 1], hkeep[k], const_cast<uint32_t*>(pl));
@@ -1802,8 +1904,8 @@ void kernel_main() {
                                 cyc[22] += get_timestamp_32b() - t1_, cnt[22] += sn[2 * k + 1];
 #endif
                             }
-#ifdef CFD_DENSE
-                            if (!run) break;   // the dense wait failed
+#if defined(CFD_DENSE) || (defined(CFD_WIDE) && defined(CFD_DMP))
+                            if (!run) break;   // the scatter5 / dense wait failed
 #endif
 #ifdef CFD_PROF
                             const uint32_t tz_ = get_timestamp_32b();

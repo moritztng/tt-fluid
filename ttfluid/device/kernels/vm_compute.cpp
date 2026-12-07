@@ -28,7 +28,7 @@
 #endif
 #if defined(CFD_TMBOX) && defined(TRISC_UNPACK)
 #include "vm_gather.h"
-#elif defined(CFD_DENSE) && ((defined(CFD_DMP_M) && defined(TRISC_MATH)) || (defined(CFD_DMP_P) && defined(TRISC_PACK)))
+#elif (defined(CFD_DENSE) || defined(CFD_WIDE)) && ((defined(CFD_DMP_M) && defined(TRISC_MATH)) || (defined(CFD_DMP_P) && defined(TRISC_PACK)))
 #include "vm_gather.h"
 #endif
 
@@ -36,7 +36,7 @@
 // Out-of-line UNPACK gather helper at -O3: TWAIT only checks the sequence word inline.
 static __attribute__((noinline, optimize("O3"))) void cfd_tsvc_run(volatile uint32_t* mb, uint32_t q) {
     const uint32_t nj = mb[8];
-#if defined(CFD_DENSE) && defined(CFD_DMP)
+#if (defined(CFD_DENSE) || defined(CFD_WIDE)) && defined(CFD_DMP)
     if (nj >> 31) {
         const volatile uint32_t* dmb = mb - 16;
         const uint32_t off = nj & 0xffffu, len = (nj >> 16) & 0x3fffu;
@@ -47,11 +47,22 @@ static __attribute__((noinline, optimize("O3"))) void cfd_tsvc_run(volatile uint
                          len,
                          reinterpret_cast<uint32_t*>(dmb[2]));
         else
-#endif
             cfd_gather16(reinterpret_cast<const uint32_t*>(dmb[0]),
                          reinterpret_cast<const uint16_t*>(dmb[1]) + off,
                          len,
                          reinterpret_cast<uint32_t*>(dmb[2]) + off);
+#else
+        if (nj & 0x40000000u)
+            cfd_scatter8_tile_wide(reinterpret_cast<const uint32_t*>(dmb[0]),
+                                   reinterpret_cast<const uint32_t*>(dmb[1]) + off,
+                                   len,
+                                   reinterpret_cast<uint32_t*>(dmb[2]));
+        else
+            cfd_scatter8_wide(reinterpret_cast<const uint32_t*>(dmb[0]),
+                              reinterpret_cast<const uint32_t*>(dmb[1]) + off,
+                              len,
+                              reinterpret_cast<uint32_t*>(dmb[2]));
+#endif
         asm volatile("" ::: "memory");
         mb[4] = q;
         return;
@@ -79,8 +90,8 @@ static __attribute__((noinline, optimize("O3"))) void cfd_tsvc_run(volatile uint
 }
 #endif
 
-#if defined(CFD_DENSE) && ((defined(CFD_DMP_M) && defined(TRISC_MATH)) || (defined(CFD_DMP_P) && defined(TRISC_PACK)))
-// Dense-only helper for MATH (trisc1) and PACK (trisc2) on the 64-B DMB mailbox below TMB.
+#if (defined(CFD_DENSE) || defined(CFD_WIDE)) && ((defined(CFD_DMP_M) && defined(TRISC_MATH)) || (defined(CFD_DMP_P) && defined(TRISC_PACK)))
+// DMB helper for MATH (trisc1) and PACK (trisc2) on the 64-B mailbox below TMB.
 static __attribute__((noinline, optimize("O3"))) void cfd_dsvc_run(
     volatile uint32_t* dmb, uint32_t off_idx, uint32_t done_idx, uint32_t q) {
     const uint32_t spec = dmb[off_idx];
@@ -94,11 +105,22 @@ static __attribute__((noinline, optimize("O3"))) void cfd_dsvc_run(
                          len,
                          reinterpret_cast<uint32_t*>(dmb[2]));
         else
-#endif
             cfd_gather16(reinterpret_cast<const uint32_t*>(dmb[0]),
                          reinterpret_cast<const uint16_t*>(dmb[1]) + off,
                          len,
                          reinterpret_cast<uint32_t*>(dmb[2]) + off);
+#else
+        if (spec >> 31)
+            cfd_scatter8_tile_wide(reinterpret_cast<const uint32_t*>(dmb[0]),
+                                   reinterpret_cast<const uint32_t*>(dmb[1]) + off,
+                                   len,
+                                   reinterpret_cast<uint32_t*>(dmb[2]));
+        else
+            cfd_scatter8_wide(reinterpret_cast<const uint32_t*>(dmb[0]),
+                              reinterpret_cast<const uint32_t*>(dmb[1]) + off,
+                              len,
+                              reinterpret_cast<uint32_t*>(dmb[2]));
+#endif
     }
     asm volatile("" ::: "memory");
     dmb[done_idx] = q;
