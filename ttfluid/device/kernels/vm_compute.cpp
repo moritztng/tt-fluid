@@ -164,7 +164,7 @@ enum : uint32_t {
     C_END = 0, C_ACQ, C_COMMIT, C_REL, C_LD, C_ST, C_FILL, C_RVF,
     C_ADD, C_SUB, C_MUL, C_DIV, C_MAX, C_MIN, C_WHERE, C_CPD,
     C_NEG, C_ABS, C_SQRT, C_TANH, C_LOG, C_EXP, C_GTZ, C_GEZ, C_LTZ, C_LEZ, C_EQZ, C_NEZ,
-    C_FOLD, C_TOK, C_SIGB, C_SIGN, C_WAITB, C_WAITN, C_JMP, C_BRT, C_LDS, C_TBEG, C_TEND, C_LDR, C_STW, C_MAD, C_MSB, C_LDRH, C_STWH, C_PH, C_LDK, C_TBEGM, C_BSUM, C_ALD, C_CSTR, C_CST, C_STR
+    C_FOLD, C_TOK, C_SIGB, C_SIGN, C_WAITB, C_WAITN, C_JMP, C_BRT, C_LDS, C_TBEG, C_TEND, C_LDR, C_STW, C_MAD, C_MSB, C_LDRH, C_STWH, C_PH, C_LDK, C_TBEGM, C_BSUM, C_ALD, C_CSTR, C_CST, C_STR, C_ALDR, C_CSTWR, C_AFILL, C_ABSUM
 };
 constexpr uint32_t TILE = 0x80;   // op bit: the tile operand is offset by the tile loop counter
 
@@ -638,7 +638,7 @@ template <typename Ptr> static inline bool cfd_slot_dead(Ptr P, uint32_t mask, u
         } else if (mop == C_FILL || mop == C_LDS) {
             if (((mw >> 8) & 0xfu) == slot) return true;
             pk += 2u;
-        } else if (mop == C_CSTR) {
+        } else if (mop == C_CSTR || mop == C_CSTWR) {
             return ((mw >> 8) & 0xfu) != slot;
         } else if (mop == C_COMMIT || mop == C_CST) {
             if (mop == C_CST && (((mw >> 8) & 0xfu) == slot)) return false;
@@ -917,7 +917,7 @@ void kernel_main() {
     init_sfpu(cb_v, cb_v);
     if constexpr (CR == 0) cb_wait_front(cb_code, 1);
     cb_wait_front(cb_v, nv);
-    const auto* P = reinterpret_cast<std::conditional_t<CR == 0, const uint32_t*, const volatile uint32_t*>>(get_tile_address(cb_code, 0));
+    const uint32_t* P = reinterpret_cast<const uint32_t*>(get_tile_address(cb_code, 0));
     volatile uint32_t* sw = reinterpret_cast<volatile uint32_t*>(get_tile_address(cb_sync, 0));
     uint32_t hi = 0, rel = 0;   // paged: pages acquired (virtual pc below hi * PW is readable), pages released
     volatile uint32_t* hw = reinterpret_cast<volatile uint32_t*>(get_tile_address(cb_hdr, 0));
@@ -1138,6 +1138,7 @@ void kernel_main() {
                         PSVC();
                     }
                 }));
+                asm volatile("" ::: "memory");
                 ++hi;
                 const uint32_t r = (tl < tn) ? tpc / PW : hi - 1;   // an open tile loop keeps its body
                 if (r > rel) {
@@ -1207,6 +1208,9 @@ void kernel_main() {
 #endif
                 break;
             }
+            case C_ABSUM:
+                tile_regs_acquire();
+                [[fallthrough]];
             case C_BSUM: {
                 const uint32_t arg = CW(pc);
                 ++pc;
@@ -1312,6 +1316,9 @@ void kernel_main() {
             }
             [[fallthrough]];
 #endif
+            case C_ALDR:
+                tile_regs_acquire();
+                [[fallthrough]];
             case C_LDR: {   // next reader page; the tile starts ph 16-B units in (the DRAM source's 32-B phase)
                 const uint32_t ph =
 #ifdef CFD_KFOLD
@@ -1360,11 +1367,30 @@ void kernel_main() {
                 cb_push_back(cb_out, 1);
                 break;
 #endif
+            case C_CSTWR:
+                tile_regs_commit();
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
+                UNPACK((unp_dest_off ^= DEST_REGISTER_HALF_SIZE));
+#endif
+                tile_regs_wait();
+                [[fallthrough]];
             case C_STW:
                 PWAIT(cb_out);
                 cb_reserve_back(cb_out, 1);
                 pack_tile(a, cb_out);
                 cb_push_back(cb_out, 1);
+                if (op == C_CSTWR) {
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
+                    PACK(({
+                        TTI_STALLWAIT(p_stall::STALL_SYNC, p_stall::PACK);
+                        t6_semaphore_get<p_stall::NONE>(semaphore::MATH_PACK);
+                        flip_packer_dest_offset_id();
+                        select_packer_dest_registers<DST_SYNC_MODE>();
+                    }));
+#else
+                    tile_regs_release();
+#endif
+                }
                 break;
             case C_PH:
 #ifdef CFD_PHASE
@@ -1413,6 +1439,9 @@ void kernel_main() {
                 if (tl < tn) pc = tpc;
                 else S_CLR();
                 break;
+            case C_AFILL:
+                tile_regs_acquire();
+                [[fallthrough]];
             case C_FILL: {
                 const uint32_t imm = CW(pc);
                 ++pc;
