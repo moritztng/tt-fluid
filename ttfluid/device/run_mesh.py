@@ -1002,8 +1002,7 @@ if IMG is not None and not a.l1_check:
     # constants and homes are mostly zero pages: the host writes the pages that hold a value, the chips lay the array.
     # CFD_IMG_STAGE_MB: the most the host stages of an array at a time, over all chips (two such parts are alive)
     staged = {name: image_dev.Staged(DEVBLK, *filled(name), lambda k, name=name: image_dev.chip_pages(IMG, k, P, name, STATE),
-                                     int(os.environ.get("CFD_IMG_STAGE_MB", 1536)) << 20,
-                                     dense_fill=(name == "consts"))
+                                     int(os.environ.get("CFD_IMG_STAGE_MB", 1536)) << 20)
               for name in ("consts", "home")}
 
     def with_state():   # read start state and build arena; defer Ahead(home) until after torch/ttnn import to avoid GIL/page-fault contention

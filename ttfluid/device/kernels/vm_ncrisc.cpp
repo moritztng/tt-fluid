@@ -165,8 +165,10 @@ void kernel_main() {
     constexpr uint32_t xg = a_ncode.next_compile_time_args_offset() + 1;
     constexpr uint32_t cb_gc = get_compile_time_arg_val(xg), NGC = get_compile_time_arg_val(xg + 1);
 #ifdef CFD_NT
-    constexpr bool GC_DM = (NGC >= CFD_NT);
+    constexpr uint32_t GC_NT = CFD_NT;
+    constexpr bool GC_DM = (NGC >= GC_NT);
 #else
+    constexpr uint32_t GC_NT = 0;
     constexpr bool GC_DM = false;
 #endif
     uint32_t gcd[NGC ? NGC : 1], gct[NGC && !GC_DM ? NGC : 1], gcn = 0, gmiss = 0;
@@ -912,7 +914,7 @@ void kernel_main() {
 #endif
                         gcd[t_cur] = d;
                         ++gmiss;
-                        if (++gc_cnt == CFD_NT) gc_full_d = d;
+                        if (++gc_cnt == GC_NT) gc_full_d = d;
                         issued = true;
                     }
                     uint32_t e1 = e + 1;

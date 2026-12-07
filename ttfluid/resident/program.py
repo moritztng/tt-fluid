@@ -444,13 +444,18 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     OUTER, END = tr.new_label(), tr.new_label()
     one = T(tr, SCALAR, np.array(tr.imm(1.0), object))
     IT = krylov.Var(one * 0.0)
-    if amg_lag > 1 and amg_owner is not None and amg_kind == "sa":
+    if amg_lag > 1 and amg_owner is not None and amg_kind in ("sa", "matched"):
         # lagged Galerkin (krylov.amg_pcg): solve counter and the coarse operators' registers, zero until the first
         # solve computes them
         z = lambda sp, shape=(): T(tr, sp, _zfill(tr, sp, shape))
         store = []
         for L in tops.amg_levels:
-            offs = [z(g) for g in L.gspaces] if L.gspaces else [z(L.space, (L.S,))]
+            if getattr(L, "gchunks", None):
+                offs = [z(g) for g, _, _, _ in L.gchunks]
+            elif getattr(L, "gspaces", None):
+                offs = [z(g) for g in L.gspaces]
+            else:
+                offs = [z(L.space, (L.S,))]
             store.append((krylov.Var(z(L.space)), [krylov.Var(o) for o in offs]))
         # the counter starts at -warm: the first warm + 1 solves all recompute (the transient), then one in amg_lag
         tops.amg_levels.lag = (amg_lag, krylov.Var(one * float(-amg_lag_warm)), store)
