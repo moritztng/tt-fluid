@@ -546,6 +546,10 @@ void kernel_main() {
     // B-patch mailbox (the last 256 B of cb_sync, past every sync word): NCRISC posts the upper parts of a patched page's L1-source residue sections
     // (src, entries, n, page) and bumps SEQ; BRISC scatters them from inside its waits and answers DONE = SEQ
     constexpr uint32_t MB = SYNCB / 4 - 64;
+    constexpr uint32_t GDMB = SYNCB / 4 - 144;
+    constexpr uint32_t G_VER = GDMB + 3;
+    constexpr uint32_t glog_idx[4] = {GDMB + 7, GDMB + 11, GDMB + 14, GDMB + 15};
+    uint32_t gver = 0;
     static_assert((K > 1 ? MESH_END : 4096u) <= 4 * MB, "B-patch mailbox past every sync word");
     CfdBCtx ctx{S, hdr, limit, sync, xy0, core, P, 0, MB, 0};
 #else
@@ -1458,6 +1462,14 @@ void kernel_main() {
                     nsink += k;
                 }
                 if (rem && run && !wbar(29)) run = false;
+                if (rem && run) {
+                    for (uint32_t j = 0; j < n; ++j) {
+                        S[glog_idx[gver & 3u]] = dsc[j] & 0x3ffffffu;
+                        ++gver;
+                    }
+                    asm volatile("" ::: "memory");
+                    S[G_VER] = gver;
+                }
                 break;
             }
 #if !defined(CFD_MESH) || defined(CFD_BSCAL)   // outlined in cfd_bscal (-Os) so --bscal 1 fits the kernel config buffer
