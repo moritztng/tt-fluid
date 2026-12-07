@@ -88,6 +88,8 @@ def test_no_em_dashes_in_wave8_files():
         "ttfluid/device/kernels/vm_compute.cpp",
         "ttfluid/device/kernels/vm_brisc.cpp",
         "ttfluid/device/run_mesh.py",
+        "ttfluid/device/fast_ttnn.py",
+        "ttfluid/lower/image_dev.py",
         "ttfluid/resident/encode.py",
         "ttfluid/resident/machine.py",
         "ttfluid/solver/inter.py",
@@ -96,3 +98,25 @@ def test_no_em_dashes_in_wave8_files():
     ]:
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert "\u2014" not in text, f"em dash found in {rel}"
+
+
+def test_fast_ttnn_loads_without_torch():
+    """fast_ttnn loads _ttnn directly without importing torch when ttnn is installed."""
+    import importlib.util
+    import subprocess
+    import sys
+
+    if importlib.util.find_spec("ttnn") is None:
+        return
+    out = subprocess.check_output(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from ttfluid.device import fast_ttnn; ns = fast_ttnn.load(); "
+            "assert getattr(ns, '_fast', False); assert 'torch' not in sys.modules; "
+            "assert all(hasattr(ns, k) for k in fast_ttnn._REQUIRED); print('OK')",
+        ],
+        cwd=str(ROOT),
+        text=True,
+    )
+    assert "OK" in out
