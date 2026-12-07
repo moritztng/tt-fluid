@@ -1222,8 +1222,8 @@ if a.gcache < 0:   # at T 39 a 6-tile cache re-read each U-solve source ~30 time
     else:
         a.gcache = max(0, min(m.T + 1, (L1_CB - sum(c.total_size for c in cbs)) // 4096))
     if a.ring == 0 and m.ndram and a.arch in ("bh", "bh12"):
-        # Grow RING up to 8 using spare L1 headroom (keeping at least min(4, T+1) gcache slots when gcache > 0).
-        _min_gc = min(4, m.T + 1) if a.gcache > 0 else 0
+        # Grow RING up to 8 using spare L1 headroom (on WIDE keep full T+1 gcache before growing ring).
+        _min_gc = (m.T + 1 if ttfluid.resident.encode.WIDE else min(4, m.T + 1)) if a.gcache > 0 else 0
         _base = sum(c.total_size for c in cbs) - RING * (4096 + DA + 4096)
         _step = 4096 + DA + 4096
         _max_r = min(8, (L1_CB - _base - (_min_gc * 4096 if _min_gc else 64)) // _step)
