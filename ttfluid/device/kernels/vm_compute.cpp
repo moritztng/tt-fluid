@@ -1470,33 +1470,12 @@ void kernel_main() {
             case C_ADD: MATH(({ SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st)); cfd_sfpu_bin(0u, a, b, c, sfpu_st); })); break;
             case C_SUB: MATH(({ SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st)); cfd_sfpu_bin(1u, a, b, c, sfpu_st); })); break;
             case C_MUL:
-                MATH(({
-                    SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st));
-                    bool fused = false;
-#ifndef CFD_TRACE
-                    const uint32_t plim = CR ? (hi * PW) : 0xffffffffu;
-                    if (pc < plim) {
-                        const uint32_t nw = CW(pc);
-                        if ((nw & 0x7fu) == C_ADD) {
-                            const uint32_t na = (nw >> 8) & 0xfu, nb = (nw >> 12) & 0xfu, nc = (nw >> 16) & 0xfu;
-                            if (na == a && ((nb == a && nc != a) || (nc == a && nb != a)) && (a == b || a == c)) {
-                                cfd_sfpu_mul_add((a == c) ? b : c, a, (nb == a) ? nc : nb, true, sfpu_st);
-                                ++pc;
-                                ++nops;
-                                fused = true;
-                            } else if (na != a && ((nb == na && nc == a) || (nc == na && nb == a)) &&
-                                       cfd_slot_dead(P, CR ? (CR * PW - 1u) : 0u, pc + 1u, plim, a)) {
-                                cfd_sfpu_mul_add(b, c, na, false, sfpu_st);
-                                ++pc;
-                                ++nops;
-                                fused = true;
-                            }
-                        }
-                    }
+#ifdef CFD_FAST_SFPU
+                MATH(({ SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st)); cfd_sfpu_bin(2u, a, b, c, sfpu_st); }));
+#else
+                SFI(C_MUL, mul_binary_tile_init());
+                mul_binary_tile(b, c, a);
 #endif
-                    if (!fused) cfd_sfpu_bin(2u, a, b, c, sfpu_st);
-                }));
-               
                 break;
             case C_CPD:
                 MATH(({
@@ -1550,7 +1529,23 @@ void kernel_main() {
             case C_MAX:
             case C_MIN:
 #endif
+#ifdef CFD_FAST_SFPU
             case C_MAD:
+                MATH(({
+                    if (a == d) {
+                        SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st));
+                        cfd_sfpu_mul_add(b, c, d, false, sfpu_st);
+                    } else if (a == c) {
+                        SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st));
+                        cfd_sfpu_mul_add(b, a, d, true, sfpu_st);
+                    } else {
+                        cfd_sfpu_cold(op, a, b, c, d, si);
+                    }
+                }));
+                break;
+#else
+            case C_MAD:
+#endif
             case C_MSB:
             case C_SQRT:
             case C_TANH:
