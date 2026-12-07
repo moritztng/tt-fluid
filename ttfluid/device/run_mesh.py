@@ -1153,7 +1153,7 @@ def _parse_share(s, name):
     return v
 if a.dshare == "auto":
     if a.arch in ("bh", "bh12") and a.tabstream and a.tabdense and not ttfluid.resident.encode.WIDE and _auto_gshare and not a.tpat:
-        dshare = (13, 13, 13, 12, 13)
+        dshare = (11, 12, 13, 14, 14)
         print("--dshare auto: %s" % ",".join(map(str, dshare)), flush=True)
     else:
         dshare = None
