@@ -108,6 +108,8 @@ class DevSim:
         self.seen = {i: 0 for i in range(P)}
         q = {(i, k): 0 for i in range(P) for k in ("cb", "bc", "cn", "nc", "bn", "nb", "rin", "rout")}
         self.prog = {}      # (core, agent) -> pages done in the current N_STREAM / B_SINK
+        self.swn_sent = set()   # agents that sent C_SIGN and are waiting for C_WAITN in a fused op
+        self.stw_done = set()   # agents that pushed rout in C_CSTWR and are waiting on fused C_SIGN/C_WAITN
         hcntB = np.zeros((P, NH), int)
         hcntN = np.zeros((P, NH), int)
         credit = np.zeros((P, NH), int)
@@ -204,17 +206,40 @@ class DevSim:
         if a == "c":
             if op == E.C_END:
                 return "end"
-            if op == E.C_FILL:
+            if op in (E.C_FILL, E.C_AFILL, E.C_BSUM, E.C_ABSUM):
                 pcs[ag] = pc + 2
-            elif op in (E.C_LD, E.C_ST, E.C_RVF):
+            elif op in (E.C_LD, E.C_ALD, E.C_ST, E.C_CST, E.C_RVF):
+                pcs[ag] = pc + 1
+            elif op in (E.C_CSTR, E.C_STR):
+                b = (w >> 12) & 0xf
+                if b == 2:
+                    if not put("cn"):
+                        return None
+                elif b == 3:
+                    if ag not in self.swn_sent:
+                        if not put("cn"):
+                            return None
+                        self.swn_sent.add(ag)
+                    if not take("nc"):
+                        return None
+                    self.swn_sent.discard(ag)
                 pcs[ag] = pc + 1
             elif op == E.C_SIGB:
                 if not put("cb"):
                     return None
                 pcs[ag] = pc + 1
             elif op == E.C_SIGN:
-                if not put("cn"):
-                    return None
+                if f0 in (1, 2):
+                    if ag not in self.swn_sent:
+                        if not put("cn"):
+                            return None
+                        self.swn_sent.add(ag)
+                    if not take("nc"):
+                        return None
+                    self.swn_sent.discard(ag)
+                else:
+                    if not put("cn"):
+                        return None
                 pcs[ag] = pc + 1
             elif op == E.C_WAITB:
                 if not take("bc"):
@@ -230,7 +255,7 @@ class DevSim:
                 pcs[ag] = int(S[pc + 2]) if self._branch(ag, bri, f0) else pc + 3
             elif op == E.C_LDS:
                 pcs[ag] = pc + 2
-            elif op in (E.C_LDR, E.C_LDRH):
+            elif op in (E.C_LDR, E.C_ALDR, E.C_LDRH):
                 if q[(i, "rin")] == 0:
                     return None
                 q[(i, "rin")] -= 1
@@ -246,6 +271,26 @@ class DevSim:
                 if q[(i, "rout")] >= self.ring:
                     return None
                 q[(i, "rout")] += 1
+                pcs[ag] = pc + 1
+            elif op == E.C_CSTWR:
+                if ag not in self.stw_done:
+                    if q[(i, "rout")] >= self.ring:
+                        return None
+                    q[(i, "rout")] += 1
+                    self.stw_done.add(ag)
+                b = (w >> 12) & 0xf
+                if b == 2:
+                    if not put("cn"):
+                        return None
+                elif b == 3:
+                    if ag not in self.swn_sent:
+                        if not put("cn"):
+                            return None
+                        self.swn_sent.add(ag)
+                    if not take("nc"):
+                        return None
+                    self.swn_sent.discard(ag)
+                self.stw_done.discard(ag)
                 pcs[ag] = pc + 1
             elif op == E.C_TBEG:
                 self.tloop[ag] = [(w >> 8) & 0xff, w >> 16, pc + 1, 0]

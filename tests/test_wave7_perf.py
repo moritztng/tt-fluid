@@ -33,10 +33,10 @@ def test_vm_brisc_k1_bred_fastpath():
 def test_vm_ncrisc_5risc_halo_scatter():
     """Wave-7 vm_ncrisc.cpp parallelizes dense N_GATHER and N_STREAM halo scatters across up to 5 RISCs."""
     src = (ROOT / "ttfluid" / "device" / "kernels" / "vm_ncrisc.cpp").read_text()
-    assert "const uint32_t q5 = nh / 5;" in src
-    assert "S[D_POFF] = 0x80000000u | hP | (q5 << 16);" in src
-    assert "S[D_MOFF] = 0x80000000u | hM | (q5 << 16);" in src
-    assert "hkeep[k] = hh;" in src
+    assert "const uint32_t q5 = (n * 52429u) >> 18;" in src
+    assert "S[D_POFF] = 0x80000000u | oP | (q5 << 16);" in src
+    assert "S[D_MOFF] = 0x80000000u | oM | (q5 << 16);" in src
+    assert "scatter5(" in src
 
 
 def test_run_mesh_auto_ring_sizing():
