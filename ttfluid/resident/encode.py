@@ -566,7 +566,8 @@ class Encoded:
 
         _sp_max = {k: (int(v.max()) if len(v) else 0) for k, v in m.lay.lane.items()} if hasattr(m, "lay") and hasattr(m.lay, "lane") else {}
         _fold_set = set(getattr(m, "fold", ()))
-        _fold_max = ((m.chip_cores - 1) if (m.red2 and m.P // m.chip_cores <= 256) else (m.P - 1))
+        _cc = getattr(m.maps, "group", None) if hasattr(m, "maps") else None
+        _fold_max = (max(_cc, m.P // _cc) - 1) if (m.red2 and _cc) else (m.P - 1)
         _pre_set = set(getattr(m, "pre", ()))
         def _reg_max_lane(r):
             if r == "__anchor__":

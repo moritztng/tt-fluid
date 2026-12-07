@@ -74,6 +74,18 @@ def test_fold_constants_algebraic_and_zero_state():
     assert any(ins[0] == "copy" and ins[1] == 8 for ins in out)
 
 
+def test_fold_constants_preserves_self_sub_for_nan_guard():
+    """fold_constants must not fold sub(x, x) -> 0.0 because program.py uses (v - v) != 0.0 for NaN exit."""
+    space = [SCALAR, SCALAR]
+    code = [
+        ("state", 0, np.array([1.0], dtype=np.float32)),
+        ("ew", 1, "sub", 0, 0),
+        ("out", "chk", 1),
+    ]
+    out = fold_constants(code, space, np.float32)
+    assert any(ins[0] == "ew" and ins[2] == "sub" and ins[3] == 0 and ins[4] == 0 for ins in out)
+
+
 def test_mules_limit_ell_fused_apply_and_zero_spill():
     """Wave-8 mules_limit_ell supports zero-spill inner device loop and fused MULESCorr flux/div apply."""
     src = (ROOT / "ttfluid" / "solver" / "inter.py").read_text()
