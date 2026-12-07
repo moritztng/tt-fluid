@@ -596,6 +596,31 @@ class Encoded:
                 return False
             return all(_reg_max_lane(r) < 256 for r in rds)
 
+
+        def _slot_dead(uops_, start, sts, slot):
+            for u in uops_[start:]:
+                k = u[0]
+                if k in ("ld", "lds", "ldr", "fill", "rvf"):
+                    if u[1] == slot: return True
+                elif k == "cpd":
+                    if u[2] == slot: return False
+                    if u[1] == slot: return True
+                elif k == "op":
+                    if u[1] == "where":
+                        if slot in (u[3], u[4], u[5]): return False
+                        if u[2] == slot: return True
+                    elif u[1] in ("mad", "msb"):
+                        if slot in (u[3], u[4], u[5]): return False
+                        if u[2] == slot: return True
+                    else:
+                        if slot in (u[3], u[4]): return False
+                        if u[2] == slot: return True
+                elif k in ("un", "fold"):
+                    if u[1] == slot: return False
+                else:
+                    return False
+            return all(s != slot for s, _ in sts)
+
         def body(ins):
             _fnf1 = 0x1000 if _fold_is_nf1(ins) else 0
             uops_ = ins[1]
@@ -636,6 +661,20 @@ class Encoded:
                 if need_acq:
                     c(W(C_ACQ))
                     need_acq = False
+                if (u[0] == "op" and u[1] == "mul" and ui_ + 1 < len(uops_)
+                        and uops_[ui_ + 1][0] == "op" and uops_[ui_ + 1][1] == "add"):
+                    _, _, ma, mb, mc = u
+                    _, _, na, nb, nc = uops_[ui_ + 1]
+                    if na == ma and ((nb == ma and nc != ma) or (nc == ma and nb != ma)) and (ma == mb or ma == mc):
+                        x_ = mb if ma == mc else mc
+                        d_ = nc if nb == ma else nb
+                        c(W(C_MAD, ma, x_, ma, d_))
+                        ui_ += 2
+                        continue
+                    elif na != ma and ((nb == na and nc == ma) or (nc == na and nb == ma)) and _slot_dead(uops_, ui_ + 2, ins[2], ma):
+                        c(W(C_MAD, na, mb, mc, na))
+                        ui_ += 2
+                        continue
                 ui_ += 1
                 k = u[0]
                 if k == "ld":
