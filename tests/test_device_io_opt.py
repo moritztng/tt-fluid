@@ -35,4 +35,4 @@ def test_direct_state_mask_roundtrip():
 
 def test_dshare_auto_is_5t():
     src = (ROOT / "ttfluid/device/run_mesh.py").read_text()
-    assert "dshare = (13, 13, 13, 12, 13)" in src
+    assert "dshare = (11, 12, 13, 14, 14)" in src

@@ -710,7 +710,7 @@ else:
                         a.page *= 2
                     LOWER["page"] = a.page   # the images carry the ring they need
                     print("l1 auto: --page raised to %d (a tile loop spans %d code pages)" % (a.page, E.loop_pages), flush=True)
-                elif a.page > 8 and E.loop_pages < a.page // 2:
+                elif a.l1_bytes >= 1_000_000 and a.page > 8 and E.loop_pages < a.page // 2:
                     while a.page > 8 and E.loop_pages < a.page // 2:
                         a.page //= 2
                     LOWER["page"] = a.page
