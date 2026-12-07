@@ -1003,8 +1003,8 @@ if IMG is not None and not a.l1_check:
     ahead = dict(consts=image_dev.Ahead(staged["consts"]), state=early.submit(with_state))
     early.shutdown(wait=False)
 stamp("host tables built")
-import torch  # noqa: E402
-import ttnn  # noqa: E402
+from ttfluid.device import fast_ttnn  # noqa: E402
+ttnn = fast_ttnn.load()
 
 umd = [int(x) for x in os.environ["TT_VISIBLE_DEVICES"].split(",")]
 assert len(umd) == K
@@ -1078,13 +1078,13 @@ shard = ttnn.ShardTensorToMesh(md, dim=0)
 def to_dev(arr):   # (K * rows, words) in block order: block k's rows land on the device that runs block k
     arr = np.ascontiguousarray(arr)
     arr = arr.reshape(K, -1, *arr.shape[1:])[DEVBLK].reshape(arr.shape)
-    return ttnn.from_torch(torch.from_numpy(np.ascontiguousarray(arr).view(np.int32)), dtype=ttnn.uint32,
+    return ttnn.from_numpy(np.ascontiguousarray(arr).view(np.uint32), dtype=ttnn.uint32,
                            layout=ttnn.ROW_MAJOR_LAYOUT, device=md, memory_config=ttnn.DRAM_MEMORY_CONFIG,
                            mesh_mapper=shard)
 
 
 def from_dev(t, dt):   # back to block order
-    x = ttnn.to_torch(t, mesh_composer=ttnn.ConcatMeshToTensor(md, dim=0)).numpy().view(dt)
+    x = ttnn.to_numpy(t, mesh_composer=ttnn.ConcatMeshToTensor(md, dim=0)).view(dt)
     return x.reshape(K, -1, *x.shape[1:])[list(place)].reshape(x.shape)
 
 
@@ -1617,7 +1617,7 @@ def report_copies(rr, snap, done, pr, wall, clk):
     rd = lambda t: ttnn.from_device(t, queue_id=Q1)
     o = mesh_np(t_o, np.uint32).reshape(K * P, -1)   # already on the host
     hist = mesh_np(rd(t_h), np.uint32)
-    hp = [ttnn.to_torch(rd(t), mesh_composer=ttnn.ConcatMeshToTensor(md, dim=0)).numpy().view(np.uint32) for t in pages]
+    hp = [ttnn.to_numpy(rd(t), mesh_composer=ttnn.ConcatMeshToTensor(md, dim=0)).view(np.uint32) for t in pages]
     for t in (t_h, *pages):
         ttnn.deallocate(t)
     stamp("case %d: outputs read on CQ 1" % rr)
@@ -1629,7 +1629,7 @@ def report_copies(rr, snap, done, pr, wall, clk):
 
 
 def mesh_np(h, dt):   # a multi-device HOST tensor back in block order (from_dev without the device read)
-    x = ttnn.to_torch(h, mesh_composer=ttnn.ConcatMeshToTensor(md, dim=0)).numpy().view(dt)
+    x = ttnn.to_numpy(h, mesh_composer=ttnn.ConcatMeshToTensor(md, dim=0)).view(dt)
     return x.reshape(K, -1, *x.shape[1:])[list(place)].reshape(x.shape)
 
 

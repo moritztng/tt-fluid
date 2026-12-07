@@ -348,13 +348,18 @@ def carry_arena(img, k, P, a_out):
     return ar
 
 
+def _ttnn():
+    from ttfluid.device import fast_ttnn
+    return fast_ttnn.load()
+
+
 def upload(md, K, DEVBLK, shape, fill, name=None, host=None, out=None):
     """A (K * rows, words) uint32 mesh tensor whose device d holds the array fill(DEVBLK[d], out) writes into its zeroed
     (rows, words) buffer out, all shards written in one copy. host: a call that gives host_shards(...) of this array,
     built ahead (a future's result, or a buffer of Ahead). out: reuse an existing device tensor in place. With
     CFD_UPLOAD_PROFILE set and a name, prints where the upload's wall clock went: waiting for the host buffer (image
     read, state overlay) against the write to the chips, which is synchronized so the split is the device's."""
-    import ttnn
+    ttnn = _ttnn()
     prof = name and os.environ.get("CFD_UPLOAD_PROFILE")
     t0 = time.time()
     box = host() if host is not None else host_shards(md, K, DEVBLK, shape, fill)
@@ -390,7 +395,7 @@ def workers(md, cells, grid, cores, DEVBLK, source, ct, tensors, out, common, ar
     Worker w (core w // 2, processor w % 2) on the chip of block k gets the runtime args args(k)[w] and an L1 buffer
     of l1 bytes; the compile-time args are [that buffer] + ct + the accessors of `tensors`, the common args the
     tensors' addresses + common. out: the tensor the program writes. cells[d]: device d's mesh coordinate."""
-    import ttnn
+    ttnn = _ttnn()
     acc = [a for x in tensors for a in ttnn.TensorAccessorArgs(x).get_compile_time_args()]
     mpd = ttnn.MeshProgramDescriptor()
     for d, rc in enumerate(cells):
@@ -427,8 +432,7 @@ def upload_placed(md, cells, grid, cores, DEVBLK, sg, name=None, ahead=None, out
     carries a fifth of the bytes (zeros cost it what data costs) and the host never holds the zero pages. Not
     sparse: a plain upload. cells[d]: device d's mesh coordinate; ahead: the Ahead of sg, started earlier; out: reuse
     an existing device tensor in place (keeping its buffer address unchanged across --cases / --runs)."""
-    import torch
-    import ttnn
+    ttnn = _ttnn()
     K, W = len(DEVBLK), 2 * len(cores)
     prof = name and os.environ.get("CFD_UPLOAD_PROFILE")
     ahead = ahead or Ahead(sg)
@@ -466,7 +470,7 @@ def upload_placed(md, cells, grid, cores, DEVBLK, sg, name=None, ahead=None, out
         work = works[j]
         for d, k in enumerate(DEVBLK):
             map_buf[d * W:(d + 1) * W] = work[k][0]
-        h_map = ttnn.from_torch(torch.from_numpy(map_buf.view(np.int32)), dtype=ttnn.int32,
+        h_map = ttnn.from_numpy(map_buf.view(np.int32), dtype=ttnn.int32,
                                 layout=ttnn.ROW_MAJOR_LAYOUT, mesh_mapper=ttnn.ShardTensorToMesh(md, dim=0))
         ttnn.copy_host_to_device_tensor(h_map, t_map)
         del h_map
@@ -510,18 +514,17 @@ def host_shards(md, K, DEVBLK, shape, fill, buf=None):
     also sidesteps copy_host_to_device_tensor into a get_device_tensors() view, which writes EVERY device (ttnn 0.68:
     all 8 chips read back the last chip's data). A list, so that upload can take the tensor out of a future's result
     and the buffer is freed when the write is done."""
-    import torch
-    import ttnn
+    ttnn = _ttnn()
     buf = host_buffer(K, DEVBLK, shape, fill) if buf is None else buf
     # tagged int32, not uint32: the same bytes, and the program reads the buffer as raw words either way
-    h = ttnn.from_torch(torch.from_numpy(buf.view(np.int32)), dtype=ttnn.int32, layout=ttnn.ROW_MAJOR_LAYOUT,
+    h = ttnn.from_numpy(buf.view(np.int32), dtype=ttnn.int32, layout=ttnn.ROW_MAJOR_LAYOUT,
                         mesh_mapper=ttnn.ShardTensorToMesh(md, dim=0))
     return [h, ttnn.Shape([shape[0], shape[1]])]
 
 
 def download_chip(t, d):
-    import ttnn
-    return ttnn.to_torch(ttnn.get_device_tensors(t)[d]).numpy().view(np.uint32)
+    ttnn = _ttnn()
+    return ttnn.to_numpy(ttnn.get_device_tensors(t)[d]).view(np.uint32)
 
 
 def state_pages(img):
@@ -551,12 +554,11 @@ def download_state(md, cells, grid, cores, DEVBLK, t, P, HPG, ranges):
     kernels/scan.cpp and gathers the state ranges directly with kernels/place.cpp (already compiled during upload).
     For larger footprints, every worker scans its share of state pages (kernels/scan.cpp) so zero pages are skipped
     before collection (kernels/place.cpp, backwards). ranges: state_pages, inside a core's HPG pages."""
-    import torch
-    import ttnn
+    ttnn = _ttnn()
     K, W, rows = len(DEVBLK), 2 * len(cores), P * HPG
     n_state = P * sum(h - l for l, h in ranges)
     scan_limit = int(os.environ.get("CFD_STATE_SCAN_PAGES", 65536))
-    read = lambda x: ttnn.to_torch(x, mesh_composer=ttnn.ConcatMeshToTensor(md, dim=0)).numpy().view(np.uint32)
+    read = lambda x: ttnn.to_numpy(x, mesh_composer=ttnn.ConcatMeshToTensor(md, dim=0)).view(np.uint32)
     alloc = lambda r, w: ttnn.allocate_tensor_on_device(ttnn.Shape([r, w]), ttnn.int32, ttnn.ROW_MAJOR_LAYOUT, md, ttnn.DRAM_MEMORY_CONFIG)
     t0 = time.time()
     if K * n_state <= scan_limit:
@@ -568,7 +570,7 @@ def download_state(md, cells, grid, cores, DEVBLK, t, P, HPG, ranges):
         mw = m_chip.shape[1]
         t_map = alloc(W, mw)
         map_buf = np.tile(m_chip, (K, 1))
-        h_map = ttnn.from_torch(torch.from_numpy(map_buf.view(np.int32)), dtype=ttnn.int32,
+        h_map = ttnn.from_numpy(map_buf.view(np.int32), dtype=ttnn.int32,
                                 layout=ttnn.ROW_MAJOR_LAYOUT, mesh_mapper=ttnn.ShardTensorToMesh(md, dim=0))
         ttnn.copy_host_to_device_tensor(h_map, t_map)
         del h_map
