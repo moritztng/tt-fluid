@@ -651,8 +651,9 @@ void kernel_main() {
 #ifdef CFD_DENSE
     // Dispatch a 1,024-lane dense gather across up to 5 RISCs (NCRISC, BRISC, UNPACK, MATH, PACK) with disjoint
     // contiguous lane slices; waits for every active helper before returning so halo/zero overlays stay bit-exact.
-    auto dense_tile = [&](const uint32_t* gs, const uint16_t* ix, uint32_t* o,
-                          uint32_t nN, uint32_t nB, uint32_t nU, uint32_t nM, uint32_t nP, uint32_t hw1 = (64u << 16), bool last = false) __attribute__((noinline)) -> bool {
+    struct DenseCtx { uint32_t nN, nB, nU, nM, nP, zpos, zsav; bool dz; };
+    auto dense_kick = [&](const uint32_t* gs, const uint16_t* ix, uint32_t* o,
+                          uint32_t nN, uint32_t nB, uint32_t nU, uint32_t nM, uint32_t nP, uint32_t hw1, bool last) __attribute__((noinline)) -> DenseCtx {
         const bool dz = ((hw1 >> 30) & 1) != 0;
         if (last) {
             const uint32_t n16 = (hw1 >> 16) & 0x7fu;
@@ -724,21 +725,24 @@ void kernel_main() {
 #ifdef CFD_TMBOX
         if (nU) S[T_SEQ] = ++tseq;
 #endif
-        if (nN) cfd_gather16(gs, ix, nN, o);
+        return DenseCtx{nN, nB, nU, nM, nP, zpos, zsav, dz};
+    };
+    auto dense_finish = [&](const uint32_t* gs, const uint16_t* ix, uint32_t* o, const DenseCtx& dc) __attribute__((noinline)) -> bool {
+        if (dc.nN) cfd_gather16(gs, ix, dc.nN, o);
         invalidate_l1_cache();
 #ifdef CFD_BMBOX
-        if (nB && !WAIT_UNTIL(S[M_DONE] == bseq, 21)) return false;
+        if (dc.nB && !WAIT_UNTIL(S[M_DONE] == bseq, 21)) return false;
 #endif
 #ifdef CFD_TMBOX
-        if (nU && !WAIT_UNTIL(S[T_DONE] == tseq, 22)) return false;
+        if (dc.nU && !WAIT_UNTIL(S[T_DONE] == tseq, 22)) return false;
 #endif
 #ifdef CFD_DMP_M
-        if (nM && !WAIT_UNTIL(S[D_MDONE] == mseq, 23)) return false;
+        if (dc.nM && !WAIT_UNTIL(S[D_MDONE] == mseq, 23)) return false;
 #endif
 #ifdef CFD_DMP_P
-        if (nP && !WAIT_UNTIL(S[D_PDONE] == pseq, 24)) return false;
+        if (dc.nP && !WAIT_UNTIL(S[D_PDONE] == pseq, 24)) return false;
 #endif
-        if (dz) const_cast<uint32_t*>(gs)[zpos] = zsav;
+        if (dc.dz) const_cast<uint32_t*>(gs)[dc.zpos] = dc.zsav;
         return true;
     };
 #if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && !defined(CFD_WIDE)
@@ -747,7 +751,7 @@ void kernel_main() {
             if (n) scatter(src_p, xs_p, n, out_p);
             return true;
         }
-        const uint32_t q5 = n / 5;
+        const uint32_t q5 = (n * 52429u) >> 18;
         const uint32_t oP = n - q5, oM = oP - q5, oB = oM - q5, oU = oB - q5;
         S[D_SRC] = reinterpret_cast<uint32_t>(src_p);
         S[D_IX] = reinterpret_cast<uint32_t>(xs_p);
@@ -935,13 +939,10 @@ void kernel_main() {
                     for (uint32_t t = 0; t < tm; ++t) {
                         if (!pinned_g) noc_async_read_barrier();   // tile t's tables (and the last flush of tile t - 1)
                         sp = sp_[t & 1], sn = sn_[t & 1];
-                        if (t + 1 < tm) load_tile(q0, 2 * nparts + 1, t + 1, (t + 1) & 1, tm);
                         uint32_t* const dt = dst + WT * t;   // CFD_WIDE: entries carry the lane within tile t
 #ifdef CFD_DENSE
                         if (dn) {
-                            // dense twin (tabstream.py): section 0 is this tile's 1,024 source lanes as uint16 in lane
-                            // order, so every lane is gathered once with a sequential store across up to 5 RISCs;
-                            // halo values and zero lanes go on top once every helper has answered
+                            // dense twin (tabstream.py): kick 4 helpers FIRST, issue tile t + 1's table read while they run!
                             const uint32_t* const gs = A + parts[0] * 1024;
                             const uint16_t* const ix = reinterpret_cast<const uint16_t*>(sp[0]);
                             uint32_t* const o = dst + 1024 * t;
@@ -961,7 +962,9 @@ void kernel_main() {
 #endif
                             constexpr uint32_t dN = 1024 - dB - dU, dM = 0, dP = 0;
 #endif
-                            if (!dense_tile(gs, ix, o, dN, dB, dU, dM, dP, T[q0 + 1], t + 1 == tm)) { run = false; break; }
+                            const DenseCtx dc_ = dense_kick(gs, ix, o, dN, dB, dU, dM, dP, T[q0 + 1], t + 1 == tm);
+                            if (t + 1 < tm) load_tile(q0, 2 * nparts + 1, t + 1, (t + 1) & 1, tm);
+                            if (!dense_finish(gs, ix, o, dc_)) { run = false; break; }
                             {
                                 const uint32_t* const hs = hbuf(parts[1]);
                                 const uint32_t nh = sn[1];
@@ -1023,6 +1026,7 @@ void kernel_main() {
                         } else
 #endif
                         {
+                        if (t + 1 < tm) load_tile(q0, 2 * nparts + 1, t + 1, (t + 1) & 1, tm);
 #if defined(CFD_DENSE) && defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && !defined(CFD_WIDE)
                         for (uint32_t k = 0; k < nparts && run; ++k) {
                             const uint32_t sd = parts[2 * k];
@@ -1469,7 +1473,7 @@ void kernel_main() {
                                 npages += pend - 1;
                                 pend = 1;
                             }
-                            {
+                            auto do_sprefetch = [&]() {
                                 const uint32_t p_nxt = p + 2 + 2 * np_;
                                 bool kf_nxt = false;   // the next entry's page is coded (CFD_KFOLD): no read, no slot
 #ifdef CFD_KFOLD
@@ -1489,7 +1493,8 @@ void kernel_main() {
                                     pbuf = cur_b ^ 1;
                                     pf_load(pp_pf, nt_pf, pbuf);
                                 }
-                            }
+                            };
+                            if (!dn) do_sprefetch();
 #else
 #ifdef CFD_TABSTREAM
                             np_ = N[p + 1] & 0xf;
@@ -1612,7 +1617,13 @@ void kernel_main() {
 #endif
                                     constexpr uint32_t pN = 1024 - pB - pU, pM = 0, pP = 0;
 #endif
-                                    if (!dense_tile(A + sd * 1024, reinterpret_cast<const uint16_t*>(sp[0]), pd, pN, pB, pU, pM, pP, T[qi + 1], t + 1 == tm)) {
+                                    const uint32_t* const gs_ = A + sd * 1024;
+                                    const uint16_t* const ix_ = reinterpret_cast<const uint16_t*>(sp[0]);
+                                    const DenseCtx dc_ = dense_kick(gs_, ix_, pd, pN, pB, pU, pM, pP, T[qi + 1], t + 1 == tm);
+#if defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_TRID) && !defined(CFD_DEFER)
+                                    do_sprefetch();
+#endif
+                                    if (!dense_finish(gs_, ix_, pd, dc_)) {
                                         run = false;
                                         break;
                                     }
