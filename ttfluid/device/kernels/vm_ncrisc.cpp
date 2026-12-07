@@ -164,7 +164,12 @@ void kernel_main() {
     // the span over which the per-value reads it replaces already assumed the source unchanged
     constexpr uint32_t xg = a_ncode.next_compile_time_args_offset() + 1;
     constexpr uint32_t cb_gc = get_compile_time_arg_val(xg), NGC = get_compile_time_arg_val(xg + 1);
-    uint32_t gcd[NGC ? NGC : 1], gct[NGC ? NGC : 1], gcn = 0, gmiss = 0;
+#ifdef CFD_NT
+    constexpr bool GC_DM = (NGC >= CFD_NT);
+#else
+    constexpr bool GC_DM = false;
+#endif
+    uint32_t gcd[NGC ? NGC : 1], gct[NGC && !GC_DM ? NGC : 1], gcn = 0, gmiss = 0;
     uint8_t gidx[NGC > 8 && NGC <= 255 ? 256 : 1] = {};
     // the last tile hit: consecutive values of a part mostly read one source tile, so most skip the tag search
     uint32_t gld = 0xffffffffu, glt = 0;
@@ -357,35 +362,52 @@ void kernel_main() {
                 return;
             }
             uint32_t j = 0;
-            if constexpr (NGC > 8 && NGC <= 255) {
-                const uint32_t h = (t ^ (d * 131u)) & 255u;
-                const uint32_t cand = gidx[h];
-                if (cand < NGC && gcd[cand] == d && gct[cand] == t) {
-                    j = cand;
+            if constexpr (GC_DM) {
+                j = t;
+                if (gcd[j] != d) {
+#ifdef CFD_TRID
+                    noc_async_read_set_trid(TID_GC);
+                    noc_async_read(dpage(d, t), get_write_ptr(cb_gc) + j * 4096, 4096);
+                    noc_async_read_set_trid(0);
+                    tbar(TID_GC);
+#else
+                    noc_async_read(dpage(d, t), get_write_ptr(cb_gc) + j * 4096, 4096);
+                    noc_async_read_barrier();
+#endif
+                    gcd[j] = d;
+                    ++gmiss;
+                }
+            } else {
+                if constexpr (NGC > 8 && NGC <= 255) {
+                    const uint32_t h = (t ^ (d * 131u)) & 255u;
+                    const uint32_t cand = gidx[h];
+                    if (cand < NGC && gcd[cand] == d && gct[cand] == t) {
+                        j = cand;
+                    } else {
+                        while (j < NGC && !(gcd[j] == d && gct[j] == t)) ++j;
+                    }
                 } else {
                     while (j < NGC && !(gcd[j] == d && gct[j] == t)) ++j;
                 }
-            } else {
-                while (j < NGC && !(gcd[j] == d && gct[j] == t)) ++j;
-            }
-            if (j == NGC) {
-                while ((gpin[gcn >> 5] >> (gcn & 31)) & 1) gcn = gcn + 1 == NGC ? 0 : gcn + 1;   // patch()'s live tile pointers
-                j = gcn;
-                gcn = gcn + 1 == NGC ? 0 : gcn + 1;
+                if (j == NGC) {
+                    while ((gpin[gcn >> 5] >> (gcn & 31)) & 1) gcn = gcn + 1 == NGC ? 0 : gcn + 1;   // patch()'s live tile pointers
+                    j = gcn;
+                    gcn = gcn + 1 == NGC ? 0 : gcn + 1;
 #ifdef CFD_TRID
-                noc_async_read_set_trid(TID_GC);
-                noc_async_read(dpage(d, t), get_write_ptr(cb_gc) + j * 4096, 4096);
-                noc_async_read_set_trid(0);
-                tbar(TID_GC);
+                    noc_async_read_set_trid(TID_GC);
+                    noc_async_read(dpage(d, t), get_write_ptr(cb_gc) + j * 4096, 4096);
+                    noc_async_read_set_trid(0);
+                    tbar(TID_GC);
 #else
-                noc_async_read(dpage(d, t), get_write_ptr(cb_gc) + j * 4096, 4096);
-                noc_async_read_barrier();
+                    noc_async_read(dpage(d, t), get_write_ptr(cb_gc) + j * 4096, 4096);
+                    noc_async_read_barrier();
 #endif
-                gcd[j] = d;
-                gct[j] = t;
-                ++gmiss;
+                    gcd[j] = d;
+                    gct[j] = t;
+                    ++gmiss;
+                }
+                if constexpr (NGC > 8 && NGC <= 255) gidx[(t ^ (d * 131u)) & 255u] = static_cast<uint8_t>(j);
             }
-            if constexpr (NGC > 8 && NGC <= 255) gidx[(t ^ (d * 131u)) & 255u] = static_cast<uint8_t>(j);
             gld = d, glt = t;
             glp = reinterpret_cast<volatile uint32_t*>(get_write_ptr(cb_gc) + j * 4096);
             *dst = glp[i & 1023];
@@ -463,14 +485,35 @@ void kernel_main() {
                     noc_async_read_barrier();
 #endif
                     gcd[pf_slot] = d;
-                    gct[pf_slot] = pf_t;
+                    if constexpr (!GC_DM) {
+                        gct[pf_slot] = pf_t;
+                        if constexpr (NGC > 8 && NGC <= 255) gidx[(pf_t ^ (d * 131u)) & 255u] = static_cast<uint8_t>(pf_slot);
+                    }
                     ++gmiss;
-                    if constexpr (NGC > 8 && NGC <= 255) gidx[(pf_t ^ (d * 131u)) & 255u] = static_cast<uint8_t>(pf_slot);
                     cur_slot = pf_slot;
                     gld = d, glt = pf_t;
                     glp = reinterpret_cast<volatile uint32_t*>(gc_base + pf_slot * 4096);
                     cp = const_cast<const uint32_t*>(glp);
                     pf_slot = 0xffffffffu;
+                } else if constexpr (GC_DM) {
+                    const uint32_t t_cur = tb >> 10;
+                    cur_slot = t_cur;
+                    if (gcd[t_cur] != d) {
+#ifdef CFD_TRID
+                        noc_async_read_set_trid(TID_GC);
+                        noc_async_read(dpage(d, t_cur), gc_base + t_cur * 4096, 4096);
+                        noc_async_read_set_trid(0);
+                        tbar(TID_GC);
+#else
+                        noc_async_read(dpage(d, t_cur), gc_base + t_cur * 4096, 4096);
+                        noc_async_read_barrier();
+#endif
+                        gcd[t_cur] = d;
+                        ++gmiss;
+                    }
+                    gld = d, glt = t_cur;
+                    glp = reinterpret_cast<volatile uint32_t*>(gc_base + t_cur * 4096);
+                    cp = const_cast<const uint32_t*>(glp);
                 } else {
                     value(d, xs[e] & XI, reinterpret_cast<volatile uint32_t*>(&dummy));
                     cp = const_cast<const uint32_t*>(glp);
@@ -482,17 +525,25 @@ void kernel_main() {
                 if (e1 < n && NGC >= 2) {
                     const uint32_t t_nxt = (xs[e1] & XT) >> 10;
                     uint32_t j = 0;
-                    if constexpr (NGC > 8 && NGC <= 255) {
-                        const uint32_t cand = gidx[(t_nxt ^ (d * 131u)) & 255u];
-                        if (cand < NGC && gcd[cand] == d && gct[cand] == t_nxt) j = cand;
-                        else while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
+                    bool miss = false;
+                    if constexpr (GC_DM) {
+                        if (gcd[t_nxt] != d) { j = t_nxt; miss = true; }
                     } else {
-                        while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
+                        if constexpr (NGC > 8 && NGC <= 255) {
+                            const uint32_t cand = gidx[(t_nxt ^ (d * 131u)) & 255u];
+                            if (cand < NGC && gcd[cand] == d && gct[cand] == t_nxt) j = cand;
+                            else while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
+                        } else {
+                            while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
+                        }
+                        if (j == NGC) {
+                            if (gcn == cur_slot) gcn = gcn + 1 == NGC ? 0 : gcn + 1;
+                            j = gcn;
+                            gcn = gcn + 1 == NGC ? 0 : gcn + 1;
+                            miss = true;
+                        }
                     }
-                    if (j == NGC) {
-                        if (gcn == cur_slot) gcn = gcn + 1 == NGC ? 0 : gcn + 1;
-                        j = gcn;
-                        gcn = gcn + 1 == NGC ? 0 : gcn + 1;
+                    if (miss) {
 #ifdef CFD_TRID
                         noc_async_read_set_trid(TID_GC);
                         noc_async_read(dpage(d, t_nxt), gc_base + j * 4096, 4096);
@@ -829,9 +880,11 @@ void kernel_main() {
                     noc_async_read_barrier();
 #endif
                     gcd[pf_slot] = d;
-                    gct[pf_slot] = pf_t;
+                    if constexpr (!GC_DM) {
+                        gct[pf_slot] = pf_t;
+                        if constexpr (NGC > 8 && NGC <= 255) gidx[(pf_t ^ (d * 131u)) & 255u] = static_cast<uint8_t>(pf_slot);
+                    }
                     ++gmiss;
-                    if constexpr (NGC > 8 && NGC <= 255) gidx[(pf_t ^ (d * 131u)) & 255u] = static_cast<uint8_t>(pf_slot);
                     cur_slot = pf_slot;
                     gld = d, glt = pf_t;
                     glp = reinterpret_cast<volatile uint32_t*>(gc_base + pf_slot * 4096);
@@ -849,17 +902,25 @@ void kernel_main() {
                     if (e1 < n && NGC >= 2) {
                         const uint32_t t_nxt = (xs[e1] & XT) >> 10;
                         uint32_t j = 0;
-                        if constexpr (NGC > 8 && NGC <= 255) {
-                            const uint32_t cand = gidx[(t_nxt ^ (d * 131u)) & 255u];
-                            if (cand < NGC && gcd[cand] == d && gct[cand] == t_nxt) j = cand;
-                            else while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
+                        bool miss = false;
+                        if constexpr (GC_DM) {
+                            if (gcd[t_nxt] != d) { j = t_nxt; miss = true; }
                         } else {
-                            while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
+                            if constexpr (NGC > 8 && NGC <= 255) {
+                                const uint32_t cand = gidx[(t_nxt ^ (d * 131u)) & 255u];
+                                if (cand < NGC && gcd[cand] == d && gct[cand] == t_nxt) j = cand;
+                                else while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
+                            } else {
+                                while (j < NGC && !(gcd[j] == d && gct[j] == t_nxt)) ++j;
+                            }
+                            if (j == NGC) {
+                                if (gcn == cur_slot) gcn = gcn + 1 == NGC ? 0 : gcn + 1;
+                                j = gcn;
+                                gcn = gcn + 1 == NGC ? 0 : gcn + 1;
+                                miss = true;
+                            }
                         }
-                        if (j == NGC) {
-                            if (gcn == cur_slot) gcn = gcn + 1 == NGC ? 0 : gcn + 1;
-                            j = gcn;
-                            gcn = gcn + 1 == NGC ? 0 : gcn + 1;
+                        if (miss) {
 #ifdef CFD_TRID
                             noc_async_read_set_trid(TID_GC);
                             noc_async_read(dpage(d, t_nxt), gc_base + j * 4096, 4096);
