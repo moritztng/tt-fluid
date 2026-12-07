@@ -668,7 +668,7 @@ else:
     def cb_bytes(E, full_gcache=False):
         mm = E.m
         pad = lambda n: -(-n // 16) * 64
-        fixed = 4096 + 16384 + 8 * 64 * 32 + 32 + 4096 + -(-mm.hwords * 4 // 64) * 64
+        fixed = 4096 + 16384 + 7 * (16 if (a.page and mm.T <= 15 and not a.gtile) else 64) * 32 + 32 + 4096 + -(-mm.hwords * 4 // 64) * 64
         _r0 = a.ring if a.ring else 4
         rings = (_r0 * (4096 + DA) + _r0 * 4096 + 4096 + 32 * DA) if mm.ndram else 256
         mesh = 8192 + 512 + 2 * K * (16 if mm.red2 else 12 * PP) + NSH * SHS * 4 + 512
@@ -697,11 +697,17 @@ else:
             E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin)
 
         def fit_page(E):   # --l1 auto sizes the code ring too: it must hold the longest tile loop at once
-            if a.l1 == "auto" and a.page and E.loop_pages >= a.page:
-                while E.loop_pages >= a.page:
-                    a.page *= 2
-                LOWER["page"] = a.page   # the images carry the ring they need
-                print("l1 auto: --page raised to %d (a tile loop spans %d code pages)" % (a.page, E.loop_pages), flush=True)
+            if a.l1 == "auto" and a.page:
+                if E.loop_pages >= a.page:
+                    while E.loop_pages >= a.page:
+                        a.page *= 2
+                    LOWER["page"] = a.page   # the images carry the ring they need
+                    print("l1 auto: --page raised to %d (a tile loop spans %d code pages)" % (a.page, E.loop_pages), flush=True)
+                elif a.page > 8 and E.loop_pages < a.page // 2:
+                    while a.page > 8 and E.loop_pages < a.page // 2:
+                        a.page //= 2
+                    LOWER["page"] = a.page
+                    print("l1 auto: --page shrunk to %d (a tile loop spans %d code pages)" % (a.page, E.loop_pages), flush=True)
 
         fit_page(E)
         _tab_res = 100_000 if (_auto_tabpin and a.arch in ("bh", "bh12") and m.T > 1 and not ttfluid.resident.encode.WIDE) else 0
@@ -720,7 +726,7 @@ else:
         if _auto_tabpin and E.tab_stream is not None and not ttfluid.resident.encode.WIDE:
             _cb_now = cb_bytes(E, full_gcache=True)
             # cb_bytes overestimates by ~6.4 KB on BH; target 1_458_000 B only when using the default BH budget
-            _tabpin_cap = 1_458_000 if (a.arch in ("bh", "bh12") and a.l1_bytes == ARCH[a.arch][1]) else a.l1_bytes
+            _tabpin_cap = 1_459_200 if (a.arch in ("bh", "bh12") and a.l1_bytes == ARCH[a.arch][1]) else a.l1_bytes
             _spare = max(0, _tabpin_cap - _cb_now)
             _pin_w = min(160000, _spare // 4)
             if _pin_w >= 256:
@@ -1188,7 +1194,7 @@ def out_cb(ring):
     return ttnn.CBDescriptor(total_size=ring * 4096, core_ranges=grid, format_descriptors=fmts)
 
 
-TOKD = 64
+TOKD = 16 if (a.page and m.T <= 15 and not a.gtile) else 64
 cbs = [cbd(CB_V, nv, 4096, ttnn.float32), cbd(CB_CC, a.page, 1024) if a.page else cbd(CB_CC, 1, cbytes), cbd(CB_BC_, 1, bbytes), cbd(CB_NC_, 1, nbytes),
        cbd(CB_TAB, 1, tbytes), cbd(CB_HALO, 1, -(-m.hwords * 4 // 64) * 64), cbd(CB_SYNC, 1, SYNCB),
        cbd(CB_STAGE, 1, 16384)] + [cbd(i, TOKD, 32) for i in range(CB_TOK, CB_DONE)] + \

@@ -397,6 +397,7 @@ void kernel_main() {
     };
     // out[x >> XS] = src[x & XI] for n entries x (8-wide Zba lhu asm on !CFD_WIDE, 4-wide scalar on CFD_WIDE)
     auto scatter = [](const uint32_t* src, const uint32_t* xs, uint32_t n, uint32_t* out) {
+        if (!n) return;
 #ifndef CFD_WIDE
         cfd_scatter8(src, xs, n, out);
 #else
@@ -847,6 +848,61 @@ void kernel_main() {
     tr_[1] = trt0_;
     uint32_t trs_ = 0;
 #endif
+#if defined(CFD_TABSTREAM) && !defined(CFD_TRID) && !defined(CFD_DEFER)
+    uint32_t pf_op_pc = 0;
+    bool pf_op_dram = false;
+    auto peek_prefetch = [&]() {
+        if constexpr (NWIN != 0) return;
+        if (pf_op_pc) return;
+        uint32_t q = pc;
+        for (uint32_t step = 0; step < 6; ++step) {
+            const uint32_t nw = N[q], nop = nw & 0xff;
+            if (nop == N_WAITC || nop == N_WAITB || nop == N_SIGC || nop == N_SIGB) {
+                q += 1;
+            } else if (nop == N_HALO) {
+                q += 3;
+            } else if (nop == N_GATHER) {
+                const uint32_t np = (nw >> 8) & 0xf;
+                const uint32_t ent = T[1 + N[q + 2]];
+                const uint32_t q0 = ent & 0xfffff, tm = ent >> 20;
+                if ((T[q0] >> 31) == 0) {
+                    pf_op_dram = load_tile(q0, 2 * np + 1, 0, 0, tm);
+                    pf_op_pc = q + 1;
+                }
+                return;
+            } else if (nop == N_STREAM) {
+#ifdef CFD_SPREFETCH
+                const uint32_t t0_ = (nw >> 8) & 0xff;
+                const uint32_t ne_ = N[q + 1] & 0xffff, tn_ = N[q + 1] >> 16 ? N[q + 1] >> 16 : NT;
+                uint32_t pf_ = 0, pp_ = q + 2;
+                for (uint32_t e = 0; e < ne_; ++e) {
+                    if ((N[pp_ + 1] >> 4) & SM) { pf_ = pp_; break; }
+                    pp_ += 2 + 2 * (N[pp_ + 1] & 0xf);
+                }
+                if (pf_) {
+                    uint32_t tf_ = t0_;
+#ifdef CFD_DPT
+                    const uint32_t dpid_ = nw >> 16;
+                    if (dpid_) while (tf_ < tn_ && !dp_live(dpid_, tf_)) ++tf_;
+#endif
+                    if (tf_ < tn_) {
+                        const uint32_t mw = N[pf_ + 1];
+                        const uint32_t ent = T[(mw >> 4) & SM];
+                        const uint32_t q0 = ent & 0xfffff, tm = ent >> 20;
+                        if ((T[q0] >> 31) == 0) {
+                            pf_op_dram = load_tile(q0, 2 * (mw & 0xf) + 1, tf_, 0, tm);
+                            pf_op_pc = q + 1;
+                        }
+                    }
+                }
+#endif
+                return;
+            } else {
+                return;
+            }
+        }
+    };
+#endif
     while (run) {
         if constexpr (NWIN != 0) {
             if (pc < wb || pc + NMAX > wb + NWIN) {
@@ -880,13 +936,21 @@ void kernel_main() {
         }
 #endif
         switch (op) {
-            case N_END: run = false; break;
+            case N_END:
+#if defined(CFD_TABSTREAM) && !defined(CFD_TRID) && !defined(CFD_DEFER)
+                if (pf_op_pc) { if (pf_op_dram) noc_async_read_barrier(); pf_op_pc = 0; }
+#endif
+                run = false;
+                break;
             case N_SIGC:
                 if (!WAIT_UNTIL(cb_pages_reservable_at_back(cb_nc, 1), 12)) { run = false; break; }
                 cb_reserve_back(cb_nc, 1);
                 cb_push_back(cb_nc, 1);
                 break;
             case N_WAITC:
+#if defined(CFD_TABSTREAM) && !defined(CFD_TRID) && !defined(CFD_DEFER)
+                if (!cb_pages_available_at_front(cb_cn, 1)) peek_prefetch();
+#endif
                 if (!WAIT_UNTIL(cb_pages_available_at_front(cb_cn, 1), 13)) { run = false; break; }
                 cb_wait_front(cb_cn, 1);
                 cb_pop_front(cb_cn, 1);
@@ -897,6 +961,9 @@ void kernel_main() {
                 cb_push_back(cb_nb, 1);
                 break;
             case N_WAITB:
+#if defined(CFD_TABSTREAM) && !defined(CFD_TRID) && !defined(CFD_DEFER)
+                if (!cb_pages_available_at_front(cb_bn, 1)) peek_prefetch();
+#endif
                 if (!WAIT_UNTIL(cb_pages_available_at_front(cb_bn, 1), 15)) { run = false; break; }
                 cb_wait_front(cb_bn, 1);
                 cb_pop_front(cb_bn, 1);
@@ -908,6 +975,7 @@ void kernel_main() {
                 {
                     uint32_t* dst = A + N[pc] * 1024;
                     const uint32_t q0 = T[1 + N[pc + 1]] & 0xfffff, tm = T[1 + N[pc + 1]] >> 20;
+                    const uint32_t op_pc_ = pc;
                     const uint32_t* parts = N + pc + 2;
                     pc += 2 + 2 * nparts;
                     ++ngather;
@@ -915,7 +983,17 @@ void kernel_main() {
                     const bool dn = (T[q0 + 1] >> 31) != 0;   // this core's table of the map is a dense twin: one part
 #endif
                     // tile 0's table reads go out before the halo wait, tile t + 1's before tile t is applied
+#if !defined(CFD_TRID) && !defined(CFD_DEFER)
+                    if (pf_op_pc == op_pc_) {
+                        pf_op_pc = 0;
+                    } else {
+                        if (pf_op_pc) { if (pf_op_dram) noc_async_read_barrier(); pf_op_pc = 0; }
+                        load_tile(q0, 2 * nparts + 1, 0, 0, tm);
+                    }
+#else
+                    (void)op_pc_;
                     load_tile(q0, 2 * nparts + 1, 0, 0, tm);
+#endif
                     // wait on every active halo slot even when this core has nh == 0 for this map:
                     // multi-plan halos alias cb_halo words (Machine.hoff), so an unawaited B_HALO
                     // can land after a later N_HALO credits another slot sharing the same offset
@@ -1264,7 +1342,14 @@ void kernel_main() {
                     return false;
                 };
                 // overlap the first live tile's first patched table read with the halo waits below (as in N_GATHER)
-                if (p_first && run && t_first < tn) pf_load(p_first, t_first, 0);
+                if (pf_op_pc == e0 - 1) {
+                    pflight = true;
+                    pflight_dram = pf_op_dram;
+                    pf_op_pc = 0;
+                } else {
+                    if (pf_op_pc) { if (pf_op_dram) noc_async_read_barrier(); pf_op_pc = 0; }
+                    if (p_first && run && t_first < tn) pf_load(p_first, t_first, 0);
+                }
 #endif
                 for (uint32_t e = 0, pp = e0; e < ne && run; ++e, pp += 2 + 2 * (N[pp + 1] & 0xf)) {
                     if (!((N[pp + 1] >> 4) & SM)) continue;
