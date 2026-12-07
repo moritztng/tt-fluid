@@ -14,7 +14,9 @@ buys the removal of every scatter). Boundary faces are slots whose "other side" 
 face value, so x_ext = [cell values ; boundary face values] and boundary conditions only write ghost entries and
 per-slot coefficients.
 """
+from concurrent.futures import ThreadPoolExecutor
 import functools
+import os
 
 import numpy as np
 
@@ -56,35 +58,76 @@ class Ell:
 
         # slot lists: (row cell, other entry, face id, side) with side +1 = owner side, -1 = neighbour side,
         # face id >= 0 for internal faces, -1 - k for ghost k
-        rows = np.concatenate([o, n, bcells])
-        other = np.concatenate([n, o, nC + np.arange(self.nGhost)])
-        face = np.concatenate([np.arange(nInt), np.arange(nInt), -1 - np.arange(self.nGhost)])
-        side = np.concatenate([np.ones(nInt), -np.ones(nInt), np.ones(self.nGhost)])
-        fkey = np.where(face >= 0, face, nInt - 1 - face)   # face order within a row, ghosts after interior faces
+        # index arrays in int32 while every index fits (memory: (nC, S) of them, S the widest row)
+        it = np.int32 if 2 * nInt + nC + self.nGhost < 2 ** 31 else np.int64
+        nTot = 2 * nInt + self.nGhost
+        rows = np.empty(nTot, it)
+        rows[:nInt] = o
+        rows[nInt:2 * nInt] = n
+        rows[2 * nInt:] = bcells
+        other = np.empty(nTot, it)
+        other[:nInt] = n
+        other[nInt:2 * nInt] = o
+        other[2 * nInt:] = np.arange(nC, nC + self.nGhost, dtype=it)
+        face = np.empty(nTot, it)
+        f_int = np.arange(nInt, dtype=it)
+        face[:nInt] = f_int
+        face[nInt:2 * nInt] = f_int
+        face[2 * nInt:] = -1 - np.arange(self.nGhost, dtype=it)
+        side = np.empty(nTot, np.int8)
+        side[:nInt] = 1
+        side[nInt:2 * nInt] = -1
+        side[2 * nInt:] = 1
+        fkey = np.empty(nTot, np.int64 if order == "dir" else it)
+        fkey[:nInt] = f_int
+        fkey[nInt:2 * nInt] = f_int
+        fkey[2 * nInt:] = np.arange(nInt, nInt + self.nGhost, dtype=fkey.dtype)
+        del f_int
         if order == "dir":
             gS = np.concatenate([p.Sf for p in m.patches]) if self.nGhost else np.zeros((0, 3))
             out = np.concatenate([cat("SfO", m.Sf), -cat("SfN", m.Sf), gS]) if cyc else \
                 np.concatenate([m.Sf[:nInt], -m.Sf[:nInt], gS])
             d = np.argmax(np.abs(out), axis=1)
             fkey = (2 * d + (out[np.arange(len(d)), d] > 0)) * (nInt + self.nGhost + 1) + fkey
-        order = np.lexsort((fkey, rows))
-        rows, other, face, side = rows[order], other[order], face[order], side[order]
         counts = np.bincount(rows, minlength=nC)
         self.S = S = int(max_count(counts))
-        start = np.zeros(nC + 1, np.int64)
-        np.cumsum(counts, out=start[1:])
-        slot = np.arange(len(rows)) - start[rows]
-        # index arrays in int32 while every index fits (memory: (nC, S) of them, S the widest row)
-        it = np.int32 if 2 * nInt + nC + self.nGhost < 2 ** 31 else np.int64
-        self.nbr = np.tile(np.arange(nC, dtype=it)[:, None], (1, S))   # padding points at the cell itself, coefficient 0
-        self.mask = np.zeros((nC, S), bool)
-        self.face = np.full((nC, S), np.iinfo(it).min, it)
-        self.side = np.zeros((nC, S), np.int8)
-        self.nbr[rows, slot] = other
-        self.mask[rows, slot] = True
-        self.face[rows, slot] = face
-        self.side[rows, slot] = side
-        del rows, other, face, side, fkey, order, slot
+        order_idx = np.lexsort((fkey, rows))
+        nw = max(1, min(4, int(os.environ.get("OMP_NUM_THREADS", 4))))
+        if nTot == nC * S:
+            if nTot >= 65536 and nw > 1:
+                nbr_buf = np.empty(nTot, it)
+                face_buf = np.empty(nTot, it)
+                side_buf = np.empty(nTot, np.int8)
+                with ThreadPoolExecutor(min(3, nw)) as ex:
+                    fn = ex.submit(np.take, other, order_idx, out=nbr_buf)
+                    ff = ex.submit(np.take, face, order_idx, out=face_buf)
+                    fs = ex.submit(np.take, side, order_idx, out=side_buf)
+                    fn.result(); ff.result(); fs.result()
+                self.nbr = nbr_buf.reshape(nC, S)
+                self.face = face_buf.reshape(nC, S)
+                self.side = side_buf.reshape(nC, S)
+            else:
+                self.nbr = other[order_idx].reshape(nC, S)
+                self.face = face[order_idx].reshape(nC, S)
+                self.side = side[order_idx].reshape(nC, S)
+            self.mask = np.ones((nC, S), bool)
+            self.padding = 0.0
+        else:
+            rows_s = rows[order_idx]
+            start = np.zeros(nC + 1, np.int64)
+            np.cumsum(counts, out=start[1:])
+            flat = rows_s.astype(np.int64) * S + (np.arange(nTot, dtype=np.int64) - start[rows_s])
+            self.nbr = np.broadcast_to(np.arange(nC, dtype=it)[:, None], (nC, S)).copy()   # padding points at the cell itself, coefficient 0
+            self.mask = np.zeros((nC, S), bool)
+            self.face = np.full((nC, S), np.iinfo(it).min, it)
+            self.side = np.zeros((nC, S), np.int8)
+            self.nbr.ravel()[flat] = other[order_idx]
+            self.mask.ravel()[flat] = True
+            self.face.ravel()[flat] = face[order_idx]
+            self.side.ravel()[flat] = side[order_idx]
+            del rows_s, start, flat
+            self.padding = float((~self.mask).sum()) / self.mask.size
+        del rows, other, face, side, fkey, order_idx
         self.boundary = self.mask & (self.face < 0)
         self.internal = self.mask & (self.face >= 0)
         # inner: the mesh's own interior faces; cyclic: the pair faces (their per-side vectors in self.cy)
@@ -99,55 +142,113 @@ class Ell:
                 on = self.cyclic & (self.face >= off) & (self.face < off + len(c.o))
                 self.rot += [(on & (self.side > 0), c.R), (on & (self.side < 0), c.R.T)]
             off += len(c.o)
-        self.padding = float((~self.mask).sum()) / self.mask.size
 
         # per-slot geometry seen from the row cell; the ones used once or twice an iteration (w, corr, dself, dother,
         # dCC, dlim) are properties built on access from the mesh, the same expressions, so the same bits
         self.mesh, self.nCells = m, nC
         self._gS, self._gCf = (np.concatenate([getattr(p, k) for p in m.patches]) if self.nGhost else np.zeros((0, 3))
                                for k in ("Sf", "Cf"))
-        fi = self.face[self.internal]
-        sgn = self.side[self.internal]
-        gk = -1 - self.face[self.boundary]
-        r = slice(0, nC)
-        Sf = np.zeros((nC, S, 3), dtype=dtype)
-        if cyc:
-            Sf[self.inner] = m.Sf[self.face[self.inner]].astype(dtype, copy=False) * self.side[self.inner][:, None]
-            self._cyc(Sf, r, "SfO", "SfN", signed=True)
-        else:
-            Sf[self.internal] = m.Sf[fi].astype(dtype, copy=False) * sgn[:, None]
-        Sf[self.boundary] = self._gS[gk]
-        self.Sf = Sf
         self._weights = cat("weights", m.weights) if cyc else m.weights
+        Sf = np.zeros((nC, S, 3), dtype=dtype)
         magSf = np.zeros((nC, S), dtype=dtype)
-        magSf[self.internal] = (cat("magSf", m.magSf) if cyc else m.magSf)[fi]
-        magSf[self.boundary] = np.linalg.norm(self._gS[gk], axis=1)
-        self.magSf = magSf
         dc = np.zeros((nC, S), dtype=dtype)         # nonOrthDeltaCoeffs (internal) / patch deltaCoeffs (boundary)
-        dc[self.internal] = (cat("nonOrthDeltaCoeffs", m.nonOrthDeltaCoeffs) if cyc else m.nonOrthDeltaCoeffs)[fi]
-        dc[self.boundary] = (np.concatenate([p.deltaCoeffs for p in m.patches]) if self.nGhost else np.zeros(0))[gk]
-        self.dc = dc
         wown = np.zeros((nC, S), dtype=dtype)
-        wown[self.internal] = self._weights[fi]
+        if not cyc and nC * S >= 65536 and nw > 1:
+            gS_d = self._gS.astype(dtype, copy=False)
+            g_magSf = np.linalg.norm(self._gS, axis=1).astype(dtype, copy=False) if self.nGhost else np.zeros(0, dtype=dtype)
+            g_dc = (np.concatenate([p.deltaCoeffs for p in m.patches]) if self.nGhost else np.zeros(0)).astype(dtype, copy=False)
+            m_Sf = m.Sf if m.Sf.dtype == dtype else np.empty(m.Sf.shape, dtype)
+            m_magSf = m.magSf if m.magSf.dtype == dtype else np.empty(m.magSf.shape, dtype)
+            m_nodc = m.nonOrthDeltaCoeffs if m.nonOrthDeltaCoeffs.dtype == dtype else np.empty(m.nonOrthDeltaCoeffs.shape, dtype)
+            m_w = self._weights if self._weights.dtype == dtype else np.empty(self._weights.shape, dtype)
+            chunk = 32768
+            ranges = [(lo, min(lo + chunk, nC)) for lo in range(0, nC, chunk)]
+            with ThreadPoolExecutor(min(nw, max(4, len(ranges)))) as ex:
+                casts = []
+                if m_Sf is not m.Sf:
+                    casts.append(ex.submit(np.copyto, m_Sf, m.Sf, casting="unsafe"))
+                if m_magSf is not m.magSf:
+                    casts.append(ex.submit(np.copyto, m_magSf, m.magSf, casting="unsafe"))
+                if m_nodc is not m.nonOrthDeltaCoeffs:
+                    casts.append(ex.submit(np.copyto, m_nodc, m.nonOrthDeltaCoeffs, casting="unsafe"))
+                if m_w is not self._weights:
+                    casts.append(ex.submit(np.copyto, m_w, self._weights, casting="unsafe"))
+                for f in casts:
+                    f.result()
+
+                def _fill_chunk(rng):
+                    lo, hi = rng
+                    intl = self.internal[lo:hi]
+                    bnd = self.boundary[lo:hi]
+                    f_sl = self.face[lo:hi]
+                    fi_c = f_sl[intl]
+                    sgn_c = self.side[lo:hi][intl]
+                    Sf[lo:hi][intl] = m_Sf[fi_c] * sgn_c[:, None]
+                    magSf[lo:hi][intl] = m_magSf[fi_c]
+                    dc[lo:hi][intl] = m_nodc[fi_c]
+                    wown[lo:hi][intl] = m_w[fi_c]
+                    if bnd.any():
+                        gk_c = -1 - f_sl[bnd]
+                        Sf[lo:hi][bnd] = gS_d[gk_c]
+                        magSf[lo:hi][bnd] = g_magSf[gk_c]
+                        dc[lo:hi][bnd] = g_dc[gk_c]
+
+                list(ex.map(_fill_chunk, ranges))
+        else:
+            fi = self.face[self.internal]
+            sgn = self.side[self.internal]
+            gk = -1 - self.face[self.boundary]
+            r = slice(0, nC)
+            if cyc:
+                Sf[self.inner] = m.Sf[self.face[self.inner]].astype(dtype, copy=False) * self.side[self.inner][:, None]
+                self._cyc(Sf, r, "SfO", "SfN", signed=True)
+            else:
+                Sf[self.internal] = m.Sf[fi].astype(dtype, copy=False) * sgn[:, None]
+            Sf[self.boundary] = self._gS[gk]
+            magSf[self.internal] = (cat("magSf", m.magSf) if cyc else m.magSf)[fi]
+            magSf[self.boundary] = np.linalg.norm(self._gS[gk], axis=1)
+            dc[self.internal] = (cat("nonOrthDeltaCoeffs", m.nonOrthDeltaCoeffs) if cyc else m.nonOrthDeltaCoeffs)[fi]
+            dc[self.boundary] = (np.concatenate([p.deltaCoeffs for p in m.patches]) if self.nGhost else np.zeros(0))[gk]
+            wown[self.internal] = self._weights[fi]
+            del fi, sgn, gk
+        self.Sf = Sf
+        self.magSf = magSf
+        self.dc = dc
         self.wown = wown
-        del fi, sgn, gk
         self.ghost_nf = self._f(np.concatenate([p.nf for p in m.patches]) if self.nGhost else np.zeros((0, 3)))
         self.V = self._f(m.V)
+        for arr in (self.Sf, self.magSf, self.dc, self.wown, self.mask, self.internal, self.boundary, self.V, self.ghost_nf):
+            arr.flags.writeable = False
 
     @functools.cached_property
     def dco(self):
         """dc for the `orthogonal` schemes: 1 / |d| on internal faces (built on first use; most cases never ask)."""
-        dco = np.array(self.dc, dtype=np.float64)
-        dco[self.internal] = self.mesh.deltaCoeffs[self.face[self.internal]]
-        return self._f(dco)
+        dco = self.dc.copy()
+        dc_int = self.mesh.deltaCoeffs.astype(self.dtype, copy=False)
+        nw = max(1, min(4, int(os.environ.get("OMP_NUM_THREADS", 4))))
+        if self.nCells * self.S >= 65536 and nw > 1:
+            chunk = 32768
+            ranges = [(lo, min(lo + chunk, self.nCells)) for lo in range(0, self.nCells, chunk)]
+
+            def _dco_chunk(rng):
+                lo, hi = rng
+                intl = self.internal[lo:hi]
+                dco[lo:hi][intl] = dc_int[self.face[lo:hi][intl]]
+
+            with ThreadPoolExecutor(min(nw, len(ranges))) as ex:
+                list(ex.map(_dco_chunk, ranges))
+        else:
+            dco[self.internal] = dc_int[self.face[self.internal]]
+        dco.flags.writeable = False
+        return dco
 
     def _f(self, a):
         return np.ascontiguousarray(a, dtype=self.dtype)
 
     def _vslots(self, r, where, vals):
-        out = np.zeros(where.shape + (3,))
+        out = np.zeros(where.shape + (3,), dtype=self.dtype)
         out[where] = vals
-        return self._f(out)
+        return out
 
     def _cyc(self, out, r, kO, kN, signed=False):
         """Fill the cyclic slots of rows r from the pair vectors: kO on the owner side, kN on the neighbour side,

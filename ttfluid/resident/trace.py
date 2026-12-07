@@ -17,11 +17,33 @@ Running the solver's numpy code on `T` operands records a linear program of thre
 
 The algorithm stays written once, in solver/ttcfd: the trace is what it does, in its own operation order.
 """
+from concurrent.futures import ThreadPoolExecutor
 import numbers
+import os
 import sys
 import zlib
 
 import numpy as np
+
+_TRACE_POOL = None
+_TRACE_POOL_PID = 0
+
+
+def _trace_pool(nw):
+    global _TRACE_POOL, _TRACE_POOL_PID
+    pid = os.getpid()
+    if _TRACE_POOL is None or _TRACE_POOL_PID != pid:
+        _TRACE_POOL = ThreadPoolExecutor(max_workers=nw)
+        _TRACE_POOL_PID = pid
+    return _TRACE_POOL
+
+
+if hasattr(os, "register_at_fork"):
+    def _reset_trace_pool():
+        global _TRACE_POOL, _TRACE_POOL_PID
+        _TRACE_POOL = None
+        _TRACE_POOL_PID = 0
+    os.register_at_fork(after_in_child=_reset_trace_pool)
 
 
 class Space:
@@ -59,6 +81,7 @@ class Tracer:
         self._imm = {}
         self._const = {}
         self._const_crc = {}
+        self._lift_cache = {}       # (data_ptr, shape, strides, dtype, space_name) -> (c, owner_ref) for read-only arrays
         self._label = 0
         self.trips = {}             # loop label -> typical passes (placement hint only, see Machine._place)
         self.index_space = {}       # id(index array) -> Space of the gather result
@@ -92,13 +115,9 @@ class Tracer:
             self._imm[key] = r
         return self._imm[key]
 
-    def const(self, values, space):
-        v = np.ascontiguousarray(values, self.dtype).ravel()
-        assert v.size == space.n, (v.size, space)
-        if v.size and not np.signbit(v[0]) and (v.size == 1 or (v[0] == v[1] and v[0] == v[-1] and bool(np.all(v == v[0])))):
-            return self.imm(v[0])
+    def _const_prehashed(self, v, space, crc):
         raw = v.view(np.uint8)
-        key = (space.name, zlib.crc32(raw))
+        key = (space.name, crc)
         bucket = self._const_crc.get(key)
         if bucket is not None:
             for r, existing in bucket:
@@ -113,6 +132,13 @@ class Tracer:
         else:
             bucket.append((r, v))
         return r
+
+    def const(self, values, space):
+        v = np.ascontiguousarray(values, self.dtype).ravel()
+        assert v.size == space.n, (v.size, space)
+        if v.size and not np.signbit(v[0]) and (v.size == 1 or (v[0] == v[1] and v[0] == v[-1] and bool(np.all(v == v[0])))):
+            return self.imm(v[0])
+        return self._const_prehashed(v, space, zlib.crc32(v.view(np.uint8)))
 
     def ew(self, op, *args):
         sp = [self.space[a] for a in args]
@@ -237,14 +263,63 @@ class T:
         if sp is not SCALAR and x.ndim >= 1 + self.c.ndim and x.shape[0] == sp.n and x.ndim >= 1:
             # leading axis is this space (numpy aligns from the right: only when the ranks say so)
             if x.ndim == len(self.shape) or x.ndim > self.c.ndim:
+                lcache = tr._lift_cache
+                lkey = None
+                if lcache is not None and not x.flags.writeable:
+                    lkey = (x.__array_interface__["data"][0], x.shape, x.strides, x.dtype, sp.name)
+                    hit = lcache.get(lkey)
+                    if hit is not None:
+                        return sp, hit[0]
                 c = _obj(x.shape[1:])
                 # one transposing pass, then a contiguous column per constant (const() copies only on a miss)
                 if x.ndim == 2 and x.shape[1] == 1:
                     c[0] = tr.const(x[:, 0], sp)
+                elif x.ndim == 1:
+                    c[()] = tr.const(x, sp)
                 else:
-                    xt = np.ascontiguousarray(np.moveaxis(x, 0, -1), tr.dtype) if x.ndim > 1 else x
-                    for idx in np.ndindex(*x.shape[1:]):
-                        c[idx] = tr.const(xt[idx] if x.ndim > 1 else x, sp)
+                    n0 = x.shape[0]
+                    tail = x.shape[1:]
+                    m = int(np.prod(tail))
+                    x2 = x.reshape(n0, m) if x.flags.c_contiguous else np.moveaxis(x, 0, -1).reshape(m, n0).T
+                    # Fast uniform check on 2D+ arrays (e.g. all-True ell.mask or (N, 6, 1)) avoids transposing uniform columns
+                    if n0 >= 4096 and bool((x2[0] == x2[1]).all()) and bool((x2[0] == x2[-1]).all()) and bool((x2 == x2[0]).all()):
+                        v0 = x2[0].astype(tr.dtype, copy=False)
+                        if not np.signbit(v0).any():
+                            c_flat = c.ravel()
+                            for k in range(m):
+                                c_flat[k] = tr.imm(v0[k])
+                            if lkey is not None:
+                                lcache[lkey] = (c, x.base if x.base is not None else x)
+                            return sp, c
+                    nw = max(1, min(4, int(os.environ.get("OMP_NUM_THREADS", 4))))
+                    if type(tr) is Tracer and n0 * m >= 65536 and nw > 1:
+                        xt = np.empty((m, n0), tr.dtype)
+                        pool = _trace_pool(nw)
+                        chunk = max(32768, (n0 + nw - 1) // nw)
+                        ranges = [(lo, min(lo + chunk, n0)) for lo in range(0, n0, chunk)]
+
+                        def _tr_chunk(rng):
+                            lo, hi = rng
+                            xt[:, lo:hi] = x2[lo:hi].T
+
+                        list(pool.map(_tr_chunk, ranges))
+
+                        def _scan_col(k):
+                            v = xt[k]
+                            if v.size and not np.signbit(v[0]) and (v.size == 1 or (v[0] == v[1] and v[0] == v[-1] and bool(np.all(v == v[0])))):
+                                return True, v[0], 0
+                            return False, None, zlib.crc32(v.view(np.uint8))
+
+                        scanned = list(pool.map(_scan_col, range(m)))
+                        c_flat = c.ravel()
+                        for k, (is_uni, v0, crc) in enumerate(scanned):
+                            c_flat[k] = tr.imm(v0) if is_uni else tr._const_prehashed(xt[k], sp, crc)
+                    else:
+                        xt = np.ascontiguousarray(np.moveaxis(x, 0, -1), tr.dtype)
+                        for idx in np.ndindex(*tail):
+                            c[idx] = tr.const(xt[idx], sp)
+                if lkey is not None:
+                    lcache[lkey] = (c, x.base if x.base is not None else x)
                 return sp, c
         # no leading axis: trailing constants (immediates)
         c = _obj(x.shape)
@@ -259,16 +334,60 @@ class T:
         return s
 
     def _apply(self, op, *operands):
-        lifted = [self._lift(o) for o in operands]
-        sp = self._space_of(*[l[0] for l in lifted])
+        nops = len(operands)
+        tr = self.tr
+        if nops == 2:
+            s0, c0 = self._lift(operands[0])
+            s1, c1 = self._lift(operands[1])
+            sp = s0 if s1 is SCALAR else (s1 if s0 is SCALAR else s0)
+            if s0 is not SCALAR and s1 is not SCALAR and s0 is not s1:
+                raise AssertionError((s0, s1))
+            nd0, nd1 = c0.ndim, c1.ndim
+            if nd0 == 0 and nd1 == 0:
+                return T(tr, sp, np.array(tr.ew(op, c0.item(), c1.item()), object))
+            if nd0 == 1 and nd1 == 1 and c0.shape == c1.shape:
+                n = c0.shape[0]
+                out = _obj((n,))
+                for i in range(n):
+                    out[i] = tr.ew(op, c0[i], c1[i])
+                return T(tr, sp, out)
+            if nd0 == 1 and nd1 == 0:
+                n = c0.shape[0]
+                r1 = c1.item()
+                out = _obj((n,))
+                for i in range(n):
+                    out[i] = tr.ew(op, c0[i], r1)
+                return T(tr, sp, out)
+            if nd0 == 0 and nd1 == 1:
+                n = c1.shape[0]
+                r0 = c0.item()
+                out = _obj((n,))
+                for i in range(n):
+                    out[i] = tr.ew(op, r0, c1[i])
+                return T(tr, sp, out)
+            cs = (c0, c1)
+        elif nops == 1:
+            sp, c0 = self._lift(operands[0])
+            if c0.ndim == 0:
+                return T(tr, sp, np.array(tr.ew(op, c0.item()), object))
+            if c0.ndim == 1:
+                n = c0.shape[0]
+                out = _obj((n,))
+                for i in range(n):
+                    out[i] = tr.ew(op, c0[i])
+                return T(tr, sp, out)
+            cs = (c0,)
+        else:
+            lifted = [self._lift(o) for o in operands]
+            sp = self._space_of(*[l[0] for l in lifted])
+            cs = [l[1] for l in lifted]
         # leading-less constants broadcast against trailing axes only; a full-rank operand's trailing shape is c
-        cs = [l[1] for l in lifted]
         shp = np.broadcast_shapes(*[c.shape for c in cs])
         cs = [np.broadcast_to(c, shp) for c in cs]
         out = _obj(shp)
         for idx in np.ndindex(*shp):
-            out[idx] = self.tr.ew(op, *[c[idx] for c in cs])
-        return T(self.tr, sp, out)
+            out[idx] = tr.ew(op, *[c[idx] for c in cs])
+        return T(tr, sp, out)
 
     # ---- arithmetic ------------------------------------------------------------------------------------------------
     def __add__(self, o): return self._apply("add", self, o)

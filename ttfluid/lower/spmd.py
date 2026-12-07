@@ -132,14 +132,15 @@ def spmd_tracer(C, own_of, first_of):
     class SpmdTracer(Tracer):
         def __init__(self, *a, **k):
             super().__init__(*a, **k)
+            self._lift_cache = None
             self._okey, self._creg = {}, {}
 
         def const(self, values, space):
             v = np.ascontiguousarray(values, self.dtype).ravel()
             assert v.size == space.n, (v.size, space)
             o = v if space is SCALAR else v[own_of(space)]
-            uni = bool(o.size) and bool(np.all(o == o[0]))
-            key = (space.name, hashlib.blake2b(o.tobytes(), digest_size=16).digest())
+            uni = bool(o.size) and (o.size == 1 or bool(o[0] == o[1] and o[0] == o[-1] and np.all(o == o[0])))
+            key = (space.name, hashlib.blake2b(memoryview(o.view(np.uint8)), digest_size=16).digest())
             # registers named by the call that made them (the same on every chip in lockstep), so an answer stays
             # right in a replay pass whose earlier folds numbered the registers differently. The contribution is every
             # earlier call with these owned values, whatever its answer: the chips' intersection is the call's global
