@@ -1462,6 +1462,7 @@ void kernel_main() {
                     nsink += k;
                 }
                 if (rem && run && !wbar(29)) run = false;
+#if defined(CFD_BMBOX)
                 if (rem && run) {
                     for (uint32_t j = 0; j < n; ++j) {
                         S[glog_idx[gver & 3u]] = dsc[j] & 0x3ffffffu;
@@ -1470,6 +1471,7 @@ void kernel_main() {
                     asm volatile("" ::: "memory");
                     S[G_VER] = gver;
                 }
+#endif
                 break;
             }
 #if !defined(CFD_MESH) || defined(CFD_BSCAL)   // outlined in cfd_bscal (-Os) so --bscal 1 fits the kernel config buffer
