@@ -304,7 +304,7 @@ static __attribute__((noinline)) void cfd_try_drain_cb(uint32_t cb, bool is_fron
     }
 }
 
-#ifdef CFD_MESH
+#if defined(CFD_MESH) && (CFD_MESH > 1)
 static __attribute__((noinline)) bool cfd_fab_slot(CfdBCtx& c, WorkerToFabricEdmSender& conn, uint32_t why) {
     const uint32_t s_ = get_timestamp_32b();
     while (!conn.edm_has_space_for_packet<1>()) {
@@ -645,6 +645,7 @@ void kernel_main() {
         }
     }
     uint32_t ccol_exp[2] = {0, 0};
+#if CFD_MESH > 1
     const bool hasd[4] = {fab && mx > 0, fab && mx + 1 < mw, fab && my > 0, fab && my + 1 < mh};
     WorkerToFabricEdmSender conn[4], gconn;
     for (uint32_t d = 0; d < 4; ++d) if (hasd[d]) conn[d] = WorkerToFabricEdmSender::build_from_args<ProgrammableCoreType::TENSIX>(cidx);
@@ -678,6 +679,10 @@ void kernel_main() {
         }
         if (sent) noc_async_writes_flushed(get_fabric_worker_noc());
     };
+#else
+    hdr[57] = 1;
+    auto mcast = [](uint32_t, uint32_t, uint32_t, uint32_t) {};
+#endif
 #else
     constexpr uint32_t nrem = 0;   // one chip: no remote halo pairs
 #endif
@@ -863,7 +868,7 @@ void kernel_main() {
                 const uint32_t k = ++hcnt[s];
                 ++nhalo;
                 MESH_T(th0);
-#ifdef CFD_MESH
+#if defined(CFD_MESH) && (CFD_MESH > 1)
 #ifdef CFD_GW_MULTI
                 ++nh0;
                 const uint32_t gpo = (gw && hp[s] < T[tab_gw + 1]) ? T[tab_gw + 3 + hp[s]] : 0;
@@ -1043,7 +1048,7 @@ void kernel_main() {
                         }
                     }
                 }
-#ifdef CFD_MESH
+#if defined(CFD_MESH) && (CFD_MESH > 1)
                 MESH_T(th1);
                 // gateway, sending side: every member's values for the remote receivers are in the shadow and the
                 // remote side has freed round k; one packet per receiver, then the members may refill
@@ -1490,8 +1495,10 @@ void kernel_main() {
     }
 #ifdef CFD_MESH
     hdr[57] |= 4;
+#if CFD_MESH > 1
     for (uint32_t d = 0; d < 4; ++d) if (hasd[d]) shut(conn[d], 46 + d);
     if (gw) shut(gconn, 50);
+#endif
 #endif
     hdr[10] = t1 - t0;
     hdr[11] = t2 - t0;
