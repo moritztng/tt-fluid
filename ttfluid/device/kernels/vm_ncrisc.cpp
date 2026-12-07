@@ -658,7 +658,7 @@ void kernel_main() {
         }
     };
     // tile t of source d read at lane shift sh into dst (dst + phase: see encode.phase)
-    auto window = [&](uint32_t d, uint32_t t, int32_t sh, uint32_t dst) {
+    auto window = [&](uint32_t d, uint32_t t, int32_t sh, uint32_t dst, bool allow_gc = true) {
         const uint32_t k = d >> 28;
         if ((k == 1 || k == 2) && (d & (1u << 27))) {   // bf16 constant or home page: 2 B a lane, the first 2048 B of its 4096-B page
             const int32_t o = static_cast<int32_t>(t * 2048) + 2 * sh;
@@ -679,9 +679,27 @@ void kernel_main() {
         } else {
             const int32_t pi = o >> 12;
             const uint32_t w = static_cast<uint32_t>(o) & 4095;
-            if (pi >= 0 && pi < static_cast<int32_t>(NT)) noc_async_read_one_packet(dpage(d, pi) + w, dst, 4096 - w);
-            if (w && pi + 1 >= 0 && pi + 1 < static_cast<int32_t>(NT))
-                noc_async_read_one_packet(dpage(d, pi + 1), dst + 4096 - w, w);
+            if constexpr (GC_DM) {
+                const uint32_t dk = d & ~(1u << 26);
+                const uint32_t gc_base = get_write_ptr(cb_gc);
+                if (pi >= 0 && pi < static_cast<int32_t>(NT)) {
+                    const uint64_t s0 = (allow_gc && gcd[pi] == dk)
+                                            ? get_noc_addr(gc_base + static_cast<uint32_t>(pi) * 4096 + w)
+                                            : (dpage(d, pi) + w);
+                    noc_async_read_one_packet(s0, dst, 4096 - w);
+                }
+                if (w && pi + 1 >= 0 && pi + 1 < static_cast<int32_t>(NT)) {
+                    const uint64_t s1 = (allow_gc && gcd[pi + 1] == dk)
+                                            ? get_noc_addr(gc_base + static_cast<uint32_t>(pi + 1) * 4096)
+                                            : dpage(d, pi + 1);
+                    noc_async_read_one_packet(s1, dst + 4096 - w, w);
+                }
+            } else {
+                (void)allow_gc;
+                if (pi >= 0 && pi < static_cast<int32_t>(NT)) noc_async_read_one_packet(dpage(d, pi) + w, dst, 4096 - w);
+                if (w && pi + 1 >= 0 && pi + 1 < static_cast<int32_t>(NT))
+                    noc_async_read_one_packet(dpage(d, pi + 1), dst + 4096 - w, w);
+            }
         }
     };
 
@@ -1824,7 +1842,7 @@ void kernel_main() {
                                 if (e + 1 < ne && !kf_nxt && !((N[p_nxt + 1] >> 4) & SM) && pg + PS < in1 &&
                                     cb_pages_reservable_at_back(cb_in, 2)) {
                                     cb_reserve_back(cb_in, 2);
-                                    window(N[p_nxt], t, static_cast<int32_t>(N[p_nxt + 1]) >> SS, pg + PS);
+                                    window(N[p_nxt], t, static_cast<int32_t>(N[p_nxt + 1]) >> SS, pg + PS, false);
                                     pre_win = true;
                                 }
                                 uint32_t nt_pf = 0, pp_pf = 0;
