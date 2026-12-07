@@ -1371,6 +1371,7 @@ def kd(src, ct, cfg, rt=None, crt=None, rng=None):
         ([("CFD_PMP_M", "1")] if ((pshare and pshare[3]) or wide_s5) and src == "vm_compute.cpp" else []) + \
         ([("CFD_PMP_P", "1")] if ((pshare and pshare[4]) or wide_s5) and src == "vm_compute.cpp" else []) + \
         ([("CFD_GTILE", "1")] if a.gtile and src == "vm_ncrisc.cpp" else []) + \
+        ([("CFD_NT", str(m.T))] if m.T > 0 and a.gcache >= m.T and src == "vm_ncrisc.cpp" else []) + \
         ([("CFD_NARROW", str(CB_H))] if a.narrow and src == "vm_compute.cpp" else []) + \
         ([("CFD_NARROW_OUT", str(CB_OH))] if a.narrow >= 2 and src == "vm_compute.cpp" else []) + \
         ([("CFD_NFACES", str(nfaces_eff))] if nfaces_eff == 1 and src == "vm_compute.cpp" else []) + \
