@@ -2768,7 +2768,7 @@ class Machine:
             cur.clear()
 
         for j, ins in enumerate(self.mir):
-            if reg[j] == "outer" and ins[0] not in ("label", "jump", "jumpif"):
+            if reg[j] in ("outer", "top") and ins[0] not in ("label", "jump", "jumpif"):
                 cur.append(ins)
             else:
                 flush()
