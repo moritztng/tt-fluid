@@ -65,7 +65,7 @@ class FaceOps:
         """Patch dict of the face-cell values of x (extrapolated patch values)."""
         return {p.name: x[p.faceCells] for p in self.mesh.patches if p.type not in NO_BC}
 
-    def grad(self, field):
+    def grad(self, field, limited=None, need_b=True):
         return fvc.grad(field)
 
     def interp(self, x, xb=None):
@@ -493,14 +493,14 @@ class EllOps:
             out[r] = _vdot(self.e.Sf[r], self._interp_host(T, Tb, r, g))
         return out
 
-    def grad(self, field, limited=None):
+    def grad(self, field, limited=None, need_b=True):
         """Gauss linear gradient and its patch values (normal part replaced by the patch snGrad, as gaussGrad).
         limited: the k of cellLimited, 0 for none; by default as gradSchemes says for the field."""
         e = self.e
         x = field.internal
         if limited is None and getattr(field, "grad_held", None) is not None:
             g, gb = field.grad_held
-            if gb is None:
+            if gb is None and need_b:
                 gb = self.grad_b(field, g)
                 field.grad_held = (g, gb)
             return g, gb
@@ -525,7 +525,7 @@ class EllOps:
         k = self.grad_limit.get(getattr(field, "name", None)) if limited is None else limited
         if k:
             g = self._cell_limited(field, g, float(k))
-        return g, self.grad_b(field, g)
+        return g, (self.grad_b(field, g) if need_b else None)
 
     def grad_b(self, field, g):
         """Patch boundary values of gradient g (normal part replaced by patch snGrad)."""
@@ -710,7 +710,7 @@ class EllOps:
         M.bdiag, M.bsrc = self._scale_bc(gms, ic, bc)
         if limit == 0:
             return M
-        g, _ = self.grad(field)
+        g, _ = self.grad(field, need_b=(getattr(field, 'grad_held', None) is None))
         corr = self.nonorth_corr(g, field, limit)
         if type(corr) is np.ndarray and type(gms) is np.ndarray and corr.dtype == np.result_type(gms, corr):
             corr *= _b(gms, corr)                    # gms corr == corr gms, in place on the host
@@ -746,7 +746,7 @@ class EllOps:
         del bsrc
         if limit == 0:
             return M
-        g, _ = self.grad(field)
+        g, _ = self.grad(field, need_b=(getattr(field, 'grad_held', None) is None))
         corr = self.nonorth_corr(g, field, limit)
         del g
         if corr.dtype == np.result_type(gms, corr):

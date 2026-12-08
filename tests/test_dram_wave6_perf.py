@@ -107,14 +107,16 @@ def test_upload_placed_overlaps_next_part_host_shards():
     assert "prep_ex = ThreadPoolExecutor(1) if len(parts) > 1 else None" in src
 
 
-def test_reuse_gp_and_source_swap_wired():
-    """carry_gp reuses grad(p) across SIMPLE OUTER and restores UEqn.source without extra add_source."""
+def test_reuse_gp_and_inlet_outlet_grad_reuse_wired():
+    """carry_gp reuses grad(p) across SIMPLE/SIMPLEC OUTER + p_asm corr==0, and InletOutlet preserves grad_f."""
     pr = _read("ttfluid/resident/program.py")
     sm = _read("ttfluid/solver/simple.py")
+    tb = _read("ttfluid/solver/turbulence.py")
     assert "carry_gp = (" in pr
     assert "solver.p.grad_held = GP.t" in pr
     assert "p._last_grad = gp" in sm
-    assert "UEqn.source = src0" in sm
+    assert "hold_p_grad =" in sm
+    assert "InletOutlet.update_coeffs" in tb
 
 
 def test_run_mesh_preserves_gcache_gcdm_over_ring_out():
