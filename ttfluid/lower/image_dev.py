@@ -477,7 +477,7 @@ def upload_placed(md, cells, grid, cores, DEVBLK, sg, name=None, ahead=None, out
         t1 = time.time()
         workers(md, cells, grid, cores, DEVBLK, "place.cpp", [NB], [t, t_stage, t_map], t, [0, 4 * mw, 0],
                 lambda k, w_=work, pf=p.first: [(w, pf + first, count, start) for w, first, count, start in w_[k][1]],
-                4 * mw + 4096 * (NB + 1))
+                max(131072, ((4 * mw + 4096 * (NB + 1) + 65535) // 65536) * 65536))
         ttnn.deallocate(t_stage)
         maps, laid = maps + t1 - t0, laid + time.time() - t1
     ttnn.deallocate(t_map)
@@ -578,7 +578,7 @@ def download_state(md, cells, grid, cores, DEVBLK, t, P, HPG, ranges):
         S = n_state
         t_stage = alloc(S + 1, LANES)
         workers(md, cells, grid, cores, DEVBLK, "place.cpp", [NB], [t, t_stage, t_map], t_stage, [S, 4 * mw, 1],
-                lambda k: geo_chip, 4 * mw + 4096 * (NB + 1))
+                lambda k: geo_chip, max(131072, ((4 * mw + 4096 * (NB + 1) + 65535) // 65536) * 65536))
         t2 = time.time()
         x = read(t_stage).reshape(K, S + 1, LANES)
         ttnn.deallocate(t_stage)
@@ -599,7 +599,7 @@ def download_state(md, cells, grid, cores, DEVBLK, t, P, HPG, ranges):
     S = max(int(o.sum()) for o in on)
     t_stage = alloc(S + 1, LANES)
     workers(md, cells, grid, cores, DEVBLK, "place.cpp", [NB], [t, t_stage, t_map], t_stage, [S, 4 * mw, 1],
-            lambda k: page_map(on[DEVBLK.index(k)], W)[1], 4 * mw + 4096 * (NB + 1))
+            lambda k: page_map(on[DEVBLK.index(k)], W)[1], max(131072, ((4 * mw + 4096 * (NB + 1) + 65535) // 65536) * 65536))
     t2 = time.time()
     x = read(t_stage).reshape(K, S + 1, LANES)
     ttnn.deallocate(t_stage)

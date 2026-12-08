@@ -524,6 +524,8 @@ class SimpleFoam:
         self._phase("mom")
         # --- momentum predictor (UEqn.H): div(phi,U) + turbulence->divDevSigma(U), relaxed, == -grad(p)
         UEqn = self.momentum(res)
+        if getattr(self.U, "grad_held", None) is not None:
+            self.U.grad_held = None
         UEqn.relax(self.case.relax("U"))
         if self.mrf is not None:                                           # + MRF.DDt(U) = Omega x U in the zones
             c, Ui = self.mrf_cor, self.U.internal

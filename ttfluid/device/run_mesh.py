@@ -140,6 +140,7 @@ ap.add_argument("--sprefetch", type=int, default=1, help="1 (with --tabstream): 
                 "push landed unpatched slots early, and pre-issue the next unpatched window read behind dense_tile/patch (CFD_SPREFETCH). 0 off. Bit-exact")
 ap.add_argument("--usolve", default="bicgstab", choices=["bicgstab", "bicgstab3", "bicgstab3s", "jacobi3", "mr3"],
                 help="multi-component asymmetric U solve: bicgstab (default), bicgstab3 (3-RHS bitwise), bicgstab3s (split X), jacobi3 (3-RHS smoothSolver), mr3 (3-RHS MR)")
+ap.add_argument("--reuse-gu", type=int, default=0, help="1: reuse KOmegaSST grad(U) in next iteration momentum() (bit-exact, DRAM mode)")
 ap.add_argument("--tsolve", default="bicgstab", choices=["bicgstab", "jacobi", "mr"],
                 help="single-component asymmetric k/omega solve: bicgstab (default), jacobi (smoothSolver), mr (GMRES(1))")
 ap.add_argument("--ucad", type=int, default=1, help="exit-test cadence for --usolve jacobi3 / --tsolve jacobi (sweeps per true-residual check)")
@@ -400,7 +401,7 @@ if a.floor:   # likewise: an image from before the flag is the program of --floo
     LOWER["floor"] = 1
 # flags added since: in LOWER only when not at their default, so an image or --save without them still matches
 LOWER.update({k: getattr(a, k) for k in ("cse", "dedup", "narrow", "amg", "amg_kind", "amg_shape", "amg_stack", "amg_vec", "ptiles", "lsched", "sliced", "amg_smoothed", "amg_lag",
-                                         "amg_lag_warm", "amg_depth", "amg_min_core", "amg_global", "amg_chunk", "hlate", "hre", "gtile", "vpre", "vpost", "vcoarse", "vgamma", "forces", "pseg", "lsplit", "span", "hpack", "gsmin", "gbatch", "order", "span_homes", "tdefer", "kfold", "kfold_broken", "deadpass", "deadpass_broken", "usolve", "tsolve", "ucad", "uomega", "usolve_break") if getattr(a, k) != (0 if ap.get_default(k) is None else ap.get_default(k))})
+                                         "amg_lag_warm", "amg_depth", "amg_min_core", "amg_global", "amg_chunk", "hlate", "hre", "gtile", "vpre", "vpost", "vcoarse", "vgamma", "forces", "pseg", "lsplit", "span", "hpack", "gsmin", "gbatch", "order", "span_homes", "tdefer", "kfold", "kfold_broken", "deadpass", "deadpass_broken", "usolve", "tsolve", "ucad", "uomega", "usolve_break", "reuse_gu") if getattr(a, k) != (0 if ap.get_default(k) is None else ap.get_default(k))})
 assert a.pseg < 3 or a.tabstream, "--pseg 3, 4 patch many pages per stream: the reader does that with --tabstream only"
 ELL_ORDER = slot_order(a.layout, a.order)   # of every per-slot array: the trace, the images, a state's phi
 IMG = None
@@ -540,16 +541,16 @@ else:
                     assert a.layout == "rcb", "--amg: rcb (the owner below is Machine's rcb)"
                     prog = build(s, a.n, phase=2 if a.phase_levels else a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
                                  amg_stack=a.amg_stack, amg_lag=a.amg_lag, amg_lag_warm=a.amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
-                                 amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=VSHAPE)
+                                 amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=VSHAPE, reuse_gu=bool(a.reuse_gu))
                 else:
-                    prog = build(s, a.n, phase=a.phase)
+                    prog = build(s, a.n, phase=a.phase, reuse_gu=bool(a.reuse_gu))
             return s.mesh, prog
 
         import ttfluid.resident.machine
         if a.cache:   # the stage's key: every flag, file, environment variable and source file the trace reads (lower/cache.py)
             from ttfluid.lower import cache as lcache
             TRACE_FLAGS = ("what", "n", "layout", "mesh", "strips", "blocks", "arch", "cores", "phase", "phase_levels", "amg", "amg_kind", "amg_shape", "amg_smoothed", "amg_stack", "amg_lag", "amg_lag_warm",
-                           "amg_global", "amg_depth", "amg_min_core", "amg_chunk", "vpre", "vpost", "vcoarse", "vgamma", "jointred", "cg1", "bjoint", "hlate", "usolve", "tsolve", "ucad", "uomega", "usolve_break", "floor")
+                           "amg_global", "amg_depth", "amg_min_core", "amg_chunk", "vpre", "vpost", "vcoarse", "vgamma", "jointred", "cg1", "bjoint", "hlate", "usolve", "tsolve", "ucad", "uomega", "usolve_break", "reuse_gu", "floor")
             with ST("cache key"):
                 key = dict({k: getattr(a, k) for k in TRACE_FLAGS}, ell_order=ELL_ORDER,
                            case=lcache.tree_digest(a.case),

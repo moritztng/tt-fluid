@@ -1144,6 +1144,7 @@ class KOmegaSST(RAS):
         # the volumetric flux's divergence
         divU = ops.surface_integrate(self.volume_flux(phi))
         gU, gUb = ops.grad(self.U)
+        self.U._last_grad = (gU, gUb)
         S2, S2_b = _symm_magsqr2(gU), {n: _symm_magsqr2(v) for n, v in gUb.items()}
         GbyNu0 = _gbynu0(gU)
         G = nut.internal * GbyNu0
