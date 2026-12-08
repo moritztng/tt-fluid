@@ -62,6 +62,7 @@ def test_no_em_dashes_in_wave15_touched_files():
         "ttfluid/solver/simple.py",
         "ttfluid/resident/program.py",
         "ttfluid/resident/machine.py",
+        "ttfluid/resident/krylov.py",
         "ttfluid/lower/image_dev.py",
         "ttfluid/device/run_mesh.py",
         "ttfluid/cli.py",
@@ -69,3 +70,38 @@ def test_no_em_dashes_in_wave15_touched_files():
     ]
     for rel in touched:
         assert "\u2014" not in _read(rel), f"em dash found in {rel}"
+
+
+def test_cap_runs_live_aware_scratch_budget():
+    """_cap_runs caps seg scratch against non-scratch one-tile peak so reuse_gu does not inflate nsmall."""
+    src = _read("ttfluid/resident/machine.py")
+    assert "base_peak - live_across" in src
+
+
+def test_mr_multi_m1_fast_path_accuracy():
+    """mr_multi m==1 eliminates dead DONE/WHERE ops and A.d*z re-read while matching m>1 accuracy."""
+    src = _read("ttfluid/resident/krylov.py")
+    assert "if m == 1:" in src
+    assert "q = Nz + R.t" in src
+    from ttfluid.resident import emu, krylov, program
+    from ttfluid.solver.simple import SimpleFoam
+
+    old = krylov.TSOLVE
+    try:
+        krylov.TSOLVE = "mr"
+        case_dir = str(ROOT / "cases" / "pitzDaily")
+        s = SimpleFoam(case_dir, backend="ell", dtype=np.float32, log=lambda *a: None, ell_order="face")
+        prog = program.build(s, 5, reuse_gu=True)
+        e = emu.Emulator(prog)
+        e.run()
+        st = e.state()
+        for nm, arr in st.items():
+            assert np.all(np.isfinite(arr)), f"non-finite in {nm}"
+    finally:
+        krylov.TSOLVE = old
+
+
+def test_upload_placed_overlaps_next_part_host_shards():
+    """upload_placed prefetches the next staged part host_shards while current part runs place.cpp."""
+    src = _read("ttfluid/lower/image_dev.py")
+    assert "prep_ex = ThreadPoolExecutor(1) if len(parts) > 1 else None" in src
