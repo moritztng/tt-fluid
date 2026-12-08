@@ -237,6 +237,8 @@ def rewrite(tab, tab_halo, cores, pl, nplans=1):
     """Halo sections of the table rows (lists) of global cores `cores`: receivers / senders in local ids, remote ones
     through their gateway. nplans > 1 (multigrid spaces, encode's halo directory below tab_halo): plans < pl["nplans"]
     ride the gateways too (--amg-global); any further plans stay chip-local, their ids made local."""
+    if pl["K"] == 1:
+        return
     P, gw, lane = pl["P"], pl["gw"], pl["lane"]
     gw_nplans = pl.get("nplans", 1)
     spans = pl.get("spans", [pl["span"]])

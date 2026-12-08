@@ -198,7 +198,8 @@ class Image:
         TBP = shared["scalars"]["TBP"]
         t = np.zeros((rows.stop - rows.start, L0), np.uint32)
         for i, row in enumerate(tab[rows]):
-            t[i, :len(row)] = row
+            if len(row):
+                t[i, :len(row)] = np.fromiter(row, np.uint32, count=len(row)) if isinstance(row, list) else row
         A, Hm, C = (E.arena[rows], E.home[rows], E.consts[rows]) if arrays is None else arrays
         ch = dict(arena=np.ascontiguousarray(A), home=np.ascontiguousarray(Hm),
                   consts=np.ascontiguousarray(C), tab=t,
@@ -255,11 +256,21 @@ class Image:
         np.savez(d / "shared.npz", meta=np.frombuffer(json.dumps(meta).encode(), np.uint8), **arrays)
 
     def write_chip(self, d, k, used=None):
-        (Path(d) / f"chip{k}").mkdir(parents=True, exist_ok=True)
-        for name, arr in self.chip(k).items():
-            f = Path(d) / f"chip{k}" / (name.replace("/", "@") + ".npy")
+        cd = Path(d) / f"chip{k}"
+        cd.mkdir(parents=True, exist_ok=True)
+        items = list(self.chip(k).items())
+
+        def _one(kv):
+            name, arr = kv
+            f = cd / (name.replace("/", "@") + ".npy")
             f.unlink(missing_ok=True)   # never truncate in place: identical arrays are hardlinked across images
             _save_sparse(f, arr, used and used[k, name])
+
+        if self.s["K"] == 1 and len(items) > 1:
+            list(_READERS.map(_one, items))
+        else:
+            for kv in items:
+                _one(kv)
 
     # ---- files ---------------------------------------------------------------------------------------------------
     def used(self):
