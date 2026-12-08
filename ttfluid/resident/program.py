@@ -485,12 +485,18 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         if getattr(solver, "turb", None) is not None:
             solver.turb._reuse_grad = True
     if carry_gu:
+        _u_bc_saved = {n: b.value for n, b in solver.U.bc.items()}
         solver.U.correct_bc()
         gU0, _ = solver.ops.grad(solver.U)
+        for n, v in _u_bc_saved.items():
+            solver.U.bc[n].value = v
         GU = krylov.Var(gU0)
     if carry_gp:
+        _p_bc_saved = {n: b.value for n, b in solver.p.bc.items()}
         solver.p.correct_bc()
         gp0, _ = solver.ops.grad(solver.p, need_b=False)
+        for n, v in _p_bc_saved.items():
+            solver.p.bc[n].value = v
         GP = krylov.Var(gp0)
     tr.label(OUTER)
     if carry_gu:
