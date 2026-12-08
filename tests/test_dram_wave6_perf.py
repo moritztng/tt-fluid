@@ -105,3 +105,20 @@ def test_upload_placed_overlaps_next_part_host_shards():
     """upload_placed prefetches the next staged part host_shards while current part runs place.cpp."""
     src = _read("ttfluid/lower/image_dev.py")
     assert "prep_ex = ThreadPoolExecutor(1) if len(parts) > 1 else None" in src
+
+
+def test_reuse_gp_and_source_swap_wired():
+    """carry_gp reuses grad(p) across SIMPLE OUTER and restores UEqn.source without extra add_source."""
+    pr = _read("ttfluid/resident/program.py")
+    sm = _read("ttfluid/solver/simple.py")
+    assert "carry_gp = (" in pr
+    assert "solver.p.grad_held = GP.t" in pr
+    assert "p._last_grad = gp" in sm
+    assert "UEqn.source = src0" in sm
+
+
+def test_run_mesh_preserves_gcache_gcdm_over_ring_out():
+    """WIDE auto ring/gcache sizing trades RING_OUT=2 to keep gcache >= T (GC_DM) when L1 is tight."""
+    rm = _read("ttfluid/device/run_mesh.py")
+    assert "elif ttfluid.resident.encode.WIDE and a.gcache > 0:" in rm
+    assert "a.gcache < m.T and _ri >= 2" in rm
