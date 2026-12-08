@@ -2162,7 +2162,11 @@ void kernel_main() {
                             cb_push_back(cb_in, 1);
                             ++npages;
                             pend = pre_win ? 1 : 0;
+#ifdef CFD_WIDE
                         } else if (pg + PS == in1 || (RING >= 6 && pend >= (RING >> 1))) {
+#else
+                        } else if (pg + PS == in1) {
+#endif
                             drain();
                         }
 #else

@@ -124,3 +124,26 @@ def test_run_mesh_preserves_gcache_gcdm_over_ring_out():
     rm = _read("ttfluid/device/run_mesh.py")
     assert "elif ttfluid.resident.encode.WIDE and a.gcache > 0:" in rm
     assert "a.gcache < m.T and _ri >= 2" in rm
+
+
+def test_dram_amg_wave15_defaults_and_sram_untouched():
+    """DRAM_AMG enables reuse-gu, jacobi1 U-solve (keeping mr for k/omega), and tuned AMG shape; SRAM is untouched."""
+    from ttfluid import cli
+    flags = cli.DRAM_AMG
+    pairs = {flags[i]: flags[i + 1] for i in range(len(flags) - 1) if flags[i].startswith("--")}
+    assert pairs.get("--reuse-gu") == "1"
+    assert pairs.get("--usolve") == "jacobi1"
+    assert pairs.get("--ucad") == "4"
+    assert pairs.get("--uomega") == "1.0"
+    assert pairs.get("--tsolve") == "mr"
+    assert pairs.get("--amg-shape") == "fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=20,w=1.5"
+    assert "--usolve" not in cli.SRAM
+    assert "--reuse-gu" not in cli.SRAM
+
+
+def test_usolve_jacobi1_single_component_and_wide_half_ring_drain():
+    """program.py wires jacobi1 single-component U solver and vm_ncrisc guards half-ring drain to CFD_WIDE."""
+    pr = _read("ttfluid/resident/program.py")
+    nc = _read("ttfluid/device/kernels/vm_ncrisc.cpp")
+    assert "elif mode == \"jacobi1\":" in pr
+    assert "#ifdef CFD_WIDE\n                        } else if (pg + PS == in1 || (RING >= 6 && pend >= (RING >> 1))) {" in nc

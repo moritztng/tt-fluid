@@ -78,8 +78,10 @@ DRAM_AMG = [
     "--l1", "auto", "--lsplit", "1", "--span", "3", "--span-homes", "1",
     "--pseg", "4", "--dedup", "2", "--tdefer", "1", "--deadpass", "1", "--kfold", "1", "--gcache", "-1",
     "--page", "32", "--nwin", "2560",
-    "--order", "boxu", "--tsolve", "mr",
+    "--order", "boxu", "--usolve", "jacobi1", "--ucad", "4", "--uomega", "1.0", "--tsolve", "mr",
+    "--reuse-gu", "1",
     "--amg", "--amg-kind", "matched", "--amg-stack", "--amg-chunk", "3",
+    "--amg-shape", "fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=20,w=1.5",
 ]
 P300_SUBSYSTEMS = {"0x0044", "0x0045", "0x0046"}
 # Blackhole Galaxy: a tray of 8 chips is a 4x2 ladder (0-1-2-3 over 4-5-6-7), and two adjacent trays (0..15, or 16..31)
