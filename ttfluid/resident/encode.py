@@ -155,7 +155,8 @@ SYNC = {  # MIR ('sync', X, Y) -> (stream, op) pairs: X signals, Y waits
 def _pad(rows):
     out = np.zeros((len(rows), max(max(len(r) for r in rows), 1)), np.uint32)
     for i, r in enumerate(rows):
-        out[i, :len(r)] = r
+        if len(r):
+            out[i, :len(r)] = np.fromiter(r, np.uint32, count=len(r)) if isinstance(r, list) else r
     return out
 
 
@@ -308,6 +309,7 @@ class Encoded:
         # Build tables up front so dense-gather lds skipping, --kfold coded-only C_LDK, and --deadpass whole-pass
         # live-tile bitmaps can guide stream emission. When arena=False (streaming per-chip --images), kfold/deadpass
         # scan one chip's (arena, home, consts) at a time so peak RSS stays bounded by one chip.
+        self._tab_stream_flag = bool(tab_stream)
         self._tables()
 
         gt = {}     # gtile: MIR index of a gather -> its consumer loop's tile count
@@ -374,136 +376,165 @@ class Encoded:
             self.arena, self.home, self.consts = self.chip_arena(evict=evict, populate_tables=False)
         if need_kf or need_dp:
             n_cores = len(self.cores)
-            kf_buf = np.zeros((n_cores, m.kfold_tiles * LANES), np.uint32) if need_kf else None
-            coded_orig = set()
-            if need_dp:
-                from .deadpass import analyze_deadpass, dp_pack_core
-                skip_gtile = {gj + 2 for gj in gt}
-                eligible_j, per_core_masks, any_dead, dp_ranges = None, [], None, {}
-
-            def _analyze_chunk(sl, A_k, H_k, C_k):
-                sub_cores = self.cores[sl]
-                kf_local = None
-                coded_k = set()
-                if need_kf:
-                    n_kf = m.cpages + m.T
-                    kf_local = np.zeros((len(sub_cores), m.kfold_tiles * LANES), np.uint32)
-                    for r in range(len(sub_cores)):
-                        pal, code = kfold_table(C_k[r, :m.cpages].view(np.uint32), n_kf)
-                        if self.kfold_broken and int(sub_cores[r]) == 0:
-                            self._kfold_break(C_k[r, :m.cpages].view(np.uint32), pal, code)
-                        w = kfold_words(pal, code)
-                        kf_local[r, :len(w)] = w
-                    for r_c, o in m.coff.items():
-                        sz = m.size(r_c)
-                        if sz > 0 and (kfold_codes(kf_local, np.arange(o, o + sz)[None].repeat(len(kf_local), 0)) > 0).any():
-                            coded_k.add(r_c)
-                dp_out = None
-                if need_dp:
-                    dp_out = analyze_deadpass(
-                        m, sub_cores, C_k, A_k, H_k,
-                        skip_mir=skip, skip_gtile=skip_gtile, tab_stream=bool(tab_stream),
-                        dense_gather_j=dense_gather_j)
-                return sl, kf_local, coded_k, dp_out
-
-            if arena:
-                chunk_res = [_analyze_chunk(slice(0, n_cores), self.arena, self.home, self.consts)]
+            skip_gtile = {gj + 2 for gj in gt} if need_dp else ()
+            _akey = (
+                (self.cores.tobytes(), bool(tab_stream), frozenset(skip), frozenset(dense_gather_j),
+                 frozenset(skip_gtile), int(self.kfold_broken), int(getattr(m, "deadpass_broken", 0)),
+                 need_kf, need_dp)
+                if type(self) is Encoded else None
+            )
+            _acache = getattr(m, "_enc_analysis_cache", None) if _akey is not None else None
+            if _acache is not None and _acache[0] == _akey:
+                _, self.kfold, self.kfold_regs, self.kfold_broke, self.dp, self.dp_map, self.dp_broke, self.dp_stats = _acache
+                if arena:
+                    if need_kf and self.kfold is not None:
+                        self.arena[:, m.kfold_tile:m.kfold_tile + m.kfold_tiles].view(np.uint32).reshape(n_cores, -1)[:] = self.kfold
+                    if need_dp and self.dp is not None:
+                        self.arena[:, m.dp_tile:m.dp_tile + m.dp_tiles].view(np.uint32).reshape(n_cores, -1)[:] = self.dp
             else:
-                slices = [slice(k0, min(k0 + P, n_cores)) for k0 in range(0, n_cores, P)]
-
-                def _chip_work(sl):
-                    A_k, H_k, C_k = self.chip_arena(sl, evict=evict, populate_tables=False)
-                    try:
-                        return _analyze_chunk(sl, A_k, H_k, C_k)
-                    finally:
-                        del A_k, H_k, C_k
-
-                if self.workers > 1 and len(slices) > 1:
-                    with ThreadPoolExecutor(min(self.workers, len(slices))) as ex:
-                        chunk_res = list(ex.map(_chip_work, slices))
-                else:
-                    chunk_res = [_chip_work(sl) for sl in slices]
-
-            for sl, kf_local, coded_k, dp_out in chunk_res:
-                if need_kf:
-                    kf_buf[sl] = kf_local
-                    coded_orig.update(coded_k)
+                kf_buf = np.zeros((n_cores, m.kfold_tiles * LANES), np.uint32) if need_kf else None
+                coded_orig = set()
                 if need_dp:
-                    el_j, pcm_k, ad_k, dpr_k = dp_out
-                    if eligible_j is None:
-                        eligible_j = el_j
-                        any_dead = list(ad_k)
-                    else:
-                        any_dead = [a or b for a, b in zip(any_dead, ad_k)]
-                    per_core_masks.extend(pcm_k)
-                    dp_ranges = dpr_k
-            del chunk_res
-            if need_kf:
-                self.kfold = kf_buf
-                coded_orig = self._all_chips_union(coded_orig)
-                self.kfold_regs = {r for r in phys if phys[r] >= KBASE and (r in coded_orig or m.fetched_from.get(r) in coded_orig)}
-                if arena:
-                    self.arena[:, m.kfold_tile:m.kfold_tile + m.kfold_tiles].view(np.uint32).reshape(n_cores, -1)[:] = self.kfold
-            if need_dp:
-                dp_loops_local = {eligible_j[k] for k in range(len(eligible_j)) if any_dead[k]}
-                dp_loops = sorted(self._all_chips_union(dp_loops_local))
-                self.dp_map = {j: idx + 1 for idx, j in enumerate(dp_loops)}   # 1-based dpid
-                bt_max = max((dp_ranges[j][1] for j in dp_loops if j in dp_ranges), default=m.T)
-                bt_max = max(bt_max, m.T)
-                nw = max(1, (bt_max + 31) // 32)
-                dead_passes = 0
-                total_passes = 0
-                for ci in range(n_cores):
-                    cm = per_core_masks[ci]
-                    for j in eligible_j:
-                        t0_j, t1_j = dp_ranges[j]
-                        n_j = t1_j - t0_j
-                        total_passes += n_j
-                        dead_passes += n_j - int(cm[j]).bit_count()
-                dp_rows = []
-                for ci, gcore in enumerate(self.cores.tolist()):
-                    cm = dict(per_core_masks[ci])
-                    if getattr(m, "deadpass_broken", 0) == 1 and gcore == 0 and dp_loops:
-                        # Broken arm 1: clear the lowest live tile bit on core 0 across dp_loops (proves the DP bitmap
-                        # table in CFD_DPT is actively decoded and obeyed by compute, NCRISC, and BRISC)
-                        flipped = []
-                        for j in dp_loops:
-                            ins_j = mir[j]
-                            t0_j, t1_j = dp_ranges.get(j, (ins_j[1], ins_j[2]) if ins_j[0] == "range" else (0, m.tiles(unwrap_blks(ins_j))))
-                            mb = cm.get(j, (1 << t1_j) - (1 << t0_j))
-                            for t in range(t0_j, t1_j):
-                                if (mb >> t) & 1:
-                                    cm[j] = mb & ~(1 << t)
-                                    flipped.append((j, t))
-                                    break
-                        assert flipped, "no live tile in any dp_loop on core 0 for --deadpass-broken 1"
-                        self.dp_broke = f"core 0: cleared 1 live tile bit in {len(flipped)} dp_loops (first mir {flipped[0][0]} tile {flipped[0][1]})"
-                    mlist = []
-                    for j in dp_loops:
-                        if j in cm:
-                            mlist.append(cm[j])
+                    from .deadpass import analyze_deadpass, dp_pack_core
+                    eligible_j, per_core_masks, any_dead, dp_ranges = None, [], None, {}
+
+                def _analyze_chunk(sl, A_k, H_k, C_k):
+                    sub_cores = self.cores[sl]
+                    kf_local = None
+                    coded_k = set()
+                    if need_kf:
+                        n_kf = m.cpages + m.T
+                        kf_local = np.zeros((len(sub_cores), m.kfold_tiles * LANES), np.uint32)
+
+                        def _kf_core(r):
+                            c_u32 = C_k[r, :m.cpages].view(np.uint32)
+                            pal, code = kfold_table(c_u32, n_kf)
+                            if self.kfold_broken and int(sub_cores[r]) == 0:
+                                self._kfold_break(c_u32, pal, code)
+                            w = kfold_words(pal, code)
+                            kf_local[r, :len(w)] = w
+
+                        if self.workers > 1 and len(sub_cores) > 1 and not self.kfold_broken:
+                            with ThreadPoolExecutor(min(self.workers, len(sub_cores))) as ex:
+                                list(ex.map(_kf_core, range(len(sub_cores))))
                         else:
-                            ins_j = mir[j]
-                            t0_j, t1_j = (ins_j[1], ins_j[2]) if ins_j[0] == "range" else (0, m.tiles(unwrap_blks(ins_j)))
-                            mlist.append((1 << t1_j) - (1 << t0_j))
-                    dp_rows.append(dp_pack_core(mlist, bt_max))
-                max_w = self._all_chips_max(max((len(w) for w in dp_rows), default=1))
-                need_tiles = max(1, -(-max_w // LANES))
-                if need_tiles > m.dp_tiles:
-                    extra = need_tiles - m.dp_tiles
-                    if arena:
-                        self.arena = np.concatenate([self.arena, np.zeros((n_cores, extra, LANES), np.float32)], axis=1)
-                    m.dp_tiles = need_tiles
-                    m.ntiles = m.dp_tile + m.dp_tiles
-                dp_buf = np.zeros((n_cores, m.dp_tiles * LANES), np.uint32)
-                for ci, w in enumerate(dp_rows):
-                    dp_buf[ci, :len(w)] = w
-                self.dp = dp_buf
+                            for r in range(len(sub_cores)):
+                                _kf_core(r)
+                        for r_c, o in m.coff.items():
+                            sz = m.size(r_c)
+                            if sz > 0 and (kfold_codes(kf_local, np.arange(o, o + sz)[None].repeat(len(kf_local), 0)) > 0).any():
+                                coded_k.add(r_c)
+                    dp_out = None
+                    if need_dp:
+                        dp_out = analyze_deadpass(
+                            m, sub_cores, C_k, A_k, H_k,
+                            skip_mir=skip, skip_gtile=skip_gtile, tab_stream=bool(tab_stream),
+                            dense_gather_j=dense_gather_j)
+                    return sl, kf_local, coded_k, dp_out
+
                 if arena:
-                    self.arena[:, m.dp_tile:m.dp_tile + m.dp_tiles].view(np.uint32).reshape(n_cores, -1)[:] = self.dp
-                self.dp_stats = dict(n_loops=len(dp_loops), max_words=max_w, tiles=m.dp_tiles, nw=nw,
-                                     dead_passes=dead_passes, total_passes=total_passes,
-                                     mask_splits=getattr(m, "mask_split_n", 0))
+                    chunk_res = [_analyze_chunk(slice(0, n_cores), self.arena, self.home, self.consts)]
+                else:
+                    slices = [slice(k0, min(k0 + P, n_cores)) for k0 in range(0, n_cores, P)]
+
+                    def _chip_work(sl):
+                        A_k, H_k, C_k = self.chip_arena(sl, evict=evict, populate_tables=False)
+                        try:
+                            return _analyze_chunk(sl, A_k, H_k, C_k)
+                        finally:
+                            del A_k, H_k, C_k
+
+                    if self.workers > 1 and len(slices) > 1:
+                        with ThreadPoolExecutor(min(self.workers, len(slices))) as ex:
+                            chunk_res = list(ex.map(_chip_work, slices))
+                    else:
+                        chunk_res = [_chip_work(sl) for sl in slices]
+
+                for sl, kf_local, coded_k, dp_out in chunk_res:
+                    if need_kf:
+                        kf_buf[sl] = kf_local
+                        coded_orig.update(coded_k)
+                    if need_dp:
+                        el_j, pcm_k, ad_k, dpr_k = dp_out
+                        if eligible_j is None:
+                            eligible_j = el_j
+                            any_dead = list(ad_k)
+                        else:
+                            any_dead = [a or b for a, b in zip(any_dead, ad_k)]
+                        per_core_masks.extend(pcm_k)
+                        dp_ranges = dpr_k
+                del chunk_res
+                if need_kf:
+                    self.kfold = kf_buf
+                    coded_orig = self._all_chips_union(coded_orig)
+                    self.kfold_regs = {r for r in phys if phys[r] >= KBASE and (r in coded_orig or m.fetched_from.get(r) in coded_orig)}
+                    if arena:
+                        self.arena[:, m.kfold_tile:m.kfold_tile + m.kfold_tiles].view(np.uint32).reshape(n_cores, -1)[:] = self.kfold
+                if need_dp:
+                    dp_loops_local = {eligible_j[k] for k in range(len(eligible_j)) if any_dead[k]}
+                    dp_loops = sorted(self._all_chips_union(dp_loops_local))
+                    self.dp_map = {j: idx + 1 for idx, j in enumerate(dp_loops)}   # 1-based dpid
+                    bt_max = max((dp_ranges[j][1] for j in dp_loops if j in dp_ranges), default=m.T)
+                    bt_max = max(bt_max, m.T)
+                    nw = max(1, (bt_max + 31) // 32)
+                    dead_passes = 0
+                    total_passes = 0
+                    for ci in range(n_cores):
+                        cm = per_core_masks[ci]
+                        for j in eligible_j:
+                            t0_j, t1_j = dp_ranges[j]
+                            n_j = t1_j - t0_j
+                            total_passes += n_j
+                            dead_passes += n_j - int(cm[j]).bit_count()
+                    dp_rows = []
+                    for ci, gcore in enumerate(self.cores.tolist()):
+                        cm = dict(per_core_masks[ci])
+                        if getattr(m, "deadpass_broken", 0) == 1 and gcore == 0 and dp_loops:
+                            # Broken arm 1: clear the lowest live tile bit on core 0 across dp_loops (proves the DP bitmap
+                            # table in CFD_DPT is actively decoded and obeyed by compute, NCRISC, and BRISC)
+                            flipped = []
+                            for j in dp_loops:
+                                ins_j = mir[j]
+                                t0_j, t1_j = dp_ranges.get(j, (ins_j[1], ins_j[2]) if ins_j[0] == "range" else (0, m.tiles(unwrap_blks(ins_j))))
+                                mb = cm.get(j, (1 << t1_j) - (1 << t0_j))
+                                for t in range(t0_j, t1_j):
+                                    if (mb >> t) & 1:
+                                        cm[j] = mb & ~(1 << t)
+                                        flipped.append((j, t))
+                                        break
+                            assert flipped, "no live tile in any dp_loop on core 0 for --deadpass-broken 1"
+                            self.dp_broke = f"core 0: cleared 1 live tile bit in {len(flipped)} dp_loops (first mir {flipped[0][0]} tile {flipped[0][1]})"
+                        mlist = []
+                        for j in dp_loops:
+                            if j in cm:
+                                mlist.append(cm[j])
+                            else:
+                                ins_j = mir[j]
+                                t0_j, t1_j = (ins_j[1], ins_j[2]) if ins_j[0] == "range" else (0, m.tiles(unwrap_blks(ins_j)))
+                                mlist.append((1 << t1_j) - (1 << t0_j))
+                        dp_rows.append(dp_pack_core(mlist, bt_max))
+                    max_w = self._all_chips_max(max((len(w) for w in dp_rows), default=1))
+                    need_tiles = max(1, -(-max_w // LANES))
+                    if need_tiles > m.dp_tiles:
+                        extra = need_tiles - m.dp_tiles
+                        if arena:
+                            self.arena = np.concatenate([self.arena, np.zeros((n_cores, extra, LANES), np.float32)], axis=1)
+                        m.dp_tiles = need_tiles
+                        m.ntiles = m.dp_tile + m.dp_tiles
+                    dp_buf = np.zeros((n_cores, m.dp_tiles * LANES), np.uint32)
+                    for ci, w in enumerate(dp_rows):
+                        dp_buf[ci, :len(w)] = w
+                    self.dp = dp_buf
+                    if arena:
+                        self.arena[:, m.dp_tile:m.dp_tile + m.dp_tiles].view(np.uint32).reshape(n_cores, -1)[:] = self.dp
+                    self.dp_stats = dict(n_loops=len(dp_loops), max_words=max_w, tiles=m.dp_tiles, nw=nw,
+                                         dead_passes=dead_passes, total_passes=total_passes,
+                                         mask_splits=getattr(m, "mask_split_n", 0))
+                if _akey is not None:
+                    m._enc_analysis_cache = (
+                        _akey, self.kfold, self.kfold_regs, self.kfold_broke,
+                        self.dp, self.dp_map, self.dp_broke, self.dp_stats,
+                    )
         kfolds = lambda u: m.kfolds(u) and (self.kfold_regs is None or u[2] in self.kfold_regs)
 
         waitn = [False, None]   # gtile: a C_WAITN owed after the next C_TBEG; where it went
@@ -1046,6 +1077,13 @@ class Encoded:
     def _tables(self):
         m = self.m
         maps, cores = m.maps, self.cores
+        hrun = getattr(m, "hrun", False)
+        _tkey = (cores.tobytes(), hrun, WIDE) if (type(self) is Encoded and getattr(self, "_tab_stream_flag", False)) else None
+        _tcache = getattr(m, "_enc_tables_cache", None) if _tkey is not None else None
+        if _tcache is not None and _tcache[0] == _tkey:
+            _, self.tab, self.tab_halo, self.halo_off, self.halo_dir, self.tab_len, hrun_stat = _tcache
+            self.hrun_stat = list(hrun_stat)
+            return
         P = len(cores)
         nm = len(maps.tab)
         # hrun: halo entries of maps no stream patches carry runs (lane and position consecutive, agreeing mod 4) as a
@@ -1055,12 +1093,12 @@ class Encoded:
                 x = x[3]
             return x[1] if x[0] == "seg" else [x] if x[0] == "blk" else []
         smaps = {u[4] for x in m.mir for bk in blks(x) if bk[0] == "blk" for u in bk[1] if u[0] == "ldr"}
-        hrun = getattr(m, "hrun", False)
         self.hrun_stat = [0, 0]     # halo entries in marked maps, entries a run copy replaces (minus its two words)
         if hrun:
             assert maps.hmax < 0x8000 and not WIDE
         XS = 22 if WIDE else 16   # full-lane words; tabstream keeps their low 32 bits (WIDE: the lane within its tile)
         dt = np.int64 if WIDE else np.uint32
+        empty_1p = np.zeros(3, dt)
 
         def _build_map(mid):
             t = maps.tab[mid]
@@ -1073,39 +1111,69 @@ class Encoded:
             zlo, zhi = np.searchsorted(zc_s, cores, "left"), np.searchsorted(zc_s, cores, "right")
             use_hrun = hrun and mid not in smaps
             nparts = t["nparts"]
+            t_part, t_kind = t["part"], t["kind"]
+            t_lane, t_idx, t_zl = t["lane"], t["idx"], t["zl"]
             out = [None] * P
             hs0 = hs1 = 0
             for r in range(P):
-                on = order[lo[r]:hi[r]]
-                part, kind = t["part"][on], t["kind"][on]
-                lane, idx = t["lane"][on].astype(np.int64), t["idx"][on].astype(np.int64)
+                lr, hr = int(lo[r]), int(hi[r])
+                zlr, zhr = int(zlo[r]), int(zhi[r])
+                if lr == hr and zlr == zhr and nparts == 1:
+                    out[r] = empty_1p
+                    continue
+                on = order[lr:hr]
+                kind = t_kind[on]
+                lane = t_lane[on].astype(np.int64)
+                idx = t_idx[on].astype(np.int64)
+                part = None if nparts == 1 else t_part[on]
                 chunks = []
                 for k in range(nparts):
-                    sel = part == k
-                    loc = sel & (kind == 0)
-                    hal = sel & (kind == 1)
-                    ll = lane[loc]
-                    o = np.argsort(ll, kind="stable")
-                    lw = ((ll[o] << XS) | idx[loc][o]).astype(dt)
-                    hl = lane[hal]
-                    o = np.argsort(hl, kind="stable")
-                    hl, hx = hl[o], idx[hal][o]
-                    if use_hrun:
-                        hw_l = hrun_words(hl, hx)
-                        hs0 += len(hl)
-                        hs1 += len(hl) - len(hw_l)
-                        hw = np.asarray(hw_l, dt)
+                    if nparts == 1:
+                        loc = kind == 0
+                        hal = kind == 1
                     else:
-                        hw = ((hl << XS) | hx).astype(dt)
-                    chunks.append(np.array([len(lw), len(hw)], dt))
-                    if len(lw):
+                        sel = part == k
+                        loc = sel & (kind == 0)
+                        hal = sel & (kind == 1)
+                    ll = lane[loc]
+                    n_ll = len(ll)
+                    if n_ll > 1:
+                        o = np.argsort(ll, kind="stable")
+                        lw = ((ll[o] << XS) | idx[loc][o]).astype(dt)
+                    elif n_ll == 1:
+                        lw = ((ll << XS) | idx[loc]).astype(dt)
+                    else:
+                        lw = None
+                    hl = lane[hal]
+                    n_hl = len(hl)
+                    if n_hl:
+                        if n_hl > 1:
+                            o = np.argsort(hl, kind="stable")
+                            hl, hx = hl[o], idx[hal][o]
+                        else:
+                            hx = idx[hal]
+                        if use_hrun:
+                            hw_l = hrun_words(hl, hx)
+                            hs0 += n_hl
+                            hs1 += n_hl - len(hw_l)
+                            hw = np.asarray(hw_l, dt)
+                        else:
+                            hw = ((hl << XS) | hx).astype(dt)
+                    else:
+                        hw = None
+                    chunks.append(np.array([0 if lw is None else len(lw), 0 if hw is None else len(hw)], dt))
+                    if lw is not None:
                         chunks.append(lw)
-                    if len(hw):
+                    if hw is not None:
                         chunks.append(hw)
-                z = np.sort(t["zl"][zo[zlo[r]:zhi[r]]].astype(dt))
-                chunks.append(np.array([len(z)], dt))
-                if len(z):
+                if zhr > zlr:
+                    z = t_zl[zo[zlr:zhr]].astype(dt)
+                    if len(z) > 1:
+                        z = np.sort(z)
+                    chunks.append(np.array([len(z)], dt))
                     chunks.append(z)
+                else:
+                    chunks.append(np.zeros(1, dt))
                 out[r] = np.concatenate(chunks)
             return out, hs0, hs1
 
@@ -1187,6 +1255,8 @@ class Encoded:
                 self.tab[r, off:off + ln] = arr
                 off += ln
         self.tab_halo = np.array(self.halo_off, np.uint32)
+        if _tkey is not None:
+            m._enc_tables_cache = (_tkey, self.tab, self.tab_halo, self.halo_off, self.halo_dir, self.tab_len, list(self.hrun_stat))
 
     def _halo_word(self):
         """RT arg 1 per core: tab_halo, bit 31 set when a halo directory sits below it (more than one plan)."""
@@ -1241,8 +1311,11 @@ class Encoded:
             # check uint32 bit pattern (not v != 0) so -0.0 is preserved bit-for-bit while +0.0 pages stay untouched
             nz = np.flatnonzero(v.view(np.uint32))
             if len(nz):
-                ln_nz = ln[nz]
-                dst[oc[nz], ln_nz // LANES, ln_nz % LANES] = v[nz]
+                dst2 = dst.reshape(nP, n * LANES)
+                if len(nz) == len(v):
+                    dst2[oc, ln] = v
+                else:
+                    dst2[oc[nz], ln[nz]] = v[nz]
 
         ev_n = 0
 
@@ -1253,28 +1326,44 @@ class Encoded:
                 if ev_n % 64 == 0:
                     evict()
 
+        tasks = []
         for r, v in m.pre.items():
             t = m.phys.get(r)
             if t is None or t >= KBASE or v is None:
                 continue
             n = m.size(r)
             X, t = (Hm, t - DBASE) if t >= DBASE else (A, t)
-            _write_into(X[:, t:t + n], m.space[r], v, n)
-            _tick()
+            tasks.append((0, X[:, t:t + n], m.space[r], v, n))
         for r, o in m.coff.items():
             n = m.size(r)
-            _write_into(C[:, o:o + n], m.space[r], m.pre[r], n)
-            _tick()
+            tasks.append((0, C[:, o:o + n], m.space[r], m.pre[r], n))
         for r, o in m.narrow_slot.items():   # bf16 shadow: lane 2k in the low half of word k, words 512.. unused
             n = m.size(r)
-            tmp = np.zeros((nP, n, LANES), np.float32)
-            _write_into(tmp, m.space[r], widen_bf16(m.pre_h[r]), n)
-            packed = np.ascontiguousarray((tmp.view(np.uint32) >> 16).astype(np.uint16)).view(np.uint32)
-            dst_u = C[:, o:o + n].view(np.uint32)[..., :LANES // 2]
-            nz = packed != 0
-            if nz.any():
-                dst_u[nz] = packed[nz]
-            _tick()
+            tasks.append((1, C[:, o:o + n], m.space[r], m.pre_h[r], n))
+
+        def _run_task(item):
+            kind, dst, sp, vals, n = item
+            if kind == 0:
+                _write_into(dst, sp, vals, n)
+            else:
+                tmp = np.zeros((nP, n, LANES), np.float32)
+                _write_into(tmp, sp, widen_bf16(vals), n)
+                packed = np.ascontiguousarray((tmp.view(np.uint32) >> 16).astype(np.uint16)).view(np.uint32)
+                dst_u = dst.view(np.uint32)[..., :LANES // 2]
+                nz = packed != 0
+                if nz.any():
+                    dst_u[nz] = packed[nz]
+
+        if self.workers > 1 and evict is None and len(tasks) >= 4:
+            # Precompute space index maps once before fanning out disjoint register slices across threads.
+            for _, _, sp, _, _ in tasks:
+                _sp(sp)
+            with ThreadPoolExecutor(min(self.workers, len(tasks))) as ex:
+                list(ex.map(_run_task, tasks))
+        else:
+            for item in tasks:
+                _run_task(item)
+                _tick()
         if populate_tables:
             sl = slice(None) if rows is None else rows
             if getattr(m, "kfold", False) and self.kfold is not None:
