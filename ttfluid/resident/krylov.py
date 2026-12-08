@@ -1026,7 +1026,7 @@ def mr_multi(As, xs, bs, c):
     Nzs = off_matvec_multi(As[0], zs)
     qs, qqs, rqs = [], [], []
     for k in range(m):
-        qk = Nzs[k] + As[k].d * zs[k]
+        qk = Nzs[k] + R[k].t   # A.d * (R / A.d) == R: avoids re-reading A.d and z from DRAM
         qs.append(qk)
         qq_k = qk * qk
         rq_k = R[k].t * qk
@@ -1038,8 +1038,8 @@ def mr_multi(As, xs, bs, c):
         act_k = 1.0 - DONE[k].t
         act1s.append(act_k)
         alpha_k = np.where((act_k > 0.5) * (qqs[k] > 0.0), rqs[k] / qqs[k], 0.0)
-        X[k].set(np.where(act_k > 0.5, X[k].t + alpha_k * zs[k], X[k].t))
-        rn = np.where(act_k > 0.5, R[k].t - alpha_k * qs[k], R[k].t)
+        X[k].set(X[k].t + alpha_k * zs[k])
+        rn = R[k].t - alpha_k * qs[k]
         R[k].set(rn)
         r_news.append(rn)
         it_k = IT[k].t + act_k
