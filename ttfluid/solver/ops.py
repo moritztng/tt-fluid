@@ -499,7 +499,11 @@ class EllOps:
         e = self.e
         x = field.internal
         if limited is None and getattr(field, "grad_held", None) is not None:
-            return field.grad_held
+            g, gb = field.grad_held
+            if gb is None:
+                gb = self.grad_b(field, g)
+                field.grad_held = (g, gb)
+            return g, gb
         xb = {k: b.value for k, b in field.bc.items()}
         if hasattr(x, "space"):
             xf = self.interp(x, xb)
