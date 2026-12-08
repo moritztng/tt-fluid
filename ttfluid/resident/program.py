@@ -479,15 +479,18 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
                 and not adjust)
     carry_gp = (bool(reuse_gu) and getattr(solver, "algorithm", None) == "SIMPLE"
                 and getattr(solver, "thermo", None) is None
-                and not getattr(solver, "consistent", False)
                 and not adjust)
+    if reuse_gu:
+        solver._reuse_grad = True
+        if getattr(solver, "turb", None) is not None:
+            solver.turb._reuse_grad = True
     if carry_gu:
         solver.U.correct_bc()
         gU0, _ = solver.ops.grad(solver.U)
         GU = krylov.Var(gU0)
     if carry_gp:
         solver.p.correct_bc()
-        gp0, _ = solver.ops.grad(solver.p)
+        gp0, _ = solver.ops.grad(solver.p, need_b=False)
         GP = krylov.Var(gp0)
     tr.label(OUTER)
     if carry_gu:

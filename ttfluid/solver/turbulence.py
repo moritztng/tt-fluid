@@ -794,13 +794,18 @@ class RAS:
         the diffusivity; ddt only under a transient solver; weighted=True when D is already rho*diffusivity)."""
         from .simple import _div_with_grad
         ops = self.ops
+        from .fields import InletOutlet
         has_uc = False
         for n, b in f.bc.items():           # kLowReWallFunction::updateCoeffs, when OpenFOAM builds the k matrix
             if isinstance(b, KLowReWallFunction):
                 b.value = self.k_lowre_wall(n, b)
                 has_uc = True
             elif getattr(b, "update_coeffs", None) is not None:
-                has_uc = True
+                # InletOutlet and _LaggedInlet update only w/ref in update_coeffs(), leaving b.value unchanged
+                # until evaluate(), so the pre-computed grad_f remains bit-exact through laplacian().
+                if not (getattr(self, "_reuse_grad", False)
+                        and (type(b).update_coeffs is InletOutlet.update_coeffs or isinstance(b, _LaggedInlet))):
+                    has_uc = True
         held_here = getattr(f, "grad_held", None) is None
         pre_held = held_here and grad_f is not None and not has_uc
         if pre_held:
