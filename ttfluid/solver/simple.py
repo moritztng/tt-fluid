@@ -618,7 +618,7 @@ def _div_with_grad(ops, phi, field, scheme, bounded):
         orig_grad = ops.grad
         def _cap(fld, limited=None, need_b=True):
             nonlocal captured
-            res = orig_grad(fld, limited, need_b=need_b)
+            res = orig_grad(fld, limited) if need_b else orig_grad(fld, limited, need_b=False)
             if fld is field and limited is None:
                 captured = res
             return res

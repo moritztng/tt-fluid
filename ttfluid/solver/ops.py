@@ -710,7 +710,7 @@ class EllOps:
         M.bdiag, M.bsrc = self._scale_bc(gms, ic, bc)
         if limit == 0:
             return M
-        g, _ = self.grad(field, need_b=(getattr(field, 'grad_held', None) is None))
+        g, _ = self.grad(field, need_b=False) if getattr(field, 'grad_held', None) is not None else self.grad(field)
         corr = self.nonorth_corr(g, field, limit)
         if type(corr) is np.ndarray and type(gms) is np.ndarray and corr.dtype == np.result_type(gms, corr):
             corr *= _b(gms, corr)                    # gms corr == corr gms, in place on the host
@@ -746,7 +746,7 @@ class EllOps:
         del bsrc
         if limit == 0:
             return M
-        g, _ = self.grad(field, need_b=(getattr(field, 'grad_held', None) is None))
+        g, _ = self.grad(field, need_b=False) if getattr(field, 'grad_held', None) is not None else self.grad(field)
         corr = self.nonorth_corr(g, field, limit)
         del g
         if corr.dtype == np.result_type(gms, corr):
