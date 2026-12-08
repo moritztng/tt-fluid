@@ -138,7 +138,7 @@ ap.add_argument("--pshare", default="", help="N,B,U,M,P (five non-negative ints 
 ap.add_argument("--nfaces", type=int, default=0, help="compute tile faces (0 auto, 1 when max live lane < 256 and P <= 256, 4 full). Bit-exact")
 ap.add_argument("--sprefetch", type=int, default=1, help="1 (with --tabstream): double-buffer N_STREAM table reads into CB_TS's second staging slot, "
                 "push landed unpatched slots early, and pre-issue the next unpatched window read behind dense_tile/patch (CFD_SPREFETCH). 0 off. Bit-exact")
-ap.add_argument("--usolve", default="bicgstab", choices=["bicgstab", "bicgstab3", "bicgstab3s", "jacobi3", "mr3"],
+ap.add_argument("--usolve", default="bicgstab", choices=["bicgstab", "bicgstab3", "bicgstab3s", "jacobi1", "jacobi3", "mr3"],
                 help="multi-component asymmetric U solve: bicgstab (default), bicgstab3 (3-RHS bitwise), bicgstab3s (split X), jacobi3 (3-RHS smoothSolver), mr3 (3-RHS MR)")
 ap.add_argument("--reuse-gu", type=int, default=0, help="1: reuse KOmegaSST grad(U) in next iteration momentum() (bit-exact, DRAM mode)")
 ap.add_argument("--tsolve", default="bicgstab", choices=["bicgstab", "jacobi", "mr"],

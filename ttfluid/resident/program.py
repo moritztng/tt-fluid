@@ -121,6 +121,8 @@ class TracedOps(EllOps):
             fn = lambda As, xs, bs, c: krylov.pbicgstab_multi(As, xs, bs, c, split_x=False)
         elif mode == "bicgstab3s":
             fn = lambda As, xs, bs, c: krylov.pbicgstab_multi(As, xs, bs, c, split_x=True)
+        elif mode == "jacobi1":
+            fn = lambda As, xs, bs, c: [krylov.smooth_jacobi_multi([A], [x], [b], c)[0] for A, x, b in zip(As, xs, bs)]
         elif mode == "jacobi3":
             fn = krylov.smooth_jacobi_multi
         elif mode == "mr3":
