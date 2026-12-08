@@ -1,0 +1,71 @@
+"""Regression tests for Gate G4 Wave 15 DRAM-backed large-mesh (CFD_WIDE) perf."""
+
+from pathlib import Path
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def test_reuse_gu_bit_exact_and_reduces_outer_ir():
+    """Cross-iteration grad(U) reuse (--reuse-gu 1) is bit-exact and cuts OUTER IR ops."""
+    from ttfluid.resident import emu, program
+    from ttfluid.solver.simple import SimpleFoam
+
+    case_dir = str(ROOT / "cases" / "pitzDaily")
+    s0 = SimpleFoam(case_dir, backend="ell", dtype=np.float32, log=lambda *a: None, ell_order="face")
+    s1 = SimpleFoam(case_dir, backend="ell", dtype=np.float32, log=lambda *a: None, ell_order="face")
+    p0 = program.build(s0, 5, reuse_gu=False)
+    p1 = program.build(s1, 5, reuse_gu=True)
+    # reuse_gu moves 1 grad(U) outside OUTER and removes it from the OUTER body
+    def _outer_len(prog):
+        lo = next(i for i, ins in enumerate(prog.code) if ins[0] == "label")
+        return len(prog.code) - lo
+
+    assert _outer_len(p1) < _outer_len(p0)
+
+    e0 = emu.Emulator(p0)
+    e1 = emu.Emulator(p1)
+    e0.run()
+    e1.run()
+    st0, st1 = e0.state(), e1.state()
+    for name in st0:
+        diff = float(np.max(np.abs(st0[name] - st1[name])))
+        assert diff == 0.0, f"state {name} drifted by {diff}"
+
+
+def test_group_gathers_covers_top_region():
+    """_group_gathers batches top-region gathers (e.g. initial grad(U) for reuse_gu)."""
+    src = _read("ttfluid/resident/machine.py")
+    assert "reg[j] in (\"outer\", \"top\")" in src
+
+
+def test_place_cpp_l1_alignment_for_cache_reuse():
+    """image_dev aligns place.cpp l1 arg to 64 KB so home hits consts compile cache."""
+    src = _read("ttfluid/lower/image_dev.py")
+    assert "max(131072, ((4 * mw + 4096 * (NB + 1) + 65535) // 65536) * 65536)" in src
+
+
+def test_run_mesh_wires_reuse_gu_flag_and_digest():
+    """run_mesh exposes --reuse-gu and includes it in TRACE_FLAGS for image caching."""
+    src = _read("ttfluid/device/run_mesh.py")
+    assert "\"--reuse-gu\"" in src
+    assert "\"reuse_gu\"" in src
+
+
+def test_no_em_dashes_in_wave15_touched_files():
+    touched = [
+        "ttfluid/solver/turbulence.py",
+        "ttfluid/solver/simple.py",
+        "ttfluid/resident/program.py",
+        "ttfluid/resident/machine.py",
+        "ttfluid/lower/image_dev.py",
+        "ttfluid/device/run_mesh.py",
+        "ttfluid/cli.py",
+        "tests/test_dram_wave6_perf.py",
+    ]
+    for rel in touched:
+        assert "\u2014" not in _read(rel), f"em dash found in {rel}"
