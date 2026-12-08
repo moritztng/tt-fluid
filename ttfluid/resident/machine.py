@@ -3047,27 +3047,48 @@ class Machine:
     def _cap_runs(self):
         """Cut a run where more than scratch_cap scratch values would be live across a block boundary (each one is a
         tile of L1 on every core, whatever T is): a value the run defines and reads again further on is a scratch
-        value until that read. The values crossing a cut are stored to their homes and the next piece reads them."""
+        value until that read. The values crossing a cut are stored to their homes and the next piece reads them.
+        Also cap each segment against the non-scratch one-tile peak so a segment under a wide patch live-set never
+        inflates nsmall and shrinks DRAM gcache/ring."""
         cap, out = self.scratch_cap, []
-        for ins in self.mir:
-            if ins[0] != "seg" or cap is None:
+        if cap is None:
+            return
+        mir = self.mir
+        is_one = lambda r: not isinstance(r, tuple) and not (self.T > 1 and self.is_vec(r))
+        succ = _mir_succ(mir)
+        ud = [({r for r in _mir_uses(ins) if is_one(r)}, {r for r in _mir_defs(ins) if is_one(r)}) for ins in mir]
+        live_in = [set() for _ in mir]
+        changed = True
+        while changed:
+            changed = False
+            for i in range(len(mir) - 1, -1, -1):
+                o = set().union(*[live_in[j] for j in succ[i]]) if succ[i] else set()
+                inn = (o - ud[i][1]) | ud[i][0]
+                if inn != live_in[i]:
+                    live_in[i], changed = inn, True
+        live_out = [set().union(*[live_in[j] for j in succ[i]]) if succ[i] else set() for i in range(len(mir))]
+        base_peak = max((max(len(live_in[i]), len(live_out[i])) for i in range(len(mir))), default=0)
+        for i, ins in enumerate(mir):
+            if ins[0] != "seg":
                 out.append(ins)
                 continue
+            live_across = len(live_in[i] | live_out[i])
+            cap_i = min(cap, max(4, base_peak - live_across)) if base_peak > 0 else cap
             if not self.sched:
-                pieces = self._cut(ins[1], cap)
+                pieces = self._cut(ins[1], cap_i)
             elif self.sched == 1 or len(ins[1]) < 3:
-                pieces = self._cut(self._schedule(ins[1]), cap)
+                pieces = self._cut(self._schedule(ins[1]), cap_i)
             elif self.sched == 3:
                 # sched 3: sched 2's three orders, each cut where the fewest values cross (min-store cut points under
                 # the same cap rule, not the first boundary over it), the order whose cuts store the fewest
-                pieces = min((self._cut_dp(o, cap) for o in (self._schedule(ins[1]), _dfs_order(ins[1]),
-                                                             _dfs_order(ins[1], rev=True))),
+                pieces = min((self._cut_dp(o, cap_i) for o in (self._schedule(ins[1]), _dfs_order(ins[1]),
+                                                               _dfs_order(ins[1], rev=True))),
                              key=lambda q: (self._crossing(q), len(q)))
             else:
                 # sched 2: of the greedy order and the two depth-first orders, the one whose cuts store the fewest
                 # values (each crossing value is a vector store plus a re-read per later piece that reads it)
-                pieces = min((self._cut(o, cap) for o in (self._schedule(ins[1]), _dfs_order(ins[1]),
-                                                          _dfs_order(ins[1], rev=True))),
+                pieces = min((self._cut(o, cap_i) for o in (self._schedule(ins[1]), _dfs_order(ins[1]),
+                                                            _dfs_order(ins[1], rev=True))),
                              key=lambda q: (self._crossing(q), len(q)))
             self.cuts["cap"] += len(pieces) - 1
             out += [("seg", q) if len(q) > 1 else q[0] for q in pieces]
