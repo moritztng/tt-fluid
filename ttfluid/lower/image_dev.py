@@ -464,22 +464,42 @@ def upload_placed(md, cells, grid, cores, DEVBLK, sg, name=None, ahead=None, out
     t_map = ttnn.allocate_tensor_on_device(ttnn.Shape([W, mw]), ttnn.int32, ttnn.ROW_MAJOR_LAYOUT, md, ttnn.DRAM_MEMORY_CONFIG)
     maps = time.time() - t0
     laid = 0.0
-    for j, p in enumerate(parts):
-        t_stage = write(p, name and "%s staged %d/%d" % (name, j + 1, len(parts)))
-        t0 = time.time()
-        work = works[j]
-        for d, k in enumerate(DEVBLK):
-            map_buf[d * W:(d + 1) * W] = work[k][0]
-        h_map = ttnn.from_numpy(map_buf.view(np.int32), dtype=ttnn.int32,
-                                layout=ttnn.ROW_MAJOR_LAYOUT, mesh_mapper=ttnn.ShardTensorToMesh(md, dim=0))
-        ttnn.copy_host_to_device_tensor(h_map, t_map)
-        del h_map
-        t1 = time.time()
-        workers(md, cells, grid, cores, DEVBLK, "place.cpp", [NB], [t, t_stage, t_map], t, [0, 4 * mw, 0],
-                lambda k, w_=work, pf=p.first: [(w, pf + first, count, start) for w, first, count, start in w_[k][1]],
-                max(131072, ((4 * mw + 4096 * (NB + 1) + 65535) // 65536) * 65536))
-        ttnn.deallocate(t_stage)
-        maps, laid = maps + t1 - t0, laid + time.time() - t1
+    from concurrent.futures import ThreadPoolExecutor
+    prep_ex = ThreadPoolExecutor(1) if len(parts) > 1 else None
+    next_fut = None
+    try:
+        for j, p in enumerate(parts):
+            if next_fut is not None:
+                box = next_fut.result()
+                next_fut = None
+                t_stage = upload(md, K, DEVBLK, p.shape, p.fill,
+                                 name and "%s staged %d/%d" % (name, j + 1, len(parts)),
+                                 lambda _b=box: _b)
+                if not prof:
+                    ttnn.synchronize_device(md)
+                ahead.done()
+            else:
+                t_stage = write(p, name and "%s staged %d/%d" % (name, j + 1, len(parts)))
+            if prep_ex is not None and j + 1 < len(parts):
+                p_nxt = parts[j + 1]
+                next_fut = prep_ex.submit(lambda _p=p_nxt: host_shards(md, K, DEVBLK, _p.shape, _p.fill, ahead.next()))
+            t0 = time.time()
+            work = works[j]
+            for d, k in enumerate(DEVBLK):
+                map_buf[d * W:(d + 1) * W] = work[k][0]
+            h_map = ttnn.from_numpy(map_buf.view(np.int32), dtype=ttnn.int32,
+                                    layout=ttnn.ROW_MAJOR_LAYOUT, mesh_mapper=ttnn.ShardTensorToMesh(md, dim=0))
+            ttnn.copy_host_to_device_tensor(h_map, t_map)
+            del h_map
+            t1 = time.time()
+            workers(md, cells, grid, cores, DEVBLK, "place.cpp", [NB], [t, t_stage, t_map], t, [0, 4 * mw, 0],
+                    lambda k, w_=work, pf=p.first: [(w, pf + first, count, start) for w, first, count, start in w_[k][1]],
+                    max(131072, ((4 * mw + 4096 * (NB + 1) + 65535) // 65536) * 65536))
+            ttnn.deallocate(t_stage)
+            maps, laid = maps + t1 - t0, laid + time.time() - t1
+    finally:
+        if prep_ex is not None:
+            prep_ex.shutdown(wait=True)
     ttnn.deallocate(t_map)
     if prof:
         print("place %s: %d of %d pages per chip staged in %d part(s), maps %.2f s, laid on the chips in %.2f s (compile included)"
