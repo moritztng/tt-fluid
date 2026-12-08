@@ -1240,16 +1240,16 @@ if a.gcache < 0:   # at T 39 a 6-tile cache re-read each U-solve source ~30 time
                     cbs[_ci] = out_cb(RING_OUT)
             if a.gcache > 0:
                 a.gcache = max(_min_gc, min(m.T + 1, (L1_CB - sum(c.total_size for c in cbs)) // 4096))
-        elif ttfluid.resident.encode.WIDE and a.gcache >= m.T:
-            # When gcache > 0, vm_ncrisc never uses CB_RS scr (NGC==0 only); reclaim 16*DA bytes for RING_IN.
+        elif ttfluid.resident.encode.WIDE and a.gcache > 0:
+            # When gcache > 0, vm_ncrisc never uses CB_RS scr (NGC==0 only); reclaim 16*DA bytes for RING_IN/gcache.
             for _ci, _c in enumerate(cbs):
                 if _c.format_descriptors and _c.format_descriptors[0].buffer_index == CB_RS and _c.total_size > 4096:
                     cbs[_ci] = cbd(CB_RS, 1, 4096)
                     _base -= _c.total_size - 4096
-            # On WIDE with tight L1 headroom, trade CB_OUT (double-buffered RING_OUT=2) for deeper CB_IN.
+            # On WIDE with tight L1 headroom, trade CB_OUT (double-buffered RING_OUT=2) to keep GC_DM (gcache >= T) and deeper CB_IN.
             _ro = 2
             _ri = min(8, (L1_CB - _base - m.T * 4096 - _ro * 4096) // (4096 + DA))
-            if _ri > RING_IN:
+            if (_ri > RING_IN or (a.gcache < m.T and _ri >= 2)):
                 RING_IN, RING_OUT = _ri, _ro
                 RING = RING_IN
                 a.ring = RING_IN

@@ -389,13 +389,25 @@ class SimpleFoam:
     def solve_momentum(self, UEqn, res, name="U"):
         """solve(UEqn == -grad(p)); UEqn itself is left without the pressure gradient."""
         V = self.ops.V[:, None]
-        gp, _ = self.ops.grad(self.p)
+        gp_held = getattr(self.p, "grad_held", None)
+        if gp_held is None:
+            gp, _ = self.ops.grad(self.p)
+        else:
+            gp = gp_held
+            self.p.grad_held = None
         self._last_gp = gp if self.consistent else None
-        UEqn.source -= V * gp
+        if gp_held is not None:
+            src0 = UEqn.source
+            UEqn.source = src0 - V * gp
+        else:
+            UEqn.source -= V * gp
         self._phase("U_solve")
         res["U"] = UEqn.solve(self.case.solver_controls(name))
         self._phase("p_asm")
-        add_source(UEqn, V * gp)
+        if gp_held is not None:
+            UEqn.source = src0
+        else:
+            add_source(UEqn, V * gp)
 
     def correct_pressure(self, UEqn, res, ddt_corr=None, name="p"):
         """One pressure corrector (pEqn.H): p from the continuity of HbyA's flux, then the conservative flux and U.
@@ -458,6 +470,7 @@ class SimpleFoam:
             self.phi = self.phi + self._phid_flux(phid)
         self._relax_p(p0, pb0, alpha)
         gp, _ = ops.grad(p)
+        p._last_grad = gp
         U.internal[:] = HbyA - rAtU[:, None] * gp
         U.internal[:, ~m.solutionD] = 0.0
         U.correct_bc()
