@@ -2162,7 +2162,7 @@ void kernel_main() {
                             cb_push_back(cb_in, 1);
                             ++npages;
                             pend = pre_win ? 1 : 0;
-                        } else if (pg + PS == in1) {
+                        } else if (pg + PS == in1 || (RING >= 6 && pend >= (RING >> 1))) {
                             drain();
                         }
 #else
