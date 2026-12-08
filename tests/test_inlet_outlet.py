@@ -211,15 +211,15 @@ def test_arm_flow_rate_set_after_first_gradient(tmp_path, monkeypatch):
     from ttfluid.solver import ops
     grad, seen = ops.EllOps.grad, []
 
-    def late(self, f):
+    def late(self, f, *a, **kw):
         b = f.bc.get("inlet")
         if isinstance(b, fields.FlowRateInletVelocity) and not seen:
             seen.append(1)
             now, b.value = b.value, np.broadcast_to([10.0, 0.0, 0.0], b.value.shape).astype(b.value.dtype)
             try:
-                return grad(self, f)
+                return grad(self, f, *a, **kw)
             finally:
                 b.value = now
-        return grad(self, f)
+        return grad(self, f, *a, **kw)
     monkeypatch.setattr(ops.EllOps, "grad", late)
     assert run_flow_rate(tmp_path) > 1e-7

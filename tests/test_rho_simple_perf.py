@@ -97,10 +97,10 @@ def test_momentum_reuses_linear_upwind_grad_and_restores_grad_held():
     calls = []
     orig_grad = s.ops.grad
 
-    def counting_grad(field, limited=None):
+    def counting_grad(field, limited=None, **kw):
         if field is s.U:
             calls.append(field.grad_held is not None)
-        return orig_grad(field, limited)
+        return orig_grad(field, limited, **kw)
 
     s.ops.grad = counting_grad
     res = {}
@@ -111,9 +111,9 @@ def test_momentum_reuses_linear_upwind_grad_and_restores_grad_held():
     # Verify exact match against reference with grad_held disabled
     s_ref = simple.SimpleFoam(str(case), backend="ell", dtype=np.float64, log=lambda *a: None)
     orig_ref_grad = s_ref.ops.grad
-    def uncached_grad(field, limited=None):
+    def uncached_grad(field, limited=None, **kw):
         field.grad_held = None
-        return orig_ref_grad(field, limited)
+        return orig_ref_grad(field, limited, **kw)
     s_ref.ops.grad = uncached_grad
     eq_ref = s_ref.momentum({})
     assert np.array_equal(eq.diag, eq_ref.diag)
