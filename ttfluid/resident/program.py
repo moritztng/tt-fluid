@@ -477,14 +477,25 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
                 and getattr(solver, "algorithm", None) == "SIMPLE"
                 and getattr(solver, "mean_force", None) is None
                 and not adjust)
+    carry_gp = (bool(reuse_gu) and getattr(solver, "algorithm", None) == "SIMPLE"
+                and getattr(solver, "thermo", None) is None
+                and not getattr(solver, "consistent", False)
+                and not adjust)
     if carry_gu:
         solver.U.correct_bc()
         gU0, _ = solver.ops.grad(solver.U)
         GU = krylov.Var(gU0)
+    if carry_gp:
+        solver.p.correct_bc()
+        gp0, _ = solver.ops.grad(solver.p)
+        GP = krylov.Var(gp0)
     tr.label(OUTER)
     if carry_gu:
         solver.U.grad_held = (GU.t, None)
         solver.U._last_grad = None
+    if carry_gp:
+        solver.p.grad_held = GP.t
+        solver.p._last_grad = None
     steps = solver.steps if counted else None
     if adjust:
         solver.deltaT = solver.deltaT0 = DT.t
@@ -506,6 +517,11 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         assert lg is not None, "reuse_gu: turbulence step did not record U._last_grad"
         GU.set(lg[0])
         solver.U._last_grad = None
+    if carry_gp:
+        lgp = getattr(solver.p, "_last_grad", None)
+        assert lgp is not None, "reuse_gu: correct_pressure did not record p._last_grad"
+        GP.set(lgp)
+        solver.p._last_grad = None
     if counted:
         solver.steps = steps + 1.0
     if phase:
