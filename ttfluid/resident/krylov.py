@@ -955,9 +955,46 @@ def smooth_jacobi_multi(As, xs, bs, c, omega=None, cad=None):
 
 def mr_multi(As, xs, bs, c):
     """Coupled multi-component Minimum Residual (GMRES(1) + Jacobi), parameter-free 1-SpMV/it solver.
-    Works for both m=3 (U) and m=1 (k, omega); z[0..m-1] are the sole SpMV inputs (m L1 colours)."""
+    Works for both m=3 (U) and m=1 (k, omega, single-component U); z[0..m-1] are the sole SpMV inputs."""
     m = len(xs)
     tr = xs[0].tr
+    if m == 1:
+        A, x, b = As[0], xs[0], bs[0]
+        Nx = off_matvec_multi(A, [x])[0]
+        Ax = Nx + A.d * x
+        nf = _norm_factor_multi([A], [x], [b], [Ax])[0]
+        r0 = b - Ax
+        r0n = np.abs(r0).sum() / nf
+        END, LOOP = tr.new_label(), tr.new_label()
+        X, R = Var(x), Var(r0)
+        IT, RES = Var(_scalar(tr, 0.0)), Var(r0n)
+        done0 = _converged(r0n, r0n, c) if c.minIter <= 0 else _scalar(tr, 0.0)
+        tr.jumpif(done0.c[()], END)
+        if c.maxIter <= 0:
+            tr.jump(END)
+        tr.trips[LOOP] = 18
+        tr.label(LOOP)
+        z = R.t / A.d
+        Nz = off_matvec_multi(A, [z])[0]
+        q = Nz + R.t   # A.d * (R / A.d) == R: avoids re-reading A.d and z from DRAM in the q/qq/rq loop
+        qq = (q * q).sum()
+        rq = (R.t * q).sum()
+        alpha = np.where(qq > 0.0, rq / qq, 0.0)
+        X.set(X.t + alpha * z)
+        rn = R.t - alpha * q
+        R.set(rn)
+        res = np.abs(rn).sum() / nf
+        RES.set(res)
+        it = IT.t + 1.0
+        IT.set(it)
+        gate = (it >= float(c.minIter)) if c.minIter > 0 else None
+        dk = _converged(res, r0n, c)
+        dk = dk if gate is None else dk * gate
+        tr.jumpif((dk + (it >= float(c.maxIter))).c[()], END)
+        tr.jump(LOOP)
+        tr.label(END)
+        xs[0][...] = X.t
+        return [Perf(r0n, RES.t, IT.t)]
     Nxs = off_matvec_multi(As[0], xs)
     Axs = [Nxs[k] + As[k].d * xs[k] for k in range(m)]
     nfs = _norm_factor_multi(As, xs, bs, Axs)
