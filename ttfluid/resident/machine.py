@@ -3054,26 +3054,33 @@ class Machine:
         if cap is None:
             return
         mir = self.mir
-        is_one = lambda r: not isinstance(r, tuple) and not (self.T > 1 and self.is_vec(r))
-        succ = _mir_succ(mir)
-        ud = [({r for r in _mir_uses(ins) if is_one(r)}, {r for r in _mir_defs(ins) if is_one(r)}) for ins in mir]
-        live_in = [set() for _ in mir]
-        changed = True
-        while changed:
-            changed = False
-            for i in range(len(mir) - 1, -1, -1):
-                o = set().union(*[live_in[j] for j in succ[i]]) if succ[i] else set()
-                inn = (o - ud[i][1]) | ud[i][0]
-                if inn != live_in[i]:
-                    live_in[i], changed = inn, True
-        live_out = [set().union(*[live_in[j] for j in succ[i]]) if succ[i] else set() for i in range(len(mir))]
-        base_peak = max((max(len(live_in[i]), len(live_out[i])) for i in range(len(mir))), default=0)
+        if self.T > 32:
+            is_one = lambda r: not isinstance(r, tuple) and not self.is_vec(r)
+            succ = _mir_succ(mir)
+            ud = [({r for r in _mir_uses(ins) if is_one(r)}, {r for r in _mir_defs(ins) if is_one(r)}) for ins in mir]
+            live_in = [set() for _ in mir]
+            changed = True
+            while changed:
+                changed = False
+                for i in range(len(mir) - 1, -1, -1):
+                    o = set().union(*[live_in[j] for j in succ[i]]) if succ[i] else set()
+                    inn = (o - ud[i][1]) | ud[i][0]
+                    if inn != live_in[i]:
+                        live_in[i], changed = inn, True
+            live_out = [set().union(*[live_in[j] for j in succ[i]]) if succ[i] else set() for i in range(len(mir))]
+            base_peak = max((max(len(live_in[i]), len(live_out[i])) for i in range(len(mir))), default=0)
+        else:
+            live_in = live_out = None
+            base_peak = 0
         for i, ins in enumerate(mir):
             if ins[0] != "seg":
                 out.append(ins)
                 continue
-            live_across = len(live_in[i] | live_out[i])
-            cap_i = min(cap, max(4, base_peak - live_across)) if base_peak > 0 else cap
+            if base_peak > 0:
+                live_across = len(live_in[i] | live_out[i])
+                cap_i = min(cap, max(4, base_peak - live_across))
+            else:
+                cap_i = cap
             if not self.sched:
                 pieces = self._cut(ins[1], cap_i)
             elif self.sched == 1 or len(ins[1]) < 3:
