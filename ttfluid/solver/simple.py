@@ -395,19 +395,12 @@ class SimpleFoam:
         else:
             gp = gp_held
             self.p.grad_held = None
-        self._last_gp = gp if self.consistent else None
-        if gp_held is not None:
-            src0 = UEqn.source
-            UEqn.source = src0 - V * gp
-        else:
-            UEqn.source -= V * gp
+        self._last_gp = gp
+        UEqn.source -= V * gp
         self._phase("U_solve")
         res["U"] = UEqn.solve(self.case.solver_controls(name))
         self._phase("p_asm")
-        if gp_held is not None:
-            UEqn.source = src0
-        else:
-            add_source(UEqn, V * gp)
+        add_source(UEqn, V * gp)
 
     def correct_pressure(self, UEqn, res, ddt_corr=None, name="p"):
         """One pressure corrector (pEqn.H): p from the continuity of HbyA's flux, then the conservative flux and U.
@@ -425,15 +418,15 @@ class SimpleFoam:
         if self.mrf is not None:                                           # MRF.makeRelative(phiHbyA)
             phiHbyA = phiHbyA * self.mrf_keep - self.mrf_flux
         phid = self._phid(phiHbyA)          # transonic: (the flux of p's convection, what phiHbyA gives up to it)
+        gp_prev = getattr(self, "_last_gp", None)
+        self._last_gp = None
         rAtU = rAU
         if self.consistent:
             rAtU = 1.0 / (1.0 / rAU - UEqn.H1())
-            gp = getattr(self, "_last_gp", None)
-            self._last_gp = None
-            if gp is None:
-                gp, _ = ops.grad(p)
-            phiHbyA = phiHbyA + self._rAUf(rAtU - rAU) * ops.snGrad(p, gp) * ops.magSf
-            HbyA = HbyA - (rAU - rAtU)[:, None] * gp
+            if gp_prev is None:
+                gp_prev, _ = ops.grad(p)
+            phiHbyA = phiHbyA + self._rAUf(rAtU - rAU) * ops.snGrad(p, gp_prev) * ops.magSf
+            HbyA = HbyA - (rAU - rAtU)[:, None] * gp_prev
         if phid is not None:
             phid, moved = phid
             phiHbyA = phiHbyA - moved
@@ -444,10 +437,25 @@ class SimpleFoam:
         rAtUf, divHbyA = self._rAUf(rAtU), None
         # correctNonOrthogonal(): the p equation again with the correction from the p just solved, the flux from the
         # last one (solved with `name`'s controls); the residual reported and controlled on is the first solve's
+        from .fields import InletOutlet
+        p_val_stable = all(
+            getattr(b, "update_coeffs", None) is None or type(b).update_coeffs is InletOutlet.update_coeffs
+            for b in p.bc.values()
+        )
         for corr in range(self.nNonOrth + 1):
             if corr:
                 self._phase("p_asm")
-            pEqn = lap = ops.laplacian(rAtUf, p)
+            hold_p_grad = (corr == 0 and getattr(self, "_reuse_grad", False)
+                           and gp_prev is not None and p_val_stable
+                           and getattr(p, "grad_held", None) is None)
+            if hold_p_grad:
+                p.grad_held = (gp_prev, None)
+            try:
+                pEqn = lap = ops.laplacian(rAtUf, p)
+            finally:
+                if hold_p_grad:
+                    p.grad_held = None
+            gp_prev = None
             if divHbyA is None:   # built after the first laplacian, where it is consumed: no live range over the assembly
                 divHbyA = V[:, 0] * ops.surface_integrate(phiHbyA)          # == fvc::div(phiHbyA)
             if phid is None:
@@ -608,9 +616,9 @@ def _div_with_grad(ops, phi, field, scheme, bounded):
     if (getattr(field, "grad_held", None) is None and scheme in fvm.LINEAR_UPWIND and lu_lim is None
             and hasattr(ops, "e")):
         orig_grad = ops.grad
-        def _cap(fld, limited=None):
+        def _cap(fld, limited=None, need_b=True):
             nonlocal captured
-            res = orig_grad(fld, limited)
+            res = orig_grad(fld, limited, need_b=need_b)
             if fld is field and limited is None:
                 captured = res
             return res
