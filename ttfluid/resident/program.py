@@ -308,7 +308,7 @@ def _outs_when_final(code):
 
 
 def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoothed=99, amg_stack=False, amg_lag=1, amg_lag_warm=0,
-          amg_chip_cores=None, amg_depth=None, amg_min_core=0, phase=False, amg_vshape=None, start=None):
+          amg_chip_cores=None, amg_depth=None, amg_min_core=0, phase=False, amg_vshape=None, start=None, reuse_gu=False):
     """start: a saved state (name -> array, as a run leaves it) to start from in place of the solver's own."""
     if start is not None and getattr(solver, "adjust", False):
         # the time step and the averaged time are scalars of the program, not state yet
@@ -470,7 +470,22 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     if fit_write:
         T_NOW = krylov.Var(one * float(solver.t))
         WI = krylov.Var(one * float(solver.write_index))
+    # Reuse grad(U) from KOmegaSST.correct() in the next iteration's momentum(): U and its patches are
+    # untouched between the end of correct_pressure() and the next momentum(), so this is bit-exact.
+    carry_gu = (bool(reuse_gu) and getattr(solver, "turb", None) is not None
+                and type(solver.turb).__name__ == "KOmegaSST"
+                and getattr(solver, "algorithm", None) == "SIMPLE"
+                and getattr(solver, "mean_force", None) is None
+                and not adjust)
+    if carry_gu:
+        solver.U.correct_bc()
+        gU0, gUb0 = solver.ops.grad(solver.U)
+        GU = krylov.Var(gU0)
+        GUB = {k: krylov.Var(v) for k, v in gUb0.items()}
     tr.label(OUTER)
+    if carry_gu:
+        solver.U.grad_held = (GU.t, {k: v.t for k, v in GUB.items()})
+        solver.U._last_grad = None
     steps = solver.steps if counted else None
     if adjust:
         solver.deltaT = solver.deltaT0 = DT.t
@@ -487,6 +502,13 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         # setRDeltaT damps from the third step of a run on: the weight is min(max(steps done - 1, 0), 1)
         solver.damp_w = np.minimum(np.maximum(steps - 1.0, 0.0), 1.0)
     res = solver.iterate()
+    if carry_gu:
+        lg = getattr(solver.U, "_last_grad", None)
+        assert lg is not None, "reuse_gu: turbulence step did not record U._last_grad"
+        GU.set(lg[0])
+        for k, v in GUB.items():
+            v.set(lg[1][k])
+        solver.U._last_grad = None
     if counted:
         solver.steps = steps + 1.0
     if phase:
