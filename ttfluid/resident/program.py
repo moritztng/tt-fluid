@@ -483,7 +483,7 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         GU = krylov.Var(gU0)
     tr.label(OUTER)
     if carry_gu:
-        solver.U.grad_held = (GU.t, solver.ops.grad_b(solver.U, GU.t))
+        solver.U.grad_held = (GU.t, None)
         solver.U._last_grad = None
     steps = solver.steps if counted else None
     if adjust:
