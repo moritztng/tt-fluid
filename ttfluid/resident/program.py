@@ -479,12 +479,11 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
                 and not adjust)
     if carry_gu:
         solver.U.correct_bc()
-        gU0, gUb0 = solver.ops.grad(solver.U)
+        gU0, _ = solver.ops.grad(solver.U)
         GU = krylov.Var(gU0)
-        GUB = {k: krylov.Var(v) for k, v in gUb0.items()}
     tr.label(OUTER)
     if carry_gu:
-        solver.U.grad_held = (GU.t, {k: v.t for k, v in GUB.items()})
+        solver.U.grad_held = (GU.t, solver.ops.grad_b(solver.U, GU.t))
         solver.U._last_grad = None
     steps = solver.steps if counted else None
     if adjust:
@@ -506,8 +505,6 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
         lg = getattr(solver.U, "_last_grad", None)
         assert lg is not None, "reuse_gu: turbulence step did not record U._last_grad"
         GU.set(lg[0])
-        for k, v in GUB.items():
-            v.set(lg[1][k])
         solver.U._last_grad = None
     if counted:
         solver.steps = steps + 1.0

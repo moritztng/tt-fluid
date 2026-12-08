@@ -521,6 +521,11 @@ class EllOps:
         k = self.grad_limit.get(getattr(field, "name", None)) if limited is None else limited
         if k:
             g = self._cell_limited(field, g, float(k))
+        return g, self.grad_b(field, g)
+
+    def grad_b(self, field, g):
+        """Patch boundary values of gradient g (normal part replaced by patch snGrad)."""
+        x = field.internal
         gb = {}
         for k, b in field.bc.items():
             p = b.patch
@@ -533,7 +538,7 @@ class EllOps:
                 gi = fields.symmetry_grad(p, gi)
                 gb[k] = gi + nf[:, :, None] * (sn - _vdot(nf, gi))[:, None, :]
             gb[k] = gb[k].astype(self.dtype)
-        return g, gb
+        return gb
 
     def _cell_limited(self, field, g, k):
         """cellLimited<minmod> Gauss linear k (cellLimitedGrad::calcGrad): per cell and component, the extrapolation to
