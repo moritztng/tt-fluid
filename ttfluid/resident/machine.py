@@ -97,6 +97,116 @@ def _strips(x, n, faces=None, part=None):
     return strip
 
 
+_RCB_POOL = None
+_RCB_POOL_N = 0
+
+
+def _rcb_pool(nw):
+    global _RCB_POOL, _RCB_POOL_N
+    nw = max(1, min(int(nw), 4))
+    if nw <= 1:
+        return None
+    if _RCB_POOL is None or _RCB_POOL_N < nw:
+        _RCB_POOL = ThreadPoolExecutor(max_workers=nw)
+        _RCB_POOL_N = nw
+    return _RCB_POOL
+
+
+def _rcb_workers():
+    try:
+        return max(1, min(int(os.environ.get("OMP_NUM_THREADS", "4")), 4))
+    except ValueError:
+        return 4
+
+
+def _rcb_core(xyz, P, faces=None, pool=None):
+    n_tot = len(xyz)
+    parts = np.zeros(n_tot, np.int64)
+    D = xyz.shape[1]
+    cols = [np.ascontiguousarray(xyz[:, d]) for d in range(D)]
+    idx_dt = np.int32 if n_tot < (1 << 31) else np.int64
+    fo, fn = (None, None) if faces is None else (np.asarray(faces[0], idx_dt), np.asarray(faces[1], idx_dt))
+
+    def _split_one(idx, fo, fn, k, left_buf, axis_pool):
+        k1 = k // 2
+        m = int(round(len(idx) * k1 / k))
+        if fo is None:
+            best_d, best_span = 0, -1.0
+            for d in range(D):
+                cd = cols[d][idx]
+                sp = float(cd.max() - cd.min())
+                if sp > best_span:
+                    best_span, best_d = sp, d
+            order = idx[np.argsort(cols[best_d][idx], kind="stable")]
+            return order, m, k1, None, None, None, None
+        if axis_pool is not None and len(idx) >= 32768 and D > 1:
+            def _eval_axis(d):
+                order = idx[np.argsort(cols[d][idx], kind="stable")]
+                lb = np.zeros(n_tot, bool)
+                lb[order[:m]] = True
+                c = int(np.count_nonzero(lb[fo] != lb[fn]))
+                return c, d, order, lb
+            futs = [axis_pool.submit(_eval_axis, d) for d in range(D)]
+            res = [f.result() for f in futs]
+            best_c, best_d, best_ord, best_lb = min(res, key=lambda x: (x[0], x[1]))
+            lo_f, ln_f = best_lb[fo], best_lb[fn]
+            lf = lo_f & ln_f
+            rf = (~lo_f) & (~ln_f)
+            return best_ord, m, k1, fo[lf], fn[lf], fo[rf], fn[rf]
+        orders = [idx[np.argsort(cols[d][idx], kind="stable")] for d in range(D)]
+        best_c, best_d, best_ord = None, -1, None
+        for d, order in enumerate(orders):
+            left_buf[order[:m]] = True
+            left_buf[order[m:]] = False
+            c = int(np.count_nonzero(left_buf[fo] != left_buf[fn]))
+            if best_c is None or c < best_c:
+                best_c, best_d, best_ord = c, d, order
+        if best_d != D - 1:
+            left_buf[best_ord[:m]] = True
+            left_buf[best_ord[m:]] = False
+        lo_f, ln_f = left_buf[fo], left_buf[fn]
+        lf = lo_f & ln_f
+        rf = (~lo_f) & (~ln_f)
+        return best_ord, m, k1, fo[lf], fn[lf], fo[rf], fn[rf]
+
+    def rec_serial(idx, fo, fn, p0, k, left_buf):
+        if k == 1:
+            parts[idx] = p0
+            return
+        order, m, k1, lfo, lfn, rfo, rfn = _split_one(idx, fo, fn, k, left_buf, None)
+        rec_serial(order[:m], lfo, lfn, p0, k1, left_buf)
+        rec_serial(order[m:], rfo, rfn, p0 + k1, k - k1, left_buf)
+
+    if pool is None or P < 2 or n_tot < 16384:
+        rec_serial(np.arange(n_tot, dtype=idx_dt), fo, fn, 0, P, np.zeros(n_tot, bool))
+        return parts
+
+    # BFS expand top levels (up to 4 subtrees) using pool for 3-axis argsort, then run subtrees in parallel
+    frontier = [(np.arange(n_tot, dtype=idx_dt), fo, fn, 0, P)]
+    left_root = np.zeros(n_tot, bool)
+    while len(frontier) < 4 and any(k > 1 and len(idx) >= 16384 for idx, _, _, _, k in frontier):
+        nxt = []
+        for idx, cfo, cfn, p0, k in frontier:
+            if k == 1:
+                parts[idx] = p0
+                continue
+            order, m, k1, lfo, lfn, rfo, rfn = _split_one(idx, cfo, cfn, k, left_root, pool)
+            nxt.append((order[:m], lfo, lfn, p0, k1))
+            nxt.append((order[m:], rfo, rfn, p0 + k1, k - k1))
+        frontier = nxt
+
+    def _run_sub(task):
+        idx, cfo, cfn, p0, k = task
+        rec_serial(idx, cfo, cfn, p0, k, np.zeros(n_tot, bool))
+
+    if len(frontier) == 1:
+        _run_sub(frontier[0])
+    else:
+        for f in [pool.submit(_run_sub, t) for t in frontier]:
+            f.result()
+    return parts
+
+
 def rcb(xyz, P, chips=None, faces=None):
     """Recursive coordinate bisection of points into P parts of near-equal size. chips = K > 1: chip first, for a
     line of K chips: K equal strips along the longest axis (strip k on chip k, neighbours one hop apart, _strips), then
@@ -108,6 +218,7 @@ def rcb(xyz, P, chips=None, faces=None):
     of the internal faces: each bisection cuts along the axis that cuts the fewest faces, not the longest one. On a mesh with a thin dense layer (the
     refinement above occDrivAer's ground) the longest axis slices the layer into parts 2-3 cells thick, almost all
     halo: the worst core's halo, which sizes every core's halo buffer, drops 3.3x on the coarse occDrivAer."""
+    pool = _rcb_pool(_rcb_workers())
     if chips and chips != 1:
         d = int(np.argmax(xyz.max(0) - xyz.min(0)))
         if isinstance(chips, tuple):
@@ -122,53 +233,30 @@ def rcb(xyz, P, chips=None, faces=None):
         else:
             strip = _strips(xyz[:, d], chips, faces)
         parts = np.full(len(xyz), -1, np.int64)
+        per = P // chips
+        fo_all, fn_all = (None, None) if faces is None else (np.asarray(faces[0]), np.asarray(faces[1]))
+        strip_tasks = []
         for k in range(chips):
             sel = np.nonzero(strip == k)[0]
             sub = None
             if faces is not None:   # the strip's internal faces, renumbered to the strip
-                fo, fn = faces
-                inner = (strip[fo] == k) & (strip[fn] == k)
+                inner = (strip[fo_all] == k) & (strip[fn_all] == k)
                 loc = np.full(len(xyz), -1, np.int64)
                 loc[sel] = np.arange(len(sel))
-                sub = (loc[fo[inner]], loc[fn[inner]])
-            parts[sel] = rcb(xyz[sel], P // chips, faces=sub) + k * (P // chips)
-        return parts
-    parts = np.zeros(len(xyz), np.int64)
-    left = np.zeros(len(xyz), bool)
-
-    def rec(idx, fo, fn, p0, k):
-        if k == 1:
-            parts[idx] = p0
-            return
-        k1 = k // 2
-        pts = xyz[idx]
-        m = int(round(len(idx) * k1 / k))
-        if fo is None:
-            axes = [int(np.argmax(pts.max(0) - pts.min(0)))]
+                sub = (loc[fo_all[inner]], loc[fn_all[inner]])
+            strip_tasks.append((k, sel, sub))
+        if pool is not None and len(strip_tasks) >= 2 and len(xyz) >= 16384:
+            def _do_strip(t):
+                k, sel, sub = t
+                return k, sel, _rcb_core(xyz[sel], per, faces=sub, pool=None)
+            for fut in [pool.submit(_do_strip, t) for t in strip_tasks]:
+                k, sel, res = fut.result()
+                parts[sel] = res + k * per
         else:
-            axes = range(xyz.shape[1])
-        best = None
-        for d in axes:
-            order = idx[np.argsort(pts[:, d], kind="stable")]
-            if fo is None:
-                best = (0, order)
-                break
-            left[order[:m]], left[order[m:]] = True, False
-            c = int(np.count_nonzero(left[fo] != left[fn]))
-            if best is None or c < best[0]:
-                best = (c, order)
-        order = best[1]
-        if fo is None:
-            rec(order[:m], None, None, p0, k1)
-            rec(order[m:], None, None, p0 + k1, k - k1)
-            return
-        left[order[:m]], left[order[m:]] = True, False
-        lf, rf = left[fo] & left[fn], ~left[fo] & ~left[fn]
-        rec(order[:m], fo[lf], fn[lf], p0, k1)
-        rec(order[m:], fo[rf], fn[rf], p0 + k1, k - k1)
-    fo, fn = (None, None) if faces is None else (np.asarray(faces[0]), np.asarray(faces[1]))
-    rec(np.arange(len(xyz)), fo, fn, 0, P)
-    return parts
+            for k, sel, sub in strip_tasks:
+                parts[sel] = _rcb_core(xyz[sel], per, faces=sub, pool=pool) + k * per
+        return parts
+    return _rcb_core(xyz, P, faces=faces, pool=pool)
 
 
 def chip_split(P, chip_cores, chip_line):
@@ -921,11 +1009,133 @@ def pull_gather(code, space, max_ops=16):
     return [ins for blk in out_blocks for ins in blk], npull[0]
 
 
+def _ir_live_outs_bits(code, strong=False):
+    """Integer-bitmask equivalent of analysis.live_outs(code, strong=strong).
+    Returns (reg_list, reg_id, ud, live_out_bits_in_reverse_order_generator_or_list)
+    Specifically returns (reg_list, reg_id, ud, lout) where lout[i] is the live-out bitmask after code[i]."""
+    n = len(code)
+    labels = {ins[1]: i for i, ins in enumerate(code) if ins[0] == "label"}
+    succ = []
+    for i, ins in enumerate(code):
+        op = ins[0]
+        if op == "jump":
+            succ.append((labels[ins[1]],))
+        elif op == "jumpif":
+            succ.append((i + 1, labels[ins[2]]) if i + 1 < n else (labels[ins[2]],))
+        else:
+            succ.append((i + 1,) if i + 1 < n else ())
+    pure_set = set(PURE)
+    pure = [strong and ins[0] in pure_set for ins in code]
+    ud = [_uses_defs(ins) for ins in code]
+    reg_id = {}
+    reg_list = []
+    um = [0] * n
+    dm = [0] * n
+    d0_bit = [0] * n
+    for i, (u, d) in enumerate(ud):
+        mu = 0
+        for r in u:
+            ri = reg_id.get(r)
+            if ri is None:
+                ri = len(reg_list)
+                reg_id[r] = ri
+                reg_list.append(r)
+            mu |= 1 << ri
+        md = 0
+        for r in d:
+            ri = reg_id.get(r)
+            if ri is None:
+                ri = len(reg_list)
+                reg_id[r] = ri
+                reg_list.append(r)
+            md |= 1 << ri
+        um[i] = mu
+        dm[i] = md
+        if d:
+            d0_bit[i] = 1 << reg_id[d[0]]
+    tin = {s: 0 for i, ss in enumerate(succ) for s in ss if s != i + 1}
+    while True:
+        changed = False
+        nxt = 0
+        for i in range(n - 1, -1, -1):
+            sc = succ[i]
+            if len(sc) == 1:
+                s0 = sc[0]
+                out = nxt if s0 == i + 1 else tin[s0]
+            elif not sc:
+                out = 0
+            else:
+                out = 0
+                for s in sc:
+                    out |= nxt if s == i + 1 else tin[s]
+            inn = out if (pure[i] and not (out & d0_bit[i])) else ((out & ~dm[i]) | um[i])
+            if i in tin and inn != tin[i]:
+                tin[i] = inn
+                changed = True
+            nxt = inn
+        if not changed:
+            break
+    lout = [0] * n
+    nxt = 0
+    for i in range(n - 1, -1, -1):
+        sc = succ[i]
+        if len(sc) == 1:
+            s0 = sc[0]
+            out = nxt if s0 == i + 1 else tin[s0]
+        elif not sc:
+            out = 0
+        else:
+            out = 0
+            for s in sc:
+                out |= nxt if s == i + 1 else tin[s]
+        lout[i] = out
+        nxt = out if (pure[i] and not (out & d0_bit[i])) else ((out & ~dm[i]) | um[i])
+    return reg_list, reg_id, ud, lout
+
+
+class _BitMaskSet:
+    __slots__ = ("mask", "reg_id", "extra")
+
+    def __init__(self, mask, reg_id, extra=()):
+        self.mask = mask
+        self.reg_id = reg_id
+        self.extra = extra
+
+    def __contains__(self, r):
+        if r in self.extra:
+            return True
+        ri = self.reg_id.get(r)
+        return ri is not None and bool(self.mask & (1 << ri))
+
+
+def _ir_liveness(code, strong=False, at=None, only=None):
+    """Drop-in fast replacement for analysis.liveness using integer bitmasks."""
+    reg_list, reg_id, _, lout = _ir_live_outs_bits(code, strong=strong)
+    live_out = [None] * len(code)
+    indices = range(len(code)) if at is None else at
+    if only is not None:
+        omask = 0
+        for r in only:
+            ri = reg_id.get(r)
+            if ri is not None:
+                omask |= 1 << ri
+    else:
+        omask = -1
+    for i in indices:
+        m = lout[i] & omask
+        s = set()
+        while m:
+            lsb = m & -m
+            s.add(reg_list[lsb.bit_length() - 1])
+            m ^= lsb
+        live_out[i] = s
+    return live_out
+
+
 def dce(code):
-    keep = [True] * len(code)
-    for i, lo in live_outs(code, strong=True):
-        keep[i] = code[i][0] not in PURE or code[i][1] in lo
-    return [ins for ins, k in zip(code, keep) if k]
+    _, reg_id, _, lout = _ir_live_outs_bits(code, strong=True)
+    pure_set = set(PURE)
+    return [ins for i, ins in enumerate(code) if ins[0] not in pure_set or (lout[i] & (1 << reg_id[ins[1]]))]
 
 
 def coalesce(code, space):
@@ -936,14 +1146,35 @@ def coalesce(code, space):
     # interference among copy operands only: every query and every merge is between two of them
     cop = {r for ins in code if ins[0] == "copy" for r in ins[1:]}
     adj = defaultdict(set)
-    for i, lo in live_outs(code):
-        ins = code[i]
-        u, d = _uses_defs(ins)
-        for x in cop.intersection(d):
-            for y in cop & lo:
-                if y != x and not (ins[0] == "copy" and y == ins[2]):
-                    adj[x].add(y)
+    if cop:
+        reg_list, reg_id, ud, lout = _ir_live_outs_bits(code, strong=False)
+        cop_mask = 0
+        for r in cop:
+            ri = reg_id.get(r)
+            if ri is not None:
+                cop_mask |= 1 << ri
+        for i, ins in enumerate(code):
+            _, d = ud[i]
+            if not d:
+                continue
+            lo_m = lout[i] & cop_mask
+            if not lo_m:
+                continue
+            is_copy = ins[0] == "copy"
+            src_bit = (1 << reg_id[ins[2]]) if (is_copy and ins[2] in reg_id) else 0
+            for x in d:
+                if x not in cop:
+                    continue
+                m = lo_m & ~(1 << reg_id[x])
+                if is_copy:
+                    m &= ~src_bit
+                ax = adj[x]
+                while m:
+                    lsb = m & -m
+                    y = reg_list[lsb.bit_length() - 1]
+                    ax.add(y)
                     adj[y].add(x)
+                    m ^= lsb
     parent = {}
 
     def find(x):
@@ -1076,9 +1307,9 @@ class Maps:
             return (dsp, rows), lrem
 
         nm = len(self.maps)
-        if workers > 1 and nm > 1:
-            with ThreadPoolExecutor(min(workers, nm)) as ex:
-                prep_res = list(ex.map(_prep_map, range(nm)))
+        pool = _rcb_pool(min(workers, nm)) if (workers > 1 and nm > 1) else None
+        if pool is not None:
+            prep_res = list(pool.map(_prep_map, range(nm)))
         else:
             prep_res = [_prep_map(mid) for mid in range(nm)]
         self.flat = []
@@ -1105,7 +1336,8 @@ class Maps:
         self.plans = [self._plan(cells, _remote_for(cells), hrun)] + [self._plan(nm, _remote_for(nm), False) for nm in other]
         self.plan_of = {pl["space"]: q for q, pl in enumerate(self.plans)}
         pl = self.plans[0]
-        self.halo_cells, self.pos, self.halo_pos = pl["cells"], pl["posa"], pl["pos"]
+        self.halo_cells, self.pos = pl["cells"], pl["posa"]
+        self._halo_pos = pl["pos"]
         self.hlanes, self.hstart = pl["hlanes"], pl["hstart"]
         # receive words a slot of plan q needs: its widest core's halo (a coarse level's halo is far narrower than the
         # cells'; one hmax for every slot was most of the halo buffer on the multigrid builds)
@@ -1116,7 +1348,7 @@ class Maps:
         # same order, as building all and selecting)
         lo, hi = self.cores or (0, P)
         assert P < 1 << 15
-        cat = lambda xs, t: np.concatenate(xs).astype(t) if xs else np.zeros(0, t)
+        cat = lambda xs, t: (xs[0].astype(t, copy=False) if len(xs) == 1 else np.concatenate(xs).astype(t, copy=False)) if xs else np.zeros(0, t)
 
         def _build_tab(m):
             (dsp, rows), self.flat[m] = self.flat[m], None     # freed as the tables grow
@@ -1130,8 +1362,8 @@ class Maps:
                     sel = (own_d[e] >= lo) & (own_d[e] < hi)
                     e, loc, se = e[sel], loc[sel], se[sel]
                 ssp = parts_m[k][0]
-                C.append(own_d[e]); L.append(lane_d[e]); Pt.append(np.full(len(e), k))
-                K.append(np.where(loc, 0, 1))
+                C.append(own_d[e]); L.append(lane_d[e]); Pt.append(np.full(len(e), k, np.int16))
+                K.append(np.where(loc, np.int8(0), np.int8(1)))
                 idx = lay.lane[ssp.name][se].copy()
                 if not loc.all():
                     pl_s = self.plans[self.plan_of[ssp.name]]
@@ -1152,14 +1384,20 @@ class Maps:
                         part=cat(Pt, np.int16), idx=cat(I, np.int32), zc=own_d[z].astype(np.int16),
                         zl=lane_d[z].astype(zt), nparts=len(parts_m))
 
-        if workers > 1 and nm > 1:
-            with ThreadPoolExecutor(min(workers, nm)) as ex:
-                self.tab = list(ex.map(_build_tab, range(nm)))
+        if pool is not None:
+            self.tab = list(pool.map(_build_tab, range(nm)))
         else:
             self.tab = [_build_tab(m) for m in range(nm)]
         self.flat = None
         pl = self.plans[0]
         self.send, self.recv_off, self.senders, self.receivers = pl["send"], pl["recv_off"], pl["senders"], pl["receivers"]
+
+    @property
+    def halo_pos(self):
+        if self._halo_pos is None:
+            self._halo_pos = [dict(zip(h.tolist(), q.tolist())) for h, q in zip(self.halo_cells, self.pos)]
+            self.plans[0]["pos"] = self._halo_pos
+        return self._halo_pos
 
     def _plan(self, name, remote, hrun):
         """Halo plan of one space: per receiver core i its remote elements grouped by sender, each group in the
@@ -1175,19 +1413,21 @@ class Maps:
             hc.append(a[np.lexsort((lc[a], own[a]))] if len(a) else a)
         posa = []
         for h in hc:
-            q = np.arange(len(h))
-            if self.group and len(h):
+            nh = len(h)
+            q = np.arange(nh)
+            if self.group and nh:
                 ch = own[h] // self.group
-                start = np.r_[True, ch[1:] != ch[:-1]]
-                gap = np.zeros(len(h), np.int64)
-                k = 0
-                for t in range(len(h)):
-                    if start[t] and t:
-                        k = -(-(t + gap[t - 1]) // 4) * 4 - t
-                    gap[t] = k
-                q = q + gap
+                trans = np.flatnonzero(ch[1:] != ch[:-1]) + 1
+                if len(trans):
+                    gap = np.zeros(nh, np.int64)
+                    k = 0
+                    for idx_t, t in enumerate(trans.tolist()):
+                        k = -(-(t + k) // 4) * 4 - t
+                        end = int(trans[idx_t + 1]) if idx_t + 1 < len(trans) else nh
+                        gap[t:end] = k
+                    q = q + gap
             posa.append(q)
-        pos = [dict(zip(h.tolist(), q.tolist())) for h, q in zip(hc, posa)]
+        pos = [dict(zip(h.tolist(), q.tolist())) for h, q in zip(hc, posa)] if hrun else None
         # hrun: a run of >= HRUN consecutive sender lanes starts at a halo position equal to its first lane mod 4 (the
         # sender also sends the lanes just before it into the gap), so a receiver whose destination lanes agree mod 4
         # moves the run with one NoC copy (16-byte agreement); hmax rounds up to 4 words
@@ -1219,17 +1459,25 @@ class Maps:
         send = defaultdict(list)   # (j, i) -> lanes
         recv_off = {}
         for i, h in enumerate(hc):
-            for j in np.unique(own[h]) if len(h) else []:
-                sel = np.nonzero(own[h] == j)[0]
-                if hlanes[i] is None:
-                    send[(int(j), i)] = lc[h[sel]]
-                    recv_off[(int(j), i)] = int(posa[i][sel[0]])
-                    assert np.all(np.diff(posa[i][sel]) == 1)
-                else:   # hrun: the group spans its first cell's position to its last one's, gap lanes included
-                    assert np.all(np.diff(sel) == 1)
-                    a, b = hstart[i][int(j)], pos[i][int(h[sel[-1]])]
-                    send[(int(j), i)] = np.asarray(hlanes[i][a:b + 1], np.int64)
-                    recv_off[(int(j), i)] = a
+            if not len(h):
+                continue
+            oh = own[h]
+            cuts = np.flatnonzero(oh[1:] != oh[:-1]) + 1
+            starts = np.r_[0, cuts]
+            ends = np.r_[cuts, len(h)]
+            if hlanes[i] is None:
+                lch = lc[h]
+                pi = posa[i]
+                for s0, e0 in zip(starts.tolist(), ends.tolist()):
+                    j = int(oh[s0])
+                    send[(j, i)] = lch[s0:e0]
+                    recv_off[(j, i)] = int(pi[s0])
+            else:   # hrun: the group spans its first cell's position to its last one's, gap lanes included
+                for s0, e0 in zip(starts.tolist(), ends.tolist()):
+                    j = int(oh[s0])
+                    a, b = hstart[i][j], pos[i][int(h[e0 - 1])]
+                    send[(j, i)] = np.asarray(hlanes[i][a:b + 1], np.int64)
+                    recv_off[(j, i)] = a
         senders, receivers = defaultdict(list), defaultdict(list)
         for (j, i) in send:
             senders[i].append(j)
@@ -1257,7 +1505,15 @@ class Maps:
 
     def needs_halo(self, mid):
         t = self.tab[mid]
-        return set(t["part"][t["kind"] == 1].tolist())
+        cache = getattr(self, "_needs_halo_cache", None)
+        if cache is None:
+            cache = self._needs_halo_cache = {}
+        key = (mid, id(t["kind"]), id(t["part"]))
+        res = cache.get(key)
+        if res is None:
+            res = frozenset(t["part"][t["kind"] == 1].tolist())
+            cache[key] = res
+        return set(res)
 
 
 # =================================================================================================================
@@ -1502,7 +1758,7 @@ def _lsched(code, space, log=print):
     vec = lambda r: space[r] is not SCALAR
     live_end = {}
     ends = [i for i in range(n) if code[i][0] in _MOVABLE and (i + 1 == n or code[i + 1][0] not in _MOVABLE)]
-    lo = liveness(code, at=set(ends))
+    lo = _ir_liveness(code, at=set(ends), only=[r for r in range(len(space)) if space[r] is not SCALAR])
     out, i, nrun, p0, p1 = [], 0, 0, 0, 0
     while i < n:
         if code[i][0] not in _MOVABLE:
@@ -1773,8 +2029,9 @@ def _dram_stride(n):
 class Machine:
     def __init__(self, prog, mesh, P, nslot=NSLOT, log=print, layout="rcb", tiles=None, l1_vec=None, fuse=False, scratch_cap=32,
                  span_homes=False, hoist=False, cap_min=False, sched=False, amg_vec=False, ptiles=False, bcast_run=False, joint_red=False, fold1=False,
-                 gsplit=False, fusepart=False, bgather=False, wplace=False, mad=False, bscal=False, hsplit=False, bloc=0, hrun=False, chip_cores=None, red2=None, chip_line=False, redm=False, red2_joint=False, pseg=False, dedup=False, narrow=False, lsched=False, sliced=False, cse_ir=False, hlate=False, hre=0, span=0, lsplit=False, order="index", hpack=False, gsmin=0.0, gbatch=False, tdefer=False, kfold=False, deadpass=False, deadpass_broken=0, workers=1):
+                 gsplit=False, fusepart=False, bgather=False, wplace=False, mad=False, bscal=False, hsplit=False, bloc=0, hrun=False, chip_cores=None, red2=None, chip_line=False, redm=False, red2_joint=False, pseg=False, dedup=False, narrow=False, lsched=False, sliced=False, cse_ir=False, hlate=False, hre=0, span=0, lsplit=False, order="index", hpack=False, gsmin=0.0, gbatch=False, tdefer=False, kfold=False, deadpass=False, deadpass_broken=0, workers=1, owner=None):
         self.workers = max(1, int(workers))
+        self._passed_owner = owner
         # two-stage reductions: fold the chip's partials, then the K chip sums. Needed when K * P partials do not fit
         # one fold tile, and the default from 8 chips (r13 2x4: 520.3 vs 546.9 ms/it). Joint sums ride both stages.
         self.red2 = bool(chip_cores) and ((P > LANES or P >= 8 * chip_cores) if red2 is None else red2)
@@ -1866,7 +2123,7 @@ class Machine:
             own = rcb(mesh.C, P, faces=mesh_faces(mesh))
             self.lay = Layout(prog, own, P, quarter_lanes(own, P, int(layout[4:])), amg_vec=amg_vec, ptiles=ptiles)
         else:
-            own = self._own if sliced else rcb(mesh.C, P, chips=chip_split(P, chip_cores, chip_line), faces=mesh_faces(mesh))
+            own = self._own if sliced else (self._passed_owner if self._passed_owner is not None else rcb(mesh.C, P, chips=chip_split(P, chip_cores, chip_line), faces=mesh_faces(mesh)))
             Q = int(layout[4:]) if layout.startswith("rcbq") else LANES // 4 if order == "box" else 0
             assert not hpack or (sliced and not Q), "--hpack sorts the --sliced rcb lanes"
             hkey = export_key(own, *mesh_faces(mesh)) if hpack else None   # exported cells last in their face-count class, by receiver set
@@ -1923,26 +2180,52 @@ class Machine:
             self._segments()
             self._scratch()
         self._allocate()
+        _trial_placed = False
         if lsplit:
             k = self._split_loops(l1_vec, cold=lsplit > 1)
             log("lsplit: %d live ranges split around innermost loops" % k)
             if k:
                 self._allocate()
+            else:
+                _trial_placed = getattr(self, "_lsplit_reusable", False)
         self.dedup = dedup
-        self._pre_place = self._snap()
-        self.place(l1_vec, log)
+        if _trial_placed:
+            self._pre_place = self._lsplit_pre_snap
+            self._lsplit_pre_snap = None
+            self._lsplit_reusable = False
+            self.place(l1_vec, log, _skip_place=True)
+        else:
+            self._pre_place = self._snap()
+            self.place(l1_vec, log)
+
+    @property
+    def adj(self):
+        if self._adj_cache is None:
+            adj = defaultdict(set)
+            reg_list = self._reg_list
+            for i, m in enumerate(self._adj_bits):
+                if m:
+                    s = adj[reg_list[i]]
+                    while m:
+                        lsb = m & -m
+                        s.add(reg_list[lsb.bit_length() - 1])
+                        m ^= lsb
+            self._adj_cache = adj
+        return self._adj_cache
 
     def _snap(self):
         return (list(self.mir), dict(self.phys), self.ntiles, self.nvec, self.nsmall,
-                len(self.space), dict(self.ext), self.adj, list(self.vsize0), list(self.vslots),
+                len(self.space), dict(self.ext), self._adj_bits, self._reg_id, self._reg_list,
+                list(self.vsize0), list(self.vslots),
                 dict(self.hphys), dict(self.halo_plan), list(self.hoff), self.hwords, self.hwords_plan,
                 self.nhalo, set(self.live_entry), self.halo_peak, self.halo_peak_readers)
 
     def _restore(self, snap):
         (mir, phys, self.ntiles, self.nvec, self.nsmall, nsp, ext,
-         self.adj, vsize0, vslots, hphys, halo_plan, hoff,
+         self._adj_bits, self._reg_id, self._reg_list, vsize0, vslots, hphys, halo_plan, hoff,
          self.hwords, self.hwords_plan, self.nhalo, live_entry,
          self.halo_peak, self.halo_peak_readers) = snap
+        self._adj_cache = None
         self.mir, self.phys = list(mir), dict(phys)
         del self.space[nsp:]
         self.ext = dict(ext)
@@ -1950,14 +2233,15 @@ class Machine:
         self.hphys, self.halo_plan, self.hoff = dict(hphys), dict(halo_plan), list(hoff)
         self.live_entry = set(live_entry)
 
-    def place(self, l1_vec, log=lambda *a: None):
+    def place(self, l1_vec, log=lambda *a: None, _skip_place=False):
         """(Re)do the L1/DRAM placement and the syncs for l1_vec vector slots in L1 (None: all)."""
         self._place_gen = getattr(self, "_place_gen", 0) + 1
         for _attr in ("_enc_analysis_cache", "_enc_arena_once"):
             if hasattr(self, _attr):
                 delattr(self, _attr)
-        self._restore(self._pre_place)
-        self._place(l1_vec)
+        if not _skip_place:
+            self._restore(self._pre_place)
+            self._place(l1_vec)
         if self.dedup:
             self._dedup()
         if self.gsplit:
@@ -2178,7 +2462,7 @@ class Machine:
         when the accumulator dies there)."""
         if space is None:
             space = prog.space
-        self._own = own = rcb(mesh.C, P, chips=chips, faces=mesh_faces(mesh))
+        self._own = own = self._passed_owner if self._passed_owner is not None else rcb(mesh.C, P, chips=chips, faces=mesh_faces(mesh))
         fc = face_counts(mesh)
         T = max(-(-gmax(int(np.bincount(own, minlength=P).max())) // LANES), tiles or 1)
         self.slotL = L = [max(1, -(-gmax(int(np.bincount(own[fc > k], minlength=P).max())) // LANES))
@@ -2222,12 +2506,13 @@ class Machine:
     # ---- registers
     def is_vec(self, r):
         """A vector: T tiles per core (cells, wide patches). Everything else (scalars, patch vectors) is one tile."""
-        return isinstance(r, int) and self.space[r].name in self.lay.wide
+        return type(r) is int and self.space[r].name in self.lay.wide
 
     def size(self, r):
-        if not self.is_vec(r):
+        if type(r) is not int or self.space[r].name not in self.lay.wide:
             return 1
-        return max(1, self.ext[r]) if r in self.ext else self.Ts[self.space[r].name]
+        ext = self.ext
+        return max(1, ext[r]) if r in ext else self.Ts[self.space[r].name]
 
     def tiles(self, blks):
         """Tile-loop count of a block or of a fused segment's blocks: every vector it touches has the same tile count."""
@@ -2299,7 +2584,7 @@ class Machine:
         code = self.code
         # read at a run's last instruction only: one followed by anything but ew/copy (or the last one)
         n = len(code)
-        live_out = liveness(code, at={i for i in range(n) if i + 1 == n or code[i + 1][0] not in ("ew", "copy")})
+        _, _reg_id, _, _lout = _ir_live_outs_bits(code, strong=False)
         mir = []
         run, run_end = [], None
         self.halo_of = {}
@@ -2313,7 +2598,7 @@ class Machine:
             if not run:
                 return
             if self.T == 1:
-                fuse(run, live_out[run_end])
+                fuse(run, _BitMaskSet(_lout[run_end], _reg_id))
             else:
                 # a vector block runs once per tile, so a one-tile update inside it would run T times: those
                 # instructions go first in their own blocks; a scalar write that a pending vector instruction
@@ -2349,7 +2634,8 @@ class Machine:
                         split.append(g)
                 groups = split
                 for i, g in enumerate(groups):
-                    fuse(g, set(live_out[run_end]) | _ews_reads([x for h in groups[i + 1:] for x in h]))
+                    extra = _ews_reads([x for h in groups[i + 1:] for x in h])
+                    fuse(g, _BitMaskSet(_lout[run_end], _reg_id, extra))
             run.clear()
         skip = set()
         for idx, ins in enumerate(code):
@@ -3387,108 +3673,199 @@ class Machine:
     def _allocate(self):
         mir = self.mir
         n = len(mir)
-        ud, live_in, live_out = _liveness(mir)
-        tiles = set()
-        for u, d in ud:
-            tiles |= set(u) | set(d)
-        tiles.discard("__anchor__")
-        live0 = live_in[0] if n else set()
-        adj = defaultdict(set)
-        for (u, d), lo in zip(ud, live_out):
-            for x in d:
-                for y in lo:
-                    if y != x:
-                        adj[x].add(y)
-                        adj[y].add(x)
+        ud, reg_list, reg_id, lin_b, lout_b = _liveness_bits(mir)
+        R = len(reg_list)
+        tiles = set(reg_list)
+        live0 = set()
+        if n:
+            m0 = lin_b[0]
+            while m0:
+                lsb = m0 & -m0
+                live0.add(reg_list[lsb.bit_length() - 1])
+                m0 ^= lsb
+        # precompute per-register metadata once
+        wide = self.lay.wide
+        space = self.space
+        ext = self.ext
+        Ts = self.Ts
+        T = self.T
+        is_vec_arr = [False] * R
+        size_arr = [1] * R
+        is_pool = [False] * R
+        cls_arr = [0] * R
+        is_halo = [False] * R
+        non_halo_mask = 0
+        halos = set()
+        for idx_r, r in enumerate(reg_list):
+            if type(r) is tuple:
+                is_halo[idx_r] = True
+                halos.add(r)
+            else:
+                non_halo_mask |= 1 << idx_r
+                if type(r) is int and space[r].name in wide:
+                    is_vec_arr[idx_r] = True
+                    sz = max(1, ext[r]) if r in ext else Ts[space[r].name]
+                    size_arr[idx_r] = sz
+                    if T > 1:
+                        is_pool[idx_r] = True
+                        cls_arr[idx_r] = sz
+
+        adj_b = [0] * R
+        asym_b = [0] * R
+        for (u, d), lo in zip(ud, lout_b):
+            if lo and d:
+                for x in d:
+                    if x != "__anchor__":
+                        xi = reg_id[x]
+                        asym_b[xi] |= lo
         # a fused run: pass t touches tile t of every vector it reads or writes, and a one-tile scratch value dies in
         # the pass that made it, so two values share a home unless their spans in the pass overlap (a block may read
         # one and write the other). A value live into the run starts before it, one live out of it ends after it,
         # and one read shifted (lds reads the neighbouring tiles, written in other passes) spans the whole run
+        span_homes = self.span_homes
         for i, ins in enumerate(mir):
             if ins[0] == "seg":
                 k = len(ins[1])
-                span = {r: (-1, -1) for r in ud[i][0] if not isinstance(r, tuple)}
+                span = {r: (-1, -1) for r in ud[i][0] if type(r) is not tuple and r != "__anchor__"}
                 for j, x in enumerate(ins[1]):
-                    ds = [r for r in _mir_defs(x) if r != "__anchor__" and not isinstance(r, tuple)]
-                    for a in ds:
-                        for b in ds:
-                            if a != b:
-                                adj[a].add(b)
+                    ds = [r for r in _mir_defs(x) if r != "__anchor__" and type(r) is not tuple]
+                    if len(ds) > 1:
+                        dm = 0
+                        for a in ds:
+                            dm |= 1 << reg_id[a]
+                        for a in ds:
+                            adj_b[reg_id[a]] |= dm
                     for r in _mir_uses(x) + ds:
-                        if r != "__anchor__" and not isinstance(r, tuple):
-                            span[r] = (span[r][0], max(span[r][1], j)) if r in span else (j, j)
+                        if r != "__anchor__" and type(r) is not tuple:
+                            if r in span:
+                                s0, s1 = span[r]
+                                if j > s1:
+                                    span[r] = (s0, j)
+                            else:
+                                span[r] = (j, j)
                     for u in x[1]:
                         if u[0] == "lds":
-                            span[u[2]] = (-1, k)
+                            if u[2] != "__anchor__":
+                                span[u[2]] = (-1, k)
                         elif u[0] == "ldr":      # pseg: the reader builds the page from any tile of its sources
-                            for r in ([u[2]] if u[2] is not None else []) + [y for y, _ in u[5]]:
-                                span[r] = (-1, k)
-                span.pop("__anchor__", None)     # an lds of the anchor (its value is never used) has a fixed home
-                for r in span:
-                    if r in live_out[i]:
-                        span[r] = (span[r][0], k)
-                for a in span:
-                    for b in span:
-                        if a == b:
-                            continue
-                        same_cls = ((self.space[a] is SCRATCH and self.space[b] is SCRATCH)
-                                    or (self.span_homes and self.is_vec(a) and self.is_vec(b) and self.size(a) == self.size(b)))
-                        if not same_cls or not (span[a][1] <= span[b][0] or span[b][1] <= span[a][0]):
-                            adj[a].add(b)
+                            if u[2] is not None and u[2] != "__anchor__":
+                                span[u[2]] = (-1, k)
+                            for y, _ in u[5]:
+                                if y != "__anchor__":
+                                    span[y] = (-1, k)
+                lo_i = lout_b[i]
+                span_items = []
+                for r, (s0, s1) in span.items():
+                    ri = reg_id[r]
+                    if lo_i & (1 << ri):
+                        s1 = k
+                    is_scr = space[r] is SCRATCH
+                    vsz = size_arr[ri] if (span_homes and is_vec_arr[ri]) else -1
+                    span_items.append((ri, s0, s1, is_scr, vsz))
+                m_sp = len(span_items)
+                for a_idx in range(m_sp):
+                    ai, a0, a1, a_scr, a_vsz = span_items[a_idx]
+                    mask_a = 0
+                    for b_idx in range(a_idx + 1, m_sp):
+                        bi, b0, b1, b_scr, b_vsz = span_items[b_idx]
+                        same_cls = (a_scr and b_scr) or (a_vsz > 0 and a_vsz == b_vsz)
+                        if not same_cls or not (a1 <= b0 or b1 <= a0):
+                            mask_a |= 1 << bi
+                            adj_b[bi] |= 1 << ai
+                    adj_b[ai] |= mask_a
         # a gather, shifted load, or patched reader page never runs in place: N/UNPACK reads arbitrary tiles of its
-        # source while PACK/BRISC writes destination tiles. Between two spaces the lane maps overlap (a multigrid
-        # prolongation amg1 -> cells overwrote aggregates before reading them); within one space a neighbour
-        # permutation does the same (a cells -> cells gather whose source died at it took the source's tile once
-        # _lsched moved its consumer up, and a 2-block pseg fused to a single blk took its dead ldr source's L1 or
-        # DRAM slot). The emulator builds the result aside, so only this rule keeps the two apart
+        # source while PACK/BRISC writes destination tiles.
         for ins in mir:
-            if ins[0] == "gather":
+            op = ins[0]
+            if op == "gather":
+                di = reg_id[ins[1]]
+                bit_d = 1 << di
+                md = 0
                 for src, _ in ins[3]:
                     if src != ins[1]:
-                        adj[ins[1]].add(src)
-                        adj[src].add(ins[1])
-            elif ins[0] == "blk":
-                dsts = [r for _, r in ins[2] if not isinstance(r, tuple)]
-                nonlocal_srcs = set()
-                for u in ins[1]:
-                    if u[0] == "lds" and u[2] != "__anchor__":
-                        nonlocal_srcs.add(u[2])
-                    elif u[0] == "ldr" and (u[3] or u[4] is not None or u[5]):
-                        if u[2] is not None and u[2] != "__anchor__":
+                        si = reg_id[src]
+                        md |= 1 << si
+                        adj_b[si] |= bit_d
+                adj_b[di] |= md
+            elif op == "blk":
+                dsts = [r for _, r in ins[2] if type(r) is not tuple]
+                if dsts:
+                    nonlocal_srcs = set()
+                    for u in ins[1]:
+                        u0 = u[0]
+                        if u0 == "lds" and u[2] != "__anchor__":
                             nonlocal_srcs.add(u[2])
-                        nonlocal_srcs.update(y for y, _ in u[5] if y != "__anchor__")
-                for src in nonlocal_srcs:
-                    for d in dsts:
-                        if src != d:
-                            adj[d].add(src)
-                            adj[src].add(d)
+                        elif u0 == "ldr" and (u[3] or u[4] is not None or u[5]):
+                            if u[2] is not None and u[2] != "__anchor__":
+                                nonlocal_srcs.add(u[2])
+                            for y, _ in u[5]:
+                                if y != "__anchor__":
+                                    nonlocal_srcs.add(y)
+                    if nonlocal_srcs:
+                        sm = 0
+                        dm = 0
+                        for src in nonlocal_srcs:
+                            sm |= 1 << reg_id[src]
+                        for d in dsts:
+                            di = reg_id[d]
+                            dm |= 1 << di
+                            adj_b[di] |= sm
+                        for src in nonlocal_srcs:
+                            adj_b[reg_id[src]] |= dm
         # everything live at entry (preloaded consts, state, masks) is live together
-        entry = sorted(x for x in (live0 | set(self.pre)) & tiles if isinstance(x, int))
-        for a in entry:
-            for b in entry:
-                if a != b:
-                    adj[a].add(b)
+        entry = sorted(x for x in (live0 | set(self.pre)) & tiles if type(x) is int)
+        if len(entry) > 1:
+            entry_mask = 0
+            for a in entry:
+                entry_mask |= 1 << reg_id[a]
+            for a in entry:
+                adj_b[reg_id[a]] |= entry_mask
         # the fold tiles keep their zero lanes: nothing else may ever use them
+        fold_mask = 0
         for r in self.fold:
-            for y in tiles:
-                if y != r and not isinstance(y, tuple):
-                    adj[r].add(y)
-                    adj[y].add(r)
-        # the halo registers are a separate pool
-        halos = {x for x in tiles if isinstance(x, tuple)}
+            if r in reg_id:
+                ri = reg_id[r]
+                adj_b[ri] |= non_halo_mask
+                fold_mask |= 1 << ri
+        if fold_mask:
+            for idx_r in range(R):
+                if not is_halo[idx_r]:
+                    adj_b[idx_r] |= fold_mask
+        # merge asymmetric d -> live_out edges and symmetrize once via fast NumPy bitmatrix transpose
+        if R >= 64:
+            nb = (R + 7) // 8
+            buf = b"".join(m.to_bytes(nb, "little") for m in asym_b)
+            bits = np.unpackbits(np.frombuffer(buf, np.uint8).reshape(R, nb), axis=1, bitorder="little")[:, :R]
+            sym = np.packbits(bits | bits.T, axis=1, bitorder="little").tobytes()
+            for xi in range(R):
+                adj_b[xi] = (adj_b[xi] | int.from_bytes(sym[xi * nb:(xi + 1) * nb], "little")) & ~(1 << xi)
+        else:
+            for xi in range(R):
+                m = asym_b[xi] & ~(1 << xi)
+                if m:
+                    adj_b[xi] |= m
+                    bit_x = 1 << xi
+                    while m:
+                        lsb = m & -m
+                        adj_b[lsb.bit_length() - 1] |= bit_x
+                        m ^= lsb
+            for xi in range(R):
+                adj_b[xi] &= ~(1 << xi)
+        deg = [m.bit_count() for m in adj_b]
+
         # pools by tile count: one-tile registers in slots 0.., then vectors in slots of their own tile count (T-tile
         # slots first, then each narrower multigrid size), so a one-tile coarse value never takes a T-tile slot
         slot = {}
-        pool = lambda r: self.T > 1 and self.is_vec(r)
-        cls = lambda r: self.size(r) if pool(r) else 0
+        entry_set = set(entry)
+        rest = [r for r in reg_list if r not in entry_set and not is_halo[reg_id[r]]]
         if getattr(self.prog, "amg", False) or self.wplace >= 3:
-            # pack one-tile registers live inside innermost loops (Krylov scalars, fold tiles) into the lowest slots
-            # [0..K-1], leaving [K..nsmall-1] as one contiguous free block for overlays during every solve.
-            # Under wplace 3, weight by loop passes (p_solve first, then U_solve, then omega/k, outer-only last) and
-            # also order the entry clique so hot-solve constants sit at [0..K-1] without fragmenting [K..nsmall-1].
             labels = {ins[1]: i for i, ins in enumerate(mir) if ins[0] == "label"}
             back = [(labels[ins[-1]], j) for j, ins in enumerate(mir) if ins[0] in ("jump", "jumpif") and labels[ins[-1]] < j]
             inner = [(i, j) for i, j in back if not any((a, b) != (i, j) and i <= a and b <= j for a, b in back)]
+            non_pool_mask = 0
+            for idx_r in range(R):
+                if not is_halo[idx_r] and not is_pool[idx_r]:
+                    non_pool_mask |= 1 << idx_r
             if self.wplace >= 3:
                 trips = getattr(self.prog, "trips", {})
                 passes = np.ones(len(mir))
@@ -3498,106 +3875,163 @@ class Machine:
                 sm_w = Counter()
                 for i, j in inner:
                     w = float(passes[i])
-                    for r in {r for k in range(i, j + 1) for r in (live_in[k] | live_out[k])
-                              if not isinstance(r, tuple) and not pool(r)}:
-                        sm_w[r] += w
+                    m = 0
+                    for k in range(i, j + 1):
+                        m |= lin_b[k] | lout_b[k]
+                    m &= non_pool_mask
+                    while m:
+                        lsb = m & -m
+                        sm_w[reg_list[lsb.bit_length() - 1]] += w
+                        m ^= lsb
                 for r in self.fold:
                     sm_w[r] += 1e12
-                e_ord = sorted(entry, key=lambda r: (0 if not pool(r) else 1, -sm_w[r], r))
-                order = e_ord + sorted(tiles - set(entry) - halos,
-                                       key=lambda r: (0 if not pool(r) and sm_w[r] > 0 else 1, -sm_w[r], -len(adj[r]), r))
+                e_ord = sorted(entry, key=lambda r: (0 if not is_pool[reg_id[r]] else 1, -sm_w[r], r))
+                order = e_ord + sorted(rest,
+                                       key=lambda r: (0 if not is_pool[reg_id[r]] and sm_w[r] > 0 else 1, -sm_w[r], -deg[reg_id[r]], r))
             else:
-                in_loop = set(self.fold) | {r for i, j in inner for k in range(i, j + 1)
-                                            for r in (live_in[k] | live_out[k]) if not isinstance(r, tuple) and not pool(r)}
-                order = entry + [t for t in sorted(tiles - set(entry) - halos,
-                                                   key=lambda r: (0 if not pool(r) and r in in_loop else 1, -len(adj[r])))]
+                in_loop_mask = 0
+                for r in self.fold:
+                    if r in reg_id:
+                        in_loop_mask |= 1 << reg_id[r]
+                for i, j in inner:
+                    for k in range(i, j + 1):
+                        in_loop_mask |= lin_b[k] | lout_b[k]
+                in_loop_mask &= non_pool_mask
+                order = entry + sorted(rest,
+                                       key=lambda r: (0 if (in_loop_mask & (1 << reg_id[r])) else 1, -deg[reg_id[r]]))
         else:
-            order = entry + [t for t in sorted(tiles - set(entry) - halos, key=lambda r: -len(adj[r]))]
+            order = entry + sorted(rest, key=lambda r: -deg[reg_id[r]])
+
+        color_members = defaultdict(list)
         for r in order:
-            used = {slot[y] for y in adj[r] if y in slot and cls(y) == cls(r)}
+            ri = reg_id[r]
+            am = adj_b[ri]
+            cm = color_members[cls_arr[ri]]
             c = 0
-            while c in used:
+            n_cm = len(cm)
+            while c < n_cm and (am & cm[c]):
                 c += 1
+            if c == n_cm:
+                cm.append(1 << ri)
+            else:
+                cm[c] |= 1 << ri
             slot[r] = c
-        nsmall = 1 + max((c for r, c in slot.items() if not pool(r)), default=-1)
-        sizes = sorted({cls(r) for r in slot if pool(r)}, reverse=True)
+        nsmall = len(color_members.get(0, ()))
+        sizes = sorted((cr for cr in color_members if cr != 0), reverse=True)
         gid, self.vsize0 = {}, []
-        for n in sizes:
-            for c in range(1 + max(c for r, c in slot.items() if pool(r) and cls(r) == n)):
-                gid[n, c] = len(self.vsize0)
-                self.vsize0.append(n)
+        for sz in sizes:
+            for c in range(len(color_members[sz])):
+                gid[sz, c] = len(self.vsize0)
+                self.vsize0.append(sz)
         voff = np.concatenate([[0], np.cumsum(self.vsize0)]).astype(int)
-        phys = {r: (nsmall + int(voff[gid[cls(r), c]]) if pool(r) else c) for r, c in slot.items()}
+        phys = {r: (nsmall + int(voff[gid[cls_arr[reg_id[r]], c]]) if is_pool[reg_id[r]] else c) for r, c in slot.items()}
         assert not [i[1] for i in mir if i[0] == "gather" for x, _ in i[3] if x != i[1] and phys[x] == phys[i[1]]], \
             "a gather shares a tile with its source"
         self.ntiles = nsmall + int(voff[-1])
         self.nsmall, self.nvec = nsmall, len(self.vsize0)
-        self.vslots = [(nsmall + int(o), n) for o, n in zip(voff, self.vsize0)]
-        # fixed tiles: the anchor and the two zeroed fold tiles per parity. The anchor's value is never used: a
-        # one-tile preloaded register nothing writes (a vector, a mask included, may move to DRAM in _place; a
-        # written tile would add sync waits)
-        wr = {r for ins in mir for r in _mir_defs(ins)}
-        ro = sorted(phys[r] for r in self.pre if r in phys and not pool(r) and r not in wr and r not in self.fold)
+        self.vslots = [(nsmall + int(o), sz) for o, sz in zip(voff, self.vsize0)]
+        # fixed tiles: the anchor and the two zeroed fold tiles per parity.
+        wr = {r for _, d in ud for r in d}
+        ro = sorted(phys[r] for r in self.pre if r in phys and not is_pool[reg_id[r]] and r not in wr and r not in self.fold)
         assert nsmall > 0
         phys["__anchor__"] = ro[0] if ro else 0
         # halo slots, colored per plan into disjoint ranges: a slot's credit and data counters assume one sender set
-        plan = {h: self.maps.plan_of[self.space[self.halo_regs[h[1]]].name] for h in halos}
+        plan = {h: self.maps.plan_of[space[self.halo_regs[h[1]]].name] for h in halos}
         hphys, base = {}, 0
         for q in range(len(self.maps.plans)):
             hq = [h for h in halos if plan[h] == q]
-            for h in sorted(hq, key=lambda r: -len(adj[r])):
-                used = {hphys[y] for y in adj[h] if y in hphys and plan[y] == q}
-                c = base
-                while c in used:
+            hcm = []
+            for h in sorted(hq, key=lambda r: -deg[reg_id[r]]):
+                hi = reg_id[h]
+                am = adj_b[hi]
+                c = 0
+                n_cm = len(hcm)
+                while c < n_cm and (am & hcm[c]):
                     c += 1
-                hphys[h] = c
-            base = max([hphys[h] + 1 for h in hq], default=base)
+                if c == n_cm:
+                    hcm.append(1 << hi)
+                else:
+                    hcm[c] |= 1 << hi
+                hphys[h] = base + c
+            base += len(hcm)
         self.halo_plan = {hphys[h]: plan[h] for h in halos}
         # diagnostic: the MIR point holding the most plan-0 (finest) halo registers live, and where they were defined
-        cnt = [sum(1 for x in lo if x in halos and plan[x] == 0) for lo in live_out]
+        plan0_mask = 0
+        for h in halos:
+            if plan[h] == 0:
+                plan0_mask |= 1 << reg_id[h]
+        cnt = [(lo & plan0_mask).bit_count() for lo in lout_b] if plan0_mask else [0] * n
         i0 = int(np.argmax(cnt)) if cnt else 0
         hdef = {x: j for j, (u, d) in enumerate(ud) for x in d if x in halos}
         pa = getattr(self.prog, "phase_at", {})
         ph = [pa[ins[1]] for ins in mir[:i0 + 1] if ins[0] == "label" and ins[1] in pa]
-        self.halo_peak = (max(cnt, default=0), i0, sorted(hdef.get(x, -1) for x in live_out[i0] if x in halos and plan[x] == 0),
+        peak_h = []
+        if n and plan0_mask:
+            mh = lout_b[i0] & plan0_mask
+            while mh:
+                lsb = mh & -mh
+                peak_h.append(reg_list[lsb.bit_length() - 1])
+                mh ^= lsb
+        self.halo_peak = (max(cnt, default=0), i0, sorted(hdef.get(x, -1) for x in peak_h),
                           ph[-1] if ph else None)
-        # and who holds them: per peak halo, its source register and the MIR points of the gathers that read it
         self.halo_peak_readers = sorted((hdef.get(x, -1), self.halo_regs[x[1]], [j for j, (u, _) in enumerate(ud) if x in u])
-                                        for x in live_out[i0] if x in halos and plan[x] == 0)
+                                        for x in peak_h)
         self.nhalo = max(hphys.values()) + 1 if hphys else 0
         assert self.nhalo <= NH, f"{self.nhalo} halo slots (hcnt[{NH}] on device)"
-        # halo buffer: slot s at word hoff[s], sized to its plan's widest halo. Slot ids stay disjoint per plan (credit
-        # and data counters assume one sender set), but two slots whose registers never interfere share words: a
-        # receiver credits slot s only at its HALO for s, after its own earlier reads, so nothing still read is
-        # overwritten (the invariant the per-plan coloring above already relies on). First fit, widest first.
         if len(self.maps.plans) > 1:
-            sz = [self.maps.hmax_q[self.halo_plan.get(s, 0)] for s in range(self.nhalo)]
+            sz_list = [self.maps.hmax_q[self.halo_plan.get(s, 0)] for s in range(self.nhalo)]
             inter = [set() for _ in range(self.nhalo)]
+            halo_mask = 0
             for h in halos:
-                inter[hphys[h]].update(hphys[y] for y in adj[h] if y in hphys and hphys[y] != hphys[h])
+                halo_mask |= 1 << reg_id[h]
+            for h in halos:
+                hs = hphys[h]
+                m = adj_b[reg_id[h]] & halo_mask
+                while m:
+                    lsb = m & -m
+                    ys = hphys[reg_list[lsb.bit_length() - 1]]
+                    if ys != hs:
+                        inter[hs].add(ys)
+                    m ^= lsb
             at = {}
-            for s in sorted(range(self.nhalo), key=lambda s: -sz[s]):
+            for s in sorted(range(self.nhalo), key=lambda s: -sz_list[s]):
                 o = 0
-                for lo, hi in sorted((at[t], at[t] + sz[t]) for t in inter[s] if t in at):
-                    if o + sz[s] <= lo:
+                for lo, hi in sorted((at[t], at[t] + sz_list[t]) for t in inter[s] if t in at):
+                    if o + sz_list[s] <= lo:
                         break
                     o = max(o, hi)
                 at[s] = o
             self.hoff = [at[s] for s in range(self.nhalo)]
-            self.hwords_plan = sum(sz)
-            self.hwords = max([at[s] + sz[s] for s in at], default=1)
+            self.hwords_plan = sum(sz_list)
+            self.hwords = max([at[s] + sz_list[s] for s in at], default=1)
         else:
             self.hoff = [s * self.maps.hmax for s in range(self.nhalo + 1)]
             self.hwords = self.hwords_plan = max(self.hoff[-1], 1)
         self.phys, self.hphys = phys, hphys
-        self.adj = adj
+        self._adj_bits, self._reg_id, self._reg_list = adj_b, reg_id, reg_list
+        self._adj_cache = None
         self.live_entry = live0
-        # one-tile registers alive beside the multigrid setup at its widest. A pressure program's one-tile peak is
-        # there, so each of them is a tile of every core's L1 at the point where L1 is fullest
-        one = lambda r: isinstance(r, int) and r in slot and not pool(r) and self.space[r] is not SCRATCH
-        coarse = lambda r: self.space[r].name.startswith("amg")
-        wide = max(live_in, key=lambda L: sum(1 for r in L if one(r) and coarse(r)), default=())
-        self.beside_setup = sum(1 for r in wide if one(r) and not coarse(r))
+        # one-tile registers alive beside the multigrid setup at its widest.
+        one_coarse_mask = 0
+        one_noncoarse_mask = 0
+        for r in slot:
+            ri = reg_id[r]
+            if type(r) is int and not is_pool[ri] and space[r] is not SCRATCH:
+                if space[r].name.startswith("amg"):
+                    one_coarse_mask |= 1 << ri
+                else:
+                    one_noncoarse_mask |= 1 << ri
+        if lin_b:
+            best_i = 0
+            if one_coarse_mask:
+                best_c = -1
+                for idx_i, lb in enumerate(lin_b):
+                    c = (lb & one_coarse_mask).bit_count()
+                    if c > best_c:
+                        best_c, best_i = c, idx_i
+            self.beside_setup = (lin_b[best_i] & one_noncoarse_mask).bit_count()
+        else:
+            self.beside_setup = 0
 
     @staticmethod
     def _loop_regions(mir):
@@ -3630,15 +4064,31 @@ class Machine:
         in the region is a plain block load or a block result. Data movement only: same values. Returns the number
         of (loop, register) splits."""
         if l1_vec is None or self.T == 1:
+            self._lsplit_reusable = False
             return 0
         snap = self._snap()
         self._place(l1_vec)          # trial: who holds a colour without the split
         isv = lambda r: isinstance(r, int) and self.is_vec(r)
         l1 = {r for r in self.phys if isv(r) and r not in self.dram and self.phys[r] >= self.nsmall and r not in self.span_held}
         dram = set(self.dram)
+        placed_state = (
+            self._snap(),
+            list(self.space),
+            self.dram, self.alias, self.ndram, self.hpages, self.dslots,
+            self.ovl, self.ovdev, self.ovwid, self.locmap,
+            self.span_held, self.span_src,
+        )
         self._restore(snap)
         mir = self.mir
-        ud, live_in, _ = _liveness(mir)
+        ud, reg_list, _, lin_b, _ = _liveness_bits(mir)
+        def _live_in_at(idx):
+            m = lin_b[idx]
+            out = set()
+            while m:
+                lsb = m & -m
+                out.add(reg_list[lsb.bit_length() - 1])
+                m ^= lsb
+            return out
         touch = lambda ins: [r for x in (ins[1] if ins[0] == "seg" else [ins]) for r in _mir_uses(x) + _mir_defs(x)]
         writes = {r for ins in mir if ins[0] != "fetch" for r in _mir_defs(ins)}
         fetched = getattr(self, "fetched_from", {})
@@ -3648,14 +4098,15 @@ class Machine:
                 continue
             cnt = Counter(r for ins in mir[lo:hi + 1] for r in touch(ins))
             ok = lambda r: isv(r) and r in l1 and r in writes and r not in fetched and not self.space[r].stack
+            lin_lo = _live_in_at(lo)
             ren = {}
             if cold:
                 hot = max((k for r, k in cnt.items() if isv(r) and r in dram), default=0)
                 flat = [x for ins in mir[lo:hi + 1] for x in (ins[1] if ins[0] == "seg" else [ins])]
                 plain = lambda x, r: x[0] == "blk" and all(u[0] == "ld" or r not in _mir_uses(("blk", [u], [])) for u in x[1])
-                ren = {r: None for r in live_in[lo] if ok(r) and 0 < cnt[r] < hot
+                ren = {r: None for r in lin_lo if ok(r) and 0 < cnt[r] < hot
                        and all(plain(x, r) for x in flat if r in _mir_uses(x) or r in _mir_defs(x))}
-            for r in sorted(r for r in live_in[lo] if ok(r) and (cnt[r] == 0 or r in ren)):
+            for r in sorted(r for r in lin_lo if ok(r) and (cnt[r] == 0 or r in ren)):
                 c = self._tmp(self.space[r])
                 if r in self.ext:
                     self.ext[c] = self.ext[r]
@@ -3667,7 +4118,16 @@ class Machine:
             if ren:
                 mir[lo:hi + 1] = [_rename_regs(ins, ren) for ins in mir[lo:hi + 1]]
         if n:
+            self._lsplit_reusable = False
             self.mir = [x for k, ins in enumerate(mir) for x in front.get(k, []) + [ins] + behind.get(k, [])]
+        else:
+            self.space = placed_state[1]
+            self._restore(placed_state[0])
+            (self.dram, self.alias, self.ndram, self.hpages, self.dslots,
+             self.ovl, self.ovdev, self.ovwid, self.locmap,
+             self.span_held, self.span_src) = placed_state[2:]
+            self._lsplit_pre_snap = snap
+            self._lsplit_reusable = True
         return n
 
     def _wplace_color(self, l1_vec, first=(), keep_l1=()):
@@ -3676,6 +4136,17 @@ class Machine:
         Registers in `keep_l1` (from --span 3's trial placement) keep priority right after `first` so span-copy
         reads cannot promote another register above them and cause spurious DRAM halos."""
         mir, phys, T = self.mir, self.phys, self.T
+        adj_b, reg_id = self._adj_bits, self._reg_id
+        wide = self.lay.wide
+        space = self.space
+        ext = self.ext
+        Ts = self.Ts
+        vec_set = {r for r in phys if type(r) is int and space[r].name in wide}
+        size_map = {r: (max(1, ext[r]) if r in ext else Ts[space[r].name]) for r in vec_set}
+        vec_mask = 0
+        for r in vec_set:
+            vec_mask |= 1 << reg_id[r]
+        isv = vec_set.__contains__
         # a use weighs the passes its loops typically make: the trace's hint per loop (a pressure solve runs hundreds,
         # a smoother a few), 10 for a loop without one; this picks what lives in L1 and never changes results
         labels = {ins[1]: i for i, ins in enumerate(mir) if ins[0] == "label"}
@@ -3686,35 +4157,40 @@ class Machine:
             if ins[0] in ("jump", "jumpif") and labels[ins[-1]] < j:
                 passes[labels[ins[-1]]:j + 1] *= trips.get(ins[-1], 10)
                 depth[labels[ins[-1]]:j + 1] += 1
-        isv = lambda r: r != "__anchor__" and not isinstance(r, tuple) and self.is_vec(r)
+        gmult = 10 if _multi() else 1
         rweight = Counter()
         for j, ins in enumerate(mir):
-            regs, gregs = [], []
-            if ins[0] in ("blk", "seg"):
-                for b in ([ins] if ins[0] == "blk" else ins[1]):
-                    regs += [u[2] for u in b[1] if u[0] in ("ld", "lds") and u[2] is not None] + [r for _, r in b[2]]
+            op = ins[0]
+            pj = passes[j]
+            if op == "blk" or op == "seg":
+                for b in ((ins,) if op == "blk" else ins[1]):
                     for u in b[1]:
-                        if u[0] == "ldr":
-                            if u[2] is not None:
-                                gregs.append(u[2])
-                            gregs += [y for y, _ in u[5]]
-            elif ins[0] == "gather":
-                regs = [ins[1]]
-                gregs = [x for x, _ in ins[3]]
-            elif ins[0] == "halo":
-                regs = [ins[2]]
-            for r in regs:
-                if r in phys and isv(r):
-                    rweight[r] += passes[j]
-            for r in gregs:
-                if r in phys and isv(r):
-                    rweight[r] += (10 if _multi() else 1) * passes[j]
-        # per register, heaviest first: the lowest of l1_vec L1 colours no interfering register holds, else a
-        # DRAM colour the same way (a slot-wise pick leaves a loop's L1 slots idle through the outer body). An L1
-        # colour is T tiles wide whatever the registers in it (a narrower multigrid value fills the front of its
-        # slot); DRAM colours are per tile count, so a coarse level never pays a fine slot's pages
-        # a fetched constant read by one instruction stays in place in DRAM: a colour would add a fetch copy
-        # before that one read (K10 gave 103 such temps colours and its p solve ran 25 % slower than K8)
+                        u0 = u[0]
+                        if u0 == "ld" or u0 == "lds":
+                            r = u[2]
+                            if r in vec_set:
+                                rweight[r] += pj
+                        elif u0 == "ldr":
+                            r = u[2]
+                            if r in vec_set:
+                                rweight[r] += gmult * pj
+                            for y, _ in u[5]:
+                                if y in vec_set:
+                                    rweight[y] += gmult * pj
+                    for _, r in b[2]:
+                        if r in vec_set:
+                            rweight[r] += pj
+            elif op == "gather":
+                r = ins[1]
+                if r in vec_set:
+                    rweight[r] += pj
+                for x, _ in ins[3]:
+                    if x in vec_set:
+                        rweight[x] += gmult * pj
+            elif op == "halo":
+                r = ins[2]
+                if r in vec_set:
+                    rweight[r] += pj
         nread = Counter(r for ins in mir for r in set(_mir_uses(ins)))
         wr = {r for ins in mir if ins[0] != "fetch" for r in _mir_defs(ins)}
         inplace = {r for r in getattr(self, "fetched_from", {}) if r not in wr and nread[r] <= 1}
@@ -3722,34 +4198,51 @@ class Machine:
         keep_set = set(keep_l1) - first_s
         vslot, col, dcol = {}, {}, {}
         has_amg = getattr(self.prog, "amg", False)
+
+        def _color_dram(r, dcol_masks):
+            n = size_map[r]
+            ri = reg_id[r]
+            am = adj_b[ri]
+            dm = dcol_masks[n]
+            d = 0
+            nd = len(dm)
+            while d < nd and (am & dm[d]):
+                d += 1
+            if d == nd:
+                dm.append(1 << ri)
+            else:
+                dm[d] |= 1 << ri
+            dcol[r] = vslot[r] = (n, d)
+
         if self.wplace >= 3:
-            # wplace 3: true tile-byte weight (rweight * size) so 1-tile ELL slices / narrow patches never steal full
-            # T-tile L1 colours from T-tile cell vectors; two-tier ordering keeps all loop-touched vectors ahead of
-            # pure-outer vectors, and ranks pure-outer vectors by tile-byte density (tile_w / (1 + vdeg)) so many
-            # short-lived outer cell vectors share an L1 colour ahead of low-read live-forever constants.
-            cands = [r for r in phys if isv(r) and r not in inplace and r not in first_s]
+            cands = [r for r in vec_set if r not in inplace and r not in first_s]
             in_loop = set()
             for j, ins in enumerate(mir):
                 if depth[j] <= 1:
                     continue
-                if ins[0] in ("blk", "seg"):
-                    for b in ([ins] if ins[0] == "blk" else ins[1]):
+                op = ins[0]
+                if op == "blk" or op == "seg":
+                    for b in ((ins,) if op == "blk" else ins[1]):
                         for u in b[1]:
-                            if u[0] in ("ld", "lds", "ldr") and u[2] is not None:
-                                in_loop.add(u[2])
-                            if u[0] == "ldr":
+                            u0 = u[0]
+                            if u0 == "ld" or u0 == "lds":
+                                if u[2] is not None:
+                                    in_loop.add(u[2])
+                            elif u0 == "ldr":
+                                if u[2] is not None:
+                                    in_loop.add(u[2])
                                 for y, _ in u[5]:
                                     in_loop.add(y)
                         for _, r in b[2]:
                             in_loop.add(r)
-                elif ins[0] == "gather":
+                elif op == "gather":
                     in_loop.add(ins[1])
                     for x, _ in ins[3]:
                         in_loop.add(x)
-                elif ins[0] == "halo":
+                elif op == "halo":
                     in_loop.add(ins[2])
-            tile_w = {r: rweight[r] * min(self.size(r), T) for r in cands}
-            vdeg = {r: sum(1 for y in self.adj[r] if isv(y)) for r in cands}
+            tile_w = {r: rweight[r] * min(size_map[r], T) for r in cands}
+            vdeg = {r: (adj_b[reg_id[r]] & vec_mask).bit_count() for r in cands}
             key = lambda r: (
                 0 if r in in_loop else 1 if r in keep_set else 2,
                 -tile_w[r] if r in in_loop else -tile_w[r] / (1.0 + vdeg[r]),
@@ -3757,16 +4250,17 @@ class Machine:
                 str(r),
             )
             order = sorted(cands, key=key)
+            dcol_masks = defaultdict(list)
             if has_amg:
                 ovl = self._overlay(sorted(first_s, key=str) + order, T, isv, l1_vec, first=first_s)
                 ns = self.nsmall
-                need_end = max((o + min(self.size(r), T) for r, o in ovl.items()), default=ns)
+                need_end = max((o + min(size_map[r], T) for r, o in ovl.items()), default=ns)
                 ncol = max(0, -(-(need_end - ns) // T))
                 pure = set()
                 for c in range(ncol):
                     lo, hi = ns + c * T, ns + (c + 1) * T
-                    touch = [r for r, o in ovl.items() if o < hi and o + min(self.size(r), T) > lo]
-                    if touch and all(ovl[r] == lo and ovl[r] + min(self.size(r), T) <= hi for r in touch):
+                    touch = [r for r, o in ovl.items() if o < hi and o + min(size_map[r], T) > lo]
+                    if touch and all(ovl[r] == lo and ovl[r] + min(size_map[r], T) <= hi for r in touch):
                         pure.add(c)
                 for r in list(ovl):
                     o = ovl[r]
@@ -3776,48 +4270,37 @@ class Machine:
                     else:
                         vslot[r] = ("ovl", o)
                 for r in sorted(first_s, key=str) + order:
-                    if r in vslot:
-                        continue
-                    n = self.size(r)
-                    used = {dcol[y] for y in self.adj[r] if y in dcol}
-                    d = 0
-                    while (n, d) in used:
-                        d += 1
-                    dcol[r] = vslot[r] = (n, d)
+                    if r not in vslot:
+                        _color_dram(r, dcol_masks)
                 keep = list(range(ncol))
             else:
-                # Stage 1: overlay hot vectors onto dead one-tile slots [K..ns) (packed by hottest-solve in _allocate).
-                # Stage 2: exact adj[r] colouring over l1_vec colours so --span-homes 1 intra-segment sharing is 100%
-                # preserved (never blocked by _overlay's segment-wide cocc).
                 ovl_order = sorted(cands, key=lambda r: (0 if r in in_loop else 1, -tile_w[r], str(r)))
                 ovl = self._overlay(ovl_order, T, isv)
+                l1_col_masks = [0] * l1_vec
                 for r in sorted(first_s, key=str) + order:
                     if r in ovl:
                         vslot[r] = ("ovl", ovl[r])
                         continue
-                    used = {col[y] for y in self.adj[r] if y in col}
-                    c = next((c for c in range(l1_vec) if c not in used), None)
+                    ri = reg_id[r]
+                    am = adj_b[ri]
+                    c = next((c for c in range(l1_vec) if not (am & l1_col_masks[c])), None)
                     if c is not None:
+                        l1_col_masks[c] |= 1 << ri
                         col[r] = vslot[r] = c
                     else:
-                        n = self.size(r)
-                        used = {dcol[y] for y in self.adj[r] if y in dcol}
-                        d = 0
-                        while (n, d) in used:
-                            d += 1
-                        dcol[r] = vslot[r] = (n, d)
+                        _color_dram(r, dcol_masks)
                 keep = list(range(1 + max(col.values(), default=-1)))
         elif self.wplace >= 2 and has_amg:
-            order = sorted((r for r in phys if isv(r) and r not in inplace), key=lambda r: (-rweight[r], str(r)))
+            order = sorted((r for r in vec_set if r not in inplace), key=lambda r: (-rweight[r], str(r)))
             ovl = self._overlay(order, T, isv, l1_vec, first=first_s)
             ns = self.nsmall
-            need_end = max((o + min(self.size(r), T) for r, o in ovl.items()), default=ns)
+            need_end = max((o + min(size_map[r], T) for r, o in ovl.items()), default=ns)
             ncol = max(0, -(-(need_end - ns) // T))
             pure = set()
             for c in range(ncol):
                 lo, hi = ns + c * T, ns + (c + 1) * T
-                touch = [r for r, o in ovl.items() if o < hi and o + min(self.size(r), T) > lo]
-                if touch and all(ovl[r] == lo and ovl[r] + min(self.size(r), T) <= hi for r in touch):
+                touch = [r for r, o in ovl.items() if o < hi and o + min(size_map[r], T) > lo]
+                if touch and all(ovl[r] == lo and ovl[r] + min(size_map[r], T) <= hi for r in touch):
                     pure.add(c)
             for r in list(ovl):
                 o = ovl[r]
@@ -3826,35 +4309,29 @@ class Machine:
                     del ovl[r]
                 else:
                     vslot[r] = ("ovl", o)
+            dcol_masks = defaultdict(list)
             for r in order:
-                if r in vslot:
-                    continue
-                n = self.size(r)
-                used = {dcol[y] for y in self.adj[r] if y in dcol}
-                d = 0
-                while (n, d) in used:
-                    d += 1
-                dcol[r] = vslot[r] = (n, d)
+                if r not in vslot:
+                    _color_dram(r, dcol_masks)
             keep = list(range(ncol))
         else:
-            order = sorted((r for r in phys if isv(r) and r not in inplace and r not in first_s),
+            order = sorted((r for r in vec_set if r not in inplace and r not in first_s),
                            key=lambda r: (-rweight[r], str(r)))
             ovl = self._overlay(order, T, isv) if self.wplace >= 2 else {}
+            l1_col_masks = [0] * l1_vec
+            dcol_masks = defaultdict(list)
             for r in sorted(first_s, key=str) + order:
                 if r in ovl:
                     vslot[r] = ("ovl", ovl[r])
                     continue
-                used = {col[y] for y in self.adj[r] if y in col}
-                c = next((c for c in range(l1_vec) if c not in used), None)
+                ri = reg_id[r]
+                am = adj_b[ri]
+                c = next((c for c in range(l1_vec) if not (am & l1_col_masks[c])), None)
                 if c is not None:
+                    l1_col_masks[c] |= 1 << ri
                     col[r] = vslot[r] = c
                 else:
-                    n = self.size(r)
-                    used = {dcol[y] for y in self.adj[r] if y in dcol}
-                    d = 0
-                    while (n, d) in used:
-                        d += 1
-                    dcol[r] = vslot[r] = (n, d)
+                    _color_dram(r, dcol_masks)
             keep = list(range(1 + max(col.values(), default=-1)))
         vsize = {c: T for c in keep}
         vsize.update({c: c[0] for c in set(dcol.values())})
@@ -4426,43 +4903,89 @@ class Machine:
         and the l1_vec vector colours [ns, ns + l1_vec * T), so narrow multigrid vectors pack side-by-side inside a
         colour instead of consuming T tiles each or spilling to DRAM. Never beside a register that shares a tile loop
         with it (a block's or a fused run's), never on the anchor or the fold tiles. {register: first tile}."""
-        phys, adj, ns = self.phys, self.adj, self.nsmall
+        phys, ns = self.phys, self.nsmall
+        adj_b, reg_id = self._adj_bits, self._reg_id
+        R = len(adj_b)
         end = ns + l1_vec * T
-        cocc = defaultdict(set)
-        for ins in self.mir:
-            if ins[0] in ("blk", "seg"):
-                rr = {r for b in ([ins] if ins[0] == "blk" else ins[1])
-                      for r in _mir_uses(b) + _mir_defs(b) if r != "__anchor__" and not isinstance(r, tuple)}
-                for r in rr:
-                    cocc[r] |= rr
-        small = lambda y: y in phys and y != "__anchor__" and not isinstance(y, tuple) and not isv(y) and phys[y] < ns
-        fixed = {phys["__anchor__"]} | {phys[r] for r in self.fold if r in phys}
-        out = {}
+        if end <= 0:
+            return {}
         first_s = set(first)
         ord_regs = [r for r in regs if r in first_s] + [r for r in regs if r not in first_s]
+        ord_set = set(ord_regs)
+        cocc_b = {}
+        for ins in self.mir:
+            op = ins[0]
+            if op == "blk" or op == "seg":
+                rr = []
+                rm = 0
+                for b in ((ins,) if op == "blk" else ins[1]):
+                    for r in _mir_uses(b) + _mir_defs(b):
+                        if r != "__anchor__" and type(r) is not tuple:
+                            ri = reg_id.get(r)
+                            if ri is not None:
+                                rm |= 1 << ri
+                                if r in ord_set:
+                                    rr.append(r)
+                for r in rr:
+                    cocc_b[r] = cocc_b.get(r, 0) | rm
+        FIXED_BIT = 1 << R
+        tile_members = [0] * end
+        for t in ({phys["__anchor__"]} | {phys[r] for r in self.fold if r in phys}):
+            if 0 <= t < end:
+                tile_members[t] |= FIXED_BIT
+        for y, p in phys.items():
+            if y != "__anchor__" and type(y) is not tuple and p < ns and not isv(y):
+                yi = reg_id.get(y)
+                if yi is not None:
+                    tile_members[p] |= 1 << yi
+        # precompute candidate lists per width n (at most T distinct values)
+        cands_cache = {}
+        def _cands(n):
+            c = cands_cache.get(n)
+            if c is None:
+                if n == T:
+                    c = list(range(max(0, ns - n + 1))) + [ns + k * T for k in range(l1_vec)]
+                    if l1_vec:
+                        c += list(range(max(0, ns - n + 1), min(ns, end - n + 1)))
+                else:
+                    c = list(range(max(0, ns - n + 1)))
+                    if l1_vec:
+                        c += list(range(end - n, ns - 1, -1))
+                        c += list(range(max(0, ns - n + 1), min(ns, end - n + 1)))
+                cands_cache[n] = c
+            return c
+        out = {}
+        ext = self.ext
+        space = self.space
+        Ts = self.Ts
+        wide = self.lay.wide
         for r in ord_regs:
-            n = min(self.size(r), T)
-            near = adj[r] | cocc[r]
-            busy = set(fixed) | {phys[y] for y in near if small(y)}
-            for y in near:
-                if y in out:
-                    busy.update(range(out[y], out[y] + min(self.size(y), T)))
-            if r in first_s and l1_vec:
-                cands = [ns]
-            elif n == T:
-                cands = list(range(max(0, ns - n + 1))) + [ns + c * T for c in range(l1_vec)]
-                if l1_vec:
-                    cands += [o for o in range(max(0, ns - n + 1), min(ns, end - n + 1))]
+            sz = (max(1, ext[r]) if r in ext else Ts[space[r].name]) if (type(r) is int and space[r].name in wide) else 1
+            n = sz if sz < T else T
+            ri = reg_id[r]
+            near_b = adj_b[ri] | cocc_b.get(r, 0) | FIXED_BIT
+            cands = (ns,) if (r in first_s and l1_vec) else _cands(n)
+            found = None
+            if n == 1:
+                for o in cands:
+                    if not (near_b & tile_members[o]):
+                        found = o
+                        break
             else:
-                # narrow (< T): one-tile pool first, then pack from the top of the L1 colours down so colour 0 stays
-                # unfragmented for full T-tile vectors, then straddling ns
-                cands = list(range(max(0, ns - n + 1)))
-                if l1_vec:
-                    cands += list(range(end - n, ns - 1, -1))
-                    cands += list(range(max(0, ns - n + 1), min(ns, end - n + 1)))
-            o = next((o for o in cands if busy.isdisjoint(range(o, o + n))), None)
-            if o is not None:
-                out[r] = o
+                for o in cands:
+                    ok = True
+                    for t in range(o, o + n):
+                        if near_b & tile_members[t]:
+                            ok = False
+                            break
+                    if ok:
+                        found = o
+                        break
+            if found is not None:
+                out[r] = found
+                bit_r = 1 << ri
+                for t in range(found, found + n):
+                    tile_members[t] |= bit_r
         return out
 
     # ---- narrow: an in-place constant every streamed read of which is an unpatched reader page at a lane shift % 8 == 0
@@ -4567,7 +5090,7 @@ class Machine:
         recording vslots tile borrows in locmap so _sync inserts exact inter-agent barriers."""
         key = lambda u: (u[2], u[3], u[4], tuple(u[5]))
         if int(self.dedup) >= 2:
-            ud, live_in, live_out = _liveness(self.mir)
+            ud, reg_list, reg_id, lin_b, lout_b = _liveness_bits(self.mir)
             phys, T = self.phys, self.T
             wr = {r for _, d in ud for r in d}
             vslot_of = {t: b0 for b0, n0 in self.vslots for t in range(b0, b0 + n0)}
@@ -4597,8 +5120,20 @@ class Machine:
                 if not dup:
                     continue
                 busy = set(always_busy)
-                for r in live_in[i] | live_out[i] | set(ud[i][0]) | set(ud[i][1]):
-                    if isinstance(r, tuple) or r == "__anchor__" or r not in phys:
+                m_live = lin_b[i] | lout_b[i]
+                for r in ud[i][0]:
+                    ri = reg_id.get(r)
+                    if ri is not None:
+                        m_live |= 1 << ri
+                for r in ud[i][1]:
+                    ri = reg_id.get(r)
+                    if ri is not None:
+                        m_live |= 1 << ri
+                while m_live:
+                    lsb = m_live & -m_live
+                    r = reg_list[lsb.bit_length() - 1]
+                    m_live ^= lsb
+                    if type(r) is tuple or r not in phys:
                         continue
                     p = phys[r]
                     if p >= DBASE:
@@ -5098,26 +5633,73 @@ def _adjacent_reduces(code, window=64):
     return out
 
 
-def _liveness(mir):
-    """Per MIR instruction: (uses, defs), the registers live into it and the registers live out of it."""
+def _liveness_bits(mir):
+    """Per MIR instruction: (uses, defs), register table (reg_list, reg_id), and integer bitmasks (live_in, live_out).
+    Excludes '__anchor__' from the bitmask registers."""
     n = len(mir)
     succ = _mir_succ(mir)
     ud = [(_mir_uses(i), _mir_defs(i)) for i in mir]
-    live_in = [set() for _ in range(n)]
-    live_out = [set() for _ in range(n)]
+    reg_id = {}
+    reg_list = []
+    um = [0] * n
+    dm = [0] * n
+    for i, (u, d) in enumerate(ud):
+        mu = 0
+        for r in u:
+            if r == "__anchor__":
+                continue
+            ri = reg_id.get(r)
+            if ri is None:
+                ri = len(reg_list)
+                reg_id[r] = ri
+                reg_list.append(r)
+            mu |= 1 << ri
+        md = 0
+        for r in d:
+            if r == "__anchor__":
+                continue
+            ri = reg_id.get(r)
+            if ri is None:
+                ri = len(reg_list)
+                reg_id[r] = ri
+                reg_list.append(r)
+            md |= 1 << ri
+        um[i] = mu
+        dm[i] = md
+    lin = [0] * n
+    lout = [0] * n
     changed = True
     while changed:
         changed = False
         for i in range(n - 1, -1, -1):
-            o = set()
-            for s in succ[i]:
-                o |= live_in[s]
-            u, d = ud[i]
-            inn = (o - set(d)) | set(u)
-            if o != live_out[i] or inn != live_in[i]:
-                live_out[i], live_in[i] = o, inn
+            sc = succ[i]
+            if len(sc) == 1:
+                o = lin[sc[0]]
+            elif not sc:
+                o = 0
+            else:
+                o = 0
+                for s in sc:
+                    o |= lin[s]
+            inn = (o & ~dm[i]) | um[i]
+            if o != lout[i] or inn != lin[i]:
+                lout[i] = o
+                lin[i] = inn
                 changed = True
-    return ud, live_in, live_out
+    return ud, reg_list, reg_id, lin, lout
+
+
+def _liveness(mir):
+    """Per MIR instruction: (uses, defs), the registers live into it and the registers live out of it."""
+    ud, reg_list, _, lin, lout = _liveness_bits(mir)
+    def _decode(m):
+        out = set()
+        while m:
+            lsb = m & -m
+            out.add(reg_list[lsb.bit_length() - 1])
+            m ^= lsb
+        return out
+    return ud, [_decode(m) for m in lin], [_decode(m) for m in lout]
 
 
 def _mir_succ(mir):
