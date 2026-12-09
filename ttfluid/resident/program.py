@@ -30,10 +30,11 @@ class TracedOps(EllOps):
         self.__dict__.update(ops.__dict__)
         self.tr, self.pspace = tr, pspace
         self.perfs, self._bsl = [], {}     # _bsl: each patch's (cells, slots, positions) for bslots
-        # Mark read-only ELL geometry arrays non-writeable so Tracer._lift_cache hits across repeated ops/views.
-        e = self.e
-        for attr in ("Sf", "magSf", "internal", "boundary", "mask", "wown", "side", "dself", "dother", "delta"):
-            arr = getattr(e, attr, None)
+        # Mark already-materialized read-only ELL arrays non-writeable so Tracer._lift_cache hits across ops/views.
+        # Inspect e.__dict__ directly so lazy properties (dself, dother, delta) are never forced.
+        ed = self.e.__dict__
+        for attr in ("Sf", "magSf", "internal", "boundary", "mask", "wown", "side"):
+            arr = ed.get(attr)
             if type(arr) is np.ndarray and arr.flags.writeable:
                 arr.flags.writeable = False
 
@@ -164,9 +165,50 @@ class TracedOps(EllOps):
         e, tr = self.e, self.tr
         nC = e.nCells
         tail = tuple(like.shape[1:])
+        bd_info = getattr(self, "_bd_info", None)
+        has_traced = any(k in d and isinstance(d[k], T) for k in e.ghost)
+        if not has_traced:
+            entries = []
+            scalar_tail = len(tail) == 1 and tail[0] > 1
+            for k, s in e.ghost.items():
+                if k not in d:
+                    continue
+                if k not in self._bsl:
+                    if bd_info is None:
+                        bd_cells, bd_slots = np.nonzero(e.boundary)
+                        bd_info = self._bd_info = (bd_cells, bd_slots, self.gk[bd_cells, bd_slots])
+                    bd_cells, bd_slots, bd_gk = bd_info
+                    lo = s.start - nC
+                    sel = (bd_gk >= lo) & (bd_gk < s.stop - nC)
+                    self._bsl[k] = bd_cells[sel], bd_slots[sel], bd_gk[sel] - lo
+                cells, slots, pos = self._bsl[k]
+                if not len(cells):
+                    continue
+                va = np.asarray(d[k], tr.dtype)
+                if not np.any(va):
+                    continue
+                if scalar_tail and not (va.ndim == 0 or (va.ndim == 2 and va.shape[1] == 1)):
+                    scalar_tail = False
+                entries.append((cells, slots, pos, s.stop - s.start, va))
+            if not entries:
+                return np.broadcast_to(np.zeros(1, tr.dtype), (nC, e.S) + tail)
+            if scalar_tail:
+                base = np.zeros((nC, e.S, 1), tr.dtype)
+                for cells, slots, pos, n_f, va in entries:
+                    if va.ndim == 0:
+                        base[cells, slots, 0] = va
+                    else:
+                        base[cells, slots, 0] = np.broadcast_to(va, (n_f, 1))[pos, 0]
+                base.flags.writeable = False
+                return np.broadcast_to(base, (nC, e.S) + tail)
+            host = np.zeros((nC, e.S) + tail, tr.dtype)
+            for cells, slots, pos, n_f, va in entries:
+                bv = np.broadcast_to(va, (n_f,) + tail)[pos]
+                host[cells, slots] = bv
+            host.flags.writeable = False
+            return host
         host_by_slot = {}
         parts = {}
-        bd_info = getattr(self, "_bd_info", None)
         for k, s in e.ghost.items():
             if k not in d:
                 continue
@@ -203,13 +245,6 @@ class TracedOps(EllOps):
                     if tr.space[src] is SCALAR:   # a patch-uniform traced value: give it the patch's space
                         src = tr.ew("add", _zeros(tr, self.pspace[k]), src)
                     parts.setdefault((j,) + ci, []).append((src, cells[on], pos[on]))
-        if not parts:
-            if not host_by_slot:
-                return np.broadcast_to(np.zeros(1, tr.dtype), (nC, e.S) + tail)
-            host = np.zeros((nC, e.S) + tail, tr.dtype)
-            for j, hj in host_by_slot.items():
-                host[:, j] = hj
-            return host
         cells_sp = self.pspace["__cells__"]
         out = _obj((e.S,) + tail)
         for idx in np.ndindex(*out.shape):
