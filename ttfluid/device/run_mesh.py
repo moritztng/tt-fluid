@@ -486,9 +486,12 @@ else:
         assert saved == low, ("--mcache: lowering flags differ", {k: (saved.get(k), low[k]) for k in low if saved.get(k) != low[k]})
         print("machine from %s in %.1f s" % (a.mcache, time.time() - t0), flush=True)
     else:
-        def placed(mesh, core=[]):   # the cores' partition, once; on a mesh of chips it must place (chip blocks one hop apart)
+        def placed(mesh, core=[], _stage=True):   # the cores' partition, once; on a mesh of chips it must place (chip blocks one hop apart)
             if not core:
-                with ST("partition"):
+                if _stage:
+                    with ST("partition"):
+                        core.append(ttfluid.resident.machine.rcb(mesh.C, K * P, chips=CHIPS, faces=ttfluid.resident.machine.mesh_faces(mesh)))
+                else:
                     core.append(ttfluid.resident.machine.rcb(mesh.C, K * P, chips=CHIPS, faces=ttfluid.resident.machine.mesh_faces(mesh)))
                 if K > 1:
                     from ttfluid.resident import chipplan
@@ -523,7 +526,9 @@ else:
             with ST("case"):
                 s = SimpleFoam(a.case, backend="ell", dtype=np.float32, log=lambda *x: None,
                                ell_order=ELL_ORDER, **H_REF)
-            if a.layout == "rcb" and K > 1:
+            overlap_part = (a.layout == "rcb" and not a.amg and a.what != "synth"
+                            and a.workers > 1 and not a.cache)
+            if a.layout == "rcb" and K > 1 and not overlap_part:
                 placed(s.mesh)   # before the trace: an unplaceable partition used to surface at plan(), an hour in
             if a.forces and hasattr(s, "alpha"):   # interFoam: the forces function's own sums after each step (Fpx .. Fvz)
                 s.step_hook = s.force_hook(a.forces)
@@ -542,6 +547,11 @@ else:
                     prog = build(s, a.n, phase=2 if a.phase_levels else a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
                                  amg_stack=a.amg_stack, amg_lag=a.amg_lag, amg_lag_warm=a.amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
                                  amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=VSHAPE, reuse_gu=bool(a.reuse_gu))
+                elif overlap_part:
+                    with ThreadPoolExecutor(1) as pex:
+                        pfut = pex.submit(placed, s.mesh, _stage=False)
+                        prog = build(s, a.n, phase=a.phase, reuse_gu=bool(a.reuse_gu))
+                        pfut.result()
                 else:
                     prog = build(s, a.n, phase=a.phase, reuse_gu=bool(a.reuse_gu))
             return s.mesh, prog

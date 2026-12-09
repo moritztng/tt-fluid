@@ -270,7 +270,26 @@ class T:
                     hit = lcache.get(lkey)
                     if hit is not None:
                         return sp, hit[0]
+                    # Also match same-buffer reshaped views (e.g. (N, 6, 1) vs (N, 6))
+                    if x.ndim >= 2 and x.shape[-1] == 1:
+                        alt_key = (x.__array_interface__["data"][0], x.shape[:-1], x.strides[:-1], x.dtype, sp.name)
+                        hit = lcache.get(alt_key)
+                        if hit is not None:
+                            c_r = hit[0].reshape(x.shape[1:])
+                            lcache[lkey] = (c_r, hit[1])
+                            return sp, c_r
                 c = _obj(x.shape[1:])
+                # O(1) fast path for 0-stride leading axis (broadcast uniform across all elements of space)
+                if x.strides[0] == 0:
+                    v0 = np.asarray(x[0], tr.dtype)
+                    if not np.signbit(v0).any():
+                        c_flat = c.ravel()
+                        v0_flat = v0.ravel()
+                        for k in range(len(c_flat)):
+                            c_flat[k] = tr.imm(v0_flat[k])
+                        if lkey is not None:
+                            lcache[lkey] = (c, x.base if x.base is not None else x)
+                        return sp, c
                 # one transposing pass, then a contiguous column per constant (const() copies only on a miss)
                 if x.ndim == 2 and x.shape[1] == 1:
                     c[0] = tr.const(x[:, 0], sp)
@@ -280,7 +299,12 @@ class T:
                     n0 = x.shape[0]
                     tail = x.shape[1:]
                     m = int(np.prod(tail))
-                    x2 = x.reshape(n0, m) if x.flags.c_contiguous else np.moveaxis(x, 0, -1).reshape(m, n0).T
+                    if x.ndim == 2:
+                        x2 = x
+                    elif x.flags.c_contiguous:
+                        x2 = x.reshape(n0, m)
+                    else:
+                        x2 = np.moveaxis(x, 0, -1).reshape(m, n0).T
                     # Fast uniform check on 2D+ arrays (e.g. all-True ell.mask or (N, 6, 1)) avoids transposing uniform columns
                     if n0 >= 4096 and bool((x2[0] == x2[1]).all()) and bool((x2[0] == x2[-1]).all()) and bool((x2 == x2[0]).all()):
                         v0 = x2[0].astype(tr.dtype, copy=False)
@@ -300,7 +324,10 @@ class T:
 
                         def _tr_chunk(rng):
                             lo, hi = rng
-                            xt[:, lo:hi] = x2[lo:hi].T
+                            # Cache-block the transpose so (block, m) stays in L1/L2 cache
+                            for b0 in range(lo, hi, 8192):
+                                b1 = min(b0 + 8192, hi)
+                                xt[:, b0:b1] = x2[b0:b1].T
 
                         list(pool.map(_tr_chunk, ranges))
 

@@ -301,10 +301,45 @@ def handshake(A, core, size, cap, q=4.0, rounds=40):
     return agg.astype(np.int64), len(ids)
 
 
+class _CSR:
+    __slots__ = ("data", "indices", "indptr", "shape")
+
+    def __init__(self, data, indices, indptr, shape):
+        self.data = data
+        self.indices = indices
+        self.indptr = indptr
+        self.shape = shape
+
+
+def _build_csr_np(data, row, col, nc):
+    r = np.asarray(row, np.int64)
+    c = np.asarray(col, np.int64)
+    d = np.asarray(data, np.float64)
+    if len(r) == 0:
+        return _CSR(d, np.empty(0, np.int32), np.zeros(nc + 1, np.int32), (nc, nc))
+    key = (r << 32) | c
+    order = np.argsort(key, kind="mergesort")
+    ks = key[order]
+    ds = d[order]
+    first = np.empty(len(ks), bool)
+    first[0] = True
+    first[1:] = ks[1:] != ks[:-1]
+    starts = np.flatnonzero(first)
+    ku = ks[starts]
+    du = np.add.reduceat(ds, starts)
+    ru = (ku >> 32).astype(np.int32)
+    cu = (ku & 0xFFFFFFFF).astype(np.int32)
+    indptr = np.zeros(nc + 1, np.int32)
+    np.cumsum(np.bincount(ru, minlength=nc), out=indptr[1:])
+    return _CSR(du, cu, indptr, (nc, nc))
+
+
 def csr_galerkin(A, agg, nc):
     """P^T A P for the piecewise-constant P of agg."""
     n = A.shape[0]
-    i = agg[np.repeat(np.arange(n), np.diff(A.indptr))]
+    i = agg[np.repeat(np.arange(n, dtype=np.int32), np.diff(A.indptr))]
+    if isinstance(A, _CSR):
+        return _build_csr_np(A.data, i, agg[A.indices], nc)
     import scipy.sparse as sp
     Ac = sp.csr_matrix((A.data, (i, agg[A.indices])), shape=(nc, nc))
     Ac.sum_duplicates()
@@ -330,15 +365,16 @@ def matched(nbr, mask, w, part, passes=3, max_coarse=4000, extra=2, q=4.0, min_r
     """Aggregates per level like `pairwise` returns them, by `coarsen` on the graph Laplacian of the ELL weights w:
     never across `part`, levels until max_coarse rows are left, a level shrinks by less than min_ratio or `depth`
     levels exist. tools/mgmodel.py runs the same matching on the captured p systems."""
-    import scipy.sparse as sp
     n, S = nbr.shape
     k = np.asarray(mask, bool).ravel()
-    r = np.repeat(np.arange(n), S)[k]
+    r = np.repeat(np.arange(n, dtype=np.int32), S)[k]
     W = np.abs(np.asarray(w, np.float64).ravel()[k])
-    A = sp.csr_matrix((np.r_[np.bincount(r, W, n) + 1e-12 * W.max(), -W],
-                       (np.r_[np.arange(n), r], np.r_[np.arange(n), np.asarray(nbr).ravel()[k]])), shape=(n, n))
-    A.sum_duplicates()
-    A.sort_indices()
+    diag = np.bincount(r, W, n) + 1e-12 * (W.max() if len(W) else 0.0)
+    ar = np.arange(n, dtype=np.int32)
+    A = _build_csr_np(np.concatenate((diag, -W)),
+                      np.concatenate((ar, r)),
+                      np.concatenate((ar, np.asarray(nbr, np.int32).ravel()[k])),
+                      n)
     core, aggs = np.asarray(part), []
     while A.shape[0] > max_coarse and (depth is None or len(aggs) < depth):
         agg, Ac, cc = coarsen(A, core, passes, extra, q)
