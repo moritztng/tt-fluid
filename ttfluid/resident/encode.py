@@ -402,8 +402,12 @@ class Encoded:
                 kf_buf = np.zeros((n_cores, m.kfold_tiles * LANES), np.uint32) if need_kf else None
                 coded_orig = set()
                 if need_dp:
-                    from .deadpass import analyze_deadpass, dp_pack_core
+                    import threading
+                    from .deadpass import analyze_deadpass, dp_pack_core, _compile_mir
                     eligible_j, per_core_masks, any_dead, dp_ranges = None, [], None, {}
+                    dp_comp = _compile_mir(m, set(skip), set(skip_gtile), bool(tab_stream))
+                    dp_core_cache = {}
+                    dp_cache_lock = threading.Lock()
 
                 def _analyze_chunk(sl, A_k, H_k, C_k):
                     sub_cores = self.cores[sl]
@@ -427,16 +431,22 @@ class Encoded:
                         else:
                             for r in range(len(sub_cores)):
                                 _kf_core(r)
-                        for r_c, o in m.coff.items():
-                            sz = m.size(r_c)
-                            if sz > 0 and (kfold_codes(kf_local, np.arange(o, o + sz)[None].repeat(len(kf_local), 0)) > 0).any():
-                                coded_k.add(r_c)
+                        if m.cpages > 0:
+                            n_cw = (m.cpages + 15) >> 4
+                            or_w = np.bitwise_or.reduce(kf_local[:, 4:4 + n_cw], axis=0)
+                            shifts = (2 * np.arange(16, dtype=np.uint32))[None, :]
+                            any_coded = (((or_w[:, None] >> shifts) & np.uint32(3)) != 0).ravel()[:m.cpages]
+                            for r_c, o in m.coff.items():
+                                sz = m.size(r_c)
+                                if sz > 0 and any_coded[o:o + sz].any():
+                                    coded_k.add(r_c)
                     dp_out = None
                     if need_dp:
                         dp_out = analyze_deadpass(
                             m, sub_cores, C_k, A_k, H_k,
                             skip_mir=skip, skip_gtile=skip_gtile, tab_stream=bool(tab_stream),
-                            dense_gather_j=dense_gather_j)
+                            dense_gather_j=dense_gather_j,
+                            comp=dp_comp, core_cache=dp_core_cache, cache_lock=dp_cache_lock)
                     return sl, kf_local, coded_k, dp_out
 
                 if arena:
@@ -444,7 +454,9 @@ class Encoded:
                 else:
                     slices = [slice(k0, min(k0 + P, n_cores)) for k0 in range(0, n_cores, P)]
                     _chip_bytes = n_cores * (m.ntiles + max(m.hpages, 1) + max(m.cpages, 1)) * LANES * 4
-                    _can_reuse = (type(self) is Encoded and evict is None and _chip_bytes <= (384 << 20))
+                    _can_reuse = (type(self) is Encoded and evict is None
+                                  and len(slices) <= max(self.workers, 1)
+                                  and _chip_bytes <= (1536 << 20))
                     if _can_reuse:
                         _reuse_store = {}
                         m._enc_arena_once = ((id(m.phys), m.ntiles, m.hpages, m.cpages), _reuse_store)
@@ -1150,27 +1162,27 @@ class Encoded:
                 n_e = len(ent)
                 if n_e <= 1:
                     return ent
+                keys = ent & (xm & ~1023)
                 if len(bounds) == 2:
-                    keys = (ent & xm) >> 10
                     if (keys[1:] >= keys[:-1]).all():
                         return ent
                     return ent[np.argsort(keys, kind="stable")]
+                if (keys[1:] >= keys[:-1]).all():
+                    return ent
                 out_e = None
                 for ti in range(len(bounds) - 1):
                     a_i, b_i = int(bounds[ti]), int(bounds[ti + 1])
                     if b_i - a_i > 1:
-                        seg = ent[a_i:b_i]
-                        keys = (seg & xm) >> 10
-                        if not (keys[1:] >= keys[:-1]).all():
+                        ks = keys[a_i:b_i]
+                        if not (ks[1:] >= ks[:-1]).all():
                             if out_e is None:
                                 out_e = ent.copy()
-                            out_e[a_i:b_i] = seg[np.argsort(keys, kind="stable")]
+                            out_e[a_i:b_i] = ent[a_i:b_i][np.argsort(ks, kind="stable")]
                 return ent if out_e is None else out_e
 
             def _core(i):
                 tab = tab_all[i]
-                L_hdr = [n_maps] + [0] * n_maps
-                L_parts = [None]
+                L_words = [n_maps] + [0] * n_maps
                 l_len = 1 + n_maps
                 B_chunks = []
                 b_len = 0
@@ -1179,6 +1191,7 @@ class Encoded:
                 loc_sum = 0
                 loc_cnt = 0
                 nd_i = 0
+                sorted_l_cache = {} if sort else None
                 for mid in range(n_maps):
                     if mid < nm:
                         orig, dsh, dmin, ftm = mid, 0, 0, 0
@@ -1246,7 +1259,7 @@ class Encoded:
                     dn = mid >= nm and len(secs[0][1]) >= dmin * tm_nat
                     tm = max(tm_nat, ftm) if dn else tm_nat
                     assert tm <= T and l_len < (1 << 20)
-                    L_hdr[1 + mid] = l_len | (tm << 20)
+                    L_words[1 + mid] = l_len | (tm << 20)
                     base = b_len
                     secs_eff = secs
                     dz = False
@@ -1316,12 +1329,20 @@ class Encoded:
                         H = []
                         pt0 = 0
                         lt0 = 0
-                        for kind, ent in secs_eff:
+                        for si, (kind, ent) in enumerate(secs_eff):
                             ne = len(ent)
                             H.append(b_len - base)
                             if ne:
                                 if sort and kind == "l":
-                                    ent = _sort_src_tile(ent, (0, ne))
+                                    if npt == 1 and si == 0:
+                                        cached = sorted_l_cache.get(orig)
+                                        if cached is not None:
+                                            ent = cached
+                                        else:
+                                            ent = _sort_src_tile(ent, (0, ne))
+                                            sorted_l_cache[orig] = ent
+                                    else:
+                                        ent = _sort_src_tile(ent, (0, ne))
                                 if wide:
                                     B_chunks.append((ent & 1023).astype(np.uint32) if kind == "z" else (ent & 0xFFFFFFFF).astype(np.uint32))
                                 else:
@@ -1378,7 +1399,15 @@ class Encoded:
                                 nd_i += 1
                                 continue
                             if sort and kind == "l" and ne > 1:
-                                ent = _sort_src_tile(ent, bounds)
+                                if npt == 1 and si == 0:
+                                    cached = sorted_l_cache.get(orig)
+                                    if cached is not None:
+                                        ent = cached
+                                    else:
+                                        ent = _sort_src_tile(ent, bounds)
+                                        sorted_l_cache[orig] = ent
+                                else:
+                                    ent = _sort_src_tile(ent, bounds)
                             H.extend((b_len - base + bounds[:tm]).tolist())
                             if ne:
                                 if wide:
@@ -1417,20 +1446,26 @@ class Encoded:
                           | ((DENSE_Z | (DENSE_ZF if dz_idx > 1023 else 0)) if (dn and dz) else 0)
                           | (WIDE_U16 if wide_u16 else 0)
                           | ((n16_last if dn else 64) << 16))
-                    h_packed = _half_u32(H) if (not wide or wide_u16) else np.asarray(H, np.uint32)
-                    entry = np.empty(2 + len(h_packed), np.uint32)
-                    entry[0] = base
-                    entry[1] = w1
-                    entry[2:] = h_packed
-                    L_parts.append(entry)
-                    l_len += len(entry)
+                    L_words.append(base)
+                    L_words.append(w1)
+                    if not wide or wide_u16:
+                        nH = len(H)
+                        for k_h in range(0, nH - 1, 2):
+                            L_words.append(H[k_h] | (H[k_h + 1] << 16))
+                        if nH & 1:
+                            L_words.append(H[-1])
+                        l_len += 2 + ((nH + 1) >> 1)
+                    else:
+                        L_words.extend(H)
+                        l_len += 2 + len(H)
 
                 d = (NH - 1 + nplans) if halo_dir_all[i] else 0
                 h_off = l_len + d
                 tail = tab[int(tab_halo_all[i]) - d:tab_len_all[i]]
-                L_parts[0] = np.asarray(L_hdr, np.uint32)
-                L_parts.append(tail.astype(np.uint32, copy=False))
-                L_arr = np.concatenate(L_parts)
+                L_arr = np.empty(l_len + len(tail), np.uint32)
+                L_arr[:l_len] = L_words
+                if len(tail):
+                    L_arr[l_len:] = tail
                 B_arr = np.concatenate(B_chunks) if B_chunks else np.zeros(0, np.uint32)
                 return L_arr, B_arr, h_off, stg, stg_b, loc_sum, loc_cnt, nd_i
 
@@ -1536,7 +1571,7 @@ class Encoded:
             t_core, t_lane, t_idx, t_kind = t["core"], t["lane"], t["idx"], t["kind"]
             n_ent = len(t_core)
             if n_ent:
-                order = np.lexsort((t_lane, t_core))
+                order = np.argsort((t_core.astype(np.int64) << 32) | t_lane.astype(np.int64), kind="stable")
                 co_s = t_core[order]
                 lo = np.searchsorted(co_s, cores, "left")
                 hi = np.searchsorted(co_s, cores, "right")
@@ -1548,7 +1583,7 @@ class Encoded:
                 kind_s = lane_s = idx_s = None
             t_zc, t_zl = t["zc"], t["zl"]
             if len(t_zc):
-                zo = np.lexsort((t_zl, t_zc))
+                zo = np.argsort((t_zc.astype(np.int64) << 32) | t_zl.astype(np.int64), kind="stable")
                 zc_s = t_zc[zo]
                 zlo = np.searchsorted(zc_s, cores, "left")
                 zhi = np.searchsorted(zc_s, cores, "right")

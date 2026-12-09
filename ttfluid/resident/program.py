@@ -205,7 +205,6 @@ class TracedOps(EllOps):
             for cells, slots, pos, n_f, va in entries:
                 bv = np.broadcast_to(va, (n_f,) + tail)[pos]
                 host[cells, slots] = bv
-            host.flags.writeable = False
             return host
         host_by_slot = {}
         parts = {}

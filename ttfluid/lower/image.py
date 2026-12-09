@@ -727,13 +727,17 @@ def _save_sparse(f, arr, used=None):
     used = _used_pages(arr) if used is None else used
     edge = np.flatnonzero(np.diff(np.r_[False, used, False]))   # runs of used blocks: [start, end) pairs
     head = _npy_head(arr)
-    with open(f, "wb") as fp:
-        fp.write(head)
-        fp.write(b[:PAGE - len(head)])
+    hlen = len(head)
+    mv = memoryview(b)
+    with open(f, "wb", buffering=0) as fp:
+        fd = fp.fileno()
+        os.pwrite(fd, head, 0)
+        p0 = PAGE - hlen
+        if p0 > 0 and len(b) > 0:
+            os.pwrite(fd, mv[:p0], hlen)
         for lo, hi in zip(edge[::2].tolist(), edge[1::2].tolist()):
-            fp.seek((1 + lo) * PAGE)
-            fp.write(b[lo * PAGE + PAGE - len(head):hi * PAGE + PAGE - len(head)])
-        fp.truncate(len(head) + len(b))
+            os.pwrite(fd, mv[lo * PAGE + p0:hi * PAGE + p0], (1 + lo) * PAGE)
+        os.ftruncate(fd, hlen + len(b))
 
 
 def check_free(d, need, floor_gb):

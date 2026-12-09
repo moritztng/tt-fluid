@@ -119,6 +119,21 @@ def _rcb_workers():
         return 4
 
 
+def _left_mask_stable(cd, m):
+    """Exact boolean mask of the first m indices in np.argsort(cd, kind='stable'), in O(N) via np.partition."""
+    n = len(cd)
+    if m <= 0:
+        return np.zeros(n, bool)
+    if m >= n:
+        return np.ones(n, bool)
+    piv = np.partition(cd, m)[m]
+    lt = cd < piv
+    n_lt = int(np.count_nonzero(lt))
+    if n_lt < m:
+        lt[np.flatnonzero(cd == piv)[:m - n_lt]] = True
+    return lt
+
+
 def _rcb_core(xyz, P, faces=None, pool=None):
     n_tot = len(xyz)
     parts = np.zeros(n_tot, np.int64)
@@ -139,55 +154,74 @@ def _rcb_core(xyz, P, faces=None, pool=None):
                     best_span, best_d = sp, d
             order = idx[np.argsort(cols[best_d][idx], kind="stable")]
             return order, m, k1, None, None, None, None
+        full = len(idx) == n_tot
         if axis_pool is not None and len(idx) >= 32768 and D > 1:
-            full = len(idx) == n_tot
             def _eval_axis(d):
                 cd = cols[d] if full else cols[d][idx]
-                s = np.argsort(cd, kind="stable")
-                order = s.astype(idx_dt, copy=False) if full else idx[s]
-                lb = np.zeros(n_tot, bool)
-                lb[order[:m]] = True
+                lm = _left_mask_stable(cd, m)
+                if full:
+                    lb = lm
+                else:
+                    lb = np.zeros(n_tot, bool)
+                    lb[idx[lm]] = True
                 c = int(np.count_nonzero(lb[fo] != lb[fn]))
-                return c, d, order, lb
+                return c, d, cd, lm, lb
             futs = [axis_pool.submit(_eval_axis, d) for d in range(D)]
             res = [f.result() for f in futs]
-            best_c, best_d, best_ord, best_lb = min(res, key=lambda x: (x[0], x[1]))
+            best_c, best_d, best_cd, best_lm, best_lb = min(res, key=lambda x: (x[0], x[1]))
             lo_f, ln_f = best_lb[fo], best_lb[fn]
             lf = lo_f & ln_f
             rf = (~lo_f) & (~ln_f)
+            f_left_ord = axis_pool.submit(lambda: (np.flatnonzero(best_lm).astype(idx_dt) if full else idx[best_lm])[np.argsort(best_cd[best_lm], kind="stable")])
+            f_right_ord = axis_pool.submit(lambda: (np.flatnonzero(~best_lm).astype(idx_dt) if full else idx[~best_lm])[np.argsort(best_cd[~best_lm], kind="stable")])
             fl = axis_pool.submit(lambda: (fo[lf], fn[lf]))
             rfo, rfn = fo[rf], fn[rf]
             lfo, lfn = fl.result()
-            return best_ord, m, k1, lfo, lfn, rfo, rfn
-        orders = [idx[np.argsort(cols[d][idx], kind="stable")] for d in range(D)]
-        best_c, best_d, best_ord = None, -1, None
-        for d, order in enumerate(orders):
-            left_buf[order[:m]] = True
-            left_buf[order[m:]] = False
-            c = int(np.count_nonzero(left_buf[fo] != left_buf[fn]))
+            l_ord = f_left_ord.result()
+            r_ord = f_right_ord.result()
+            return (l_ord, r_ord), m, k1, lfo, lfn, rfo, rfn
+        best_c, best_d, best_cd, best_lm = None, -1, None, None
+        for d in range(D):
+            cd = cols[d] if full else cols[d][idx]
+            lm = _left_mask_stable(cd, m)
+            if full:
+                c = int(np.count_nonzero(lm[fo] != lm[fn]))
+            else:
+                left_buf[idx] = lm
+                c = int(np.count_nonzero(left_buf[fo] != left_buf[fn]))
             if best_c is None or c < best_c:
-                best_c, best_d, best_ord = c, d, order
-        if best_d != D - 1:
-            left_buf[best_ord[:m]] = True
-            left_buf[best_ord[m:]] = False
-        lo_f, ln_f = left_buf[fo], left_buf[fn]
+                best_c, best_d, best_cd, best_lm = c, d, cd, lm
+        if full:
+            lo_f, ln_f = best_lm[fo], best_lm[fn]
+        else:
+            if best_d != D - 1:
+                left_buf[idx] = best_lm
+            lo_f, ln_f = left_buf[fo], left_buf[fn]
         lf = lo_f & ln_f
         rf = (~lo_f) & (~ln_f)
-        return best_ord, m, k1, fo[lf], fn[lf], fo[rf], fn[rf]
+        l_idx = np.flatnonzero(best_lm).astype(idx_dt) if full else idx[best_lm]
+        r_idx = np.flatnonzero(~best_lm).astype(idx_dt) if full else idx[~best_lm]
+        l_ord = l_idx[np.argsort(best_cd[best_lm], kind="stable")]
+        r_ord = r_idx[np.argsort(best_cd[~best_lm], kind="stable")]
+        return (l_ord, r_ord), m, k1, fo[lf], fn[lf], fo[rf], fn[rf]
 
     def rec_serial(idx, fo, fn, p0, k, left_buf):
         if k == 1:
             parts[idx] = p0
             return
-        order, m, k1, lfo, lfn, rfo, rfn = _split_one(idx, fo, fn, k, left_buf, None)
-        rec_serial(order[:m], lfo, lfn, p0, k1, left_buf)
-        rec_serial(order[m:], rfo, rfn, p0 + k1, k - k1, left_buf)
+        res_ord, m, k1, lfo, lfn, rfo, rfn = _split_one(idx, fo, fn, k, left_buf, None)
+        if isinstance(res_ord, tuple):
+            l_ord, r_ord = res_ord
+        else:
+            l_ord, r_ord = res_ord[:m], res_ord[m:]
+        rec_serial(l_ord, lfo, lfn, p0, k1, left_buf)
+        rec_serial(r_ord, rfo, rfn, p0 + k1, k - k1, left_buf)
 
     if pool is None or P < 2 or n_tot < 16384:
         rec_serial(np.arange(n_tot, dtype=idx_dt), fo, fn, 0, P, np.zeros(n_tot, bool))
         return parts
 
-    # BFS expand top levels (up to 4 subtrees) using pool for 3-axis argsort, then run subtrees in parallel
+    # BFS expand top levels (up to 4 subtrees) using pool for 3-axis partition + parallel half-sorts, then run subtrees in parallel
     frontier = [(np.arange(n_tot, dtype=idx_dt), fo, fn, 0, P)]
     left_root = np.zeros(n_tot, bool)
     while len(frontier) < 4 and any(k > 1 and len(idx) >= 16384 for idx, _, _, _, k in frontier):
@@ -196,9 +230,13 @@ def _rcb_core(xyz, P, faces=None, pool=None):
             if k == 1:
                 parts[idx] = p0
                 continue
-            order, m, k1, lfo, lfn, rfo, rfn = _split_one(idx, cfo, cfn, k, left_root, pool)
-            nxt.append((order[:m], lfo, lfn, p0, k1))
-            nxt.append((order[m:], rfo, rfn, p0 + k1, k - k1))
+            res_ord, m, k1, lfo, lfn, rfo, rfn = _split_one(idx, cfo, cfn, k, left_root, pool)
+            if isinstance(res_ord, tuple):
+                l_ord, r_ord = res_ord
+            else:
+                l_ord, r_ord = res_ord[:m], res_ord[m:]
+            nxt.append((l_ord, lfo, lfn, p0, k1))
+            nxt.append((r_ord, rfo, rfn, p0 + k1, k - k1))
         frontier = nxt
 
     def _run_sub(task):
@@ -241,23 +279,35 @@ def rcb(xyz, P, chips=None, faces=None):
         parts = np.full(len(xyz), -1, np.int64)
         per = P // chips
         fo_all, fn_all = (None, None) if faces is None else (np.asarray(faces[0]), np.asarray(faces[1]))
+        so_all, sn_all = (None, None) if faces is None else (strip[fo_all], strip[fn_all])
+        loc_dt = np.int32 if len(xyz) < (1 << 31) else np.int64
         strip_tasks = []
         for k in range(chips):
-            sel = np.nonzero(strip == k)[0]
+            sel = np.flatnonzero(strip == k)
             sub = None
             if faces is not None:   # the strip's internal faces, renumbered to the strip
-                inner = (strip[fo_all] == k) & (strip[fn_all] == k)
-                loc = np.full(len(xyz), -1, np.int64)
-                loc[sel] = np.arange(len(sel))
+                inner = (so_all == k) & (sn_all == k)
+                loc = np.full(len(xyz), -1, loc_dt)
+                loc[sel] = np.arange(len(sel), dtype=loc_dt)
                 sub = (loc[fo_all[inner]], loc[fn_all[inner]])
             strip_tasks.append((k, sel, sub))
         if pool is not None and len(strip_tasks) >= 2 and len(xyz) >= 16384:
-            def _do_strip(t):
-                k, sel, sub = t
-                return k, sel, _rcb_core(xyz[sel], per, faces=sub, pool=None)
-            for fut in [pool.submit(_do_strip, t) for t in strip_tasks]:
-                k, sel, res = fut.result()
-                parts[sel] = res + k * per
+            if len(strip_tasks) == 2 and per >= 2:
+                # 2 strips on 4 threads: run each strip with its own 2-thread sub-pool so all 4 CPUs stay busy
+                def _do_strip2(t):
+                    k, sel, sub = t
+                    with ThreadPoolExecutor(max_workers=2) as sub_pool:
+                        return k, sel, _rcb_core(xyz[sel], per, faces=sub, pool=sub_pool)
+                for fut in [pool.submit(_do_strip2, t) for t in strip_tasks]:
+                    k, sel, res = fut.result()
+                    parts[sel] = res + k * per
+            else:
+                def _do_strip(t):
+                    k, sel, sub = t
+                    return k, sel, _rcb_core(xyz[sel], per, faces=sub, pool=None)
+                for fut in [pool.submit(_do_strip, t) for t in strip_tasks]:
+                    k, sel, res = fut.result()
+                    parts[sel] = res + k * per
         else:
             for k, sel, sub in strip_tasks:
                 parts[sel] = _rcb_core(xyz[sel], per, faces=sub, pool=pool) + k * per
@@ -795,11 +845,7 @@ def cse(code, content=False, cfg=False):
     out_blocks = [list(blk) for blk in blocks]
     all_ren = {}
 
-    def walk(b, memo_in, vkey_in, readers_in, ren_in):
-        memo = dict(memo_in)
-        vkey = dict(vkey_in)
-        readers = {a: list(ks) for a, ks in readers_in.items()}
-        ren = dict(ren_in)
+    def walk(b, memo, vkey, readers, ren):
         rn = lambda r: ren.get(r, r)
 
         def kill(reg):
@@ -855,8 +901,13 @@ def cse(code, content=False, cfg=False):
                 kill(r)
             bout.append(ins)
         out_blocks[b] = bout
-        for c in children[b]:
-            walk(c, memo, vkey, readers, ren)
+        ch = children[b]
+        nch = len(ch)
+        for ci, c in enumerate(ch):
+            if ci + 1 < nch:
+                walk(c, dict(memo), dict(vkey), {a: list(ks) for a, ks in readers.items()}, dict(ren))
+            else:
+                walk(c, memo, vkey, readers, ren)
 
     if blocks:
         walk(0, {}, {}, {}, {})
@@ -1808,10 +1859,12 @@ def _lsched(code, space, log=print):
     accumulator before making the next. Same instructions on the same registers, only reordered under RAW/WAR/WAW,
     so results are bit-identical. Per run, keeps the order (original, walk, reversed walk) with the lowest peak."""
     n = len(code)
-    vec = lambda r: space[r] is not SCALAR
-    live_end = {}
-    ends = [i for i in range(n) if code[i][0] in _MOVABLE and (i + 1 == n or code[i + 1][0] not in _MOVABLE)]
-    lo = _ir_liveness(code, at=set(ends), only=[r for r in range(len(space)) if space[r] is not SCALAR])
+    is_vec = [sp is not SCALAR for sp in space]
+    reg_list, reg_id, ud_all, lout_b = _ir_live_outs_bits(code, strong=False)
+    vec_mask = 0
+    for ri, r in enumerate(reg_list):
+        if is_vec[r]:
+            vec_mask |= 1 << ri
     out, i, nrun, p0, p1 = [], 0, 0, 0, 0
     while i < n:
         if code[i][0] not in _MOVABLE:
@@ -1821,26 +1874,42 @@ def _lsched(code, space, log=print):
         while j < n and code[j][0] in _MOVABLE:
             j += 1
         blk = code[i:j]
-        live = {r for r in lo[j - 1] if vec(r)}
+        live_b = lout_b[j - 1] & vec_mask
+        nb = j - i
+        # Precompute bitmask (vec_use_mask, def_mask) per instruction in blk
+        um_b = [0] * nb
+        dm_b = [0] * nb
+        ud_b = ud_all[i:j]
+        for k, (u, d) in enumerate(ud_b):
+            mu = 0
+            for r in u:
+                if is_vec[r]:
+                    mu |= 1 << reg_id[r]
+            md = 0
+            for r in d:
+                md |= 1 << reg_id[r]
+            um_b[k] = mu
+            dm_b[k] = md
 
-        def peak(order):
-            L, m = set(live), len(live)
-            for ins in reversed(order):
-                u, d = _uses_defs(ins)
-                L -= set(d)
-                L |= {r for r in u if vec(r)}
-                m = max(m, len(L))
+        def peak_idx(order_idx):
+            L = live_b
+            m = L.bit_count()
+            for k in reversed(order_idx):
+                L = (L & ~dm_b[k]) | um_b[k]
+                c = L.bit_count()
+                if c > m:
+                    m = c
             return m
-        best, pb = blk, peak(blk)
+
+        best, pb = blk, peak_idx(range(nb))
         q0 = pb
         def _gmap(ins):
             return tuple((id(c), id(p)) for _, c, p in ins[2]) if ins[0] == "gather" else None
         paired = _multi() and any(_gmap(blk[k]) is not None and _gmap(blk[k]) == _gmap(blk[k + 1])
-                     for k in range(len(blk) - 1))
-        if len(blk) > 2 and not paired:
-            pred, lastw, reads = [set() for _ in blk], {}, defaultdict(list)
-            for k, ins in enumerate(blk):
-                u, d = _uses_defs(ins)
+                     for k in range(nb - 1))
+        if nb > 2 and not paired:
+            pred, lastw, reads = [set() for _ in range(nb)], {}, defaultdict(list)
+            for k, (u, d) in enumerate(ud_b):
                 for r in u:
                     if r in lastw:
                         pred[k].add(lastw[r])
@@ -1855,7 +1924,7 @@ def _lsched(code, space, log=print):
             hassucc = {a for p in pred for a in p}
             for rev in (False, True):
                 seen, o = set(), []
-                for root in [k for k in range(len(blk)) if k not in hassucc] + list(range(len(blk))):
+                for root in [k for k in range(nb) if k not in hassucc] + list(range(nb)):
                     stack = [(root, False)]
                     while stack:
                         k, done = stack.pop()
@@ -1867,10 +1936,9 @@ def _lsched(code, space, log=print):
                         seen.add(k)
                         stack.append((k, True))
                         stack += [(a, False) for a in sorted(pred[k], reverse=not rev) if a not in seen]
-                cand = [blk[k] for k in o]
-                pc = peak(cand)
+                pc = peak_idx(o)
                 if pc < pb:
-                    best, pb = cand, pc
+                    best, pb = [blk[k] for k in o], pc
         nrun, p0, p1 = nrun + 1, max(p0, q0), max(p1, pb)
         out += best
         i = j
@@ -3517,33 +3585,30 @@ class Machine:
         in a run goes through a home the run wrote)."""
         self._cap_runs()
         mir = self.mir
-        succ = _mir_succ(mir)
-        ud = [(set(_mir_uses(i)), set(_mir_defs(i))) for i in mir]
-        live_in = [set() for _ in mir]
-        changed = True
-        while changed:
-            changed = False
-            for i in range(len(mir) - 1, -1, -1):
-                o = set().union(*[live_in[j] for j in succ[i]])
-                inn = (o - ud[i][1]) | ud[i][0]
-                if inn != live_in[i]:
-                    live_in[i], changed = inn, True
+        _, _, reg_id, _, lout_b = _liveness_bits(mir)
         for i, ins in enumerate(mir):
             if ins[0] != "seg":
                 continue
-            after = set().union(*[live_in[j] for j in succ[i]])
+            after_b = lout_b[i]
             blks, ren = ins[1], {}
+            n_blks = len(blks)
+            # Suffix union of uses and defs in O(k) instead of O(k^2)
+            later_u = [set() for _ in range(n_blks + 1)]
+            later_d = [set() for _ in range(n_blks + 1)]
+            for j in range(n_blks - 1, -1, -1):
+                later_u[j] = later_u[j + 1] | set(_mir_uses(blks[j]))
+                later_d[j] = later_d[j + 1] | {r for _, r in blks[j][2]}
             out = []
             for j, b in enumerate(blks):
                 uops = [(u[0], u[1], ren.get(u[2], u[2])) + u[3:] if u[0] in ("ld", "rvf") else u for u in b[1]]
-                later = {r for x in blks[j + 1:] for r in _mir_uses(x)}
-                later_defs = {r for x in blks[j + 1:] for _, r in x[2]}
+                later = later_u[j + 1]
+                later_defs = later_d[j + 1]
                 sts = []
                 for slot, r in b[2]:
                     ren.pop(r, None)
                     if not self.is_vec(r):
                         sts.append((slot, r))
-                    elif r not in after or r in later_defs:
+                    elif not (after_b & (1 << reg_id[r])) or r in later_defs:
                         ren[r] = self._tmp(SCRATCH)
                         self.stiles[ren[r]] = self.size(r)
                         sts.append((slot, ren[r]))
@@ -3912,12 +3977,23 @@ class Machine:
             for idx_r in range(R):
                 if not is_halo[idx_r]:
                     adj_b[idx_r] |= fold_mask
-        # merge asymmetric d -> live_out edges and symmetrize once via fast NumPy bitmatrix transpose
+        # merge asymmetric d -> live_out edges and symmetrize once via 8x8 uint64 bit-matrix transpose
         if R >= 64:
             nb = (R + 7) // 8
+            padR = nb * 8
             buf = b"".join(m.to_bytes(nb, "little") for m in asym_b)
-            bits = np.unpackbits(np.frombuffer(buf, np.uint8).reshape(R, nb), axis=1, bitorder="little")[:, :R]
-            sym = np.packbits(bits | bits.T, axis=1, bitorder="little").tobytes()
+            arr = np.zeros((padR, nb), np.uint8)
+            arr[:R] = np.frombuffer(buf, np.uint8).reshape(R, nb)
+            B = np.ascontiguousarray(arr.reshape(nb, 8, nb).transpose(0, 2, 1)).view(np.uint64).ravel()
+            t = (B ^ (B >> np.uint64(7))) & np.uint64(0x00AA00AA00AA00AA)
+            B ^= t ^ (t << np.uint64(7))
+            t = (B ^ (B >> np.uint64(14))) & np.uint64(0x0000CCCC0000CCCC)
+            B ^= t ^ (t << np.uint64(14))
+            t = (B ^ (B >> np.uint64(28))) & np.uint64(0x00000000F0F0F0F0)
+            B ^= t ^ (t << np.uint64(28))
+            arrT = np.ascontiguousarray(B.view(np.uint8).reshape(nb, nb, 8).transpose(1, 2, 0)).reshape(padR, nb)[:R]
+            arr[:R] |= arrT
+            sym = arr[:R].tobytes()
             for xi in range(R):
                 adj_b[xi] = (adj_b[xi] | int.from_bytes(sym[xi * nb:(xi + 1) * nb], "little")) & ~(1 << xi)
         else:
@@ -4452,13 +4528,18 @@ class Machine:
             writes0 = {r for ins in mir0 if ins[0] != "fetch" for r in _mir_defs(ins)}
             D0 = {r for r in phys0 if isv(r) and r not in ovl0 and r not in col0}
             skip = {k for _, _, lo, hi in self._loop_regions(mir0) for k in range(lo, hi + 1)}
+            prev_alloc = None
             for it in range(4):
                 self.mir, self.space, self.ext, self.phys = list(mir0), list(space0), dict(ext0), dict(phys0)
                 alias0 = {r for r in D0 if r in self.fetched_from and r not in writes0}
                 mir = self._span_fill(self.mir, D0, None, alias=alias0, skip=skip)
                 if self.span_held or it > 0:
                     self.mir = mir
-                    self._allocate()
+                    if prev_alloc is not None and mir == prev_alloc[0] and self.space == prev_alloc[1] and self.ext == prev_alloc[2]:
+                        self._restore(prev_alloc[3])
+                    else:
+                        self._allocate()
+                        prev_alloc = (list(self.mir), list(self.space), dict(self.ext), self._snap())
                     mir, phys = self.mir, self.phys
                 else:
                     phys = self.phys
@@ -5464,11 +5545,13 @@ class Machine:
         self.mir = out
 
     def _sync(self):
+        from collections import deque
         mir = self.mir
         phys = self.phys
         shared = set()
         acc = []
         lm = getattr(self, "locmap", {})
+        loc_id = {}
         for ins in mir:
             a = _mir_access(ins, phys)
             if lm:
@@ -5479,45 +5562,79 @@ class Machine:
             for ag, loc, k in a:
                 if ag in "BN":
                     shared.add(loc)
+                if loc not in loc_id:
+                    loc_id[loc] = 1 << len(loc_id)
+        # 7 sync channels x 3 kinds (R=0, W=1, Q=2) = 21 integer bitmasks of location bits
+        _CH_SYNC = (("P", "U"), ("C", "B"), ("C", "N"), ("B", "C"), ("N", "C"), ("B", "N"), ("N", "B"))
+        _CHK_CH = {"U": (0, 3, 4), "P": (3, 4), "B": (1, 6), "N": (2, 5)}
+        _K_OFF = {"R": 0, "W": 1, "Q": 2}
+        # Pre-encode acc[i] as (chk_chs, k_idx, bit, add_chs)
+        acc_enc = []
+        for a in acc:
+            row = []
+            for ag, loc, k in a:
+                bit = loc_id[loc]
+                ko = _K_OFF[k]
+                in_sh = loc in shared
+                if ag == "U":
+                    add_c = (1, 2) if in_sh else ()
+                elif ag == "P":
+                    add_c = (0, 1, 2) if in_sh else (0,)
+                elif ag == "B":
+                    add_c = (3, 5)
+                else:
+                    add_c = (4, 6)
+                row.append((_CHK_CH[ag], ko, bit, add_c))
+            acc_enc.append(row)
         n = len(mir)
-        labels = {ins[1]: i for i, ins in enumerate(mir) if ins[0] == "label"}
         succ = _mir_succ(mir)
-        pred = defaultdict(list)
+        pred = [[] for _ in range(n)]
         for i, ss in enumerate(succ):
             for s in ss:
                 pred[s].append(i)
-        need = [set() for _ in range(n)]      # syncs to put before instruction i
-        state_in = [None] * n
+        need_mask = [0] * n
         state_out = [None] * n
-        work = list(range(n))
-        inq = set(work)
+        work = deque(range(n))
+        inq = [True] * n
         while work:
-            i = work.pop(0)
-            inq.discard(i)
-            st = set()
+            i = work.popleft()
+            inq[i] = False
+            cur = [0] * 21
             for p in pred[i]:
-                if state_out[p] is not None:
-                    st |= state_out[p]
-            state_in[i] = st
-            cur = set(st)
-            for s in sorted(need[i]):
-                cur = _apply_sync(cur, s)
-            for ag, loc, k in acc[i]:
-                for s in _needed(cur, ag, loc, k, shared):
-                    need[i].add(s)
-                    cur = _apply_sync(cur, s)
-            for ag, loc, k in acc[i]:
-                if loc in shared or ag == "P":
-                    for y in "UPBN":
-                        if y != ag and (loc in shared or y == "U"):
-                            cur.add((loc, ag, k, y))
-            cur = frozenset(cur)
-            if cur != state_out[i]:
-                state_out[i] = cur
+                po = state_out[p]
+                if po is not None:
+                    for idx in range(21):
+                        cur[idx] |= po[idx]
+            nm = need_mask[i]
+            if nm:
+                for c in range(7):
+                    if (nm >> c) & 1:
+                        b = c * 3
+                        cur[b] = cur[b + 1] = cur[b + 2] = 0
+            for chk_chs, ko, bit, _ in acc_enc[i]:
+                for c in chk_chs:
+                    b = c * 3
+                    if ko == 0:
+                        hit = (cur[b + 1] | cur[b + 2]) & bit
+                    elif ko == 1:
+                        hit = (cur[b] | cur[b + 1] | cur[b + 2]) & bit
+                    else:
+                        hit = (cur[b] | cur[b + 1]) & bit
+                    if hit:
+                        nm |= 1 << c
+                        cur[b] = cur[b + 1] = cur[b + 2] = 0
+            need_mask[i] = nm
+            for _, ko, bit, add_c in acc_enc[i]:
+                for c in add_c:
+                    cur[c * 3 + ko] |= bit
+            cur_t = tuple(cur)
+            if cur_t != state_out[i]:
+                state_out[i] = cur_t
                 for s in succ[i]:
-                    if s not in inq:
+                    if not inq[s]:
                         work.append(s)
-                        inq.add(s)
+                        inq[s] = True
+        need = [{_CH_SYNC[c] for c in range(7) if (need_mask[i] >> c) & 1} for i in range(n)]
         if os.environ.get("CFD_SYNC_ALL") == "1":    # debugging: every agent pair synced before every MIR op
             every = {("C", "B"), ("C", "N"), ("B", "C"), ("N", "C"), ("B", "N"), ("N", "B"), ("P", "U")}
             need = [every if ins[0] in ("blk", "seg", "gather", "halo", "red", "out", "fetch") else need[i]

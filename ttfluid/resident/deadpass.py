@@ -311,6 +311,148 @@ def _build_map_tile_counts(m, cores, mids=None):
     return counts
 
 
+def _build_fast_spec(cu, cs):
+    """Static summary for a block whose stores are guaranteed fresh-symbolic whenever all dynamic reads are symbolic."""
+    if not cs:
+        return None
+    sym = [None] * 16
+    deps = [0] * 16
+    reads = []          # list of (lb, iv)
+    read_idx = {}
+    const_checks = []
+    max_t_ldr2 = 1 << 30
+    for u in cu:
+        uk = u[0]
+        if uk == "ld":
+            _, sl, lb, iv, nar = u
+            key = (lb, iv)
+            ri = read_idx.get(key)
+            if ri is None:
+                ri = len(reads)
+                read_idx[key] = ri
+                reads.append(key)
+            sym[sl] = ("F",) if nar else ("R", ri)
+            deps[sl] = 1 << ri
+        elif uk == "rvf":
+            _, sl, lb = u
+            key = (lb, False)
+            ri = read_idx.get(key)
+            if ri is None:
+                ri = len(reads)
+                read_idx[key] = ri
+                reads.append(key)
+            sym[sl] = ("F",)
+            deps[sl] = 1 << ri
+        elif uk == "ldr":
+            _, sl, s_kind, s_base, s_sz, s_nar, sh, mid, p_info = u
+            if sh != 0 or mid is not None or p_info or s_nar:
+                return None
+            if s_kind == 1:
+                const_checks.append(s_base)
+                sym[sl] = ("F",)
+                deps[sl] = 0
+            elif s_kind == 2:
+                if s_sz < max_t_ldr2:
+                    max_t_ldr2 = s_sz
+                key = (s_base, True)
+                ri = read_idx.get(key)
+                if ri is None:
+                    ri = len(reads)
+                    read_idx[key] = ri
+                    reads.append(key)
+                sym[sl] = ("R", ri)
+                deps[sl] = 1 << ri
+            else:
+                return None
+        elif uk == "fill":
+            sym[u[1]] = ("K", u[2])
+            deps[u[1]] = 0
+        elif uk == "cpd":
+            sym[u[2]] = sym[u[1]]
+            deps[u[2]] = deps[u[1]]
+        elif uk == "anchor":
+            sym[u[1]] = ("F",)
+            deps[u[1]] = 0
+        elif uk == "un" or uk == "fold":
+            dst_s = u[2] if uk == "un" else u[1]
+            sv = sym[dst_s]
+            if sv is None or sv[0] == "K":
+                return None
+            sym[dst_s] = ("F",)
+        elif uk == "op":
+            _, nm, dst_s, arg_slots = u
+            if len(arg_slots) == 2:
+                a0, a1 = arg_slots
+                s0, s1 = sym[a0], sym[a1]
+                if s0 is None or s1 is None:
+                    return None
+                deps[dst_s] = deps[a0] | deps[a1]
+                if s0[0] == "K" and s1[0] == "K":
+                    return None
+                if nm == "mul":
+                    if s0 == ("K", ONE_U32):
+                        sym[dst_s] = s1
+                    elif s1 == ("K", ONE_U32):
+                        sym[dst_s] = s0
+                    else:
+                        sym[dst_s] = ("F",)
+                elif nm == "sub" and s1 == ("K", ZERO_POS):
+                    sym[dst_s] = s0
+                elif nm == "max" or nm == "min":
+                    if s0[0] == "R" and s1[0] == "R":
+                        return None
+                    sym[dst_s] = ("F",)
+                else:
+                    sym[dst_s] = ("F",)
+            else:
+                a0, a1, a2 = arg_slots
+                s0, s1, s2 = sym[a0], sym[a1], sym[a2]
+                if s0 is None or s1 is None or s2 is None:
+                    return None
+                if nm == "where":
+                    if s0[0] == "K" and s0[1] != ZERO_NEG:
+                        if s0[1] & 0x7FFFFFFF:
+                            sym[dst_s] = s1
+                            deps[dst_s] = deps[a0] | deps[a1]
+                        else:
+                            sym[dst_s] = s2
+                            deps[dst_s] = deps[a0] | deps[a2]
+                    elif s1[0] == "F" or s2[0] == "F" or (s1[0] == "K") != (s2[0] == "K"):
+                        sym[dst_s] = ("F",)
+                        deps[dst_s] = deps[a0] | deps[a1] | deps[a2]
+                    else:
+                        return None
+                else:
+                    if s0[0] == "K" and s1[0] == "K" and s2[0] == "K":
+                        return None
+                    sym[dst_s] = ("F",)
+                    deps[dst_s] = deps[a0] | deps[a1] | deps[a2]
+        else:
+            return None
+    dep_mask = 0
+    st_specs = []
+    written_in_cs = set()
+    for s_slot, lb, iv, nar, vs in cs:
+        sv = sym[s_slot]
+        if sv is None:
+            return None
+        dep_mask |= deps[s_slot]
+        if nar or sv[0] == "F":
+            st_specs.append((0, lb, iv, vs, 0, False))
+        elif sv[0] == "R":
+            src_lb, src_iv = reads[sv[1]]
+            if (src_lb, src_iv) in written_in_cs:
+                return None
+            st_specs.append((1, lb, iv, vs, src_lb, src_iv))
+        elif sv[0] == "K":
+            st_specs.append((2, lb, iv, vs, sv[1], False))
+        else:
+            return None
+        written_in_cs.add((lb, iv))
+    dep_reads = tuple(reads[ri] for ri in range(len(reads)) if (dep_mask >> ri) & 1)
+    return (tuple(reads), dep_reads, tuple(dict.fromkeys(const_checks)), max_t_ldr2, tuple(st_specs))
+
+
 def _compile_mir(m, skip_mir, skip_gtile, tab_stream):
     """Pre-compile m.mir into fast integer-loc instructions and CFG interval barriers.
 
@@ -453,7 +595,7 @@ def _compile_mir(m, skip_mir, skip_gtile, tab_stream):
                         loc = lb + (t if iv else 0)
                         written_all.add(loc)
                         wset.add(loc)
-                c_blks.append((tuple(cu), tuple(cs)))
+                c_blks.append((tuple(cu), tuple(cs), _build_fast_spec(cu, cs)))
             writes_at[j] = wset
             ops.append(("blk_run", t0, t1, eligible, tuple(c_blks)))
         elif op == "fetch":
@@ -552,6 +694,7 @@ def _compile_mir(m, skip_mir, skip_gtile, tab_stream):
     n_pids = 0
     loop_pid_base = {}
     max_t_mid = {}
+    read_locs = set()
     for j, op_t in enumerate(ops):
         fb = fb_map.get(j)
         fa = fa_map.get(j)
@@ -562,19 +705,67 @@ def _compile_mir(m, skip_mir, skip_gtile, tab_stream):
             pid_base = n_pids
             n_pids += t1 - t0
             loop_pid_base[j] = (pid_base, t0, t1, eligible)
-            op_t = ("blk_run", t0, t1, eligible, c_blks, pid_base)
-            for cu, _ in c_blks:
+            t_blks = []
+            for t in range(t0, t1):
+                bt = []
+                for cu, cs, fs in c_blks:
+                    fs_t = None
+                    if fs is not None:
+                        f_reads, f_dep_reads, f_cc, f_max_t, f_sts = fs
+                        if t < f_max_t:
+                            cc_g = tuple(s_base + t for s_base in f_cc)
+                            rd_locs = tuple(lb + t if iv else lb for lb, iv in f_reads)
+                            wr_rd_locs = tuple(loc for loc in rd_locs if loc in written_all)
+                            dep_locs = tuple(lb + t if iv else lb for lb, iv in f_dep_reads)
+                            sts_t = tuple(
+                                (sk, lb + t if iv else lb, vs, (p0 + t if p1 else p0) if sk == 1 else p0)
+                                for sk, lb, iv, vs, p0, p1 in f_sts
+                            )
+                            if not cc_g and len(sts_t) == 1 and sts_t[0][0] == 0:
+                                fs_t = (1, rd_locs, wr_rd_locs, dep_locs, sts_t[0][1], sts_t[0][2])
+                            else:
+                                fs_t = (2, cc_g, rd_locs, wr_rd_locs, dep_locs, sts_t)
+                    bt.append((cu, cs, fs_t))
+                t_blks.append((t, pid_base + (t - t0), 1 << (pid_base + (t - t0)), tuple(bt)))
+            op_t = ("blk_run", t0, t1, eligible, tuple(t_blks), pid_base)
+            for cu, _, _ in c_blks:
                 for u in cu:
-                    if u[0] == "ldr" and u[2] == 0 and u[7] is not None:
-                        mid = u[7]
-                        mt = min(t1, T)
-                        if mt > max_t_mid.get(mid, 0):
-                            max_t_mid[mid] = mt
+                    uk = u[0]
+                    if uk == "ld":
+                        if u[3]:
+                            read_locs.update(range(u[2] + t0, u[2] + t1))
+                        else:
+                            read_locs.add(u[2])
+                    elif uk == "rvf":
+                        read_locs.add(u[2])
+                    elif uk == "ldr":
+                        if u[2] == 0 and u[7] is not None:
+                            mid = u[7]
+                            mt = min(t1, T)
+                            if mt > max_t_mid.get(mid, 0):
+                                max_t_mid[mid] = mt
+                        elif u[2] == 2:
+                            read_locs.update(range(u[3] + t0, u[3] + min(t1, u[4])))
+                        for pk, pb, psz in u[8]:
+                            if pk == 2:
+                                read_locs.update(range(pb, pb + psz))
         elif kind == "gather":
             mid = op_t[3]
             mt = min(op_t[2], T)
             if mt > max_t_mid.get(mid, 0):
                 max_t_mid[mid] = mt
+            for pk, pb, psz in op_t[4]:
+                if pk == 2:
+                    read_locs.update(range(pb, pb + psz))
+        elif kind == "halo":
+            read_locs.update(range(op_t[1], op_t[1] + op_t[2]))
+        elif kind == "red":
+            for pl, _ in op_t[1]:
+                read_locs.add(pl)
+        elif kind == "read1":
+            read_locs.add(op_t[1])
+        elif kind == "bscal":
+            read_locs.update(op_t[1])
         if kind != "nop" or fb or fa or is_ex or j == outer_end:
             active_ops.append((j, op_t, fb, fa, is_ex, outer_hdr <= j <= outer_end))
 
@@ -585,6 +776,7 @@ def _compile_mir(m, skip_mir, skip_gtile, tab_stream):
         n_pids=n_pids,
         loop_pid_base=loop_pid_base,
         max_t_mid=max_t_mid,
+        read_locs=read_locs,
         nlocs=nlocs,
         ntiles=ntiles,
         T=T,
@@ -629,7 +821,12 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                 pid_base = n_pids
                 n_pids += t1 - t0
                 loop_pid_base[j] = (pid_base, t0, t1, eligible)
-                op_t = ("blk_run", t0, t1, eligible, c_blks, pid_base)
+                t_blks = tuple(
+                    (t, pid_base + (t - t0), 1 << (pid_base + (t - t0)),
+                     tuple((b[0], b[1], None) for b in c_blks))
+                    for t in range(t0, t1)
+                )
+                op_t = ("blk_run", t0, t1, eligible, t_blks, pid_base)
             if op_t[0] != "nop" or fb or fa or is_ex or j == oe:
                 active_ops.append((j, op_t, fb, fa, is_ex, oh <= j <= oe))
         is_written = [i in comp["written_all"] for i in range(comp["nlocs"])]
@@ -656,8 +853,8 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
     ONE = ONE_U32
     LANES_ = LANES
 
-    vid = 0
-    mem_val = [None] * nlocs
+    vid = nlocs
+    mem_val = [-(i + 1) for i in range(nlocs)]
     mem_def = [0] * nlocs  # 0 = no producer, else single-bit (1 << pid_idx)
     mem_slot = [None] * nlocs
     for loc, (b, fld) in ro_uni_r.items():
@@ -668,7 +865,7 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
     roots = 0
     pass_deps = [0] * n_pids
 
-    Sv = [None] * 16
+    Sv = [0] * 16
     Sd = [0] * 16
 
     for j, op_t, fb, fa, is_ex, in_outer in active_ops:
@@ -706,6 +903,13 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
             _, dst_lb, sz, mid, p_info, mode, dst_vs = op_t
             lc, hc, zc = map_counts_r[mid]
             is_d = (j in dense_gather_j) or (mid in dense_mids_r)
+            p_done = False
+            p_az = True
+            p_disjoint = True
+            for pk, pb, psz in p_info:
+                if pk == 2 and pb < dst_lb + sz and dst_lb < pb + psz:
+                    p_disjoint = False
+                    break
             for t in range(sz):
                 if t < T:
                     nl, nh, nz = lc[t], hc[t], zc[t]
@@ -719,10 +923,6 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                 if not full_ov:
                     pv = mem_val[loc]
                     pd = mem_def[loc]
-                    if pv is None:
-                        vid += 1
-                        pv = -vid
-                        mem_val[loc] = pv
                     if in_outer and not pd and is_written[loc]:
                         rbw_outer.add(loc)
                     if pd:
@@ -731,24 +931,36 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                         pz = False
                 az = pz and (nh == 0) and (mode == 0) and not is_d
                 if is_d or nl > 0 or nh > 0:
-                    for p_kind, p_base, p_sz in p_info:
-                        if p_kind == 1:
+                    if p_disjoint:
+                        if not p_done:
+                            p_done = True
+                            for p_kind, p_base, p_sz in p_info:
+                                if p_kind == 1:
+                                    p_az = False
+                                else:
+                                    for sloc in range(p_base, p_base + p_sz):
+                                        sd = mem_def[sloc]
+                                        if in_outer and not sd and is_written[sloc]:
+                                            rbw_outer.add(sloc)
+                                        if sd:
+                                            roots |= sd
+                                        if mem_val[sloc] != ZPOS:
+                                            p_az = False
+                        if not p_az:
                             az = False
-                        else:
-                            for st_t in range(p_sz):
-                                sloc = p_base + st_t
-                                sv = mem_val[sloc]
-                                sd = mem_def[sloc]
-                                if sv is None:
-                                    vid += 1
-                                    sv = -vid
-                                    mem_val[sloc] = sv
-                                if in_outer and not sd and is_written[sloc]:
-                                    rbw_outer.add(sloc)
-                                if sd:
-                                    roots |= sd
-                                if sv != ZPOS:
-                                    az = False
+                    else:
+                        for p_kind, p_base, p_sz in p_info:
+                            if p_kind == 1:
+                                az = False
+                            else:
+                                for sloc in range(p_base, p_base + p_sz):
+                                    sd = mem_def[sloc]
+                                    if in_outer and not sd and is_written[sloc]:
+                                        rbw_outer.add(sloc)
+                                    if sd:
+                                        roots |= sd
+                                    if mem_val[sloc] != ZPOS:
+                                        az = False
                 if az:
                     mem_val[loc] = ZPOS
                 else:
@@ -760,9 +972,6 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
             _, sb, ssz = op_t
             for t in range(ssz):
                 loc = sb + t
-                if mem_val[loc] is None:
-                    vid += 1
-                    mem_val[loc] = -vid
                 sd = mem_def[loc]
                 if in_outer and not sd and is_written[loc]:
                     rbw_outer.add(loc)
@@ -770,9 +979,6 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                     roots |= sd
         elif kind == "red":
             for pl, fl in op_t[1]:
-                if mem_val[pl] is None:
-                    vid += 1
-                    mem_val[pl] = -vid
                 sd = mem_def[pl]
                 if in_outer and not sd and is_written[pl]:
                     rbw_outer.add(pl)
@@ -784,9 +990,6 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                 mem_slot[fl] = None
         elif kind == "read1":
             _, loc = op_t
-            if mem_val[loc] is None:
-                vid += 1
-                mem_val[loc] = -vid
             sd = mem_def[loc]
             if in_outer and not sd and is_written[loc]:
                 rbw_outer.add(loc)
@@ -795,9 +998,6 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
         elif kind == "bscal":
             _, reads, writes = op_t
             for loc in reads:
-                if mem_val[loc] is None:
-                    vid += 1
-                    mem_val[loc] = -vid
                 sd = mem_def[loc]
                 if in_outer and not sd and is_written[loc]:
                     rbw_outer.add(loc)
@@ -809,13 +1009,72 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                 mem_def[loc] = 0
                 mem_slot[loc] = None
         elif kind == "blk_run":
-            _, t0, t1, eligible, c_blks, pid_base = op_t
-            for t in range(t0, t1):
-                pid_idx = pid_base + (t - t0)
-                pid_bit = 1 << pid_idx
+            _, t0, t1, eligible, t_blks, pid_base = op_t
+            for t, pid_idx, pid_bit, blks_t in t_blks:
                 all_store_deps = 0
                 non_noop = 0
-                for cu, cs in c_blks:
+                for cu, cs, fs_t in blks_t:
+                    if fs_t is not None:
+                        if fs_t[0] == 1:
+                            _, rd_locs, wr_rd_locs, dep_locs, dst_loc, dst_vs = fs_t
+                            ok_fast = True
+                            for loc in rd_locs:
+                                if mem_val[loc] >= 0:
+                                    ok_fast = False
+                                    break
+                            if ok_fast:
+                                if in_outer and wr_rd_locs:
+                                    for loc in wr_rd_locs:
+                                        if not mem_def[loc]:
+                                            rbw_outer.add(loc)
+                                for loc in dep_locs:
+                                    all_store_deps |= mem_def[loc]
+                                vid += 1
+                                mem_val[dst_loc] = -vid
+                                mem_def[dst_loc] = pid_bit
+                                mem_slot[dst_loc] = dst_vs
+                                non_noop += 1
+                                continue
+                        else:
+                            _, cc_g, rd_locs, wr_rd_locs, dep_locs, sts_t = fs_t
+                            ok_fast = True
+                            for g in cc_g:
+                                if g < n_cuni and c_uni[g] >= 0:
+                                    ok_fast = False
+                                    break
+                            if ok_fast:
+                                for loc in rd_locs:
+                                    if mem_val[loc] >= 0:
+                                        ok_fast = False
+                                        break
+                            if ok_fast:
+                                if in_outer and wr_rd_locs:
+                                    for loc in wr_rd_locs:
+                                        if not mem_def[loc]:
+                                            rbw_outer.add(loc)
+                                for loc in dep_locs:
+                                    all_store_deps |= mem_def[loc]
+                                for sk, loc, vs, p0 in sts_t:
+                                    if sk == 0:
+                                        vid += 1
+                                        mem_val[loc] = -vid
+                                        mem_def[loc] = pid_bit
+                                        mem_slot[loc] = vs
+                                        non_noop += 1
+                                    elif sk == 1:
+                                        val = mem_val[p0]
+                                        if not (mem_slot[loc] == vs and mem_val[loc] == val):
+                                            mem_val[loc] = val
+                                            mem_def[loc] = pid_bit
+                                            mem_slot[loc] = vs
+                                            non_noop += 1
+                                    else:
+                                        if not (mem_slot[loc] == vs and mem_val[loc] == p0):
+                                            mem_val[loc] = p0
+                                            mem_def[loc] = pid_bit
+                                            mem_slot[loc] = vs
+                                            non_noop += 1
+                                continue
                     for u in cu:
                         uk = u[0]
                         if uk == "ld":
@@ -823,10 +1082,6 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                             loc = lb + t if iv else lb
                             v = mem_val[loc]
                             d = mem_def[loc]
-                            if v is None:
-                                vid += 1
-                                v = -vid
-                                mem_val[loc] = v
                             if in_outer and not d and is_written[loc]:
                                 rbw_outer.add(loc)
                             if nar:
@@ -921,10 +1176,6 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                                 sloc = pb + st_t
                                                 sv = mem_val[sloc]
                                                 sd = mem_def[sloc]
-                                                if sv is None:
-                                                    vid += 1
-                                                    sv = -vid
-                                                    mem_val[sloc] = sv
                                                 if in_outer and not sd and is_written[sloc]:
                                                     rbw_outer.add(sloc)
                                                 if sd:
@@ -949,9 +1200,6 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                         if pk == 2:
                                             for st_t in range(psz):
                                                 sloc = pb + st_t
-                                                if mem_val[sloc] is None:
-                                                    vid += 1
-                                                    mem_val[sloc] = -vid
                                                 sd = mem_def[sloc]
                                                 if in_outer and not sd and is_written[sloc]:
                                                     rbw_outer.add(sloc)
@@ -965,10 +1213,6 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                     sloc = s_base + t
                                     v = mem_val[sloc]
                                     d = mem_def[sloc]
-                                    if v is None:
-                                        vid += 1
-                                        v = -vid
-                                        mem_val[sloc] = v
                                     if in_outer and not d and is_written[sloc]:
                                         rbw_outer.add(sloc)
                                     Sv[sl] = v
@@ -979,9 +1223,6 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                     hi_t = ((t + 1) * LANES_ + sh - 1) // LANES_
                                     for tt in range(max(0, lo_t), min(s_sz, hi_t + 1)):
                                         sloc = s_base + tt
-                                        if mem_val[sloc] is None:
-                                            vid += 1
-                                            mem_val[sloc] = -vid
                                         d = mem_def[sloc]
                                         if in_outer and not d and is_written[sloc]:
                                             rbw_outer.add(sloc)
@@ -991,9 +1232,6 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                         if pk == 2:
                                             for st_t in range(psz):
                                                 sloc = pb + st_t
-                                                if mem_val[sloc] is None:
-                                                    vid += 1
-                                                    mem_val[sloc] = -vid
                                                 sd = mem_def[sloc]
                                                 if in_outer and not sd and is_written[sloc]:
                                                     rbw_outer.add(sloc)
@@ -1032,10 +1270,6 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                             _, sl, lb = u
                             v = mem_val[lb]
                             d = mem_def[lb]
-                            if v is None:
-                                vid += 1
-                                v = -vid
-                                mem_val[lb] = v
                             if in_outer and not d and is_written[lb]:
                                 rbw_outer.add(lb)
                             if v >= 0:
@@ -1055,10 +1289,6 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                 sloc = lb + tt if iv else lb
                                 v = mem_val[sloc]
                                 d = mem_def[sloc]
-                                if v is None:
-                                    vid += 1
-                                    v = -vid
-                                    mem_val[sloc] = v
                                 if in_outer and not d and is_written[sloc]:
                                     rbw_outer.add(sloc)
                                 if d:
@@ -1088,8 +1318,7 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                         if nar:
                             vid += 1
                             val = -vid
-                        cur_v = mem_val[loc]
-                        if not (cur_v is not None and not nar and mem_slot[loc] == vs and val == cur_v and val < FOLD_BIT):
+                        if not (not nar and mem_slot[loc] == vs and val == mem_val[loc] and val < FOLD_BIT):
                             non_noop += 1
                             # Update mem immediately so subsequent blocks in the same seg see it
                             mem_val[loc] = val
@@ -1152,7 +1381,7 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
     return masks
 
 
-def analyze_deadpass(m, cores, consts, arena, home, skip_mir=(), skip_gtile=(), tab_stream=True, dense_mids=None, dense_gather_j=()):
+def analyze_deadpass(m, cores, consts, arena, home, skip_mir=(), skip_gtile=(), tab_stream=True, dense_mids=None, dense_gather_j=(), comp=None, core_cache=None, cache_lock=None):
     """Run exact whole-pass live-tile analysis for every core in `cores`.
 
     Returns:
@@ -1162,7 +1391,8 @@ def analyze_deadpass(m, cores, consts, arena, home, skip_mir=(), skip_gtile=(), 
                 has a dead tile in [t0, t1)
       ranges: dict j -> (t0, t1)
     """
-    comp = _compile_mir(m, set(skip_mir), set(skip_gtile), tab_stream)
+    if comp is None:
+        comp = _compile_mir(m, set(skip_mir), set(skip_gtile), tab_stream)
     dense_gather_j = set(dense_gather_j)
     P = len(cores)
     gather_mids = comp["gather_mids"]
@@ -1186,9 +1416,14 @@ def analyze_deadpass(m, cores, consts, arena, home, skip_mir=(), skip_gtile=(), 
         const_uni = np.full((P, m.cpages), -1, np.int64) if m.cpages else np.zeros((P, 0), np.int64)
         const_key_arr = np.zeros((P, 0), np.int64)
 
-    # Pre-identify read-only candidate locations and scan only those pages
-    ro_l1 = [i for i in range(ntiles) if i not in written_all]
-    ro_hm = [i for i in range(m.hpages) if (ntiles + i) not in written_all]
+    # Pre-identify read-only candidate locations actually read by _analyze_core
+    read_locs = comp.get("read_locs")
+    if read_locs is not None:
+        ro_l1 = [i for i in range(ntiles) if i not in written_all and i in read_locs]
+        ro_hm = [i for i in range(m.hpages) if (ntiles + i) not in written_all and (ntiles + i) in read_locs]
+    else:
+        ro_l1 = [i for i in range(ntiles) if i not in written_all]
+        ro_hm = [i for i in range(m.hpages) if (ntiles + i) not in written_all]
     ro_l1_uni = _uniform_pages(arena, ro_l1) if ro_l1 else np.zeros((P, 0), np.int64)
     ro_hm_uni = _uniform_pages(home, ro_hm) if ro_hm else np.zeros((P, 0), np.int64)
 
@@ -1229,7 +1464,8 @@ def analyze_deadpass(m, cores, consts, arena, home, skip_mir=(), skip_gtile=(), 
     arena_u32 = arena.view(np.uint32)
     per_core_masks = []
     any_dead = np.zeros(len(eligible_j), bool)
-    core_cache = {}
+    if core_cache is None:
+        core_cache = {}
     for r in range(P):
         ro_r = {}
         au_r = ro_l1_uni[r]
@@ -1253,11 +1489,19 @@ def analyze_deadpass(m, cores, consts, arena, home, skip_mir=(), skip_gtile=(), 
             map_sigs[r].tobytes() if map_sigs is not None else b"",
             frozenset(dm_r) if dm_r else None,
         )
-        ms = core_cache.get(ckey)
+        if cache_lock is not None:
+            with cache_lock:
+                ms = core_cache.get(ckey)
+        else:
+            ms = core_cache.get(ckey)
         if ms is None:
             mc_r = {mid: (lc[r].tolist(), hc[r].tolist(), zc[r].tolist()) for mid, (lc, hc, zc) in map_counts.items()}
             ms = _analyze_core(comp, const_uni[r], ro_r, mc_r, dm_r, dense_gather_j)
-            core_cache[ckey] = ms
+            if cache_lock is not None:
+                with cache_lock:
+                    core_cache[ckey] = ms
+            else:
+                core_cache[ckey] = ms
         else:
             ms = dict(ms)
         per_core_masks.append(ms)

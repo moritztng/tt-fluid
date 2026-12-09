@@ -15,7 +15,6 @@ import functools
 import os
 
 import numpy as np
-import scipy.sparse as sp
 
 COARSE_DEG = 8
 
@@ -69,6 +68,7 @@ def aggregate(A, part=None, theta=None):
         keep &= np.abs(A.data) >= theta * np.sqrt(dg[rows] * dg[ix])
     if part is not None:
         keep &= part[ix] == np.repeat(part, np.diff(ip))
+    import scipy.sparse as sp
     G = sp.csr_matrix((np.ones(keep.sum()), (np.repeat(np.arange(n), np.diff(ip))[keep], ix[keep])), shape=(n, n))
     ip, ix = G.indptr, G.indices
     agg = np.full(n, -1, np.int64)
@@ -118,6 +118,7 @@ def layers(G, source, own=None):
     G = G.tocsr()
     nl = G.shape[0]
     if own is not None and not own.all():
+        import scipy.sparse as sp
         G = (sp.diags(own.astype(float)) @ G).tocsr()
         G.eliminate_zeros()
     G.sort_indices()                                     # (a product's indices come unsorted: the layers follow column order)
@@ -187,6 +188,7 @@ class Level:
         own = _own(part, n)
         self.own_c = own_c = np.zeros(nc, bool)          # coarse rows this process owns (an aggregate never spans cores)
         own_c[agg[own]] = True
+        import scipy.sparse as sp
         T = sp.csr_matrix((np.ones(n), (np.arange(n), agg)), shape=(n, nc))
         # members (nc, m) padded with the aggregate's first member and weight 0: restriction = (Mw * s[M]).sum(1)
         order = np.argsort(agg, kind="stable")
@@ -484,6 +486,7 @@ def chip_local(A, chip, nbr=None, mask=None):
     Dirichlet-like edge, so it stays SPD); the ELL mask with those slots off."""
     A = A.tocoo()
     k = chip[A.row] == chip[A.col]
+    import scipy.sparse as sp
     A = sp.csr_matrix((A.data[k], (A.row[k], A.col[k])), shape=A.shape)
     if nbr is not None:
         mask = (nbr != np.arange(len(nbr))[:, None] if mask is None else np.asarray(mask, bool)) & (chip[nbr] == chip[:, None])
