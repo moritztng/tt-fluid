@@ -721,8 +721,21 @@ def _compile_mir(m, skip_mir, skip_gtile, tab_stream):
                                 (sk, lb + t if iv else lb, vs, (p0 + t if p1 else p0) if sk == 1 else p0)
                                 for sk, lb, iv, vs, p0, p1 in f_sts
                             )
-                            if not cc_g and len(sts_t) == 1 and sts_t[0][0] == 0:
-                                fs_t = (1, rd_locs, wr_rd_locs, dep_locs, sts_t[0][1], sts_t[0][2])
+                            if not cc_g and len(sts_t) == 1:
+                                sk0, dst0, vs0, p00 = sts_t[0]
+                                if sk0 == 0 and len(rd_locs) == 1 and len(dep_locs) == 1 and dep_locs[0] == rd_locs[0]:
+                                    fs_t = (3, rd_locs[0], rd_locs[0] in written_all, dst0, vs0)
+                                elif sk0 == 0 and len(rd_locs) == 2 and len(dep_locs) == 2:
+                                    r0, r1 = rd_locs
+                                    fs_t = (4, r0, r1, r0 in written_all, r1 in written_all, dst0, vs0)
+                                elif sk0 == 1 and len(rd_locs) == 1 and p00 == rd_locs[0]:
+                                    fs_t = (5, rd_locs[0], rd_locs[0] in written_all, dst0, vs0)
+                                elif sk0 == 2 and not rd_locs:
+                                    fs_t = (6, p00, dst0, vs0)
+                                elif sk0 == 0:
+                                    fs_t = (1, rd_locs, wr_rd_locs, dep_locs, dst0, vs0)
+                                else:
+                                    fs_t = (2, cc_g, rd_locs, wr_rd_locs, dep_locs, sts_t)
                             else:
                                 fs_t = (2, cc_g, rd_locs, wr_rd_locs, dep_locs, sts_t)
                     bt.append((cu, cs, fs_t))
@@ -1015,7 +1028,60 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                 non_noop = 0
                 for cu, cs, fs_t in blks_t:
                     if fs_t is not None:
-                        if fs_t[0] == 1:
+                        fk = fs_t[0]
+                        if fk == 4:
+                            _, r0, r1, w0, w1, dst_loc, dst_vs = fs_t
+                            if mem_val[r0] < 0 and mem_val[r1] < 0:
+                                d0 = mem_def[r0]
+                                d1 = mem_def[r1]
+                                if in_outer:
+                                    if w0 and not d0:
+                                        rbw_outer.add(r0)
+                                    if w1 and not d1:
+                                        rbw_outer.add(r1)
+                                all_store_deps |= d0 | d1
+                                vid += 1
+                                mem_val[dst_loc] = -vid
+                                mem_def[dst_loc] = pid_bit
+                                mem_slot[dst_loc] = dst_vs
+                                non_noop += 1
+                                continue
+                        elif fk == 3:
+                            _, r0, w0, dst_loc, dst_vs = fs_t
+                            if mem_val[r0] < 0:
+                                d0 = mem_def[r0]
+                                if in_outer and w0 and not d0:
+                                    rbw_outer.add(r0)
+                                all_store_deps |= d0
+                                vid += 1
+                                mem_val[dst_loc] = -vid
+                                mem_def[dst_loc] = pid_bit
+                                mem_slot[dst_loc] = dst_vs
+                                non_noop += 1
+                                continue
+                        elif fk == 5:
+                            _, r0, w0, dst_loc, dst_vs = fs_t
+                            v0 = mem_val[r0]
+                            if v0 < 0:
+                                d0 = mem_def[r0]
+                                if in_outer and w0 and not d0:
+                                    rbw_outer.add(r0)
+                                all_store_deps |= d0
+                                if not (mem_slot[dst_loc] == dst_vs and mem_val[dst_loc] == v0):
+                                    mem_val[dst_loc] = v0
+                                    mem_def[dst_loc] = pid_bit
+                                    mem_slot[dst_loc] = dst_vs
+                                    non_noop += 1
+                                continue
+                        elif fk == 6:
+                            _, bits0, dst_loc, dst_vs = fs_t
+                            if not (mem_slot[dst_loc] == dst_vs and mem_val[dst_loc] == bits0):
+                                mem_val[dst_loc] = bits0
+                                mem_def[dst_loc] = pid_bit
+                                mem_slot[dst_loc] = dst_vs
+                                non_noop += 1
+                            continue
+                        elif fk == 1:
                             _, rd_locs, wr_rd_locs, dep_locs, dst_loc, dst_vs = fs_t
                             ok_fast = True
                             for loc in rd_locs:
