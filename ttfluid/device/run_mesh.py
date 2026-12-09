@@ -1118,10 +1118,17 @@ HPG = max(m.hpages, 1)
 hmax = max(mp.hmax, 1)
 H = a.hist
 code = {k: pad16(getattr(E, k)) for k in "cbn"}
+BWIN = 2048 if (m.ndram and ttfluid.resident.encode.WIDE and code["b"].shape[1] > 2048) else 0
+BMAX = 256 if BWIN else 0
+if BWIN:
+    code["b"] = np.concatenate([code["b"], np.zeros((1, BWIN), np.uint32)], 1)
 if a.nwin:   # a window read past the end stays inside
     code["n"] = np.concatenate([code["n"], np.zeros((1, a.nwin), np.uint32)], 1)
 cbytes, bbytes, nbytes = (code[k].shape[1] * 4 for k in "cbn")
 tbytes = 4 * (L if IMG is not None else pad16(tabarr).shape[1])   # the table width, gateway words included
+bfull = bbytes
+if BWIN:
+    bbytes = min(bbytes, BWIN * 4)     # cb_bcode holds the window; BRISC loads the first one
 nfull = nbytes
 if a.nwin:
     nbytes = min(nbytes, a.nwin * 4)   # cb_ncode holds the window; BRISC loads the first one
@@ -1187,8 +1194,10 @@ need_mb = bool(a.bpatch or a.bgts or a.tgts or (dshare and (dshare[1] or dshare[
 need_tmb = bool(a.tgts or (dshare and dshare[2]) or (pshare and pshare[2]) or has_dmp)
 GW_PLANS = int(info.get("gw_plans", 1))
 MGW = int(info.get("mgw", 1))
-# + the B-patch mailbox (vm_brisc.cpp), the T-gather one before it (vm_compute.cpp) and the 64-B D-gather mailbox
-SYNCB = -(-(E0 + 1600 + 16 * MGW + (256 if need_mb else 0) + (256 if need_tmb else 0) + (64 if has_dmp else 0)) // 64) * 64
+# + the B-patch mailbox (vm_brisc.cpp), the T-gather one before it (vm_compute.cpp), the 64-B D-gather mailbox and the B_SINK dirty log
+GLOG_N = 128 if (need_mb and m.ndram) else 0
+_mesh_pad = (1600 + 16 * MGW) if K > 1 else 0
+SYNCB = -(-(E0 + _mesh_pad + (256 if need_mb else 0) + (256 if need_tmb else 0) + (64 if has_dmp else 0) + 4 * GLOG_N) // 64) * 64
 
 
 def cbd(i, pages, page, fmt=ttnn.uint32):
@@ -1230,7 +1239,7 @@ if a.gcache < 0:   # at T 39 a 6-tile cache re-read each U-solve source ~30 time
         _base = sum(c.total_size for c in cbs) - RING * (4096 + DA + 4096)
         _step = 4096 + DA + 4096
         _max_r = min(8, (L1_CB - _base - (_min_gc * 4096 if _min_gc else 64)) // _step)
-        if _max_r > RING:
+        if _max_r > RING and not (ttfluid.resident.encode.WIDE and a.gcache > 0):
             RING = RING_IN = RING_OUT = _max_r
             a.ring = RING
             for _ci, _c in enumerate(cbs):
@@ -1246,9 +1255,9 @@ if a.gcache < 0:   # at T 39 a 6-tile cache re-read each U-solve source ~30 time
                 if _c.format_descriptors and _c.format_descriptors[0].buffer_index == CB_RS and _c.total_size > 4096:
                     cbs[_ci] = cbd(CB_RS, 1, 4096)
                     _base -= _c.total_size - 4096
-            # On WIDE with tight L1 headroom, trade CB_OUT (double-buffered RING_OUT=2) to keep GC_DM (gcache >= T) and deeper CB_IN.
-            _ro = 2
-            _ri = min(8, (L1_CB - _base - m.T * 4096 - _ro * 4096) // (4096 + DA))
+            # On WIDE, keep GC_DM (gcache >= T) and grow CB_IN up to 12 (TID_GC = RING + 3 <= 15); widen CB_OUT to 4 when L1 permits.
+            _ro = 4 if (L1_CB - _base - m.T * 4096 - 12 * (4096 + DA)) >= 4 * 4096 else 2
+            _ri = min(12, (L1_CB - _base - m.T * 4096 - _ro * 4096) // (4096 + DA))
             if (_ri > RING_IN or (a.gcache < m.T and _ri >= 2)):
                 RING_IN, RING_OUT = _ri, _ro
                 RING = RING_IN
@@ -1327,6 +1336,7 @@ defs = [("CFD_PROF", "1")] * a.prof + [("CFD_STOP", str(a.stop))] * bool(a.stop)
        ([("CFD_TABSTREAM", str(CB_TS))] if a.tabstream else []) + ([("CFD_WIDE", "1")] if ttfluid.resident.encode.WIDE else []) + ([("CFD_BSCAL", "1")] if a.bscal else []) + ([("CFD_OS", str(a.os))] if a.os else []) + \
        ([("CFD_KFOLD", str(m.kfold_tile))] if getattr(m, "kfold_tile", None) is not None else []) + \
        ([("CFD_DPT", str(m.dp_tile))] if getattr(m, "dp_tile", None) is not None else []) + \
+       ([("CFD_GLOG", str(GLOG_N))] if GLOG_N else []) + \
        ([("CFD_DUMP_TILES", str(dump_tiles))] if dump_tiles != nv else [])
 
 
@@ -1408,7 +1418,7 @@ def kd(src, ct, cfg, rt=None, crt=None, rng=None):
 acc = []
 for t in (t_arena, t_c, t_b, t_n, t_tab, t_const, t_hist, t_out, t_home):
     acc += ttnn.TensorAccessorArgs(t).get_compile_time_args()
-acc += [CB_OUT, CB_BS, m.T, m.hpages, RING_OUT, a.page, CB_XR, CB_SH, SHS, CB_FH, 0, 0, bbytes]   # BWIN 0: the whole b stream
+acc += [CB_OUT, CB_BS, m.T, m.hpages, RING_OUT, a.page, CB_XR, CB_SH, SHS, CB_FH, BWIN, BMAX, bfull]
 nacc = [a.page, CB_CC]
 for t in (t_const, t_home, t_c):
     nacc += ttnn.TensorAccessorArgs(t).get_compile_time_args()
