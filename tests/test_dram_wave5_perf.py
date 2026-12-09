@@ -16,11 +16,13 @@ def test_vm_brisc_b_sink_gcache_dirty_log_guarded_by_bmbox():
     assert "constexpr uint32_t GDMB = SYNCB / 4 - 144;" in src
     assert "constexpr uint32_t G_VER = GDMB + 3;" in src
     assert "constexpr uint32_t glog_idx[4] = {GDMB + 7, GDMB + 11, GDMB + 14, GDMB + 15};" in src
-    assert "S[glog_idx[gver & 3u]] = dsc[j] & 0x3ffffffu;" in src
+    assert "const uint32_t v = dsc[j] & 0x3ffffffu;" in src
+    assert "S[GLOG + (gver & (GLOG_N - 1u))] = v;" in src
+    assert "S[glog_idx[gver & 3u]] = v;" in src
     assert "S[G_VER] = gver;" in src
     # Guarded by CFD_BMBOX so non-BMBOX SRAM builds compile cleanly
     i = src.index("S[glog_idx[gver & 3u]]")
-    assert "#if defined(CFD_BMBOX)" in src[max(0, i - 200):i]
+    assert "#if defined(CFD_BMBOX)" in src[max(0, i - 300):i]
 
 
 def test_vm_ncrisc_persistent_gcache_gsync_and_sram_fallback():
