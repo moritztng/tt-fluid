@@ -1066,50 +1066,59 @@ def pull_gather(code, space, max_ops=16):
     return [ins for blk in out_blocks for ins in blk], npull[0]
 
 
+_PURE_SET = frozenset(PURE)
+
+
 def _ir_live_outs_bits(code, strong=False):
     """Integer-bitmask equivalent of analysis.live_outs(code, strong=strong).
     Returns (reg_list, reg_id, ud, live_out_bits_in_reverse_order_generator_or_list)
     Specifically returns (reg_list, reg_id, ud, lout) where lout[i] is the live-out bitmask after code[i]."""
     n = len(code)
     labels = {ins[1]: i for i, ins in enumerate(code) if ins[0] == "label"}
-    succ = []
+    succ = [None] * n
     for i, ins in enumerate(code):
         op = ins[0]
         if op == "jump":
-            succ.append((labels[ins[1]],))
+            succ[i] = (labels[ins[1]],)
         elif op == "jumpif":
-            succ.append((i + 1, labels[ins[2]]) if i + 1 < n else (labels[ins[2]],))
+            succ[i] = (i + 1, labels[ins[2]]) if i + 1 < n else (labels[ins[2]],)
         else:
-            succ.append((i + 1,) if i + 1 < n else ())
-    pure_set = set(PURE)
-    pure = [strong and ins[0] in pure_set for ins in code]
+            succ[i] = (i + 1,) if i + 1 < n else ()
+    pure_set = _PURE_SET
+    pure = [ins[0] in pure_set for ins in code] if strong else None
     ud = [_uses_defs(ins) for ins in code]
     reg_id = {}
+    reg_bit = {}
     reg_list = []
     um = [0] * n
     dm = [0] * n
     d0_bit = [0] * n
+    get_bit = reg_bit.get
     for i, (u, d) in enumerate(ud):
         mu = 0
         for r in u:
-            ri = reg_id.get(r)
-            if ri is None:
+            rb = get_bit(r)
+            if rb is None:
                 ri = len(reg_list)
+                rb = 1 << ri
                 reg_id[r] = ri
+                reg_bit[r] = rb
                 reg_list.append(r)
-            mu |= 1 << ri
+            mu |= rb
         md = 0
         for r in d:
-            ri = reg_id.get(r)
-            if ri is None:
+            rb = get_bit(r)
+            if rb is None:
                 ri = len(reg_list)
+                rb = 1 << ri
                 reg_id[r] = ri
+                reg_bit[r] = rb
                 reg_list.append(r)
-            md |= 1 << ri
+            md |= rb
         um[i] = mu
         dm[i] = md
         if d:
-            d0_bit[i] = 1 << reg_id[d[0]]
+            d0_bit[i] = reg_bit[d[0]]
     tin = {s: 0 for i, ss in enumerate(succ) for s in ss if s != i + 1}
     if not strong and n:
         # Block-level fixed point: collapse straight-line runs into (use, def) summaries
@@ -1145,7 +1154,7 @@ def _ir_live_outs_bits(code, strong=False):
                 break
         for s in tin:
             tin[s] = b_in[b_idx[s]]
-    else:
+    elif n:
         while True:
             changed = False
             nxt = 0
@@ -1157,9 +1166,7 @@ def _ir_live_outs_bits(code, strong=False):
                 elif not sc:
                     out = 0
                 else:
-                    out = 0
-                    for s in sc:
-                        out |= nxt if s == i + 1 else tin[s]
+                    out = (nxt if sc[0] == i + 1 else tin[sc[0]]) | (nxt if sc[1] == i + 1 else tin[sc[1]])
                 inn = out if (pure[i] and not (out & d0_bit[i])) else ((out & ~dm[i]) | um[i])
                 if i in tin and inn != tin[i]:
                     tin[i] = inn
@@ -1169,19 +1176,30 @@ def _ir_live_outs_bits(code, strong=False):
                 break
     lout = [0] * n
     nxt = 0
-    for i in range(n - 1, -1, -1):
-        sc = succ[i]
-        if len(sc) == 1:
-            s0 = sc[0]
-            out = nxt if s0 == i + 1 else tin[s0]
-        elif not sc:
-            out = 0
-        else:
-            out = 0
-            for s in sc:
-                out |= nxt if s == i + 1 else tin[s]
-        lout[i] = out
-        nxt = out if (pure[i] and not (out & d0_bit[i])) else ((out & ~dm[i]) | um[i])
+    if strong:
+        for i in range(n - 1, -1, -1):
+            sc = succ[i]
+            if len(sc) == 1:
+                s0 = sc[0]
+                out = nxt if s0 == i + 1 else tin[s0]
+            elif not sc:
+                out = 0
+            else:
+                out = (nxt if sc[0] == i + 1 else tin[sc[0]]) | (nxt if sc[1] == i + 1 else tin[sc[1]])
+            lout[i] = out
+            nxt = out if (pure[i] and not (out & d0_bit[i])) else ((out & ~dm[i]) | um[i])
+    else:
+        for i in range(n - 1, -1, -1):
+            sc = succ[i]
+            if len(sc) == 1:
+                s0 = sc[0]
+                out = nxt if s0 == i + 1 else tin[s0]
+            elif not sc:
+                out = 0
+            else:
+                out = (nxt if sc[0] == i + 1 else tin[sc[0]]) | (nxt if sc[1] == i + 1 else tin[sc[1]])
+            lout[i] = out
+            nxt = (out & ~dm[i]) | um[i]
     return reg_list, reg_id, ud, lout
 
 
@@ -1427,7 +1445,21 @@ class Maps:
             plist = rem_pairs.get(name)
             if not plist:
                 return [np.zeros(0, np.int64) for _ in range(P)]
-            u = np.unique(np.concatenate(plist))
+            arr = plist[0] if len(plist) == 1 else np.concatenate(plist)
+            if pool is not None and len(arr) >= 65536 and P >= 8:
+                nw_u = min(workers, 4)
+                step = -(-P // nw_u)
+                lo_keys = [np.int64(b * step) << 32 for b in range(nw_u)]
+                hi_keys = [np.int64(min((b + 1) * step, P)) << 32 for b in range(nw_u)]
+
+                def _uniq_bucket(b):
+                    sub = arr[(arr >= lo_keys[b]) & (arr < hi_keys[b])]
+                    return np.unique(sub) if len(sub) else np.empty(0, np.int64)
+
+                parts = list(pool.map(_uniq_bucket, range(nw_u)))
+                u = np.concatenate(parts) if len(parts) > 1 else parts[0]
+            else:
+                u = np.unique(arr)
             owners = (u >> 32).astype(np.int32)
             srcs = (u & 0xFFFFFFFF).astype(np.int64)
             sp = np.searchsorted(owners, np.arange(P + 1))
@@ -1645,14 +1677,27 @@ class _Fuser:
 
     def used_after(self, r, k):
         """r's current value is read after position k (in the run, before r is redefined, or after the run)."""
-        nd = self.defpos.get(r, [])
-        j = bisect.bisect_right(nd, k)
-        next_def = nd[j] if j < len(nd) else len(self.run)
-        u = self.uses.get(r, [])
-        i = bisect.bisect_right(u, k)
-        if i < len(u) and u[i] <= next_def:
-            return True
-        return next_def == len(self.run) and r in self.live_after
+        nrun = len(self.run)
+        nd = self.defpos.get(r)
+        if not nd:
+            next_def = nrun
+        elif len(nd) == 1:
+            d0 = nd[0]
+            next_def = d0 if k < d0 else nrun
+        else:
+            j = bisect.bisect_right(nd, k)
+            next_def = nd[j] if j < len(nd) else nrun
+        u = self.uses.get(r)
+        if u:
+            if len(u) == 1:
+                u0 = u[0]
+                if k < u0 <= next_def:
+                    return True
+            else:
+                i = bisect.bisect_right(u, k)
+                if i < len(u) and u[i] <= next_def:
+                    return True
+        return next_def == nrun and r in self.live_after
 
     def _end(self, k):
         for s, r in enumerate(self.slot):
@@ -2639,20 +2684,40 @@ class Machine:
         """Tile-loop count of a block or of a fused segment's blocks: every vector it touches has the same tile count."""
         # a stacked register read by a block that writes no stacked register (bsum, L1 or DRAM loads) is read a
         # block at a time: it loops over its base's tiles. An elementwise op on stacked registers loops over all of it.
-        sto = lambda x: any(isinstance(r, int) and self.space[r].stack for _, r in x[2])
-        stk = lambda x, u: u[0] in ("lds", "ldr") and u[2] is not None and isinstance(u[2], int) and \
-            self.space[u[2]].stack and not sto(x)
-        regs = [u[2] for x in blks for u in x[1] if u[0] in ("ld", "lds", "rvf") and not stk(x, u)]
-        regs += [r for x in blks for _, r in x[2]]
-        regs += [u[2] for x in blks for u in x[1] if u[0] == "ldr" and u[2] is not None and not stk(x, u)]  # patch sources
-        ts = {self.size(r) for r in regs if r != "__anchor__" and self.is_vec(r)}
-        # a vector the run keeps in a one-tile scratch register still counts with its own extent: a short ELL slot
-        # whose gather destination went to scratch (a reader-built page under pseg) would otherwise loop over the
-        # tiles of its source and coefficient, T instead of L_k, building and multiplying pages of zeros
-        st = getattr(self, "stiles", {})
-        ts |= {st[r] for r in regs if r in st}
-        ts |= {self.Ts[b.name] if b.name in self.lay.wide else 1
-               for b in (self.space[u[2]].stack[0] for x in blks for u in x[1] if stk(x, u))}
+        space = self.space
+        wide = self.lay.wide
+        ext = self.ext
+        Ts = self.Ts
+        st = getattr(self, "stiles", None)
+        ts = set()
+        add_ts = ts.add
+        for x in blks:
+            has_sto = False
+            for _, r in x[2]:
+                if type(r) is int:
+                    sp = space[r]
+                    if sp.stack:
+                        has_sto = True
+                    if sp.name in wide:
+                        add_ts(max(1, ext[r]) if r in ext else Ts[sp.name])
+                if st and r in st:
+                    add_ts(st[r])
+            for u in x[1]:
+                u0 = u[0]
+                if u0 == "ld" or u0 == "lds" or u0 == "rvf" or u0 == "ldr":
+                    r = u[2]
+                    if r is None or r == "__anchor__":
+                        continue
+                    if type(r) is int:
+                        sp = space[r]
+                        if not has_sto and (u0 == "lds" or u0 == "ldr") and sp.stack:
+                            bn = sp.stack[0].name
+                            add_ts(Ts[bn] if bn in wide else 1)
+                            continue
+                        if sp.name in wide:
+                            add_ts(max(1, ext[r]) if r in ext else Ts[sp.name])
+                    if st and r in st:
+                        add_ts(st[r])
         if self.sliced and ts:      # a block runs over its narrowest vector; wider ones are read at their first tiles
             return min(ts)
         assert len(ts) <= 1, f"a block mixes vectors of {sorted(ts)} tiles"
@@ -4304,53 +4369,59 @@ class Machine:
         for r in vec_set:
             vec_mask |= 1 << reg_id[r]
         isv = vec_set.__contains__
-        # a use weighs the passes its loops typically make: the trace's hint per loop (a pressure solve runs hundreds,
-        # a smoother a few), 10 for a loop without one; this picks what lives in L1 and never changes results
-        labels = {ins[1]: i for i, ins in enumerate(mir) if ins[0] == "label"}
-        trips = getattr(self.prog, "trips", {})
-        passes = np.ones(len(mir))
-        depth = np.zeros(len(mir), dtype=int)
-        for j, ins in enumerate(mir):
-            if ins[0] in ("jump", "jumpif") and labels[ins[-1]] < j:
-                passes[labels[ins[-1]]:j + 1] *= trips.get(ins[-1], 10)
-                depth[labels[ins[-1]]:j + 1] += 1
-        gmult = 10 if _multi() else 1
-        rweight = Counter()
-        for j, ins in enumerate(mir):
-            op = ins[0]
-            pj = passes[j]
-            if op == "blk" or op == "seg":
-                for b in ((ins,) if op == "blk" else ins[1]):
-                    for u in b[1]:
-                        u0 = u[0]
-                        if u0 == "ld" or u0 == "lds":
-                            r = u[2]
+        wkey = (id(adj_b), id(reg_id), len(mir))
+        wcache = getattr(self, "_wplace_wcache", None)
+        if wcache is not None and wcache[0] == wkey:
+            passes, depth, rweight, nread, wr, inplace = wcache[1]
+        else:
+            # a use weighs the passes its loops typically make: the trace's hint per loop (a pressure solve runs hundreds,
+            # a smoother a few), 10 for a loop without one; this picks what lives in L1 and never changes results
+            labels = {ins[1]: i for i, ins in enumerate(mir) if ins[0] == "label"}
+            trips = getattr(self.prog, "trips", {})
+            passes = np.ones(len(mir))
+            depth = np.zeros(len(mir), dtype=int)
+            for j, ins in enumerate(mir):
+                if ins[0] in ("jump", "jumpif") and labels[ins[-1]] < j:
+                    passes[labels[ins[-1]]:j + 1] *= trips.get(ins[-1], 10)
+                    depth[labels[ins[-1]]:j + 1] += 1
+            gmult = 10 if _multi() else 1
+            rweight = Counter()
+            for j, ins in enumerate(mir):
+                op = ins[0]
+                pj = passes[j]
+                if op == "blk" or op == "seg":
+                    for b in ((ins,) if op == "blk" else ins[1]):
+                        for u in b[1]:
+                            u0 = u[0]
+                            if u0 == "ld" or u0 == "lds":
+                                r = u[2]
+                                if r in vec_set:
+                                    rweight[r] += pj
+                            elif u0 == "ldr":
+                                r = u[2]
+                                if r in vec_set:
+                                    rweight[r] += gmult * pj
+                                for y, _ in u[5]:
+                                    if y in vec_set:
+                                        rweight[y] += gmult * pj
+                        for _, r in b[2]:
                             if r in vec_set:
                                 rweight[r] += pj
-                        elif u0 == "ldr":
-                            r = u[2]
-                            if r in vec_set:
-                                rweight[r] += gmult * pj
-                            for y, _ in u[5]:
-                                if y in vec_set:
-                                    rweight[y] += gmult * pj
-                    for _, r in b[2]:
-                        if r in vec_set:
-                            rweight[r] += pj
-            elif op == "gather":
-                r = ins[1]
-                if r in vec_set:
-                    rweight[r] += pj
-                for x, _ in ins[3]:
-                    if x in vec_set:
-                        rweight[x] += gmult * pj
-            elif op == "halo":
-                r = ins[2]
-                if r in vec_set:
-                    rweight[r] += pj
-        nread = Counter(r for ins in mir for r in set(_mir_uses(ins)))
-        wr = {r for ins in mir if ins[0] != "fetch" for r in _mir_defs(ins)}
-        inplace = {r for r in getattr(self, "fetched_from", {}) if r not in wr and nread[r] <= 1}
+                elif op == "gather":
+                    r = ins[1]
+                    if r in vec_set:
+                        rweight[r] += pj
+                    for x, _ in ins[3]:
+                        if x in vec_set:
+                            rweight[x] += gmult * pj
+                elif op == "halo":
+                    r = ins[2]
+                    if r in vec_set:
+                        rweight[r] += pj
+            nread = Counter(r for ins in mir for r in set(_mir_uses(ins)))
+            wr = {r for ins in mir if ins[0] != "fetch" for r in _mir_defs(ins)}
+            inplace = {r for r in getattr(self, "fetched_from", {}) if r not in wr and nread[r] <= 1}
+            self._wplace_wcache = (wkey, (passes, depth, rweight, nread, wr, inplace))
         first_s = set(first)
         keep_set = set(keep_l1) - first_s
         vslot, col, dcol = {}, {}, {}
@@ -5073,23 +5144,27 @@ class Machine:
             return {}
         first_s = set(first)
         ord_regs = [r for r in regs if r in first_s] + [r for r in regs if r not in first_s]
-        ord_set = set(ord_regs)
-        cocc_b = {}
-        for ins in self.mir:
-            op = ins[0]
-            if op == "blk" or op == "seg":
-                rr = []
-                rm = 0
-                for b in ((ins,) if op == "blk" else ins[1]):
-                    for r in _mir_uses(b) + _mir_defs(b):
-                        if r != "__anchor__" and type(r) is not tuple:
-                            ri = reg_id.get(r)
-                            if ri is not None:
-                                rm |= 1 << ri
-                                if r in ord_set:
+        ckey = (id(self._adj_bits), id(self._reg_id), len(self.mir))
+        ccache = getattr(self, "_cocc_cache", None)
+        if ccache is not None and ccache[0] == ckey:
+            cocc_b = ccache[1]
+        else:
+            cocc_b = {}
+            for ins in self.mir:
+                op = ins[0]
+                if op == "blk" or op == "seg":
+                    rr = []
+                    rm = 0
+                    for b in ((ins,) if op == "blk" else ins[1]):
+                        for r in _mir_uses(b) + _mir_defs(b):
+                            if r != "__anchor__" and type(r) is not tuple:
+                                ri = reg_id.get(r)
+                                if ri is not None:
+                                    rm |= 1 << ri
                                     rr.append(r)
-                for r in rr:
-                    cocc_b[r] = cocc_b.get(r, 0) | rm
+                    for r in rr:
+                        cocc_b[r] = cocc_b.get(r, 0) | rm
+            self._cocc_cache = (ckey, cocc_b)
         FIXED_BIT = 1 << R
         tile_members = [0] * end
         for t in ({phys["__anchor__"]} | {phys[r] for r in self.fold if r in phys}):
@@ -5686,32 +5761,44 @@ class Machine:
 # ---- MIR helpers
 def _mir_uses(ins):
     op = ins[0]
-    if op == "range":
-        return _mir_uses(ins[3])
+    if op == "blk":
+        out = []
+        append = out.append
+        for u in ins[1]:
+            u0 = u[0]
+            if u0 == "ld" or u0 == "rvf" or u0 == "lds":
+                append(u[2])
+            elif u0 == "ldr":
+                if u[2] is not None:
+                    append(u[2])
+                for s, h in u[5]:
+                    append(s)
+                    if h is not None:
+                        append(("H", h))
+        return out
     if op == "seg":       # the values the run reads before writing them
         out, d = [], set()
         for x in ins[1]:
-            out += [r for r in _mir_uses(x) if r not in d]
-            d |= set(_mir_defs(x))
+            for r in _mir_uses(x):
+                if r not in d:
+                    out.append(r)
+            d.update(_mir_defs(x))
         return out
-    if op == "blk":
-        out = []
-        for u in ins[1]:
-            if u[0] in ("ld", "rvf", "lds"):
-                out.append(u[2])
-            elif u[0] == "ldr":
-                out += ([u[2]] if u[2] is not None else []) + [s for s, h in u[5]] + \
-                       [("H", h) for s, h in u[5] if h is not None]
-        return out
+    if op == "range":
+        return _mir_uses(ins[3])
     if op == "gather":
-        return [s for s, h in ins[3]] + [("H", h) for s, h in ins[3] if h is not None]
+        out = [s for s, _ in ins[3]]
+        for _, h in ins[3]:
+            if h is not None:
+                out.append(("H", h))
+        return out
     if op == "halo":
         return [ins[2]]
     if op == "red":
         return [ins[2]]
     if op == "red2":
         return [p for _, p in red_pairs(ins)[0]]
-    if op in ("out",):
+    if op == "out":
         return [ins[2]]
     if op == "jumpif":
         return [ins[1]]
