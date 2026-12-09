@@ -384,7 +384,8 @@ class Encoded:
             n_cores = len(self.cores)
             skip_gtile = {gj + 2 for gj in gt} if need_dp else ()
             _akey = (
-                (self.cores.tobytes(), bool(tab_stream), frozenset(skip), frozenset(dense_gather_j),
+                (getattr(m, "_place_gen", 0), id(m.mir), id(m.phys), m.ntiles, m.hpages, m.cpages,
+                 self.cores.tobytes(), bool(tab_stream), frozenset(skip), frozenset(dense_gather_j),
                  frozenset(skip_gtile), int(self.kfold_broken), int(getattr(m, "deadpass_broken", 0)),
                  need_kf, need_dp)
                 if type(self) is Encoded else None

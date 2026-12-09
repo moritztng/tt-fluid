@@ -1952,6 +1952,10 @@ class Machine:
 
     def place(self, l1_vec, log=lambda *a: None):
         """(Re)do the L1/DRAM placement and the syncs for l1_vec vector slots in L1 (None: all)."""
+        self._place_gen = getattr(self, "_place_gen", 0) + 1
+        for _attr in ("_enc_analysis_cache", "_enc_arena_once"):
+            if hasattr(self, _attr):
+                delattr(self, _attr)
         self._restore(self._pre_place)
         self._place(l1_vec)
         if self.dedup:
