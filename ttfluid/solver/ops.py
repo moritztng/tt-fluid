@@ -310,6 +310,15 @@ class EllOps:
         self.lap_limit = {}       # field name -> coefficient of its `limited corrected` laplacian (None: corrected)
         self.sn_limit = {}        # the same for its snGrad (snGradSchemes)
 
+    @property
+    def _side_pos(self):
+        sp = self.__dict__.get("_side_pos_arr")
+        if sp is None:
+            sp = self.e.side > 0
+            sp.flags.writeable = False
+            self.__dict__["_side_pos_arr"] = sp
+        return sp
+
     @staticmethod
     def krylov(symmetric, elliptic=False):
         """The Krylov method of a solve; elliptic marks a pressure equation (a device program preconditions those
@@ -412,7 +421,7 @@ class EllOps:
             return self._interp_host(np.asarray(x, self.dtype), xb, slice(0, self.e.nCells))
         xo = self.nb(x)
         xs = np.broadcast_to(x[:, None], xo.shape)
-        own = _b(e.side > 0, xo)
+        own = _b(self._side_pos, xo)
         xP, xN = np.where(own, xs, xo), np.where(own, xo, xs)
         f = _b(e.wown, xo) * (xP - xN) + xN
         if internal_only:
@@ -430,7 +439,7 @@ class EllOps:
         values, which costs fp32 every digit where the field is smooth."""
         e = self.e
         if not hasattr(self, "_fdw"):
-            w = np.where(e.boundary, 1.0, np.where(e.side > 0, 1.0 - e.wown, e.wown)) * np.where(e.mask, e.magSf, 0)
+            w = np.where(e.boundary, 1.0, np.where(self._side_pos, 1.0 - e.wown, e.wown)) * np.where(e.mask, e.magSf, 0)
             self._fdw = (w / self.rowsum(np.where(e.mask, e.magSf, 0))[:, None]).astype(self.dtype)
         xo = self.nb(x)
         xs = np.broadcast_to(x[:, None], xo.shape) if not hasattr(x, "space") else x[:, None]
@@ -494,7 +503,74 @@ class EllOps:
     def _host_ghosts(self, x, xb):
         return self.ghosts(self.cells_on(x) if xb is None else xb, x)
 
+    def _flux_host(self, v, vb):
+        """Fused host interp + dot(Sf, .) in parallel chunks, avoiding the (N, S, 3) intermediate."""
+        e = self.e
+        g = self.ghosts(self.cells_on(v) if vb is None else vb, v)
+        n_rows = e.nCells
+        dt = np.result_type(e.Sf, v)
+        out = np.empty((n_rows, e.S), dt)
+        pool = _ops_pool()
+        nw = _ops_workers() if pool is not None else 1
+        step = (n_rows + nw - 1) // nw
+        # Bit-exact fast path when v is all +0.0 (e.g. initial U=0 in _create_phi):
+        # internal faces interpolate to +0.0; dot(Sf, +0.0) is -0.0 iff all 3 Sf components have signbit set.
+        v_zero = (
+            v.ndim == 2 and v.shape[1] == 3 and v.flags.c_contiguous
+            and ((v.dtype == np.float32 and not np.any(v.view(np.uint32)))
+                 or (v.dtype == np.float64 and not np.any(v.view(np.uint64))))
+        )
+        if v_zero:
+            neg0 = dt.type(-0.0)
+            pos0 = dt.type(0.0)
+            def _chunk_z(a, b):
+                sl = slice(a, b)
+                Sf = e.Sf[sl]
+                neg = np.signbit(Sf[..., 0]) & np.signbit(Sf[..., 1]) & np.signbit(Sf[..., 2])
+                o = np.where(neg, neg0, pos0)
+                bd = e.boundary[sl]
+                if bd.any():
+                    gb = g[self.gk[sl][bd]]
+                    sb = Sf[bd]
+                    o[bd] = sb[:, 0] * gb[:, 0] + sb[:, 1] * gb[:, 1] + sb[:, 2] * gb[:, 2]
+                o[~e.mask[sl]] = pos0
+                out[sl] = o
+            if pool is not None:
+                futs = [pool.submit(_chunk_z, a, min(a + step, n_rows)) for a in range(0, n_rows, step)]
+                for fut in futs:
+                    fut.result()
+            else:
+                _chunk_z(0, n_rows)
+            return out
+        sp_arr = self._side_pos
+        def _chunk(a, b):
+            sl = slice(a, b)
+            xs = np.broadcast_to(v[sl, None], self.cnbr[sl].shape + v.shape[1:])
+            own = _b(sp_arr[sl], xs)
+            f = self.nb(v, sl)
+            xN = f.copy()
+            np.copyto(f, xs, where=own)
+            np.copyto(xN, xs, where=~own)
+            f -= xN
+            f *= _b(e.wown[sl], f)
+            f += xN
+            del xN
+            bd = e.boundary[sl]
+            f[bd] = g[self.gk[sl][bd]]
+            f[~e.mask[sl]] = 0
+            Sf = e.Sf[sl]
+            out[sl] = Sf[..., 0] * f[..., 0] + Sf[..., 1] * f[..., 1] + Sf[..., 2] * f[..., 2]
+        if pool is not None:
+            futs = [pool.submit(_chunk, a, min(a + step, n_rows)) for a in range(0, n_rows, step)]
+            for fut in futs:
+                fut.result()
+        else:
+            _chunk(0, n_rows)
+        return out
+
     def flux(self, v, vb):
+        if type(v) is np.ndarray and self.e.nCells >= 65536:
+            return self._flux_host(v, vb)
         return _dot(self.e.Sf, self.interp(v, vb))
 
     def face_scalar(self, i, b):
@@ -529,7 +605,7 @@ class EllOps:
     def scheme_flux(self, phi, field, limiter):
         e, x = self.e, field.internal
         w = (e.side * phi >= 0) if limiter is None else self._limited_wown(field, e.side * phi, limiter)
-        xo, own = self.nb(x), e.side > 0
+        xo, own = self.nb(x), self._side_pos
         xP, xN = np.where(own, x[:, None], xo), np.where(own, xo, x[:, None])
         bv = self.bslots({k: b.value for k, b in field.bc.items()}, x)
         return np.where(e.internal, phi * (w * (xP - xN) + xN), np.where(e.boundary, phi * bv, 0))
@@ -747,54 +823,84 @@ class EllOps:
         return num / _b(self.rowsum(e.magSf), num)
 
     # ---- matrices ------------------------------------------------------------------------------------------------------
+    def _scale_one(self, s, a, neg=False):
+        """s * a (or -(s * a) if neg), parallel on large numpy arrays and preserving 0-stride axes."""
+        if type(s) is np.ndarray and type(a) is np.ndarray:
+            dt = np.result_type(s, a)
+            if _is_zero_broadcast(a):
+                return np.broadcast_to(np.zeros(1, dt), a.shape)
+            # 0-stride trailing axis (e.g. scalar BC broadcast over vector components): scale (N, S, 1) and rebroadcast
+            if a.ndim == 3 and a.strides[2] == 0 and s.shape[:2] == a.shape[:2]:
+                a1 = a[..., :1]
+                out1 = np.empty(a1.shape, dt)
+                pool = _ops_pool() if a.shape[0] >= 65536 else None
+                if pool is not None:
+                    chunks = _row_chunks(a.shape[0], _ops_workers())
+                    def _run1(sl):
+                        np.multiply(_b(s[sl], a1[sl]), a1[sl], out=out1[sl])
+                        if neg:
+                            np.negative(out1[sl], out=out1[sl])
+                    for fut in [pool.submit(_run1, sl) for sl in chunks]:
+                        fut.result()
+                else:
+                    np.multiply(_b(s, a1), a1, out=out1)
+                    if neg:
+                        np.negative(out1, out=out1)
+                out1.flags.writeable = False
+                return np.broadcast_to(out1, a.shape)
+            ip = a.dtype == dt and a.flags.writeable and a.base is None
+            if a.shape[0] >= 65536 and s.shape[:2] == a.shape[:2]:
+                pool = _ops_pool()
+                if pool is not None:
+                    out = a if ip else np.empty(a.shape, dt)
+                    chunks = _row_chunks(a.shape[0], _ops_workers())
+                    def _run(sl):
+                        np.multiply(_b(s[sl], a[sl]), a[sl], out=out[sl])
+                        if neg:
+                            np.negative(out[sl], out=out[sl])
+                    for fut in [pool.submit(_run, sl) for sl in chunks]:
+                        fut.result()
+                    return out
+            if ip:
+                a *= _b(s, a)
+                if neg:
+                    np.negative(a, out=a)
+                return a
+            out = _b(s, a) * a
+            if neg:
+                np.negative(out, out=out)
+            return out
+        # Traced s with 0-stride zero ndarray a: pass tiny trailing-shape zero so T._lift avoids full-size transpose
+        if type(a) is np.ndarray and _is_zero_broadcast(a) and hasattr(s, "space"):
+            z = np.zeros(a.shape[1:], a.dtype)
+            sb = _b(s, a)
+            return (-sb) * z if neg else sb * z
+        sb = _b(s, a)
+        return (-sb) * a if neg else sb * a
+
     def _scale_bc(self, s, ic, bc):
         """(s ic, -s bc) per slot; in place on numpy operands (s ic == ic s and -(s bc) == (-s) bc, bit for bit)."""
-        if not (type(s) is type(ic) is type(bc) is np.ndarray):
-            return _b(s, ic) * ic, -_b(s, bc) * bc
-        dt_ic = np.result_type(s, ic)
-        dt_bc = np.result_type(s, bc)
-        ic_z = _is_zero_broadcast(ic)
-        bc_z = _is_zero_broadcast(bc)
-        if ic_z and bc_z:
-            return np.broadcast_to(np.zeros(1, dt_ic), ic.shape), np.broadcast_to(np.zeros(1, dt_bc), bc.shape)
-        ip_ic = ic.dtype == dt_ic and ic.flags.writeable and ic.base is None
-        ip_bc = bc.dtype == dt_bc and bc.flags.writeable and bc.base is None
-        if ip_ic and ip_bc:
-            if ic.shape[0] >= 65536 and s.shape[:2] == ic.shape[:2]:
+        if type(s) is np.ndarray and type(ic) is np.ndarray and type(bc) is np.ndarray:
+            dt_ic = np.result_type(s, ic)
+            dt_bc = np.result_type(s, bc)
+            ic_z = _is_zero_broadcast(ic)
+            bc_z = _is_zero_broadcast(bc)
+            if ic_z and bc_z:
+                return np.broadcast_to(np.zeros(1, dt_ic), ic.shape), np.broadcast_to(np.zeros(1, dt_bc), bc.shape)
+            ip_ic = ic.dtype == dt_ic and ic.flags.writeable and ic.base is None
+            ip_bc = bc.dtype == dt_bc and bc.flags.writeable and bc.base is None
+            if ip_ic and ip_bc and ic.shape[0] >= 65536 and s.shape[:2] == ic.shape[:2]:
                 pool = _ops_pool()
                 if pool is not None:
                     chunks = _row_chunks(ic.shape[0], _ops_workers())
                     def _run_ip(sl):
-                        sb_i = _b(s[sl], ic[sl])
-                        ic[sl] *= sb_i
-                        sb_b = _b(s[sl], bc[sl])
-                        bc[sl] *= sb_b
+                        ic[sl] *= _b(s[sl], ic[sl])
+                        bc[sl] *= _b(s[sl], bc[sl])
                         np.negative(bc[sl], out=bc[sl])
                     for fut in [pool.submit(_run_ip, sl) for sl in chunks]:
                         fut.result()
                     return ic, bc
-            ic *= _b(s, ic)
-            bc *= _b(s, bc)
-            np.negative(bc, out=bc)
-            return ic, bc
-        if ic.shape[0] >= 65536 and s.shape[:2] == ic.shape[:2]:
-            pool = _ops_pool()
-            if pool is not None:
-                out_ic = np.broadcast_to(np.zeros(1, dt_ic), ic.shape) if ic_z else np.empty(ic.shape, dt_ic)
-                out_bc = np.broadcast_to(np.zeros(1, dt_bc), bc.shape) if bc_z else np.empty(bc.shape, dt_bc)
-                chunks = _row_chunks(ic.shape[0], _ops_workers())
-                def _run_oo(sl):
-                    if not ic_z:
-                        np.multiply(_b(s[sl], ic[sl]), ic[sl], out=out_ic[sl])
-                    if not bc_z:
-                        np.multiply(_b(s[sl], bc[sl]), bc[sl], out=out_bc[sl])
-                        np.negative(out_bc[sl], out=out_bc[sl])
-                for fut in [pool.submit(_run_oo, sl) for sl in chunks]:
-                    fut.result()
-                return out_ic, out_bc
-        out_ic = np.broadcast_to(np.zeros(1, dt_ic), ic.shape) if ic_z else _b(s, ic) * ic
-        out_bc = np.broadcast_to(np.zeros(1, dt_bc), bc.shape) if bc_z else -_b(s, bc) * bc
-        return out_ic, out_bc
+        return self._scale_one(s, ic, neg=False), self._scale_one(s, bc, neg=True)
 
     def _bc_coeffs(self, field, kind):
         ic, bc = {}, {}
@@ -906,7 +1012,7 @@ class EllOps:
         update_coeffs(field)
         x = field.internal
         M = EllMatrix(self, field)
-        own = e.side > 0
+        own = self._side_pos
         phiO = np.where(own, phi, -phi)              # owner-oriented flux of each slot's face
         corr = None
         if scheme in ("upwind", *fvm.LINEAR_UPWIND):
@@ -994,7 +1100,7 @@ class EllOps:
         e = self.e
         x = field.internal
         xo = self.nb(x)
-        own = e.side > 0
+        own = self._side_pos
         g, _ = self.grad(field)
         d = np.where(own[..., None], e.dCC, -e.dCC)  # C_nei - C_own
         go = self.nb(g)
@@ -1041,7 +1147,7 @@ class EllOps:
                 b.value = sq(vec.bc[n].value)
             x = field.internal
         xo = self.nb(x)
-        own = e.side > 0
+        own = self._side_pos
         if getattr(limiter, "of_values", False):    # a limiter of the two cell values (interfaceCompression)
             lim = limiter(np.where(own, x[:, None], xo), np.where(own, xo, x[:, None]))
             return (lim * e.wown + (1 - lim) * (phiO >= 0)).astype(self.dtype)
@@ -1180,6 +1286,38 @@ class EllMatrix:
                     op(a, b, out=out)
                 setattr(self, k, out)
             else:
+                if type(b) is np.ndarray and hasattr(a, "space"):
+                    if b_z and sgn > 0:
+                        setattr(self, k, a + np.zeros(b.shape[1:], b.dtype))
+                        continue
+                    if b.ndim == 3 and b.strides[2] == 0:
+                        b1 = b[..., :1]
+                        if sgn < 0:
+                            out1 = np.empty(b1.shape, b1.dtype)
+                            if b1.shape[0] >= 65536:
+                                if pool is None:
+                                    pool = _ops_pool()
+                                if pool is not None:
+                                    chunks = _row_chunks(b1.shape[0], _ops_workers())
+                                    for fut in [pool.submit(np.negative, b1[sl], out1[sl]) for sl in chunks]:
+                                        fut.result()
+                                else:
+                                    np.negative(b1, out=out1)
+                            else:
+                                np.negative(b1, out=out1)
+                            b1 = out1
+                        setattr(self, k, a + b1)
+                        continue
+                    if sgn < 0 and b.size >= 500000 and b.shape[0] >= 65536:
+                        if pool is None:
+                            pool = _ops_pool()
+                        if pool is not None:
+                            out = np.empty(b.shape, b.dtype)
+                            chunks = _row_chunks(b.shape[0], _ops_workers())
+                            for fut in [pool.submit(np.negative, b[sl], out[sl]) for sl in chunks]:
+                                fut.result()
+                            setattr(self, k, a + out)
+                            continue
                 setattr(self, k, (a + b) if (sgn > 0 and type(b) is np.ndarray) else (a + sgn * b))
         if o.fluxCorr is not None:
             self.fluxCorr = sgn * o.fluxCorr if self.fluxCorr is None else self.fluxCorr + sgn * o.fluxCorr
