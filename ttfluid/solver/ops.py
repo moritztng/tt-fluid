@@ -9,6 +9,8 @@ Both take and return cell arrays and per-patch dicts. A face quantity (flux, int
 +, -, * among themselves and with scalars, which is all the algorithms do with them.
 """
 import functools
+import os
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -16,6 +18,32 @@ from . import fields, fvc, fvm, linsolve
 from .ell import Ell
 from .fields import update_coeffs
 from .mesh import NO_BC
+
+_OPS_POOL = None
+_OPS_POOL_N = 0
+
+
+def _ops_workers():
+    try:
+        return max(1, min(int(os.environ.get("OMP_NUM_THREADS", "4")), 4))
+    except ValueError:
+        return 4
+
+
+def _ops_pool():
+    global _OPS_POOL, _OPS_POOL_N
+    nw = _ops_workers()
+    if nw <= 1:
+        return None
+    if _OPS_POOL is None or _OPS_POOL_N < nw:
+        _OPS_POOL = ThreadPoolExecutor(max_workers=nw)
+        _OPS_POOL_N = nw
+    return _OPS_POOL
+
+
+def _row_chunks(n, nw):
+    step = (n + nw - 1) // nw
+    return [slice(i, min(i + step, n)) for i in range(0, n, step)]
 
 
 # =================================================================================================================
@@ -358,6 +386,17 @@ class EllOps:
     def nb(self, x, r=None):
         """The value across each slot's face, x[cnbr] (of rows r on the host path). Across a rotational cyclic pair a
         vector arrives rotated into the row cell's frame (R v) and a tensor as R T R^T; scalars pass."""
+        if r is None and type(x) is np.ndarray and not self.e.rot and self.e.nCells >= 65536:
+            pool = _ops_pool()
+            if pool is not None:
+                cnbr = self.cnbr
+                out = np.empty(cnbr.shape + x.shape[1:], x.dtype)
+                chunks = _row_chunks(cnbr.shape[0], _ops_workers())
+                def _take(sl):
+                    np.take(x, cnbr[sl], axis=0, out=out[sl])
+                for fut in [pool.submit(_take, sl) for sl in chunks]:
+                    fut.result()
+                return out
         xo = x[self.cnbr] if r is None else x[self.cnbr[r]]
         if x.ndim > 1:
             for on, R in self.e.rot:
@@ -407,6 +446,36 @@ class EllOps:
         """interp of rows r on numpy arrays, in place: the same operations in the same order, two slot arrays live,
         not six. g: the ghost array, when the caller already built it."""
         e = self.e
+        if g is None:
+            g = self.ghosts(self.cells_on(x) if xb is None else xb, x)
+        if type(r) is slice and (r.step is None or r.step == 1):
+            start, stop, _ = r.indices(e.nCells)
+            n_rows = stop - start
+            pool = _ops_pool() if n_rows >= 65536 else None
+            if pool is not None:
+                nw = _ops_workers()
+                out = np.empty((n_rows, e.S) + x.shape[1:], x.dtype)
+                step = (n_rows + nw - 1) // nw
+                def _chunk(a, b):
+                    sl = slice(start + a, start + b)
+                    xs = np.broadcast_to(x[sl, None], self.cnbr[sl].shape + x.shape[1:])
+                    own = _b(e.side[sl] > 0, xs)
+                    f = self.nb(x, sl)
+                    xN = f.copy()
+                    np.copyto(f, xs, where=own)
+                    np.copyto(xN, xs, where=~own)
+                    f -= xN
+                    f *= _b(e.wown[sl], f)
+                    f += xN
+                    del xN
+                    bd = e.boundary[sl]
+                    f[bd] = g[self.gk[sl][bd]]
+                    f[~e.mask[sl]] = 0
+                    out[a:b] = f
+                futs = [pool.submit(_chunk, a, min(a + step, n_rows)) for a in range(0, n_rows, step)]
+                for fut in futs:
+                    fut.result()
+                return out
         xs = np.broadcast_to(x[r, None], self.cnbr[r].shape + x.shape[1:])
         own = _b(e.side[r] > 0, xs)
         f = self.nb(x, r)                          # x_P - x_N, then w_own (x_P - x_N) + x_N
@@ -417,8 +486,6 @@ class EllOps:
         f *= _b(e.wown[r], f)
         f += xN
         del xN
-        if g is None:
-            g = self.ghosts(self.cells_on(x) if xb is None else xb, x)
         bd = e.boundary[r]
         f[bd] = g[self.gk[r][bd]]
         f[~e.mask[r]] = 0
@@ -682,12 +749,52 @@ class EllOps:
     # ---- matrices ------------------------------------------------------------------------------------------------------
     def _scale_bc(self, s, ic, bc):
         """(s ic, -s bc) per slot; in place on numpy operands (s ic == ic s and -(s bc) == (-s) bc, bit for bit)."""
-        if not (type(s) is type(ic) is type(bc) is np.ndarray) or ic.dtype != np.result_type(s, ic):
+        if not (type(s) is type(ic) is type(bc) is np.ndarray):
             return _b(s, ic) * ic, -_b(s, bc) * bc
-        ic *= _b(s, ic)
-        bc *= _b(s, bc)
-        np.negative(bc, out=bc)
-        return ic, bc
+        dt_ic = np.result_type(s, ic)
+        dt_bc = np.result_type(s, bc)
+        ic_z = _is_zero_broadcast(ic)
+        bc_z = _is_zero_broadcast(bc)
+        if ic_z and bc_z:
+            return np.broadcast_to(np.zeros(1, dt_ic), ic.shape), np.broadcast_to(np.zeros(1, dt_bc), bc.shape)
+        ip_ic = ic.dtype == dt_ic and ic.flags.writeable and ic.base is None
+        ip_bc = bc.dtype == dt_bc and bc.flags.writeable and bc.base is None
+        if ip_ic and ip_bc:
+            if ic.shape[0] >= 65536 and s.shape[:2] == ic.shape[:2]:
+                pool = _ops_pool()
+                if pool is not None:
+                    chunks = _row_chunks(ic.shape[0], _ops_workers())
+                    def _run_ip(sl):
+                        sb_i = _b(s[sl], ic[sl])
+                        ic[sl] *= sb_i
+                        sb_b = _b(s[sl], bc[sl])
+                        bc[sl] *= sb_b
+                        np.negative(bc[sl], out=bc[sl])
+                    for fut in [pool.submit(_run_ip, sl) for sl in chunks]:
+                        fut.result()
+                    return ic, bc
+            ic *= _b(s, ic)
+            bc *= _b(s, bc)
+            np.negative(bc, out=bc)
+            return ic, bc
+        if ic.shape[0] >= 65536 and s.shape[:2] == ic.shape[:2]:
+            pool = _ops_pool()
+            if pool is not None:
+                out_ic = np.broadcast_to(np.zeros(1, dt_ic), ic.shape) if ic_z else np.empty(ic.shape, dt_ic)
+                out_bc = np.broadcast_to(np.zeros(1, dt_bc), bc.shape) if bc_z else np.empty(bc.shape, dt_bc)
+                chunks = _row_chunks(ic.shape[0], _ops_workers())
+                def _run_oo(sl):
+                    if not ic_z:
+                        np.multiply(_b(s[sl], ic[sl]), ic[sl], out=out_ic[sl])
+                    if not bc_z:
+                        np.multiply(_b(s[sl], bc[sl]), bc[sl], out=out_bc[sl])
+                        np.negative(out_bc[sl], out=out_bc[sl])
+                for fut in [pool.submit(_run_oo, sl) for sl in chunks]:
+                    fut.result()
+                return out_ic, out_bc
+        out_ic = np.broadcast_to(np.zeros(1, dt_ic), ic.shape) if ic_z else _b(s, ic) * ic
+        out_bc = np.broadcast_to(np.zeros(1, dt_bc), bc.shape) if bc_z else -_b(s, bc) * bc
+        return out_ic, out_bc
 
     def _bc_coeffs(self, field, kind):
         ic, bc = {}, {}
@@ -698,14 +805,45 @@ class EllOps:
                 ic[k], bc[k] = b.gradientInternalCoeffs(), b.gradientBoundaryCoeffs()
         return self.bslots(ic, field.internal), self.bslots(bc, field.internal)
 
+    def _lap_gms_off_diag(self, gamma, dc):
+        """Compute (gms, off, diag) = (gamma * magSf, where(internal, dc * gms, 0), -rowsum(off)) in parallel chunks."""
+        e = self.e
+        magSf, internal = e.magSf, e.internal
+        pool = _ops_pool() if (
+            e.nCells >= 65536 and type(magSf) is np.ndarray and type(dc) is np.ndarray
+            and (type(gamma) is np.ndarray or np.isscalar(gamma))
+        ) else None
+        if pool is None:
+            gms = gamma * magSf
+            off = np.where(internal, dc * gms, 0)
+            return gms, off, -self.rowsum(off)
+        dt_g = np.result_type(gamma, magSf)
+        dt_o = np.result_type(dc, dt_g)
+        gms = np.empty(magSf.shape, dt_g)
+        off = np.empty(magSf.shape, dt_o)
+        diag = np.empty(e.nCells, dt_o)
+        is_arr = type(gamma) is np.ndarray and gamma.ndim >= 1
+        S = magSf.shape[1]
+        chunks = _row_chunks(e.nCells, _ops_workers())
+        def _chunk(sl):
+            g_sl = gamma[sl] if is_arr else gamma
+            gm = np.multiply(g_sl, magSf[sl], out=gms[sl])
+            o_sl = np.where(internal[sl], dc[sl] * gm, 0)
+            off[sl] = o_sl
+            acc = o_sl[:, 0].copy()
+            for j in range(1, S):
+                acc += o_sl[:, j]
+            np.negative(acc, out=diag[sl])
+        for fut in [pool.submit(_chunk, sl) for sl in chunks]:
+            fut.result()
+        return gms, off, diag
+
     def laplacian(self, gamma, field):
         update_coeffs(field)
         e = self.e
         M = EllMatrix(self, field)
-        gms = gamma * e.magSf
         dc, limit = self._sn_scheme(self.lap_limit, field)
-        M.off = np.where(e.internal, dc * gms, 0)
-        M.diag = -self.rowsum(M.off)
+        gms, M.off, M.diag = self._lap_gms_off_diag(gamma, dc)
         ic, bc = self._bc_coeffs(field, "gradient")
         M.bdiag, M.bsrc = self._scale_bc(gms, ic, bc)
         if limit == 0:
@@ -731,10 +869,10 @@ class EllOps:
                 or not all(_inplace(getattr(M, k), getattr(M, k)) for k in ("diag", "off", "bdiag", "bsrc", "source"))):
             M -= self.laplacian(gamma, field)
             return M
-        gms = gamma * e.magSf
         dc, limit = self._sn_scheme(self.lap_limit, field)
-        off = np.where(e.internal, dc * gms, 0)
-        M._sub("diag", -self.rowsum(off))
+        gms, off, diag = self._lap_gms_off_diag(gamma, dc)
+        M._sub("diag", diag)
+        del diag
         M._sub("off", off)
         del off
         ic, bc = self._bc_coeffs(field, "gradient")
@@ -960,6 +1098,10 @@ class EllOps:
         return M
 
 
+def _is_zero_broadcast(a):
+    return type(a) is np.ndarray and a.strides == (0,) * a.ndim and a.size > 0 and a.flat[0] == 0
+
+
 def _inplace(a, b):
     """a may take a op= b in place: both plain host arrays of one shape and dtype, a owning its memory."""
     return (type(a) is np.ndarray and type(b) is np.ndarray and a.shape == b.shape and a.dtype == b.dtype
@@ -975,10 +1117,11 @@ class EllMatrix:
         self.ops, self.e, self.psi = ops, e, field
         dt, w = ops.dtype, field.width
         cw = () if w == 1 else (w,)
+        z0 = np.zeros(1, dt)
         self.diag = np.zeros(e.nCells, dt)
-        self.off = np.zeros((e.nCells, e.S), dt)
-        self.bdiag = np.zeros((e.nCells, e.S) + cw, dt)
-        self.bsrc = np.zeros((e.nCells, e.S) + cw, dt)
+        self.off = np.broadcast_to(z0, (e.nCells, e.S))
+        self.bdiag = np.broadcast_to(z0, (e.nCells, e.S) + cw)
+        self.bsrc = np.broadcast_to(z0, (e.nCells, e.S) + cw)
         self.source = np.zeros((e.nCells,) + cw, dt)
         self.fluxCorr = None
         self._diag_sum = None
@@ -987,16 +1130,57 @@ class EllMatrix:
         a = getattr(self, k)
         if _inplace(a, b):
             np.subtract(a, b, out=a)
+        elif _is_zero_broadcast(a) and type(b) is np.ndarray:
+            setattr(self, k, -b.astype(np.result_type(a, b), copy=False))
         else:
             setattr(self, k, a + -1 * b)
 
     def _merge(self, o, sgn):
+        op = np.add if sgn > 0 else np.subtract
+        pool = None
         for k in ("diag", "off", "bdiag", "bsrc", "source"):
             a, b = getattr(self, k), getattr(o, k)
+            b_z = _is_zero_broadcast(b)
+            a_z = _is_zero_broadcast(a)
+            if type(a) is np.ndarray and type(b) is np.ndarray:
+                dt = np.result_type(a, b)
+                out_shape = np.broadcast_shapes(a.shape, b.shape)
+                if b_z and a.dtype == dt and a.shape == out_shape:
+                    continue
+                if a_z and b_z:
+                    setattr(self, k, np.broadcast_to(np.zeros(1, dt), out_shape))
+                    continue
+                if a_z and b.dtype == dt and b.shape == out_shape:
+                    setattr(self, k, b.copy() if sgn > 0 else -b)
+                    continue
             if _inplace(a, b) and not np.shares_memory(a, b):
-                (np.add if sgn > 0 else np.subtract)(a, b, out=a)   # a + 1*b == a + b, a + -1*b == a - b
+                if a.size >= 500000 and a.shape[0] >= 65536 and (b.ndim == 0 or b.shape[0] == a.shape[0]):
+                    if pool is None:
+                        pool = _ops_pool()
+                    if pool is not None:
+                        chunks = _row_chunks(a.shape[0], _ops_workers())
+                        if b.ndim == 0:
+                            for fut in [pool.submit(op, a[sl], b, a[sl]) for sl in chunks]:
+                                fut.result()
+                        else:
+                            for fut in [pool.submit(op, a[sl], b[sl], a[sl]) for sl in chunks]:
+                                fut.result()
+                        continue
+                op(a, b, out=a)   # a + 1*b == a + b, a + -1*b == a - b
+            elif type(a) is np.ndarray and type(b) is np.ndarray and a.ndim >= 1 and b.ndim >= 1 and a.shape[0] == b.shape[0] >= 65536:
+                out_shape = np.broadcast_shapes(a.shape, b.shape)
+                out = np.empty(out_shape, np.result_type(a, b))
+                if pool is None:
+                    pool = _ops_pool()
+                if pool is not None and out.size >= 500000:
+                    chunks = _row_chunks(a.shape[0], _ops_workers())
+                    for fut in [pool.submit(op, a[sl], b[sl], out[sl]) for sl in chunks]:
+                        fut.result()
+                else:
+                    op(a, b, out=out)
+                setattr(self, k, out)
             else:
-                setattr(self, k, a + sgn * b)
+                setattr(self, k, (a + b) if (sgn > 0 and type(b) is np.ndarray) else (a + sgn * b))
         if o.fluxCorr is not None:
             self.fluxCorr = sgn * o.fluxCorr if self.fluxCorr is None else self.fluxCorr + sgn * o.fluxCorr
         self._diag_sum = None
@@ -1090,6 +1274,10 @@ class EllMatrix:
         nb_fixed = e.internal & fixed[self.ops.cnbr]
         self.source = self.source - self._rs(np.where(nb_fixed, self.off * x[self.ops.cnbr], 0))
         self.off = np.where(nb_fixed | fixed[:, None], 0, self.off)
+        if type(self.bdiag) is np.ndarray and not self.bdiag.flags.writeable:
+            self.bdiag = self.bdiag.copy()
+        if type(self.bsrc) is np.ndarray and not self.bsrc.flags.writeable:
+            self.bsrc = self.bsrc.copy()
         self.bdiag[cells] = 0
         self.bsrc[cells] = 0
         self.source[cells] = self.diag[cells] * values

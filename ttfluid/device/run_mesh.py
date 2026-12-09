@@ -523,7 +523,13 @@ else:
             with ST("case"):
                 s = SimpleFoam(a.case, backend="ell", dtype=np.float32, log=lambda *x: None,
                                ell_order=ELL_ORDER, **H_REF)
-            if a.layout == "rcb" and K > 1:
+            _rcb_fut = None
+            _rcb_ex = None
+            if a.layout == "rcb" and not a.amg and a.what != "synth" and a.workers > 1:
+                from concurrent.futures import ThreadPoolExecutor
+                _rcb_ex = ThreadPoolExecutor(max_workers=1)
+                _rcb_fut = _rcb_ex.submit(placed, s.mesh)
+            elif a.layout == "rcb" and K > 1:
                 placed(s.mesh)   # before the trace: an unplaceable partition used to surface at plan(), an hour in
             if a.forces and hasattr(s, "alpha"):   # interFoam: the forces function's own sums after each step (Fpx .. Fvz)
                 s.step_hook = s.force_hook(a.forces)
@@ -533,17 +539,22 @@ else:
             # raw polyMesh geometry is only needed during SimpleFoam.__init__ (mesh + wall distance + force_hook);
             # drop it before trace() so 65 M-cell meshes do not carry points/faces/allCf/allSf through AMG + build.
             s.mesh.points = s.mesh.face_offsets = s.mesh.face_points = s.mesh.allCf = s.mesh.allSf = None
-            with ST("trace"):
-                if a.what == "synth":
-                    from ttfluid.resident.synth import synth
-                    prog = synth(s, a.n)
-                elif a.amg:
-                    assert a.layout == "rcb", "--amg: rcb (the owner below is Machine's rcb)"
-                    prog = build(s, a.n, phase=2 if a.phase_levels else a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
-                                 amg_stack=a.amg_stack, amg_lag=a.amg_lag, amg_lag_warm=a.amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
-                                 amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=VSHAPE, reuse_gu=bool(a.reuse_gu))
-                else:
-                    prog = build(s, a.n, phase=a.phase, reuse_gu=bool(a.reuse_gu))
+            try:
+                with ST("trace"):
+                    if a.what == "synth":
+                        from ttfluid.resident.synth import synth
+                        prog = synth(s, a.n)
+                    elif a.amg:
+                        assert a.layout == "rcb", "--amg: rcb (the owner below is Machine's rcb)"
+                        prog = build(s, a.n, phase=2 if a.phase_levels else a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
+                                     amg_stack=a.amg_stack, amg_lag=a.amg_lag, amg_lag_warm=a.amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
+                                     amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=VSHAPE, reuse_gu=bool(a.reuse_gu))
+                    else:
+                        prog = build(s, a.n, phase=a.phase, reuse_gu=bool(a.reuse_gu))
+            finally:
+                if _rcb_fut is not None:
+                    _rcb_fut.result()
+                    _rcb_ex.shutdown(wait=False)
             return s.mesh, prog
 
         import ttfluid.resident.machine
@@ -603,11 +614,12 @@ else:
         ST.methods(ttfluid.resident.machine.Maps, ["finish"])
         ST.methods(ttfluid.resident.machine.Layout, ["__init__"])
         with ST("machine"):
+            _own = placed(mesh) if a.layout == "rcb" else None
             m = Machine(prog, mesh, K * P, layout=a.layout, tiles=a.tiles, chip_cores=P, red2=None if a.red2 < 0 else bool(a.red2), chip_line=CHIP_LINE,
                         l1_vec=None if a.l1 in (None, "auto") else int(a.l1), fuse=a.fuse, redm=bool(a.redm), red2_joint=bool(a.red2_joint), sched=a.sched, hoist=bool(a.hoist),
                         joint_red=bool(a.jointred), fold1=bool(a.fold1), fusepart=bool(a.fusepart), gsplit=bool(a.gsplit), wplace=a.wplace,
                         bcast_run=bool(a.bcast), bgather=bool(a.bgather), bscal=bool(a.bscal), scratch_cap=a.cap, narrow=a.narrow,
-                        amg_vec=a.amg_vec, ptiles=a.ptiles, lsched=a.lsched, sliced=a.sliced, dedup=a.dedup, cse_ir=a.cse, hlate=bool(a.hlate), hre=a.hre, pseg=a.pseg, span=a.span, lsplit=a.lsplit, order=a.order, hpack=bool(a.hpack), gsmin=a.gsmin, gbatch=bool(a.gbatch), span_homes=bool(a.span_homes), tdefer=bool(a.tdefer), kfold=bool(a.kfold), deadpass=bool(a.deadpass), deadpass_broken=a.deadpass_broken, workers=a.workers)
+                        amg_vec=a.amg_vec, ptiles=a.ptiles, lsched=a.lsched, sliced=a.sliced, dedup=a.dedup, cse_ir=a.cse, hlate=bool(a.hlate), hre=a.hre, pseg=a.pseg, span=a.span, lsplit=a.lsplit, order=a.order, hpack=bool(a.hpack), gsmin=a.gsmin, gbatch=bool(a.gbatch), span_homes=bool(a.span_homes), tdefer=bool(a.tdefer), kfold=bool(a.kfold), deadpass=bool(a.deadpass), deadpass_broken=a.deadpass_broken, workers=a.workers, owner=_own)
         if (a.images or a.preflight) and not (a.save or a.mcache):
             del mesh
             import gc
@@ -739,7 +751,17 @@ else:
             _pin_w = min(160000, max(0, _spare - 64) // 4)
             if _pin_w >= 256:
                 a.tabpin = _pin_w
-                E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=_pin_w)
+                from ttfluid.resident import tabstream as _ts_pin
+                from ttfluid.resident.encode import _pad as _enc_pad
+                if _ts_pin.RUNSTATS is None and hasattr(E, "tab_cursor") and hasattr(E, "_stream_tables"):
+                    E.tab = E.tab_cursor
+                    S_pin = E._stream_tables(sort=bool(a.tsort), dense=E.tab_stream["dense"], brk=a.tabdense_break, pin_words=_pin_w)
+                    E.tab_stream = S_pin
+                    E.tab = _enc_pad(S_pin["l1"])
+                    E.tab_blob = _enc_pad(S_pin["blob"])
+                    E.tab_halo = np.array(S_pin["halo_off"], np.uint32)
+                else:
+                    E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=_pin_w)
                 print("tabpin auto: %d words/core pinned in L1 (CB bytes %d)" % (_pin_w, cb_bytes(E, full_gcache=True)), flush=True)
         if a.tabdense:
             S_ = E.tab_stream
@@ -793,8 +815,11 @@ else:
         a.nwin = -(-(NMAX + 255) // 256) * 256
         print("--nwin raised to %d words (longest N op %d)" % (a.nwin, NMAX), flush=True)
     with ST("rewrite"):
-        tab = [list(row) for row in E.tab]
-        chipplan.rewrite(tab, E.tab_halo, range(K * P), pl, NPL)   # halo sections: local ids, remote via gateways
+        if K == 1:
+            tab = list(E.tab)
+        else:
+            tab = [row.copy() if isinstance(row, np.ndarray) else list(row) for row in E.tab]
+            chipplan.rewrite(tab, E.tab_halo, range(K * P), pl, NPL)   # halo sections: local ids, remote via gateways
     gtab = pl["gtab"]
     info = dict(K=K, mesh=[R, C], place={k: cells[place[k]] for k in range(K)}, T=m.T, hmax=mp.hmax, nhalo=m.nhalo, shs=SHS, nsh=NSH,
                 cross_pairs={f"{x}->{y}": len(v) for (x, y), v in pairs.items()},
@@ -867,8 +892,11 @@ else:
                             return k, None, chip_bytes
                         with io_lock:
                             check_free(a.images, chip_bytes, a.min_free_gb)
-                        Image.write_chip_arrays(a.images, k, ch, used_k)
-                        dig_k = Image.digest_chip(shared, ch)
+                        with ThreadPoolExecutor(2) as io_ex:
+                            fw = io_ex.submit(Image.write_chip_arrays, a.images, k, ch, used_k)
+                            fd = io_ex.submit(Image.digest_chip, shared, ch)
+                            fw.result()
+                            dig_k = fd.result()
                         with io_lock:
                             written.append(Path(a.images) / f"chip{k}")
                         del ch, used_k
@@ -901,12 +929,13 @@ else:
                             continue
                         check_free(a.images, chip_bytes, a.min_free_gb)
                         with ST("write+digest"):
-                            if k == 0:
-                                Image(shared, {}).write_shared(a.images)
-                                written.append(Path(a.images) / "shared.npz")
-                            with ThreadPoolExecutor(2) as ex:
+                            with ThreadPoolExecutor(3 if k == 0 else 2) as ex:
+                                fs = ex.submit(Image(shared, {}).write_shared, a.images) if k == 0 else None
                                 fw = ex.submit(Image.write_chip_arrays, a.images, k, ch, used_k)
                                 fd = ex.submit(Image.digest_chip, shared, ch)
+                                if fs is not None:
+                                    fs.result()
+                                    written.append(Path(a.images) / "shared.npz")
                                 fw.result()
                                 dig[k] = fd.result()
                             written.append(Path(a.images) / f"chip{k}")

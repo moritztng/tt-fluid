@@ -30,6 +30,12 @@ class TracedOps(EllOps):
         self.__dict__.update(ops.__dict__)
         self.tr, self.pspace = tr, pspace
         self.perfs, self._bsl = [], {}     # _bsl: each patch's (cells, slots, positions) for bslots
+        # Mark read-only ELL geometry arrays non-writeable so Tracer._lift_cache hits across repeated ops/views.
+        e = self.e
+        for attr in ("Sf", "magSf", "internal", "boundary", "mask", "wown", "side", "dself", "dother", "delta"):
+            arr = getattr(e, attr, None)
+            if type(arr) is np.ndarray and arr.flags.writeable:
+                arr.flags.writeable = False
 
     def ddt(self, field, rDeltaT, old, c=1.0):
         if isinstance(rDeltaT, T):
@@ -158,19 +164,34 @@ class TracedOps(EllOps):
         e, tr = self.e, self.tr
         nC = e.nCells
         tail = tuple(like.shape[1:])
-        host = np.zeros((nC, e.S) + tail, tr.dtype)
+        host_by_slot = {}
         parts = {}
+        bd_info = getattr(self, "_bd_info", None)
         for k, s in e.ghost.items():
             if k not in d:
                 continue
             v = d[k]
             if k not in self._bsl:
-                sel = e.boundary & (self.gk >= s.start - nC) & (self.gk < s.stop - nC)
-                cells, slots = np.nonzero(sel)
-                self._bsl[k] = cells, slots, self.gk[cells, slots] - (s.start - nC)
+                if bd_info is None:
+                    bd_cells, bd_slots = np.nonzero(e.boundary)
+                    bd_info = self._bd_info = (bd_cells, bd_slots, self.gk[bd_cells, bd_slots])
+                bd_cells, bd_slots, bd_gk = bd_info
+                lo = s.start - nC
+                sel = (bd_gk >= lo) & (bd_gk < s.stop - nC)
+                self._bsl[k] = bd_cells[sel], bd_slots[sel], bd_gk[sel] - lo
             cells, slots, pos = self._bsl[k]
             if not isinstance(v, T):
-                host[cells, slots] = np.broadcast_to(np.asarray(v, tr.dtype), (s.stop - s.start,) + tail)[pos]
+                if len(cells):
+                    va = np.asarray(v, tr.dtype)
+                    if not np.any(va):
+                        continue
+                    bv = np.broadcast_to(va, (s.stop - s.start,) + tail)[pos]
+                    for j in np.unique(slots).tolist():
+                        on = slots == j
+                        hj = host_by_slot.get(j)
+                        if hj is None:
+                            hj = host_by_slot[j] = np.zeros((nC,) + tail, tr.dtype)
+                        hj[cells[on]] = bv[on]
                 continue
             vc = np.broadcast_to(v.c, tail)
             for j in range(e.S):
@@ -183,13 +204,22 @@ class TracedOps(EllOps):
                         src = tr.ew("add", _zeros(tr, self.pspace[k]), src)
                     parts.setdefault((j,) + ci, []).append((src, cells[on], pos[on]))
         if not parts:
+            if not host_by_slot:
+                return np.broadcast_to(np.zeros(1, tr.dtype), (nC, e.S) + tail)
+            host = np.zeros((nC, e.S) + tail, tr.dtype)
+            for j, hj in host_by_slot.items():
+                host[:, j] = hj
             return host
         cells_sp = self.pspace["__cells__"]
         out = _obj((e.S,) + tail)
         for idx in np.ndindex(*out.shape):
             g = tr.gather(cells_sp, parts[idx]) if idx in parts else None
-            h = host[(slice(None),) + idx]
-            hc = tr.const(h, cells_sp) if host_any(h) else None
+            hj = host_by_slot.get(idx[0])
+            if hj is not None:
+                h = hj[(slice(None),) + idx[1:]]
+                hc = tr.const(h, cells_sp) if host_any(h) else None
+            else:
+                hc = None
             out[idx] = g if hc is None else (hc if g is None else tr.ew("add", g, hc))
             if out[idx] is None:
                 out[idx] = tr.imm(0.0)
