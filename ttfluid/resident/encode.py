@@ -169,16 +169,32 @@ def _pad(rows):
 def runs(lanes):
     """A halo send list with its runs marked: a run of consecutive lanes keeps every lane, its first one carries the
     run's length << 16 (1 for a lone value), the others 0 there; readers mask with 0xffff (vm_brisc B_HALO copies runs)."""
-    w = lanes.astype(np.int64).copy()
+    n = len(lanes)
+    if not n:
+        return []
+    w = np.array(lanes, dtype=np.int64, copy=True)
     rs, rmax = (20, 4095) if WIDE else (16, 65535)
-    if len(w):
-        assert w.max() < 1 << rs
-        head = np.r_[True, np.diff(lanes) != 1]
-        if WIDE:   # a run longer than the length field splits: every rmax-th lane of a run heads a new one
-            k = np.arange(len(w)) - np.maximum.accumulate(np.where(head, np.arange(len(w)), 0))
-            head |= (k % rmax) == 0
-        h = np.nonzero(head)[0]
-        w[h] |= np.diff(np.r_[h, len(w)]) << rs
+    assert w.max() < 1 << rs
+    if n == 1:
+        w[0] |= 1 << rs
+        return w.tolist()
+    if WIDE:   # a run longer than the length field splits: every rmax-th lane of a run heads a new one
+        head = np.empty(n, dtype=bool)
+        head[0] = True
+        head[1:] = (w[1:] - w[:-1]) != 1
+        idx = np.arange(n)
+        k = idx - np.maximum.accumulate(np.where(head, idx, 0))
+        head |= (k % rmax) == 0
+        h = np.flatnonzero(head)
+    else:
+        br = np.flatnonzero((w[1:] - w[:-1]) != 1)
+        h = np.empty(len(br) + 1, dtype=np.intp)
+        h[0] = 0
+        h[1:] = br + 1
+    rl = np.empty(len(h), dtype=np.int64)
+    rl[:-1] = h[1:] - h[:-1]
+    rl[-1] = n - h[-1]
+    w[h] |= rl << rs
     return w.tolist()
 
 
@@ -1827,13 +1843,10 @@ class Encoded:
             if not vu32.any():
                 return
             dst2 = dst.reshape(nP, n * LANES)
-            if dst.nbytes <= (8 << 20):
-                dst2[oc, ln] = v
-                return
-            nz = np.flatnonzero(vu32)
-            if len(nz) == len(v):
+            if vu32.all():
                 dst2[oc, ln] = v
             else:
+                nz = np.flatnonzero(vu32)
                 dst2[oc[nz], ln[nz]] = v[nz]
 
         ev_n = 0
