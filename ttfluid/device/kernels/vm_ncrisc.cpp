@@ -233,6 +233,15 @@ void kernel_main() {
                         if (full_home && v == fd) { hit = true; break; }
                     }
                     if (!hit) {
+                        for (uint32_t k = gver_seen; k != gv; ++k) {
+#ifdef CFD_GLOG
+                            const uint32_t v = S[GLOG + (k & (GLOG_N - 1u))];
+#else
+                            const uint32_t v = S[glog_idx[k & 3u]];
+#endif
+                            if ((gc_d >> 28) == 1 && (gc_d & 0x3ffffffu) == v) { gc_d = 0xffffffffu; gc_cnt = 0; }
+                            if ((gld >> 28) == 1 && (gld & 0x3ffffffu) == v) gld = 0xffffffffu;
+                        }
                         gver_seen = gv;
                         return;
                     }
