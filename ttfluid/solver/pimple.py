@@ -58,21 +58,28 @@ def is_orthogonal_mesh(mesh, ops=None):
     dc = mesh.nonOrthDeltaCoeffs
     if dc.size == 0:
         return True
-    dc_max = float(np.max(np.abs(dc)))
+    dc_max = max(abs(float(dc.min())), abs(float(dc.max())))
     if dc_max <= 0.0:
         return False
     tol = 1e-9 * dc_max
-    if float(np.max(np.abs(mesh.nonOrthCorrectionVectors))) > tol:
+    corr = mesh.nonOrthCorrectionVectors
+    if corr.size and max(abs(float(corr.min())), abs(float(corr.max()))) > tol:
         return False
-    if float(np.max(np.abs(dc - mesh.deltaCoeffs))) > tol:
-        return False
+    d0 = mesh.deltaCoeffs
+    n = dc.size
+    step = 65536
+    for i in range(0, n, step):
+        diff = dc[i:i + step] - d0[i:i + step]
+        if max(abs(float(diff.min())), abs(float(diff.max()))) > tol:
+            return False
     e = getattr(ops, "e", None)
     if e is not None and getattr(e, "cy", None):
         for k in ("corrO", "corrN"):
-            if k in e.cy and e.cy[k].size and float(np.max(np.abs(e.cy[k]))) > tol:
+            if k in e.cy and e.cy[k].size and max(abs(float(e.cy[k].min())), abs(float(e.cy[k].max()))) > tol:
                 return False
         if "dc" in e.cy and "dco" in e.cy and e.cy["dc"].size:
-            if float(np.max(np.abs(e.cy["dc"] - e.cy["dco"]))) > tol:
+            diff = e.cy["dc"] - e.cy["dco"]
+            if max(abs(float(diff.min())), abs(float(diff.max()))) > tol:
                 return False
     return True
 
