@@ -204,7 +204,13 @@ void kernel_main() {
 #if defined(CFD_BMBOX)
     constexpr uint32_t GDMB = CFD_SYNCB / 4 - 144;
     constexpr uint32_t G_VER = GDMB + 3;
+#ifdef CFD_GLOG
+    constexpr uint32_t GLOG_N = CFD_GLOG;
+    constexpr uint32_t GLOG = GDMB - GLOG_N;
+#else
+    constexpr uint32_t GLOG_N = 4u;
     constexpr uint32_t glog_idx[4] = {GDMB + 7, GDMB + 11, GDMB + 14, GDMB + 15};
+#endif
     uint32_t gver_seen = 0;
     auto gsync = [&]() {
         if constexpr (NGC == 0) return;
@@ -212,9 +218,32 @@ void kernel_main() {
         const uint32_t gv = S[G_VER];
         if (gv == gver_seen) return;
         const uint32_t diff = gv - gver_seen;
-        if (diff <= 4u) {
+        if (diff <= GLOG_N) {
+            if constexpr (GC_DM) {
+                if (gc_full_d != 0xffffffffu) {
+                    const bool full_home = (gc_full_d >> 28) == 1;
+                    const uint32_t fd = gc_full_d & 0x3ffffffu;
+                    bool hit = false;
+                    for (uint32_t k = gver_seen; k != gv; ++k) {
+#ifdef CFD_GLOG
+                        const uint32_t v = S[GLOG + (k & (GLOG_N - 1u))];
+#else
+                        const uint32_t v = S[glog_idx[k & 3u]];
+#endif
+                        if (full_home && v == fd) { hit = true; break; }
+                    }
+                    if (!hit) {
+                        gver_seen = gv;
+                        return;
+                    }
+                }
+            }
             for (uint32_t k = gver_seen; k != gv; ++k) {
+#ifdef CFD_GLOG
+                const uint32_t v = S[GLOG + (k & (GLOG_N - 1u))];
+#else
                 const uint32_t v = S[glog_idx[k & 3u]];
+#endif
                 if ((gc_full_d >> 28) == 1 && (gc_full_d & 0x3ffffffu) == v) gc_full_d = 0xffffffffu;
                 if ((gc_d >> 28) == 1 && (gc_d & 0x3ffffffu) == v) { gc_d = 0xffffffffu; gc_cnt = 0; }
                 if ((gld >> 28) == 1 && (gld & 0x3ffffffu) == v) gld = 0xffffffffu;

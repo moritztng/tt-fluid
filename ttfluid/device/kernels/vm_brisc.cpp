@@ -472,7 +472,7 @@ void kernel_main() {
 #endif
     constexpr uint32_t MESH_END = E0 + 1600 + 16 * CFD_MGW;
 #ifdef CFD_MESH
-    static_assert(KF <= 1024 && GB + 32 * P <= (GB == 1024 ? 4 * W_NDONE : RB) && MESH_END <= SYNCB, "sync region");
+    static_assert(KF <= 1024 && GB + 32 * P <= (GB == 1024 ? 4 * W_NDONE : RB) && (K > 1 ? MESH_END : E0) <= SYNCB, "sync region");
 #else
     static_assert(KF <= 1024 && 1024 + 32 * P <= 4 * W_NDONE && E0 <= 4 * W_NDONE, "sync region");
 #endif
@@ -540,7 +540,7 @@ void kernel_main() {
     const uint32_t* B = reinterpret_cast<const uint32_t*>(bwl1);
     uint32_t pc = 0, bwb = 0;   // B window: words [bwb, bwb + BWIN) of the b stream (the first one loaded below)
 #ifdef CFD_DMP
-    static_assert(MESH_END <= SYNCB - 576, "D-gather mailbox past every sync word");
+    static_assert((K > 1 ? MESH_END : E0) <= SYNCB - 576, "D-gather mailbox past every sync word");
 #endif
 #if defined(CFD_BMBOX)
     // B-patch mailbox (the last 256 B of cb_sync, past every sync word): NCRISC posts the upper parts of a patched page's L1-source residue sections
@@ -548,7 +548,13 @@ void kernel_main() {
     constexpr uint32_t MB = SYNCB / 4 - 64;
     constexpr uint32_t GDMB = SYNCB / 4 - 144;
     constexpr uint32_t G_VER = GDMB + 3;
+#ifdef CFD_GLOG
+    constexpr uint32_t GLOG_N = CFD_GLOG;
+    constexpr uint32_t GLOG = GDMB - GLOG_N;
+    static_assert((K > 1 ? MESH_END : E0) <= 4 * GLOG, "B_SINK dirty log past every sync word");
+#else
     constexpr uint32_t glog_idx[4] = {GDMB + 7, GDMB + 11, GDMB + 14, GDMB + 15};
+#endif
     uint32_t gver = 0;
     static_assert((K > 1 ? MESH_END : 4096u) <= 4 * MB, "B-patch mailbox past every sync word");
     CfdBCtx ctx{S, hdr, limit, sync, xy0, core, P, 0, MB, 0};
@@ -1465,7 +1471,12 @@ void kernel_main() {
 #if defined(CFD_BMBOX)
                 if (rem && run) {
                     for (uint32_t j = 0; j < n; ++j) {
-                        S[glog_idx[gver & 3u]] = dsc[j] & 0x3ffffffu;
+                        const uint32_t v = dsc[j] & 0x3ffffffu;
+#ifdef CFD_GLOG
+                        S[GLOG + (gver & (GLOG_N - 1u))] = v;
+#else
+                        S[glog_idx[gver & 3u]] = v;
+#endif
                         ++gver;
                     }
                     asm volatile("" ::: "memory");
