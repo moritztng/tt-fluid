@@ -140,8 +140,11 @@ def _rcb_core(xyz, P, faces=None, pool=None):
             order = idx[np.argsort(cols[best_d][idx], kind="stable")]
             return order, m, k1, None, None, None, None
         if axis_pool is not None and len(idx) >= 32768 and D > 1:
+            full = len(idx) == n_tot
             def _eval_axis(d):
-                order = idx[np.argsort(cols[d][idx], kind="stable")]
+                cd = cols[d] if full else cols[d][idx]
+                s = np.argsort(cd, kind="stable")
+                order = s.astype(idx_dt, copy=False) if full else idx[s]
                 lb = np.zeros(n_tot, bool)
                 lb[order[:m]] = True
                 c = int(np.count_nonzero(lb[fo] != lb[fn]))
@@ -152,7 +155,10 @@ def _rcb_core(xyz, P, faces=None, pool=None):
             lo_f, ln_f = best_lb[fo], best_lb[fn]
             lf = lo_f & ln_f
             rf = (~lo_f) & (~ln_f)
-            return best_ord, m, k1, fo[lf], fn[lf], fo[rf], fn[rf]
+            fl = axis_pool.submit(lambda: (fo[lf], fn[lf]))
+            rfo, rfn = fo[rf], fn[rf]
+            lfo, lfn = fl.result()
+            return best_ord, m, k1, lfo, lfn, rfo, rfn
         orders = [idx[np.argsort(cols[d][idx], kind="stable")] for d in range(D)]
         best_c, best_d, best_ord = None, -1, None
         for d, order in enumerate(orders):
@@ -1054,27 +1060,62 @@ def _ir_live_outs_bits(code, strong=False):
         if d:
             d0_bit[i] = 1 << reg_id[d[0]]
     tin = {s: 0 for i, ss in enumerate(succ) for s in ss if s != i + 1}
-    while True:
-        changed = False
-        nxt = 0
-        for i in range(n - 1, -1, -1):
-            sc = succ[i]
-            if len(sc) == 1:
-                s0 = sc[0]
-                out = nxt if s0 == i + 1 else tin[s0]
-            elif not sc:
+    if not strong and n:
+        # Block-level fixed point: collapse straight-line runs into (use, def) summaries
+        starts = sorted({0} | set(tin.keys()) | {i + 1 for i, ins in enumerate(code) if ins[0] in ("jump", "jumpif") and i + 1 < n})
+        nb = len(starts)
+        b_idx = {s: b for b, s in enumerate(starts)}
+        b_end = [starts[b + 1] if b + 1 < nb else n for b in range(nb)]
+        b_use = [0] * nb
+        b_def = [0] * nb
+        b_succ = [None] * nb
+        for b in range(nb):
+            lo, hi = starts[b], b_end[b]
+            bu = 0
+            bd = 0
+            for i in range(lo, hi):
+                bu |= um[i] & ~bd
+                bd |= dm[i]
+            b_use[b] = bu
+            b_def[b] = bd
+            b_succ[b] = tuple(b_idx[s] for s in succ[hi - 1])
+        b_in = [0] * nb
+        while True:
+            changed = False
+            for b in range(nb - 1, -1, -1):
                 out = 0
-            else:
-                out = 0
-                for s in sc:
-                    out |= nxt if s == i + 1 else tin[s]
-            inn = out if (pure[i] and not (out & d0_bit[i])) else ((out & ~dm[i]) | um[i])
-            if i in tin and inn != tin[i]:
-                tin[i] = inn
-                changed = True
-            nxt = inn
-        if not changed:
-            break
+                for sb in b_succ[b]:
+                    out |= b_in[sb]
+                inn = (out & ~b_def[b]) | b_use[b]
+                if inn != b_in[b]:
+                    b_in[b] = inn
+                    changed = True
+            if not changed:
+                break
+        for s in tin:
+            tin[s] = b_in[b_idx[s]]
+    else:
+        while True:
+            changed = False
+            nxt = 0
+            for i in range(n - 1, -1, -1):
+                sc = succ[i]
+                if len(sc) == 1:
+                    s0 = sc[0]
+                    out = nxt if s0 == i + 1 else tin[s0]
+                elif not sc:
+                    out = 0
+                else:
+                    out = 0
+                    for s in sc:
+                        out |= nxt if s == i + 1 else tin[s]
+                inn = out if (pure[i] and not (out & d0_bit[i])) else ((out & ~dm[i]) | um[i])
+                if i in tin and inn != tin[i]:
+                    tin[i] = inn
+                    changed = True
+                nxt = inn
+            if not changed:
+                break
     lout = [0] * n
     nxt = 0
     for i in range(n - 1, -1, -1):
@@ -1241,7 +1282,7 @@ class Maps:
         self.prog, self.lay = prog, lay
         self.space = prog.space if space is None else space
         self.key2id, self.maps, self.lanes = {}, [], []
-        self._aid2id, self._aid_refs = {}, []
+        self._aid2id, self._aid_refs, self._dig_cache = {}, [], {}
         self.group = None   # cores per chip on a mesh of chips (Machine(chip_cores=))
         self.cores = None   # (lo, hi): finish builds the tables of these cores only
 
@@ -1261,7 +1302,18 @@ class Maps:
                 sliced.append((s, da[sel], np.asarray(p)[sel]))
             parts = sliced
 
+        dig_cache = self._dig_cache
         def _dig(a):
+            if isinstance(a, np.ndarray):
+                ak = _aid(a)
+                v = dig_cache.get(ak)
+                if v is not None:
+                    return v
+                ac = np.ascontiguousarray(a)
+                v = (ac.shape, ac.dtype.str, hashlib.blake2b(ac.reshape(-1).view(np.uint8), digest_size=16).digest())
+                dig_cache[ak] = v
+                self._aid_refs.append(a)
+                return v
             a = np.ascontiguousarray(a)
             return (a.shape, a.dtype.str, hashlib.blake2b(a.reshape(-1).view(np.uint8), digest_size=16).digest())
 
@@ -1280,6 +1332,7 @@ class Maps:
         self.key2id.clear()
         self._aid2id.clear()
         self._aid_refs.clear()
+        self._dig_cache.clear()
         lay, P = self.lay, self.lay.P
         cells = self.prog.cells.name
         rem_pairs = defaultdict(list)
@@ -3754,25 +3807,53 @@ class Machine:
                                 if y != "__anchor__":
                                     span[y] = (-1, k)
                 lo_i = lout_b[i]
-                span_items = []
+                all_mask = 0
+                by_cls = {}
+                plain_ris = []
                 for r, (s0, s1) in span.items():
                     ri = reg_id[r]
-                    if lo_i & (1 << ri):
+                    bit = 1 << ri
+                    all_mask |= bit
+                    if lo_i & bit:
                         s1 = k
-                    is_scr = space[r] is SCRATCH
-                    vsz = size_arr[ri] if (span_homes and is_vec_arr[ri]) else -1
-                    span_items.append((ri, s0, s1, is_scr, vsz))
-                m_sp = len(span_items)
-                for a_idx in range(m_sp):
-                    ai, a0, a1, a_scr, a_vsz = span_items[a_idx]
-                    mask_a = 0
-                    for b_idx in range(a_idx + 1, m_sp):
-                        bi, b0, b1, b_scr, b_vsz = span_items[b_idx]
-                        same_cls = (a_scr and b_scr) or (a_vsz > 0 and a_vsz == b_vsz)
-                        if not same_cls or not (a1 <= b0 or b1 <= a0):
-                            mask_a |= 1 << bi
-                            adj_b[bi] |= 1 << ai
-                    adj_b[ai] |= mask_a
+                    if space[r] is SCRATCH:
+                        by_cls.setdefault(0, []).append((ri, bit, s0, s1))
+                    elif span_homes and is_vec_arr[ri]:
+                        vsz = size_arr[ri]
+                        if vsz > 0:
+                            by_cls.setdefault(vsz, []).append((ri, bit, s0, s1))
+                        else:
+                            plain_ris.append(ri)
+                    else:
+                        plain_ris.append(ri)
+                for ri in plain_ris:
+                    adj_b[ri] |= all_mask
+                for items in by_cls.values():
+                    if len(items) == 1:
+                        adj_b[items[0][0]] |= all_mask
+                        continue
+                    # Non-overlapping pairs within the same class satisfy a1 <= b0 or b1 <= a0.
+                    # Sweep endpoints to build each item's non-overlap mask in O(m log m).
+                    by_end = sorted(items, key=lambda it: it[3])
+                    by_start = sorted(items, key=lambda it: it[2])
+                    n_it = len(items)
+                    # ended_before[idx] = mask of items with end <= start of by_start[idx]
+                    non_ov = {}
+                    m_ended = 0
+                    p = 0
+                    for ri, bit, s0, s1 in by_start:
+                        while p < n_it and by_end[p][3] <= s0:
+                            m_ended |= by_end[p][1]
+                            p += 1
+                        non_ov[ri] = m_ended
+                    # symmetric: started_after = mask of items with start >= end of by_end[idx]
+                    m_started = 0
+                    q = n_it - 1
+                    for ri, bit, s0, s1 in reversed(by_end):
+                        while q >= 0 and by_start[q][2] >= s1:
+                            m_started |= by_start[q][1]
+                            q -= 1
+                        adj_b[ri] |= all_mask & ~(non_ov[ri] | m_started)
         # a gather, shifted load, or patched reader page never runs in place: N/UNPACK reads arbitrary tiles of its
         # source while PACK/BRISC writes destination tiles.
         for ins in mir:

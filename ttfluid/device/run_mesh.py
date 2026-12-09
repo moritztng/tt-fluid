@@ -523,13 +523,7 @@ else:
             with ST("case"):
                 s = SimpleFoam(a.case, backend="ell", dtype=np.float32, log=lambda *x: None,
                                ell_order=ELL_ORDER, **H_REF)
-            _rcb_fut = None
-            _rcb_ex = None
-            if a.layout == "rcb" and not a.amg and a.what != "synth" and a.workers > 1:
-                from concurrent.futures import ThreadPoolExecutor
-                _rcb_ex = ThreadPoolExecutor(max_workers=1)
-                _rcb_fut = _rcb_ex.submit(placed, s.mesh)
-            elif a.layout == "rcb" and K > 1:
+            if a.layout == "rcb" and K > 1:
                 placed(s.mesh)   # before the trace: an unplaceable partition used to surface at plan(), an hour in
             if a.forces and hasattr(s, "alpha"):   # interFoam: the forces function's own sums after each step (Fpx .. Fvz)
                 s.step_hook = s.force_hook(a.forces)
@@ -539,22 +533,17 @@ else:
             # raw polyMesh geometry is only needed during SimpleFoam.__init__ (mesh + wall distance + force_hook);
             # drop it before trace() so 65 M-cell meshes do not carry points/faces/allCf/allSf through AMG + build.
             s.mesh.points = s.mesh.face_offsets = s.mesh.face_points = s.mesh.allCf = s.mesh.allSf = None
-            try:
-                with ST("trace"):
-                    if a.what == "synth":
-                        from ttfluid.resident.synth import synth
-                        prog = synth(s, a.n)
-                    elif a.amg:
-                        assert a.layout == "rcb", "--amg: rcb (the owner below is Machine's rcb)"
-                        prog = build(s, a.n, phase=2 if a.phase_levels else a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
-                                     amg_stack=a.amg_stack, amg_lag=a.amg_lag, amg_lag_warm=a.amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
-                                     amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=VSHAPE, reuse_gu=bool(a.reuse_gu))
-                    else:
-                        prog = build(s, a.n, phase=a.phase, reuse_gu=bool(a.reuse_gu))
-            finally:
-                if _rcb_fut is not None:
-                    _rcb_fut.result()
-                    _rcb_ex.shutdown(wait=False)
+            with ST("trace"):
+                if a.what == "synth":
+                    from ttfluid.resident.synth import synth
+                    prog = synth(s, a.n)
+                elif a.amg:
+                    assert a.layout == "rcb", "--amg: rcb (the owner below is Machine's rcb)"
+                    prog = build(s, a.n, phase=2 if a.phase_levels else a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
+                                 amg_stack=a.amg_stack, amg_lag=a.amg_lag, amg_lag_warm=a.amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
+                                 amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=VSHAPE, reuse_gu=bool(a.reuse_gu))
+                else:
+                    prog = build(s, a.n, phase=a.phase, reuse_gu=bool(a.reuse_gu))
             return s.mesh, prog
 
         import ttfluid.resident.machine
