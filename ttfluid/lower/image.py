@@ -14,6 +14,7 @@ output names and the state layout. Per chip k (cores k*P .. k*P+P-1): arena rows
 residue/halo tables (padded to the global width L0), table blob pages, the halo table offsets, and for every state
 space the global ids of the elements it owns with their (core, lane), so results are collected chip by chip.
 """
+import array
 import bisect
 import fcntl
 import functools
@@ -199,7 +200,7 @@ class Image:
         t = np.zeros((rows.stop - rows.start, L0), np.uint32)
         for i, row in enumerate(tab[rows]):
             if len(row):
-                t[i, :len(row)] = np.fromiter(row, np.uint32, count=len(row)) if isinstance(row, list) else row
+                t[i, :len(row)] = np.frombuffer(array.array("I", row), dtype=np.uint32) if isinstance(row, list) else row
         A, Hm, C = (E.arena[rows], E.home[rows], E.consts[rows]) if arrays is None else arrays
         ch = dict(arena=np.ascontiguousarray(A), home=np.ascontiguousarray(Hm),
                   consts=np.ascontiguousarray(C), tab=t,
@@ -276,6 +277,8 @@ class Image:
     def used(self):
         """Every chip array's non-zero 4-KB blocks, found once: the disk check counts them and the write stores only those."""
         K = self.s["K"]
+        if K == 1:
+            return {(0, n): u for n, u in self.used_chip(self.chip(0)).items()}
         with ThreadPoolExecutor(min(K, 8)) as ex:
             return dict(kv for kvs in ex.map(lambda k: [((k, n), _used_pages(v)) for n, v in self.chip(k).items()], range(K)) for kv in kvs)
 
@@ -288,8 +291,12 @@ class Image:
         used = self.used() if used is None else used
         check_free(d, self.disk_bytes(used), floor_gb)
         self.write_shared(d)
-        with ThreadPoolExecutor(min(self.s["K"], 8)) as ex:
-            list(ex.map(lambda k: self.write_chip(d, k, used), range(self.s["K"])))
+        K = self.s["K"]
+        if K == 1:
+            self.write_chip(d, 0, used)
+        else:
+            with ThreadPoolExecutor(min(K, 8)) as ex:
+                list(ex.map(lambda k: self.write_chip(d, k, used), range(K)))
 
     @classmethod
     def load(cls, d):

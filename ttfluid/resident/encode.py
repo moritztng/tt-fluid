@@ -18,8 +18,14 @@ tile count, so a coarse multigrid level takes its own pages, not a fine vector's
 read must keep the address mod 32), so C_LDR skips `page_phase` 16-B units.
 """
 from concurrent.futures import ThreadPoolExecutor
+import functools
 
 import numpy as np
+
+
+@functools.lru_cache(maxsize=8)
+def _enc_pool(nw):
+    return ThreadPoolExecutor(max_workers=nw)
 
 from .machine import LANES, DBASE, KBASE, NH, red_pairs, widen_bf16
 
@@ -436,11 +442,22 @@ class Encoded:
                     chunk_res = [_analyze_chunk(slice(0, n_cores), self.arena, self.home, self.consts)]
                 else:
                     slices = [slice(k0, min(k0 + P, n_cores)) for k0 in range(0, n_cores, P)]
+                    _chip_bytes = n_cores * (m.ntiles + max(m.hpages, 1) + max(m.cpages, 1)) * LANES * 4
+                    _can_reuse = (type(self) is Encoded and evict is None and _chip_bytes <= (384 << 20))
+                    if _can_reuse:
+                        _reuse_store = {}
+                        m._enc_arena_once = ((id(m.phys), m.ntiles, m.hpages, m.cpages), _reuse_store)
+                    else:
+                        if hasattr(m, "_enc_arena_once"):
+                            delattr(m, "_enc_arena_once")
 
                     def _chip_work(sl):
                         A_k, H_k, C_k = self.chip_arena(sl, evict=evict, populate_tables=False)
                         try:
-                            return _analyze_chunk(sl, A_k, H_k, C_k)
+                            res_k = _analyze_chunk(sl, A_k, H_k, C_k)
+                            if _can_reuse:
+                                _reuse_store[self.cores[sl].tobytes()] = (A_k, H_k, C_k)
+                            return res_k
                         finally:
                             del A_k, H_k, C_k
 
@@ -1062,16 +1079,429 @@ class Encoded:
         assert m.ntiles < 1 << 16
         self.c, self.b, self.n = c.done(), b.done(), n.done()
         if tab_stream:      # residue tables in DRAM, a tile-offset index in L1 (tabstream.py)
-            from .tabstream import stream
+            from . import tabstream as _ts
             self.tab_cursor, self.tab_halo_cursor = self.tab, self.tab_halo
-            self.tab_stream = S = stream(self, sort=tab_sort,
-                                         dense=[(o, sh, tab_dense, dense_ftm.get((o, sh), 0)) for o, sh in twin],
-                                         brk=tab_break, workers=max(8, self.workers), pin_words=tab_pin)
+            dense_spec = [(o, sh, tab_dense, dense_ftm.get((o, sh), 0)) for o, sh in twin]
+            if _ts.RUNSTATS is not None:
+                S = _ts.stream(self, sort=tab_sort, dense=dense_spec, brk=tab_break,
+                               workers=max(8, self.workers), pin_words=tab_pin)
+            else:
+                S = self._stream_tables(sort=tab_sort, dense=dense_spec, brk=tab_break, pin_words=tab_pin)
+            self.tab_stream = S
             self.tab = _pad(S["l1"])
             self.tab_blob = _pad(S["blob"])
             self.tab_halo = np.array(S["halo_off"], np.uint32)
         else:
             self.tab_stream = None
+
+    def _stream_tables(self, sort=False, dense=(), brk=0, pin_words=0):
+        """Fast bit-exact builder for tabstream layout with unpinned cache across auto-tabpin retries."""
+        from . import tabstream as _ts
+        m = self.m
+        dense = list(dense)
+        wide = WIDE
+        assert not (dense and wide), "dense tables index 16-bit lanes"
+        P, T, nm = len(self.tab), m.T, len(m.maps.tab)
+        nparts = [t["nparts"] for t in m.maps.tab] + [m.maps.tab[de[0]]["nparts"] for de in dense]
+        assert all(nparts[nm + j] == 1 for j in range(len(dense))), "a dense twin has one part"
+
+        _skey = (
+            (id(self.tab), self.cores.tobytes(), bool(sort), tuple(dense), int(brk), wide)
+            if type(self) is Encoded else None
+        )
+        _scache = getattr(m, "_enc_tabstream_cache", None) if _skey is not None else None
+        if _scache is not None and _scache[0] == _skey:
+            _, base_S = _scache
+        else:
+            xs = 22 if wide else 16
+            xm = (1 << xs) - 1
+            DENSE = _ts.DENSE
+            DENSE_Z = _ts.DENSE_Z
+            DENSE_ZF = _ts.DENSE_ZF
+            WIDE_U16 = _ts.WIDE_U16
+            TSB_BYTES = _ts.TSB_BYTES
+            _aligned_tile_bytes = _ts._aligned_tile_bytes
+            dense_index = _ts.dense_index
+            n_maps = len(nparts)
+            nplans = len(m.maps.plans)
+            _sp_cnt = {nm_: np.bincount(own_, minlength=m.P) for nm_, own_ in m.lay.owner.items()} if dense else None
+            _map_dsp = [m.maps.maps[orig_][0].name for orig_ in range(nm)] if dense else None
+            tile_edges = [np.arange(t + 1, dtype=np.int64) * 1024 for t in range(T + 1)]
+            tab_all = self.tab
+            tab_halo_all = self.tab_halo
+            halo_dir_all = self.halo_dir
+            tab_len_all = self.tab_len
+            cores_all = self.cores
+            dense_meta = [(de[0], de[1], de[2], de[3] if len(de) > 3 else 0) for de in dense]
+
+            def _half_u32(arr):
+                a = np.asarray(arr, np.uint32)
+                if len(a) & 1:
+                    out = np.empty((len(a) + 1) >> 1, np.uint32)
+                    n2 = len(a) - 1
+                    if n2:
+                        out[:-1] = a[0:n2:2] | (a[1:n2:2] << np.uint32(16))
+                    out[-1] = a[-1]
+                    return out
+                return a[0::2] | (a[1::2] << np.uint32(16))
+
+            def _sort_src_tile(ent, bounds):
+                n_e = len(ent)
+                if n_e <= 1:
+                    return ent
+                if len(bounds) == 2:
+                    keys = (ent & xm) >> 10
+                    if (keys[1:] >= keys[:-1]).all():
+                        return ent
+                    return ent[np.argsort(keys, kind="stable")]
+                out_e = None
+                for ti in range(len(bounds) - 1):
+                    a_i, b_i = int(bounds[ti]), int(bounds[ti + 1])
+                    if b_i - a_i > 1:
+                        seg = ent[a_i:b_i]
+                        keys = (seg & xm) >> 10
+                        if not (keys[1:] >= keys[:-1]).all():
+                            if out_e is None:
+                                out_e = ent.copy()
+                            out_e[a_i:b_i] = seg[np.argsort(keys, kind="stable")]
+                return ent if out_e is None else out_e
+
+            def _core(i):
+                tab = tab_all[i]
+                L_hdr = [n_maps] + [0] * n_maps
+                L_parts = [None]
+                l_len = 1 + n_maps
+                B_chunks = []
+                b_len = 0
+                stg = 0
+                stg_b = 0
+                loc_sum = 0
+                loc_cnt = 0
+                nd_i = 0
+                for mid in range(n_maps):
+                    if mid < nm:
+                        orig, dsh, dmin, ftm = mid, 0, 0, 0
+                    else:
+                        orig, dsh, dmin, ftm = dense_meta[mid - nm]
+                    npt = nparts[mid]
+                    q0 = int(tab[1 + orig])
+                    if npt == 1:
+                        nl0 = int(tab[q0])
+                        nh0 = int(tab[q0 + 1])
+                        l0 = tab[q0 + 2:q0 + 2 + nl0]
+                        h0 = tab[q0 + 2 + nl0:q0 + 2 + nl0 + nh0]
+                        nz0 = int(tab[q0 + 2 + nl0 + nh0])
+                        z0 = tab[q0 + 3 + nl0 + nh0:q0 + 3 + nl0 + nh0 + nz0]
+                        secs = (("l", l0), ("h", h0), ("z", z0))
+                        hmask = 1 if nh0 else 0
+                        mx_lane = -1
+                        if nl0:
+                            v = int(l0[-1]) >> xs
+                            if v > mx_lane:
+                                mx_lane = v
+                        if nh0:
+                            v = int(h0[-1]) >> xs
+                            if v > mx_lane:
+                                mx_lane = v
+                        if nz0:
+                            v = int(z0[-1])
+                            if v > mx_lane:
+                                mx_lane = v
+                        tm_nat = (mx_lane >> 10) + 1 if mx_lane >= 0 else 1
+                    else:
+                        secs_l = []
+                        hmask = 0
+                        mx_lane = -1
+                        qp = q0
+                        for k_p in range(npt):
+                            nl_p = int(tab[qp])
+                            nh_p = int(tab[qp + 1])
+                            if nh_p:
+                                hmask |= 1 << k_p
+                            le_p = tab[qp + 2:qp + 2 + nl_p]
+                            he_p = tab[qp + 2 + nl_p:qp + 2 + nl_p + nh_p]
+                            secs_l.append(("l", le_p))
+                            secs_l.append(("h", he_p))
+                            if nl_p:
+                                v = int(le_p[-1]) >> xs
+                                if v > mx_lane:
+                                    mx_lane = v
+                            if nh_p:
+                                v = int(he_p[-1]) >> xs
+                                if v > mx_lane:
+                                    mx_lane = v
+                            qp += 2 + nl_p + nh_p
+                        nz_p = int(tab[qp])
+                        ze_p = tab[qp + 1:qp + 1 + nz_p]
+                        secs_l.append(("z", ze_p))
+                        if nz_p:
+                            v = int(ze_p[-1])
+                            if v > mx_lane:
+                                mx_lane = v
+                        secs = secs_l
+                        tm_nat = (mx_lane >> 10) + 1 if mx_lane >= 0 else 1
+                        assert npt <= 32
+
+                    dn = mid >= nm and len(secs[0][1]) >= dmin * tm_nat
+                    tm = max(tm_nat, ftm) if dn else tm_nat
+                    assert tm <= T and l_len < (1 << 20)
+                    L_hdr[1 + mid] = l_len | (tm << 20)
+                    base = b_len
+                    secs_eff = secs
+                    dz = False
+                    dz_idx = 0
+                    n16_last = 64
+
+                    if dn:
+                        l_ent0, h_ent0, z_ent0 = secs[0][1], secs[1][1], secs[2][1]
+                        if dsh == "zero":
+                            occ = np.zeros(tm * 1024, dtype=bool)
+                            if len(l_ent0):
+                                occ[l_ent0 >> xs] = True
+                            if len(h_ent0):
+                                occ[h_ent0 >> xs] = True
+                            secs_eff = (secs[0], secs[1], ("z", np.flatnonzero(~occ).astype(np.uint32)))
+                        if dsh in (None, "zero") and len(secs_eff[2][1]) > 0:
+                            mx_src = int((l_ent0 & xm).max()) if len(l_ent0) else -1
+                            if mx_src < 1023:
+                                dz, dz_idx = True, 1023
+                                secs_eff = (secs_eff[0], secs_eff[1], ("z", np.zeros(0, np.uint32)))
+                            elif T > 1 and mx_src < T * 1024 - 1:
+                                dz, dz_idx = True, T * 1024 - 1
+                                secs_eff = (secs_eff[0], secs_eff[1], ("z", np.zeros(0, np.uint32)))
+                        gcore = int(cores_all[i])
+                        nc_dst = int(_sp_cnt[_map_dsp[orig]][gcore])
+                        in_last = nc_dst - (tm - 1) * 1024
+                        if 0 < in_last < 1024:
+                            max_l_last = (int(l_ent0[-1] >> xs) + 1 - (tm - 1) * 1024) if len(l_ent0) else 0
+                            if max_l_last <= in_last:
+                                n16_last = (in_last + 15) // 16
+                        H_try = []
+                        off_try = 0
+                        edges = tile_edges[tm]
+                        for si_, (kind_, ent_) in enumerate(secs_eff):
+                            if si_ == 0:
+                                for t_ in range(tm):
+                                    H_try.append(off_try + t_ * 512)
+                                off_try += 512 * (tm - 1) + n16_last * 8
+                            elif tm == 1:
+                                H_try.append(off_try)
+                                off_try += len(ent_)
+                            else:
+                                if len(ent_):
+                                    ln_ = ent_ if kind_ == "z" else (ent_ >> xs)
+                                    b_ = np.searchsorted(ln_, edges)
+                                    H_try.extend((off_try + b_[:tm]).tolist())
+                                    off_try += len(ent_)
+                                else:
+                                    H_try.extend([off_try] * tm)
+                        H_try.append(off_try)
+                        ns_try = len(secs_eff)
+                        fits_off = off_try < (1 << 32 if wide else 1 << 16)
+                        fits_tsb = all(
+                            _aligned_tile_bytes(
+                                [base + H_try[k * tm + t] for k in range(ns_try)],
+                                [H_try[k * tm + t + 1] - H_try[k * tm + t] for k in range(ns_try)],
+                            ) <= TSB_BYTES
+                            for t in range(tm)
+                        )
+                        dn = fits_off and fits_tsb
+                        if not dn:
+                            assert not ftm, f"core {i} map {mid}: a forced-tile dense table does not fit and its lds pass is gone"
+                            secs_eff = secs
+
+                    if tm == 1 and not dn:
+                        # Fast path for single-tile sparse maps (e.g. pitzDaily / coarse AMG): zero searchsorted/diff
+                        H = []
+                        pt0 = 0
+                        lt0 = 0
+                        for kind, ent in secs_eff:
+                            ne = len(ent)
+                            H.append(b_len - base)
+                            if ne:
+                                if sort and kind == "l":
+                                    ent = _sort_src_tile(ent, (0, ne))
+                                if wide:
+                                    B_chunks.append((ent & 1023).astype(np.uint32) if kind == "z" else (ent & 0xFFFFFFFF).astype(np.uint32))
+                                else:
+                                    B_chunks.append(ent)
+                                b_len += ne
+                                pt0 += ne
+                                if kind == "l":
+                                    lt0 += ne
+                        H.append(b_len - base)
+                        assert (H[-1] < (1 << 32) if wide else H[-1] < (1 << 16))
+                        ns = len(secs_eff)
+                        tb = _aligned_tile_bytes(
+                            [base + H[k] for k in range(ns)],
+                            [H[k + 1] - H[k] for k in range(ns)],
+                        )
+                        if tb > stg_b:
+                            stg_b = tb
+                        assert tb <= TSB_BYTES, f"core {i} map {mid} tile 0: aligned staging {tb} B > CB_TS {TSB_BYTES} B"
+                        if mid < nm and lt0 > 0:
+                            loc_sum += lt0
+                            loc_cnt += 1
+                        if T and pt0 > stg:
+                            stg = pt0
+                    else:
+                        H = []
+                        per_tile = np.zeros(tm, np.int64)
+                        loc_tile = np.zeros(tm, np.int64)
+                        edges = tile_edges[tm]
+                        for si, (kind, ent) in enumerate(secs_eff):
+                            ne = len(ent)
+                            if tm == 1:
+                                bounds = np.array([0, ne], np.int64)
+                                lanes = (ent if kind == "z" else (ent >> xs)) if (dn and si == 0) else None
+                            elif ne:
+                                lanes = ent if kind == "z" else (ent >> xs)
+                                bounds = np.searchsorted(lanes, edges)
+                                assert bounds[-1] == ne
+                            else:
+                                lanes = None
+                                bounds = np.zeros(tm + 1, np.int64)
+                            if dn and si == 0:
+                                assert npt == 1 and kind == "l" and (ne <= 1 or (lanes[1:] > lanes[:-1]).all())
+                                loc_tile += bounds[1:] - bounds[:-1]
+                                H.extend((b_len - base + np.arange(tm) * 512).tolist())
+                                idx = dense_index(ent, tm, dsh, z_fill=dz_idx if dz else 0)
+                                if brk and i == 0:
+                                    ln_brk = lanes[:2 * min(brk, ne // 2)]
+                                    idx[ln_brk[0::2]], idx[ln_brk[1::2]] = idx[ln_brk[1::2]].copy(), idx[ln_brk[0::2]].copy()
+                                n_keep = (tm - 1) * 512 + n16_last * 8
+                                h_arr = _half_u32(idx[:n_keep * 2])
+                                B_chunks.append(h_arr)
+                                b_len += len(h_arr)
+                                per_tile += 512
+                                nd_i += 1
+                                continue
+                            if sort and kind == "l" and ne > 1:
+                                ent = _sort_src_tile(ent, bounds)
+                            H.extend((b_len - base + bounds[:tm]).tolist())
+                            if ne:
+                                if wide:
+                                    B_chunks.append((ent & 1023).astype(np.uint32) if kind == "z" else (ent & 0xFFFFFFFF).astype(np.uint32))
+                                else:
+                                    B_chunks.append(ent)
+                                b_len += ne
+                            cnts = bounds[1:] - bounds[:-1]
+                            per_tile += cnts
+                            if kind == "l":
+                                loc_tile += cnts
+                        H.append(b_len - base)
+                        assert (H[-1] < (1 << 32) if wide else H[-1] < (1 << 16))
+                        ns = len(secs_eff)
+                        for t in range(tm):
+                            tb = _aligned_tile_bytes(
+                                [base + H[k * tm + t] for k in range(ns)],
+                                [H[k * tm + t + 1] - H[k * tm + t] for k in range(ns)],
+                            )
+                            if tb > stg_b:
+                                stg_b = tb
+                            assert tb <= TSB_BYTES, f"core {i} map {mid} tile {t}: aligned staging {tb} B > CB_TS {TSB_BYTES} B"
+                        if mid < nm:
+                            nz_loc = loc_tile > 0
+                            if nz_loc.any():
+                                loc_sum += int(loc_tile[nz_loc].sum())
+                                loc_cnt += int(nz_loc.sum())
+                        if T:
+                            pmx = int(per_tile.max())
+                            if pmx > stg:
+                                stg = pmx
+
+                    wide_u16 = wide and H[-1] < (1 << 16)
+                    w1 = (hmask
+                          | (DENSE if dn else 0)
+                          | ((DENSE_Z | (DENSE_ZF if dz_idx > 1023 else 0)) if (dn and dz) else 0)
+                          | (WIDE_U16 if wide_u16 else 0)
+                          | ((n16_last if dn else 64) << 16))
+                    h_packed = _half_u32(H) if (not wide or wide_u16) else np.asarray(H, np.uint32)
+                    entry = np.empty(2 + len(h_packed), np.uint32)
+                    entry[0] = base
+                    entry[1] = w1
+                    entry[2:] = h_packed
+                    L_parts.append(entry)
+                    l_len += len(entry)
+
+                d = (NH - 1 + nplans) if halo_dir_all[i] else 0
+                h_off = l_len + d
+                tail = tab[int(tab_halo_all[i]) - d:tab_len_all[i]]
+                L_parts[0] = np.asarray(L_hdr, np.uint32)
+                L_parts.append(tail.astype(np.uint32, copy=False))
+                L_arr = np.concatenate(L_parts)
+                B_arr = np.concatenate(B_chunks) if B_chunks else np.zeros(0, np.uint32)
+                return L_arr, B_arr, h_off, stg, stg_b, loc_sum, loc_cnt, nd_i
+
+            if self.workers > 1 and P > 1:
+                res = list(_enc_pool(min(self.workers, P)).map(_core, range(P)))
+            else:
+                res = [_core(i) for i in range(P)]
+            l1 = [r[0] for r in res]
+            blob = [r[1] for r in res]
+            halo_off = [r[2] for r in res]
+            staging = max((r[3] for r in res), default=0)
+            staging_bytes = max((r[4] for r in res), default=0)
+            loc_sum = sum(r[5] for r in res)
+            loc_cnt = sum(r[6] for r in res)
+            ndense = sum(r[7] for r in res)
+            base_S = dict(
+                sort=sort, dense=dense, ndense=ndense, loc=(loc_sum, loc_cnt),
+                l1=l1, blob=blob, halo_off=halo_off,
+                staging_words=staging, staging_bytes=staging_bytes, nparts=nparts,
+                l1_words=max(len(x) for x in l1), blob_words=max(len(x) for x in blob),
+                today_words=self.tab.shape[1],
+            )
+            if _skey is not None:
+                m._enc_tabstream_cache = (_skey, base_S)
+
+        if pin_words <= 0:
+            return base_S
+
+        map_w, map_d = _ts._map_weights(self, len(nparts), wide)
+        l1_base = base_S["l1"]
+        blob_base = base_S["blob"]
+        n_maps = len(nparts)
+
+        def _pin_core(i):
+            L_src = l1_base[i]
+            B_arr = blob_base[i]
+            b_len = len(B_arr)
+            if not b_len:
+                return L_src
+            L_hdr = L_src.copy()
+            cands = []
+            for mid in range(n_maps):
+                hdr = int(L_hdr[1 + mid])
+                q, tm_m = hdr & 0xFFFFF, hdr >> 20
+                base_m = int(L_hdr[q])
+                next_base = b_len if mid + 1 == n_maps else int(L_hdr[int(L_hdr[1 + mid + 1]) & 0xFFFFF])
+                mlen = next_base - base_m
+                if mlen > 0:
+                    cands.append((-map_d[mid], -map_w[mid] / mlen, tm_m, mlen, q, base_m))
+            cands.sort()
+            used_pin = 0
+            cur_len = len(L_hdr)
+            chunks = [L_hdr]
+            for _d, _score, tm_m, mlen, q, base_m in cands:
+                if used_pin + mlen > pin_words:
+                    continue
+                L_hdr[q] = np.uint32((1 << 31) | cur_len)
+                chunks.append(B_arr[base_m:base_m + mlen])
+                cur_len += mlen
+                used_pin += mlen
+            return np.concatenate(chunks) if len(chunks) > 1 else L_hdr
+
+        if self.workers > 1 and P > 1:
+            l1_pinned = list(_enc_pool(min(self.workers, P)).map(_pin_core, range(P)))
+        else:
+            l1_pinned = [_pin_core(i) for i in range(P)]
+        out = dict(base_S)
+        out["l1"] = l1_pinned
+        out["l1_words"] = max(len(x) for x in l1_pinned)
+        if _scache is not None and hasattr(m, "_enc_tabstream_cache"):
+            delattr(m, "_enc_tabstream_cache")
+        return out
 
     # ---- per-core tables (uint32 words), same layout on every core, padded to one length
     def _tables(self):
@@ -1102,84 +1532,115 @@ class Encoded:
 
         def _build_map(mid):
             t = maps.tab[mid]
-            order = np.argsort(t["core"], kind="stable")
-            co_s = t["core"][order]
-            lo = np.searchsorted(co_s, cores, "left")
-            hi = np.searchsorted(co_s, cores, "right")
-            zo = np.argsort(t["zc"], kind="stable")
-            zc_s = t["zc"][zo]
-            zlo, zhi = np.searchsorted(zc_s, cores, "left"), np.searchsorted(zc_s, cores, "right")
+            t_core, t_lane, t_idx, t_kind = t["core"], t["lane"], t["idx"], t["kind"]
+            n_ent = len(t_core)
+            if n_ent:
+                order = np.lexsort((t_lane, t_core))
+                co_s = t_core[order]
+                lo = np.searchsorted(co_s, cores, "left")
+                hi = np.searchsorted(co_s, cores, "right")
+                kind_s = t_kind[order]
+                lane_s = t_lane[order].astype(np.int64)
+                idx_s = t_idx[order].astype(np.int64)
+            else:
+                lo = hi = np.zeros(P, np.int64)
+                kind_s = lane_s = idx_s = None
+            t_zc, t_zl = t["zc"], t["zl"]
+            if len(t_zc):
+                zo = np.lexsort((t_zl, t_zc))
+                zc_s = t_zc[zo]
+                zlo = np.searchsorted(zc_s, cores, "left")
+                zhi = np.searchsorted(zc_s, cores, "right")
+                zl_s = t_zl[zo].astype(dt)
+            else:
+                zlo = zhi = np.zeros(P, np.int64)
+                zl_s = None
             use_hrun = hrun and mid not in smaps
             nparts = t["nparts"]
-            t_part, t_kind = t["part"], t["kind"]
-            t_lane, t_idx, t_zl = t["lane"], t["idx"], t["zl"]
+            part_s = None if (nparts == 1 or not n_ent) else t["part"][order]
+            words_s = None if (not n_ent or use_hrun) else ((lane_s << XS) | idx_s).astype(dt)
             out = [None] * P
             hs0 = hs1 = 0
             for r in range(P):
                 lr, hr = int(lo[r]), int(hi[r])
                 zlr, zhr = int(zlo[r]), int(zhi[r])
-                if lr == hr and zlr == zhr and nparts == 1:
+                nz = zhr - zlr
+                if lr == hr and nz == 0 and nparts == 1:
                     out[r] = empty_1p
                     continue
-                on = order[lr:hr]
-                kind = t_kind[on]
-                lane = t_lane[on].astype(np.int64)
-                idx = t_idx[on].astype(np.int64)
-                part = None if nparts == 1 else t_part[on]
+                if nparts == 1 and not use_hrun:
+                    if lr < hr:
+                        kr = kind_s[lr:hr]
+                        wr = words_s[lr:hr]
+                        lw = wr[kr == 0]
+                        hw = wr[kr == 1]
+                        n_ll, n_hl = len(lw), len(hw)
+                    else:
+                        lw = hw = None
+                        n_ll = n_hl = 0
+                    arr = np.empty(3 + n_ll + n_hl + nz, dt)
+                    arr[0] = n_ll
+                    arr[1] = n_hl
+                    p = 2
+                    if n_ll:
+                        arr[p:p + n_ll] = lw
+                        p += n_ll
+                    if n_hl:
+                        arr[p:p + n_hl] = hw
+                        p += n_hl
+                    arr[p] = nz
+                    if nz:
+                        arr[p + 1:] = zl_s[zlr:zhr]
+                    out[r] = arr
+                    continue
+                kr = kind_s[lr:hr] if lr < hr else None
+                pr = None if (part_s is None or lr == hr) else part_s[lr:hr]
                 chunks = []
                 for k in range(nparts):
-                    if nparts == 1:
-                        loc = kind == 0
-                        hal = kind == 1
+                    if lr == hr:
+                        lw = hw = None
                     else:
-                        sel = part == k
-                        loc = sel & (kind == 0)
-                        hal = sel & (kind == 1)
-                    ll = lane[loc]
-                    n_ll = len(ll)
-                    if n_ll > 1:
-                        o = np.argsort(ll, kind="stable")
-                        lw = ((ll[o] << XS) | idx[loc][o]).astype(dt)
-                    elif n_ll == 1:
-                        lw = ((ll << XS) | idx[loc]).astype(dt)
-                    else:
-                        lw = None
-                    hl = lane[hal]
-                    n_hl = len(hl)
-                    if n_hl:
-                        if n_hl > 1:
-                            o = np.argsort(hl, kind="stable")
-                            hl, hx = hl[o], idx[hal][o]
+                        if nparts == 1:
+                            loc = kr == 0
+                            hal = kr == 1
                         else:
-                            hx = idx[hal]
-                        if use_hrun:
-                            hw_l = hrun_words(hl, hx)
-                            hs0 += n_hl
-                            hs1 += n_hl - len(hw_l)
-                            hw = np.asarray(hw_l, dt)
+                            sel = pr == k
+                            loc = sel & (kr == 0)
+                            hal = sel & (kr == 1)
+                        if words_s is not None:
+                            wr = words_s[lr:hr]
+                            lw = wr[loc]
+                            hw = wr[hal]
                         else:
-                            hw = ((hl << XS) | hx).astype(dt)
-                    else:
-                        hw = None
-                    chunks.append(np.array([0 if lw is None else len(lw), 0 if hw is None else len(hw)], dt))
-                    if lw is not None:
+                            ll = lane_s[lr:hr][loc]
+                            lw = ((ll << XS) | idx_s[lr:hr][loc]).astype(dt) if len(ll) else None
+                            hl = lane_s[lr:hr][hal]
+                            n_hl = len(hl)
+                            if n_hl:
+                                hx = idx_s[lr:hr][hal]
+                                hw_l = hrun_words(hl, hx)
+                                hs0 += n_hl
+                                hs1 += n_hl - len(hw_l)
+                                hw = np.asarray(hw_l, dt)
+                            else:
+                                hw = None
+                    n_ll = 0 if lw is None else len(lw)
+                    n_hl = 0 if hw is None else len(hw)
+                    chunks.append(np.array([n_ll, n_hl], dt))
+                    if n_ll:
                         chunks.append(lw)
-                    if hw is not None:
+                    if n_hl:
                         chunks.append(hw)
-                if zhr > zlr:
-                    z = t_zl[zo[zlr:zhr]].astype(dt)
-                    if len(z) > 1:
-                        z = np.sort(z)
-                    chunks.append(np.array([len(z)], dt))
-                    chunks.append(z)
+                if nz:
+                    chunks.append(np.array([nz], dt))
+                    chunks.append(zl_s[zlr:zhr])
                 else:
                     chunks.append(np.zeros(1, dt))
                 out[r] = np.concatenate(chunks)
             return out, hs0, hs1
 
-        if nm > 1:
-            with ThreadPoolExecutor(min(max(8, self.workers), nm)) as ex:
-                map_res = list(ex.map(_build_map, range(nm)))
+        if nm > 1 and self.workers > 1:
+            map_res = list(_enc_pool(min(self.workers, nm)).map(_build_map, range(nm)))
         else:
             map_res = [_build_map(mid) for mid in range(nm)]
         for _, hs0, hs1 in map_res:
@@ -1232,8 +1693,7 @@ class Encoded:
             return parts_r, hoff_r, hdir_r, pos + len(hw_arr)
 
         if self.workers > 1 and P > 1:
-            with ThreadPoolExecutor(min(self.workers, P)) as ex:
-                core_res = list(ex.map(_assemble_core, range(P)))
+            core_res = list(_enc_pool(min(self.workers, P)).map(_assemble_core, range(P)))
         else:
             core_res = [_assemble_core(r) for r in range(P)]
         core_parts = [x[0] for x in core_res]
@@ -1283,6 +1743,24 @@ class Encoded:
         nP = len(sub)
         c0 = int(sub[0]) if nP else 0
         assert nP == m.P or np.array_equal(sub, np.arange(c0, c0 + nP))
+        if populate_tables and type(self) is Encoded and evict is None:
+            _once = getattr(m, "_enc_arena_once", None)
+            if _once is not None:
+                _okey, _ostore = _once
+                if _okey == (id(m.phys), m.ntiles, m.hpages, m.cpages):
+                    cached = _ostore.pop(sub.tobytes(), None)
+                    if cached is not None:
+                        if not _ostore:
+                            delattr(m, "_enc_arena_once")
+                        A, Hm, C = cached
+                        sl = slice(None) if rows is None else rows
+                        if getattr(m, "kfold", False) and self.kfold is not None:
+                            A[:, m.kfold_tile:m.kfold_tile + m.kfold_tiles].view(np.uint32).reshape(nP, -1)[:] = self.kfold[sl]
+                        if getattr(m, "deadpass", False) and self.dp is not None:
+                            A[:, m.dp_tile:m.dp_tile + m.dp_tiles].view(np.uint32).reshape(nP, -1)[:] = self.dp[sl]
+                        return A, Hm, C
+                else:
+                    delattr(m, "_enc_arena_once")
         A = np.zeros((nP, m.ntiles, LANES), np.float32)
         Hm = np.zeros((nP, max(m.hpages, 1), LANES), np.float32)   # DRAM homes: page core * hpages + offset + t
         C = np.zeros((nP, max(m.cpages, 1), LANES), np.float32)
@@ -1309,13 +1787,18 @@ class Encoded:
                 keep = ln < n * LANES
                 oc, ln, v = oc[keep], ln[keep], v[keep]
             # check uint32 bit pattern (not v != 0) so -0.0 is preserved bit-for-bit while +0.0 pages stay untouched
-            nz = np.flatnonzero(v.view(np.uint32))
-            if len(nz):
-                dst2 = dst.reshape(nP, n * LANES)
-                if len(nz) == len(v):
-                    dst2[oc, ln] = v
-                else:
-                    dst2[oc[nz], ln[nz]] = v[nz]
+            vu32 = v.view(np.uint32)
+            if not vu32.any():
+                return
+            dst2 = dst.reshape(nP, n * LANES)
+            if dst.nbytes <= (8 << 20):
+                dst2[oc, ln] = v
+                return
+            nz = np.flatnonzero(vu32)
+            if len(nz) == len(v):
+                dst2[oc, ln] = v
+            else:
+                dst2[oc[nz], ln[nz]] = v[nz]
 
         ev_n = 0
 
@@ -1358,8 +1841,7 @@ class Encoded:
             # Precompute space index maps once before fanning out disjoint register slices across threads.
             for _, _, sp, _, _ in tasks:
                 _sp(sp)
-            with ThreadPoolExecutor(min(self.workers, len(tasks))) as ex:
-                list(ex.map(_run_task, tasks))
+            list(_enc_pool(min(self.workers, len(tasks))).map(_run_task, tasks))
         else:
             for item in tasks:
                 _run_task(item)

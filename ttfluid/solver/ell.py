@@ -21,6 +21,11 @@ import os
 import numpy as np
 
 
+@functools.lru_cache(maxsize=4)
+def _ell_pool(nw):
+    return ThreadPoolExecutor(max_workers=nw)
+
+
 def max_count(counts):
     """Faces of the widest cell (the ELL width); the SPMD lowering (lower/spmd.py) takes it over the whole mesh."""
     return counts.max()
@@ -91,43 +96,81 @@ class Ell:
             fkey = (2 * d + (out[np.arange(len(d)), d] > 0)) * (nInt + self.nGhost + 1) + fkey
         counts = np.bincount(rows, minlength=nC)
         self.S = S = int(max_count(counts))
-        order_idx = np.lexsort((fkey, rows))
         nw = max(1, min(4, int(os.environ.get("OMP_NUM_THREADS", 4))))
         if nTot == nC * S:
             if nTot >= 65536 and nw > 1:
-                nbr_buf = np.empty(nTot, it)
-                face_buf = np.empty(nTot, it)
-                side_buf = np.empty(nTot, np.int8)
-                with ThreadPoolExecutor(min(3, nw)) as ex:
-                    fn = ex.submit(np.take, other, order_idx, out=nbr_buf)
-                    ff = ex.submit(np.take, face, order_idx, out=face_buf)
-                    fs = ex.submit(np.take, side, order_idx, out=side_buf)
-                    fn.result(); ff.result(); fs.result()
-                self.nbr = nbr_buf.reshape(nC, S)
-                self.face = face_buf.reshape(nC, S)
-                self.side = side_buf.reshape(nC, S)
+                nbr_buf = np.empty((nC, S), it)
+                face_buf = np.empty((nC, S), it)
+                side_buf = np.empty((nC, S), np.int8)
+                step = -(-nC // nw)
+
+                def _sort_uniform(b):
+                    lo = b * step
+                    hi = min(lo + step, nC)
+                    if lo >= hi:
+                        return
+                    sel = np.flatnonzero((rows >= lo) & (rows < hi))
+                    o = np.lexsort((fkey[sel], rows[sel]))
+                    idx = sel[o]
+                    nbr_buf[lo:hi] = other[idx].reshape(hi - lo, S)
+                    face_buf[lo:hi] = face[idx].reshape(hi - lo, S)
+                    side_buf[lo:hi] = side[idx].reshape(hi - lo, S)
+
+                list(_ell_pool(nw).map(_sort_uniform, range(nw)))
+                self.nbr = nbr_buf
+                self.face = face_buf
+                self.side = side_buf
             else:
+                order_idx = np.lexsort((fkey, rows))
                 self.nbr = other[order_idx].reshape(nC, S)
                 self.face = face[order_idx].reshape(nC, S)
                 self.side = side[order_idx].reshape(nC, S)
+                del order_idx
             self.mask = np.ones((nC, S), bool)
             self.padding = 0.0
         else:
-            rows_s = rows[order_idx]
-            start = np.zeros(nC + 1, np.int64)
-            np.cumsum(counts, out=start[1:])
-            flat = rows_s.astype(np.int64) * S + (np.arange(nTot, dtype=np.int64) - start[rows_s])
             self.nbr = np.broadcast_to(np.arange(nC, dtype=it)[:, None], (nC, S)).copy()   # padding points at the cell itself, coefficient 0
             self.mask = np.zeros((nC, S), bool)
             self.face = np.full((nC, S), np.iinfo(it).min, it)
             self.side = np.zeros((nC, S), np.int8)
-            self.nbr.ravel()[flat] = other[order_idx]
-            self.mask.ravel()[flat] = True
-            self.face.ravel()[flat] = face[order_idx]
-            self.side.ravel()[flat] = side[order_idx]
-            del rows_s, start, flat
+            if nTot >= 65536 and nw > 1:
+                step = -(-nC // nw)
+
+                def _sort_padded(b):
+                    lo = b * step
+                    hi = min(lo + step, nC)
+                    if lo >= hi:
+                        return
+                    sel = np.flatnonzero((rows >= lo) & (rows < hi))
+                    if not len(sel):
+                        return
+                    rs = rows[sel]
+                    o = np.lexsort((fkey[sel], rs))
+                    idx = sel[o]
+                    rs = rs[o] - lo
+                    c_sub = counts[lo:hi]
+                    st = np.zeros(hi - lo + 1, np.int64)
+                    np.cumsum(c_sub, out=st[1:])
+                    flat = rs.astype(np.int64) * S + (np.arange(len(idx), dtype=np.int64) - st[rs])
+                    self.nbr[lo:hi].ravel()[flat] = other[idx]
+                    self.mask[lo:hi].ravel()[flat] = True
+                    self.face[lo:hi].ravel()[flat] = face[idx]
+                    self.side[lo:hi].ravel()[flat] = side[idx]
+
+                list(_ell_pool(nw).map(_sort_padded, range(nw)))
+            else:
+                order_idx = np.lexsort((fkey, rows))
+                rows_s = rows[order_idx]
+                start = np.zeros(nC + 1, np.int64)
+                np.cumsum(counts, out=start[1:])
+                flat = rows_s.astype(np.int64) * S + (np.arange(nTot, dtype=np.int64) - start[rows_s])
+                self.nbr.ravel()[flat] = other[order_idx]
+                self.mask.ravel()[flat] = True
+                self.face.ravel()[flat] = face[order_idx]
+                self.side.ravel()[flat] = side[order_idx]
+                del rows_s, start, flat, order_idx
             self.padding = float((~self.mask).sum()) / self.mask.size
-        del rows, other, face, side, fkey, order_idx
+        del rows, other, face, side, fkey
         self.boundary = self.mask & (self.face < 0)
         self.internal = self.mask & (self.face >= 0)
         # inner: the mesh's own interior faces; cyclic: the pair faces (their per-side vectors in self.cy)
@@ -163,37 +206,37 @@ class Ell:
             m_w = self._weights if self._weights.dtype == dtype else np.empty(self._weights.shape, dtype)
             chunk = 32768
             ranges = [(lo, min(lo + chunk, nC)) for lo in range(0, nC, chunk)]
-            with ThreadPoolExecutor(min(nw, max(4, len(ranges)))) as ex:
-                casts = []
-                if m_Sf is not m.Sf:
-                    casts.append(ex.submit(np.copyto, m_Sf, m.Sf, casting="unsafe"))
-                if m_magSf is not m.magSf:
-                    casts.append(ex.submit(np.copyto, m_magSf, m.magSf, casting="unsafe"))
-                if m_nodc is not m.nonOrthDeltaCoeffs:
-                    casts.append(ex.submit(np.copyto, m_nodc, m.nonOrthDeltaCoeffs, casting="unsafe"))
-                if m_w is not self._weights:
-                    casts.append(ex.submit(np.copyto, m_w, self._weights, casting="unsafe"))
-                for f in casts:
-                    f.result()
+            ex = _ell_pool(nw)
+            casts = []
+            if m_Sf is not m.Sf:
+                casts.append(ex.submit(np.copyto, m_Sf, m.Sf, casting="unsafe"))
+            if m_magSf is not m.magSf:
+                casts.append(ex.submit(np.copyto, m_magSf, m.magSf, casting="unsafe"))
+            if m_nodc is not m.nonOrthDeltaCoeffs:
+                casts.append(ex.submit(np.copyto, m_nodc, m.nonOrthDeltaCoeffs, casting="unsafe"))
+            if m_w is not self._weights:
+                casts.append(ex.submit(np.copyto, m_w, self._weights, casting="unsafe"))
+            for f in casts:
+                f.result()
 
-                def _fill_chunk(rng):
-                    lo, hi = rng
-                    intl = self.internal[lo:hi]
-                    bnd = self.boundary[lo:hi]
-                    f_sl = self.face[lo:hi]
-                    fi_c = f_sl[intl]
-                    sgn_c = self.side[lo:hi][intl]
-                    Sf[lo:hi][intl] = m_Sf[fi_c] * sgn_c[:, None]
-                    magSf[lo:hi][intl] = m_magSf[fi_c]
-                    dc[lo:hi][intl] = m_nodc[fi_c]
-                    wown[lo:hi][intl] = m_w[fi_c]
-                    if bnd.any():
-                        gk_c = -1 - f_sl[bnd]
-                        Sf[lo:hi][bnd] = gS_d[gk_c]
-                        magSf[lo:hi][bnd] = g_magSf[gk_c]
-                        dc[lo:hi][bnd] = g_dc[gk_c]
+            def _fill_chunk(rng):
+                lo, hi = rng
+                intl = self.internal[lo:hi]
+                bnd = self.boundary[lo:hi]
+                f_sl = self.face[lo:hi]
+                fi_c = f_sl[intl]
+                sgn_c = self.side[lo:hi][intl]
+                Sf[lo:hi][intl] = m_Sf[fi_c] * sgn_c[:, None]
+                magSf[lo:hi][intl] = m_magSf[fi_c]
+                dc[lo:hi][intl] = m_nodc[fi_c]
+                wown[lo:hi][intl] = m_w[fi_c]
+                if bnd.any():
+                    gk_c = -1 - f_sl[bnd]
+                    Sf[lo:hi][bnd] = gS_d[gk_c]
+                    magSf[lo:hi][bnd] = g_magSf[gk_c]
+                    dc[lo:hi][bnd] = g_dc[gk_c]
 
-                list(ex.map(_fill_chunk, ranges))
+            list(ex.map(_fill_chunk, ranges))
         else:
             fi = self.face[self.internal]
             sgn = self.side[self.internal]
@@ -235,8 +278,7 @@ class Ell:
                 intl = self.internal[lo:hi]
                 dco[lo:hi][intl] = dc_int[self.face[lo:hi][intl]]
 
-            with ThreadPoolExecutor(min(nw, len(ranges))) as ex:
-                list(ex.map(_dco_chunk, ranges))
+            list(_ell_pool(nw).map(_dco_chunk, ranges))
         else:
             dco[self.internal] = dc_int[self.face[self.internal]]
         dco.flags.writeable = False

@@ -19,22 +19,32 @@ def _strip_comments(text):
     return re.sub(r"//[^\n]*", " ", text)
 
 
-def _split_header(raw):
-    """Return (header dict, body bytes) for a FoamFile."""
-    m = re.search(rb"FoamFile\s*\{(.*?)\}", raw, re.S)
+def _split_header_pos(raw):
+    """Return (header dict, body start offset in raw) without copying body bytes."""
+    m = re.search(rb"FoamFile\s*\{(.*?)\}", raw[:4096], re.S)
+    if m is None:
+        m = re.search(rb"FoamFile\s*\{(.*?)\}", raw, re.S)
     head = {}
     if m:
         for k, v in re.findall(rb"(\w+)\s+([^;]*);", m.group(1)):
             head[k.decode()] = v.decode().strip().strip('"')
-        raw = raw[m.end():]
-    return head, raw
+        return head, m.end()
+    return head, 0
 
 
-def _read_list_binary(raw, pos, n, dtype, width):
+def _split_header(raw):
+    """Return (header dict, body bytes) for a FoamFile."""
+    head, pos = _split_header_pos(raw)
+    return head, raw[pos:] if pos else raw
+
+
+def _read_list_binary(raw, pos, n, dtype, width, copy=True):
     """Binary list body starts with '(' at pos; returns array and position after ')'."""
     start = raw.index(b"(", pos) + 1
     nbytes = n * width * np.dtype(dtype).itemsize
-    arr = np.frombuffer(raw[start:start + nbytes], dtype=dtype).copy()
+    arr = np.frombuffer(raw, dtype=dtype, count=n * width, offset=start)
+    if copy:
+        arr = arr.copy()
     end = raw.index(b")", start + nbytes) + 1
     return arr.reshape(n, width) if width > 1 else arr, end
 
@@ -84,7 +94,7 @@ def _read_list_ascii(raw, pos, n, width, dtype):
 _COUNT = re.compile(rb"(?:\s|//[^\n]*\n|/\*.*?\*/)*(\d+)\s*", re.S)
 
 
-def _list_after(raw, pos, binary, dtype, width):
+def _list_after(raw, pos, binary, dtype, width, copy=True):
     """Parse 'N ( ... )' or 'N{value}' starting at pos."""
     m = _COUNT.match(raw, pos)
     n = int(m.group(1))
@@ -95,7 +105,7 @@ def _list_after(raw, pos, binary, dtype, width):
         v = np.array(vals, dtype=dtype)
         return np.tile(v, (n, 1)) if width > 1 else np.full(n, v[0]), end + 1
     if binary:
-        return _read_list_binary(raw, p, n, dtype, width)
+        return _read_list_binary(raw, p, n, dtype, width, copy=copy)
     return _read_list_ascii(raw, p, n, width, dtype)
 
 
@@ -114,26 +124,27 @@ def exists(path):
 
 def read_points(path):
     raw = raw_bytes(path)
-    head, body = _split_header(raw)
-    return _list_after(body, 0, head.get("format") == "binary", np.float64, 3)[0]
+    head, pos = _split_header_pos(raw)
+    return _list_after(raw, pos, head.get("format") == "binary", np.float64, 3)[0]
 
 
 def read_labels(path):
     raw = raw_bytes(path)
-    head, body = _split_header(raw)
-    return _list_after(body, 0, head.get("format") == "binary", np.int32, 1)[0].astype(np.int64)
+    head, pos = _split_header_pos(raw)
+    return _list_after(raw, pos, head.get("format") == "binary", np.int32, 1, copy=False)[0].astype(np.int64)
 
 
 def read_faces(path):
     """Return (offsets, flat point labels) for faceList or faceCompactList."""
     raw = raw_bytes(path)
-    head, body = _split_header(raw)
+    head, pos = _split_header_pos(raw)
     binary = head.get("format") == "binary"
     if head.get("class") == "faceCompactList":
-        offs, p = _list_after(body, 0, binary, np.int32, 1)
-        flat, _ = _list_after(body, p, binary, np.int32, 1)
+        offs, p = _list_after(raw, pos, binary, np.int32, 1, copy=False)
+        flat, _ = _list_after(raw, p, binary, np.int32, 1, copy=False)
         return offs.astype(np.int64), flat.astype(np.int64)
     # ascii faceList: N ( k(a b c ...) ... )
+    body = raw[pos:] if pos else raw
     m = _FACE_HEAD.match(body)
     n = int(m.group(1))
     if n == 0:
