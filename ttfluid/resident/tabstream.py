@@ -417,8 +417,30 @@ def gcensus(E):
     cache, out = {}, {}
     for cls, mid, tw, _, ph in E.gops:
         if mid not in cache:
-            cnt = [_sections(E.tab_cursor[i], mid, npt[mid])[1] for i in range(P)]
-            cache[mid] = np.array([[sum(nl for nl, _ in c), sum(nh for _, nh in c)] for c in cnt], np.float64)
+            np_m = npt[mid]
+            tc = E.tab_cursor
+            if np_m == 1:
+                arr = np.empty((P, 2), np.float64)
+                for i in range(P):
+                    t_i = tc[i]
+                    q = int(t_i[1 + mid])
+                    arr[i, 0] = int(t_i[q])
+                    arr[i, 1] = int(t_i[q + 1])
+            else:
+                arr = np.empty((P, 2), np.float64)
+                for i in range(P):
+                    t_i = tc[i]
+                    q = int(t_i[1 + mid])
+                    sl = sh = 0
+                    for _ in range(np_m):
+                        nl = int(t_i[q])
+                        nh = int(t_i[q + 1])
+                        sl += nl
+                        sh += nh
+                        q += 2 + nl + nh
+                    arr[i, 0] = sl
+                    arr[i, 1] = sh
+            cache[mid] = arr
         dn = np.zeros(P)
         if tw is not None:
             dn = np.array([float(int(L[(int(L[1 + tw]) & 0xfffff) + 1]) >> 31) for L in S["l1"]])
