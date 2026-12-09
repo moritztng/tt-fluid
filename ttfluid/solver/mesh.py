@@ -6,12 +6,18 @@ non-orthogonal correction), so a solver built on it discretises exactly what sim
 """
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+import functools
 import os
 from pathlib import Path
 
 import numpy as np
 
 from . import foamio
+
+
+@functools.lru_cache(maxsize=4)
+def _mesh_pool(nw):
+    return ThreadPoolExecutor(max_workers=nw)
 
 VSMALL = 1e-300
 ROOTVSMALL = 1e-150
@@ -186,8 +192,7 @@ def face_geometry(points, offs, flat):
             tasks.append((idx, k, lo, min(lo + chunk, m)))
     nw = max(1, min(4, int(os.environ.get("OMP_NUM_THREADS", 4))))
     if len(tasks) > 1 and nw > 1:
-        with ThreadPoolExecutor(min(nw, len(tasks))) as ex:
-            list(ex.map(lambda t: _face_chunk(points, flat, offs, t[0], t[1], Cf, Sf, t[2], t[3]), tasks))
+        list(_mesh_pool(nw).map(lambda t: _face_chunk(points, flat, offs, t[0], t[1], Cf, Sf, t[2], t[3]), tasks))
     else:
         for t in tasks:
             _face_chunk(points, flat, offs, t[0], t[1], Cf, Sf, t[2], t[3])
@@ -240,20 +245,20 @@ def cell_geometry(nCells, owner, neighbour, Cf, Sf):
         wc0, wc1, wc2 = ws
         chunk = 32768
         ranges = [(lo, min(lo + chunk, nO)) for lo in range(0, nO, chunk)]
-        with ThreadPoolExecutor(nw) as ex:
-            res = list(ex.map(_cest_task, (-1, 0, 1, 2)))
-            nFacesPerCell = res[0]
-            cEst /= nFacesPerCell[:, None]
-            list(ex.map(lambda r: _cell_pyr_chunk(owner, neighbour, Cf, Sf, cEst, wv, wc0, wc1, wc2, nO, nInt, r[0], r[1]), ranges))
-            C = np.empty((nCells, 3))
+        ex = _mesh_pool(nw)
+        res = list(ex.map(_cest_task, (-1, 0, 1, 2)))
+        nFacesPerCell = res[0]
+        cEst /= nFacesPerCell[:, None]
+        list(ex.map(lambda r: _cell_pyr_chunk(owner, neighbour, Cf, Sf, cEst, wv, wc0, wc1, wc2, nO, nInt, r[0], r[1]), ranges))
+        C = np.empty((nCells, 3))
 
-            def _vc_task(j):
-                if j < 0:
-                    return np.bincount(all_c, weights=wv, minlength=nCells)
-                C[:, j] = np.bincount(all_c, weights=ws[j], minlength=nCells)
-                return None
+        def _vc_task(j):
+            if j < 0:
+                return np.bincount(all_c, weights=wv, minlength=nCells)
+            C[:, j] = np.bincount(all_c, weights=ws[j], minlength=nCells)
+            return None
 
-            V = list(ex.map(_vc_task, (-1, 0, 1, 2)))[0]
+        V = list(ex.map(_vc_task, (-1, 0, 1, 2)))[0]
     else:
         nFacesPerCell = np.bincount(all_c, minlength=nCells)
         w = np.empty(nAll, np.float64)
@@ -294,10 +299,25 @@ def _vec(v):
 class Mesh:
     def __init__(self, case):
         pm = Path(case) / "constant" / "polyMesh"
-        self.points = foamio.read_points(pm / "points")
-        offs, flat = foamio.read_faces(pm / "faces")
-        self.owner = foamio.read_labels(pm / "owner")
-        self.neighbour = foamio.read_labels(pm / "neighbour")
+        nw = max(1, min(4, int(os.environ.get("OMP_NUM_THREADS", 4))))
+        if nw > 1:
+            ex = _mesh_pool(nw)
+            f_pts = ex.submit(foamio.read_points, pm / "points")
+            f_fac = ex.submit(foamio.read_faces, pm / "faces")
+            f_own = ex.submit(foamio.read_labels, pm / "owner")
+            f_nei = ex.submit(foamio.read_labels, pm / "neighbour")
+            f_bnd = ex.submit(foamio.read_boundary, pm / "boundary")
+            self.points = f_pts.result()
+            offs, flat = f_fac.result()
+            self.owner = f_own.result()
+            self.neighbour = f_nei.result()
+            boundary_entries = f_bnd.result()
+        else:
+            self.points = foamio.read_points(pm / "points")
+            offs, flat = foamio.read_faces(pm / "faces")
+            self.owner = foamio.read_labels(pm / "owner")
+            self.neighbour = foamio.read_labels(pm / "neighbour")
+            boundary_entries = foamio.read_boundary(pm / "boundary")
         self.nInternalFaces = nInt = len(self.neighbour)
         self.nCells = int(max(self.owner.max(), self.neighbour.max() if nInt else -1)) + 1
         self.nFaces = len(self.owner)
@@ -345,8 +365,7 @@ class Mesh:
 
             chunk = 32768
             ranges = [(lo, min(lo + chunk, nInt)) for lo in range(0, nInt, chunk)]
-            with ThreadPoolExecutor(min(nw, len(ranges))) as ex:
-                list(ex.map(_int_chunk, ranges))
+            list(_mesh_pool(nw).map(_int_chunk, ranges))
         else:
             self.magSf = _mag(self.Sf)
             nHat = self.Sf / self.magSf[:, None]
@@ -364,7 +383,6 @@ class Mesh:
             self.nonOrthCorrectionVectors = nHat - delta * self.nonOrthDeltaCoeffs[:, None]
 
         # boundary patches (empty patches carry no faces in the finite-volume system)
-        boundary_entries = foamio.read_boundary(pm / "boundary")
         self.patches = []
         for name, d in boundary_entries:
             p = Patch(name, d["type"], d["startFace"], d["nFaces"], dict=d)

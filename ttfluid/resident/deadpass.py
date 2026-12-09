@@ -10,6 +10,7 @@ dead (bit 0) only when every store it executes is either:
 Per-core bitmaps are packed into a compact palette + index table stored in one (or more) reserved
 arena tiles (Machine.dp_tile, define CFD_DPT), read directly by compute, NCRISC, and BRISC.
 """
+import functools
 import math
 import struct
 from collections import defaultdict
@@ -39,6 +40,7 @@ def _u32_f32(b):
     return struct.unpack("<f", struct.pack("<I", b & 0xFFFFFFFF))[0]
 
 
+@functools.lru_cache(maxsize=4096)
 def _eval_un_u32(name, b):
     """Exact fp32 unary evaluation on a uniform tile; None if non-finite, subnormal, or unsafe."""
     if _is_subnormal_u32(b):
@@ -69,6 +71,7 @@ def _eval_un_u32(name, b):
     return None
 
 
+@functools.lru_cache(maxsize=4096)
 def _eval_bin_u32(name, ba, bb):
     """Exact fp32 binary evaluation on uniform tiles; skips SFPU-approximated div, subnormals, and -0.0."""
     if _is_subnormal_u32(ba) or _is_subnormal_u32(bb) or ba == ZERO_NEG or bb == ZERO_NEG:
@@ -96,6 +99,7 @@ def _eval_bin_u32(name, ba, bb):
     return None if (_is_subnormal_u32(rb) or rb == ZERO_NEG) else rb
 
 
+@functools.lru_cache(maxsize=4096)
 def _eval_mad_u32(name, ba, bb, bc):
     """Exact fp32 mad (c + a*b) / msb (c - a*b) on uniform tiles (only when FMA and mul+add agree bit-for-bit)."""
     if (_is_subnormal_u32(ba) or _is_subnormal_u32(bb) or _is_subnormal_u32(bc)
@@ -119,6 +123,7 @@ def _eval_mad_u32(name, ba, bb, bc):
     return rb
 
 
+@functools.lru_cache(maxsize=4096)
 def _eval_fold_u32(b):
     """Exact sum of 1024 identical fp32 lanes (exact for +0.0 and normal values without overflow/subnormal)."""
     if b == ZERO_POS:
@@ -216,12 +221,38 @@ def _blks_of(inner):
     return []
 
 
-def _uniform_pages(arr_f32):
-    """(P, N, LANES) float32 -> (P, N) int64: uint32 bits if all lanes equal, else -1."""
+def _uniform_pages(arr_f32, cols=None):
+    """(P, N, LANES) float32 -> (P, M) int64: uint32 bits if all lanes equal, else -1.
+    When `cols` is given (sequence of column indices), inspect only those columns without copying the full 3D slice."""
+    P = arr_f32.shape[0]
     u = arr_f32.view(np.uint32)
-    same = (u == u[:, :, :1]).all(axis=2)
-    out = np.full(u.shape[:2], -1, np.int64)
-    out[same] = u[:, :, 0][same]
+    u64 = u.view(np.uint64)
+    if cols is None:
+        N = arr_f32.shape[1]
+        col_list = range(N)
+    else:
+        col_list = cols
+        N = len(cols)
+    out = np.full((P, N), -1, np.int64)
+    if P == 0 or N == 0:
+        return out
+    half = LANES // 2
+    for idx_c, c in enumerate(col_list):
+        u0 = u[:, c, 0]
+        cand = (u0 == u[:, c, 1]) & (u0 == u[:, c, -1]) & (u0 == u[:, c, half])
+        if not cand.any():
+            continue
+        if cand.all():
+            uc64 = u64[:, c, :]
+            ok = (uc64 == uc64[:, :1]).all(axis=1)
+            if ok.any():
+                out[ok, idx_c] = u0[ok]
+        else:
+            pi = np.flatnonzero(cand)
+            uc64 = u64[pi, c, :]
+            ok = (uc64 == uc64[:, :1]).all(axis=1)
+            if ok.any():
+                out[pi[ok], idx_c] = u0[pi[ok]]
     return out
 
 
@@ -514,17 +545,55 @@ def _compile_mir(m, skip_mir, skip_gtile, tab_stream):
                 for t in range(m.size(r2)):
                     state_locs.add(lb + t)
 
+    fb_map = {k: tuple(sorted(v)) for k, v in flush_before.items() if v}
+    fa_map = {k: tuple(sorted(v)) for k, v in flush_after.items() if v}
+    is_written = [i in written_all for i in range(nlocs)]
+    active_ops = []
+    n_pids = 0
+    loop_pid_base = {}
+    max_t_mid = {}
+    for j, op_t in enumerate(ops):
+        fb = fb_map.get(j)
+        fa = fa_map.get(j)
+        is_ex = j in exit_jumps
+        kind = op_t[0]
+        if kind == "blk_run":
+            _, t0, t1, eligible, c_blks = op_t
+            pid_base = n_pids
+            n_pids += t1 - t0
+            loop_pid_base[j] = (pid_base, t0, t1, eligible)
+            op_t = ("blk_run", t0, t1, eligible, c_blks, pid_base)
+            for cu, _ in c_blks:
+                for u in cu:
+                    if u[0] == "ldr" and u[2] == 0 and u[7] is not None:
+                        mid = u[7]
+                        mt = min(t1, T)
+                        if mt > max_t_mid.get(mid, 0):
+                            max_t_mid[mid] = mt
+        elif kind == "gather":
+            mid = op_t[3]
+            mt = min(op_t[2], T)
+            if mt > max_t_mid.get(mid, 0):
+                max_t_mid[mid] = mt
+        if kind != "nop" or fb or fa or is_ex or j == outer_end:
+            active_ops.append((j, op_t, fb, fa, is_ex, outer_hdr <= j <= outer_end))
+
     return dict(
         ops=ops,
+        active_ops=active_ops,
+        is_written=is_written,
+        n_pids=n_pids,
+        loop_pid_base=loop_pid_base,
+        max_t_mid=max_t_mid,
         nlocs=nlocs,
         ntiles=ntiles,
         T=T,
         written_all=written_all,
-        state_locs=state_locs,
+        state_locs=tuple(sorted(state_locs)),
         outer_hdr=outer_hdr,
         outer_end=outer_end,
-        flush_before={k: tuple(sorted(v)) for k, v in flush_before.items() if v},
-        flush_after={k: tuple(sorted(v)) for k, v in flush_after.items() if v},
+        flush_before=fb_map,
+        flush_after=fa_map,
         exit_jumps=exit_jumps,
         loop_entries=loop_entries,
         gather_mids=gather_mids,
@@ -537,35 +606,41 @@ _FOLD_BIT = 1 << 32
 _U32_MASK = 0xFFFFFFFF
 
 
-def _merge2(d0, d1):
-    if d0 is None:
-        return d1
-    if d1 is None or d1 == d0:
-        return d0
-    if type(d0) is int:
-        return frozenset((d0, d1)) if type(d1) is int else d1.union((d0,))
-    return d0.union((d1,)) if type(d1) is int else d0 | d1
-
-
-def _merge3(d0, d1, d2):
-    return _merge2(_merge2(d0, d1), d2)
-
-
 def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense_gather_j):
     """Run exact forward symbolic eval + backward pass-liveness on one core.
 
     Returns dict mir_idx -> live_bitmask (int) for every eligible loop in comp['loop_entries'].
     """
-    ops = comp["ops"]
+    active_ops = comp.get("active_ops")
+    if active_ops is None:
+        fb_m = comp["flush_before"]
+        fa_m = comp["flush_after"]
+        ex_j = comp["exit_jumps"]
+        oh, oe = comp["outer_hdr"], comp["outer_end"]
+        active_ops = []
+        n_pids = 0
+        loop_pid_base = {}
+        for j, op_t in enumerate(comp["ops"]):
+            fb = fb_m.get(j)
+            fa = fa_m.get(j)
+            is_ex = j in ex_j
+            if op_t[0] == "blk_run":
+                _, t0, t1, eligible, c_blks = op_t
+                pid_base = n_pids
+                n_pids += t1 - t0
+                loop_pid_base[j] = (pid_base, t0, t1, eligible)
+                op_t = ("blk_run", t0, t1, eligible, c_blks, pid_base)
+            if op_t[0] != "nop" or fb or fa or is_ex or j == oe:
+                active_ops.append((j, op_t, fb, fa, is_ex, oh <= j <= oe))
+        is_written = [i in comp["written_all"] for i in range(comp["nlocs"])]
+    else:
+        is_written = comp["is_written"]
+        n_pids = comp["n_pids"]
+        loop_pid_base = comp["loop_pid_base"]
     nlocs = comp["nlocs"]
     T = comp["T"]
-    outer_hdr = comp["outer_hdr"]
     outer_end = comp["outer_end"]
-    flush_before = comp["flush_before"]
-    flush_after = comp["flush_after"]
-    exit_jumps = comp["exit_jumps"]
     state_locs = comp["state_locs"]
-    written_all = comp["written_all"]
     c_uni = const_uni_r.tolist() if hasattr(const_uni_r, "tolist") else const_uni_r
     n_cuni = len(c_uni)
 
@@ -583,40 +658,34 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
 
     vid = 0
     mem_val = [None] * nlocs
-    mem_def = [None] * nlocs
+    mem_def = [0] * nlocs  # 0 = no producer, else single-bit (1 << pid_idx)
     mem_slot = [None] * nlocs
     for loc, (b, fld) in ro_uni_r.items():
         mem_val[loc] = (b | FOLD_BIT) if fld else b
 
-    # Track written_all locations read while mem_def[loc] is None inside the outer loop (loop-carried!)
+    # Track written_all locations read while mem_def[loc] == 0 inside the outer loop (loop-carried!)
     rbw_outer = set()
-    roots = set()
-    pass_deps = {}  # pid = (j << 16) | t -> set of producer pids
-
-    def flush_locs(locs):
-        nonlocal vid
-        for loc in locs:
-            d = mem_def[loc]
-            if d is not None:
-                roots.add(d)
-                mem_def[loc] = None
-            vid += 1
-            mem_val[loc] = -vid
-            mem_slot[loc] = None
+    roots = 0
+    pass_deps = [0] * n_pids
 
     Sv = [None] * 16
-    Sd = [None] * 16
+    Sd = [0] * 16
 
-    for j, op_t in enumerate(ops):
-        fb = flush_before.get(j)
+    for j, op_t, fb, fa, is_ex, in_outer in active_ops:
         if fb:
-            flush_locs(fb)
-        if j in exit_jumps:
+            for loc in fb:
+                d = mem_def[loc]
+                if d:
+                    roots |= d
+                    mem_def[loc] = 0
+                vid += 1
+                mem_val[loc] = -vid
+                mem_slot[loc] = None
+        if is_ex:
             for loc in state_locs:
                 d = mem_def[loc]
-                if d is not None:
-                    roots.add(d)
-        in_outer = outer_hdr <= j <= outer_end
+                if d:
+                    roots |= d
         kind = op_t[0]
 
         if kind == "nop":
@@ -631,7 +700,7 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                 else:
                     vid += 1
                     mem_val[dst_lb + t] = -vid
-                mem_def[dst_lb + t] = None
+                mem_def[dst_lb + t] = 0
                 mem_slot[dst_lb + t] = dst_vs
         elif kind == "gather":
             _, dst_lb, sz, mid, p_info, mode, dst_vs = op_t
@@ -639,7 +708,7 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
             is_d = (j in dense_gather_j) or (mid in dense_mids_r)
             for t in range(sz):
                 if t < T:
-                    nl, nh, nz = int(lc[t]), int(hc[t]), int(zc[t])
+                    nl, nh, nz = lc[t], hc[t], zc[t]
                 else:
                     nl = nh = nz = 0
                 loc = dst_lb + t
@@ -654,10 +723,10 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                         vid += 1
                         pv = -vid
                         mem_val[loc] = pv
-                    if in_outer and pd is None and loc in written_all:
+                    if in_outer and not pd and is_written[loc]:
                         rbw_outer.add(loc)
-                    if pd is not None:
-                        roots.add(pd)
+                    if pd:
+                        roots |= pd
                     if not (pv == ZPOS and mem_slot[loc] == dst_vs):
                         pz = False
                 az = pz and (nh == 0) and (mode == 0) and not is_d
@@ -674,10 +743,10 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                     vid += 1
                                     sv = -vid
                                     mem_val[sloc] = sv
-                                if in_outer and sd is None and sloc in written_all:
+                                if in_outer and not sd and is_written[sloc]:
                                     rbw_outer.add(sloc)
-                                if sd is not None:
-                                    roots.add(sd)
+                                if sd:
+                                    roots |= sd
                                 if sv != ZPOS:
                                     az = False
                 if az:
@@ -685,7 +754,7 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                 else:
                     vid += 1
                     mem_val[loc] = -vid
-                mem_def[loc] = None
+                mem_def[loc] = 0
                 mem_slot[loc] = dst_vs
         elif kind == "halo":
             _, sb, ssz = op_t
@@ -695,23 +764,23 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                     vid += 1
                     mem_val[loc] = -vid
                 sd = mem_def[loc]
-                if in_outer and sd is None and loc in written_all:
+                if in_outer and not sd and is_written[loc]:
                     rbw_outer.add(loc)
-                if sd is not None:
-                    roots.add(sd)
+                if sd:
+                    roots |= sd
         elif kind == "red":
             for pl, fl in op_t[1]:
                 if mem_val[pl] is None:
                     vid += 1
                     mem_val[pl] = -vid
                 sd = mem_def[pl]
-                if in_outer and sd is None and pl in written_all:
+                if in_outer and not sd and is_written[pl]:
                     rbw_outer.add(pl)
-                if sd is not None:
-                    roots.add(sd)
+                if sd:
+                    roots |= sd
                 vid += 1
                 mem_val[fl] = -vid
-                mem_def[fl] = None
+                mem_def[fl] = 0
                 mem_slot[fl] = None
         elif kind == "read1":
             _, loc = op_t
@@ -719,10 +788,10 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                 vid += 1
                 mem_val[loc] = -vid
             sd = mem_def[loc]
-            if in_outer and sd is None and loc in written_all:
+            if in_outer and not sd and is_written[loc]:
                 rbw_outer.add(loc)
-            if sd is not None:
-                roots.add(sd)
+            if sd:
+                roots |= sd
         elif kind == "bscal":
             _, reads, writes = op_t
             for loc in reads:
@@ -730,21 +799,21 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                     vid += 1
                     mem_val[loc] = -vid
                 sd = mem_def[loc]
-                if in_outer and sd is None and loc in written_all:
+                if in_outer and not sd and is_written[loc]:
                     rbw_outer.add(loc)
-                if sd is not None:
-                    roots.add(sd)
+                if sd:
+                    roots |= sd
             for loc in writes:
                 vid += 1
                 mem_val[loc] = -vid
-                mem_def[loc] = None
+                mem_def[loc] = 0
                 mem_slot[loc] = None
         elif kind == "blk_run":
-            _, t0, t1, eligible, c_blks = op_t
-            j_hi = j << 16
+            _, t0, t1, eligible, c_blks, pid_base = op_t
             for t in range(t0, t1):
-                pid = j_hi | t
-                all_store_deps = set()
+                pid_idx = pid_base + (t - t0)
+                pid_bit = 1 << pid_idx
+                all_store_deps = 0
                 non_noop = 0
                 for cu, cs in c_blks:
                     for u in cu:
@@ -758,7 +827,7 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                 vid += 1
                                 v = -vid
                                 mem_val[loc] = v
-                            if in_outer and d is None and loc in written_all:
+                            if in_outer and not d and is_written[loc]:
                                 rbw_outer.add(loc)
                             if nar:
                                 vid += 1
@@ -770,16 +839,13 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                             if len(arg_slots) == 2:
                                 a0, a1 = arg_slots
                                 v0, v1 = Sv[a0], Sv[a1]
-                                d0, d1 = Sd[a0], Sd[a1]
-                                if d0 is None:
-                                    ud = d1
-                                elif d1 is None or d1 == d0:
-                                    ud = d0
-                                elif type(d0) is int:
-                                    ud = frozenset((d0, d1)) if type(d1) is int else d1.union((d0,))
-                                else:
-                                    ud = d0.union((d1,)) if type(d1) is int else d0 | d1
-                                if 0 <= v0 < FOLD_BIT and 0 <= v1 < FOLD_BIT:
+                                ud = Sd[a0] | Sd[a1]
+                                if v0 < 0 and v1 < 0:
+                                    if v0 == v1 and (nm == "max" or nm == "min"):
+                                        Sv[dst_s] = v0
+                                        Sd[dst_s] = ud
+                                        continue
+                                elif 0 <= v0 < FOLD_BIT and 0 <= v1 < FOLD_BIT:
                                     rb = _eval_bin_u32(nm, v0, v1)
                                     if rb is not None:
                                         Sv[dst_s] = rb
@@ -799,11 +865,6 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                         Sv[dst_s] = v0
                                         Sd[dst_s] = ud
                                         continue
-                                elif nm == "max" or nm == "min":
-                                    if v0 < 0 and v0 == v1:
-                                        Sv[dst_s] = v0
-                                        Sd[dst_s] = ud
-                                        continue
                                 vid += 1
                                 Sv[dst_s] = -vid
                                 Sd[dst_s] = ud
@@ -815,19 +876,19 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                     if 0 <= v0 < FOLD_BIT and v0 != ZNEG:
                                         if v0 & 0x7FFFFFFF:
                                             Sv[dst_s] = v1
-                                            Sd[dst_s] = _merge2(Sd[a0], Sd[a1])
+                                            Sd[dst_s] = Sd[a0] | Sd[a1]
                                         else:
                                             Sv[dst_s] = v2
-                                            Sd[dst_s] = _merge2(Sd[a0], Sd[a2])
+                                            Sd[dst_s] = Sd[a0] | Sd[a2]
                                     elif v1 == v2 and v1 < FOLD_BIT:
                                         Sv[dst_s] = v1
-                                        Sd[dst_s] = _merge2(Sd[a1], Sd[a2])
+                                        Sd[dst_s] = Sd[a1] | Sd[a2]
                                     else:
                                         vid += 1
                                         Sv[dst_s] = -vid
-                                        Sd[dst_s] = _merge3(Sd[a0], Sd[a1], Sd[a2])
+                                        Sd[dst_s] = Sd[a0] | Sd[a1] | Sd[a2]
                                 else:
-                                    ud = _merge3(Sd[a0], Sd[a1], Sd[a2])
+                                    ud = Sd[a0] | Sd[a1] | Sd[a2]
                                     if 0 <= v0 < FOLD_BIT and 0 <= v1 < FOLD_BIT and 0 <= v2 < FOLD_BIT:
                                         rb = _eval_mad_u32(nm, v0, v1, v2)
                                         if rb is not None:
@@ -845,12 +906,12 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                 if mid is not None:
                                     lc, hc, _ = map_counts_r[mid]
                                     if t < T:
-                                        nl, nh = int(lc[t]), int(hc[t])
+                                        nl, nh = lc[t], hc[t]
                                 if nl == 0 and nh == 0:
                                     Sv[sl] = ZPOS
-                                    Sd[sl] = None
+                                    Sd[sl] = 0
                                 else:
-                                    ds = None
+                                    ds = 0
                                     apz = (nh == 0)
                                     for pk, pb, psz in p_info:
                                         if pk == 1:
@@ -864,10 +925,10 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                                     vid += 1
                                                     sv = -vid
                                                     mem_val[sloc] = sv
-                                                if in_outer and sd is None and sloc in written_all:
+                                                if in_outer and not sd and is_written[sloc]:
                                                     rbw_outer.add(sloc)
-                                                if sd is not None:
-                                                    ds = _merge2(ds, sd)
+                                                if sd:
+                                                    ds |= sd
                                                 if sv != ZPOS:
                                                     apz = False
                                     if apz:
@@ -881,9 +942,9 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                 b = c_uni[g] if (plain and not s_nar and g < n_cuni) else -1
                                 if b >= 0:
                                     Sv[sl] = b
-                                    Sd[sl] = None
+                                    Sd[sl] = 0
                                 else:
-                                    ds = None
+                                    ds = 0
                                     for pk, pb, psz in p_info:
                                         if pk == 2:
                                             for st_t in range(psz):
@@ -892,10 +953,10 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                                     vid += 1
                                                     mem_val[sloc] = -vid
                                                 sd = mem_def[sloc]
-                                                if in_outer and sd is None and sloc in written_all:
+                                                if in_outer and not sd and is_written[sloc]:
                                                     rbw_outer.add(sloc)
-                                                if sd is not None:
-                                                    ds = _merge2(ds, sd)
+                                                if sd:
+                                                    ds |= sd
                                     vid += 1
                                     Sv[sl] = -vid
                                     Sd[sl] = ds
@@ -908,12 +969,12 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                         vid += 1
                                         v = -vid
                                         mem_val[sloc] = v
-                                    if in_outer and d is None and sloc in written_all:
+                                    if in_outer and not d and is_written[sloc]:
                                         rbw_outer.add(sloc)
                                     Sv[sl] = v
                                     Sd[sl] = d
                                 else:
-                                    ds = None
+                                    ds = 0
                                     lo_t = (t * LANES_ + sh) // LANES_
                                     hi_t = ((t + 1) * LANES_ + sh - 1) // LANES_
                                     for tt in range(max(0, lo_t), min(s_sz, hi_t + 1)):
@@ -922,10 +983,10 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                             vid += 1
                                             mem_val[sloc] = -vid
                                         d = mem_def[sloc]
-                                        if in_outer and d is None and sloc in written_all:
+                                        if in_outer and not d and is_written[sloc]:
                                             rbw_outer.add(sloc)
-                                        if d is not None:
-                                            ds = _merge2(ds, d)
+                                        if d:
+                                            ds |= d
                                     for pk, pb, psz in p_info:
                                         if pk == 2:
                                             for st_t in range(psz):
@@ -934,16 +995,16 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                                     vid += 1
                                                     mem_val[sloc] = -vid
                                                 sd = mem_def[sloc]
-                                                if in_outer and sd is None and sloc in written_all:
+                                                if in_outer and not sd and is_written[sloc]:
                                                     rbw_outer.add(sloc)
-                                                if sd is not None:
-                                                    ds = _merge2(ds, sd)
+                                                if sd:
+                                                    ds |= sd
                                     vid += 1
                                     Sv[sl] = -vid
                                     Sd[sl] = ds
                         elif uk == "fill":
                             Sv[u[1]] = u[2]
-                            Sd[u[1]] = None
+                            Sd[u[1]] = 0
                         elif uk == "cpd":
                             Sv[u[2]] = Sv[u[1]]
                             Sd[u[2]] = Sd[u[1]]
@@ -975,7 +1036,7 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                 vid += 1
                                 v = -vid
                                 mem_val[lb] = v
-                            if in_outer and d is None and lb in written_all:
+                            if in_outer and not d and is_written[lb]:
                                 rbw_outer.add(lb)
                             if v >= 0:
                                 Sv[sl] = v & U32_MASK
@@ -987,7 +1048,7 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                             _, sl, lb, iv, sh, ssz = u
                             lo_t = (t * LANES_ + sh) // LANES_
                             hi_t = ((t + 1) * LANES_ + sh - 1) // LANES_
-                            ds = None
+                            ds = 0
                             same_k = (lo_t >= 0 and hi_t < ssz)
                             kv = None
                             for tt in range(max(0, lo_t), min(ssz, hi_t + 1)):
@@ -998,10 +1059,10 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                                     vid += 1
                                     v = -vid
                                     mem_val[sloc] = v
-                                if in_outer and d is None and sloc in written_all:
+                                if in_outer and not d and is_written[sloc]:
                                     rbw_outer.add(sloc)
-                                if d is not None:
-                                    ds = _merge2(ds, d)
+                                if d:
+                                    ds |= d
                                 if same_k and 0 <= v < FOLD_BIT:
                                     if kv is None:
                                         kv = v
@@ -1018,17 +1079,12 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                         elif uk == "anchor":
                             vid += 1
                             Sv[u[1]] = -vid
-                            Sd[u[1]] = None
+                            Sd[u[1]] = 0
 
                     for s_slot, lb, iv, nar, vs in cs:
                         loc = lb + t if iv else lb
                         val = Sv[s_slot]
-                        vds = Sd[s_slot]
-                        if vds is not None:
-                            if type(vds) is int:
-                                all_store_deps.add(vds)
-                            else:
-                                all_store_deps.update(vds)
+                        all_store_deps |= Sd[s_slot]
                         if nar:
                             vid += 1
                             val = -vid
@@ -1037,57 +1093,62 @@ def _analyze_core(comp, const_uni_r, ro_uni_r, map_counts_r, dense_mids_r, dense
                             non_noop += 1
                             # Update mem immediately so subsequent blocks in the same seg see it
                             mem_val[loc] = val
-                            mem_def[loc] = pid
+                            mem_def[loc] = pid_bit
                             mem_slot[loc] = vs
 
                 if non_noop > 0 or not eligible:
                     # Soundness: if ANY store makes pid live (or pid is ineligible for skipping),
                     # hardware executes ALL stores of pid, so keep all_store_deps (incl. noop stores' inputs!).
-                    if all_store_deps:
-                        pass_deps[pid] = all_store_deps
+                    pass_deps[pid_idx] = all_store_deps
                     if not eligible:
-                        roots.add(pid)
+                        roots |= pid_bit
 
-        fa = flush_after.get(j)
         if fa:
-            flush_locs(fa)
-        if j == outer_end:
-            for loc in state_locs | rbw_outer:
+            for loc in fa:
                 d = mem_def[loc]
-                if d is not None:
-                    roots.add(d)
+                if d:
+                    roots |= d
+                    mem_def[loc] = 0
+                vid += 1
+                mem_val[loc] = -vid
+                mem_slot[loc] = None
+        if j == outer_end:
+            for loc in state_locs:
+                d = mem_def[loc]
+                if d:
+                    roots |= d
+            for loc in rbw_outer:
+                d = mem_def[loc]
+                if d:
+                    roots |= d
 
     # Mark final values of state locations + any loop-carried outer locations live
-    for loc in state_locs | rbw_outer:
+    for loc in state_locs:
         d = mem_def[loc]
-        if d is not None:
-            roots.add(d)
+        if d:
+            roots |= d
+    for loc in rbw_outer:
+        d = mem_def[loc]
+        if d:
+            roots |= d
 
-    # Backward reachability from roots
-    live = set()
-    stk = list(roots)
-    while stk:
-        p = stk.pop()
-        if p in live:
-            continue
-        live.add(p)
-        deps = pass_deps.get(p)
+    # Backward reachability from roots via bitset propagation
+    live = 0
+    work = roots
+    while work:
+        b = work & -work
+        work ^= b
+        live |= b
+        deps = pass_deps[b.bit_length() - 1]
         if deps:
-            for d in deps:
-                if d not in live:
-                    stk.append(d)
+            work |= deps & ~live
 
     # Build per-eligible-loop live bitmask
     masks = {}
-    for j, (t0, t1, eligible) in comp["loop_entries"].items():
+    for j, (pid_base, t0, t1, eligible) in loop_pid_base.items():
         if not eligible:
             continue
-        j_hi = j << 16
-        m_bits = 0
-        for t in range(t0, t1):
-            if (j_hi | t) in live:
-                m_bits |= 1 << t
-        masks[j] = m_bits
+        masks[j] = ((live >> pid_base) & ((1 << (t1 - t0)) - 1)) << t0
     return masks
 
 
@@ -1104,9 +1165,6 @@ def analyze_deadpass(m, cores, consts, arena, home, skip_mir=(), skip_gtile=(), 
     comp = _compile_mir(m, set(skip_mir), set(skip_gtile), tab_stream)
     dense_gather_j = set(dense_gather_j)
     P = len(cores)
-    const_uni = _uniform_pages(consts[:, :m.cpages]) if m.cpages else np.zeros((P, 0), np.int64)
-    arena_uni = _uniform_pages(arena)
-    home_uni = _uniform_pages(home[:, :m.hpages]) if m.hpages else np.zeros((P, 0), np.int64)
     gather_mids = comp["gather_mids"]
     ldr_zero_mids = comp["ldr_zero_mids"]
     used_mids = gather_mids | ldr_zero_mids
@@ -1119,32 +1177,52 @@ def analyze_deadpass(m, cores, consts, arena, home, skip_mir=(), skip_gtile=(), 
     for lo_c, hi_c in comp["used_const_ranges"]:
         if lo_c < m.cpages:
             used_c[max(0, lo_c):min(m.cpages, hi_c)] = True
-    const_key_arr = const_uni[:, used_c] if used_c.any() else np.zeros((P, 0), np.int64)
+    used_c_idx = np.flatnonzero(used_c)
+    if len(used_c_idx):
+        const_uni = np.full((P, m.cpages), -1, np.int64)
+        const_key_arr = _uniform_pages(consts, used_c_idx)
+        const_uni[:, used_c_idx] = const_key_arr
+    else:
+        const_uni = np.full((P, m.cpages), -1, np.int64) if m.cpages else np.zeros((P, 0), np.int64)
+        const_key_arr = np.zeros((P, 0), np.int64)
 
-    # Pre-identify read-only candidate locations so per-core ro_uni build is tiny
+    # Pre-identify read-only candidate locations and scan only those pages
     ro_l1 = [i for i in range(ntiles) if i not in written_all]
     ro_hm = [i for i in range(m.hpages) if (ntiles + i) not in written_all]
+    ro_l1_uni = _uniform_pages(arena, ro_l1) if ro_l1 else np.zeros((P, 0), np.int64)
+    ro_hm_uni = _uniform_pages(home, ro_hm) if ro_hm else np.zeros((P, 0), np.int64)
 
     eligible_j = sorted(j for j, (_, _, el) in comp["loop_entries"].items() if el)
     ranges = {j: (comp["loop_entries"][j][0], comp["loop_entries"][j][1]) for j in eligible_j}
     full_masks = {j: sum(1 << t for t in range(ranges[j][0], ranges[j][1])) for j in eligible_j}
 
-    # Precompute per-core boolean map-count signatures for exact core deduplication:
-    # gather ops test nl>0, nh>0, nz>0, (nl+nh+nz)>=LANES; ldr(s_kind==0) only tests nl>0, nh>0.
+    # Precompute per-core minimal map-count signatures for exact core deduplication:
+    # Only tiles t < max_t_mid[mid] are ever inspected.
+    # For gather: 7 distinguishable states (0: empty; 1/2: zero-only partial/full;
+    #   3/4: local-only partial/full; 5/6: has-halo partial/full).
+    # For ldr(s_kind==0) only: 3 distinguishable states (0: empty; 1: local-only; 2: has-halo).
+    max_t_mid = comp["max_t_mid"]
     mids_sorted = sorted(used_mids)
     if mids_sorted:
         sig_parts = []
         for mid in mids_sorted:
+            mt = max_t_mid.get(mid, m.T)
+            if mt <= 0:
+                continue
             lc, hc, zc = map_counts[mid]
+            lc_m, hc_m = lc[:, :mt], hc[:, :mt]
             if mid in gather_mids:
-                bits = ((lc > 0).astype(np.uint8)
-                        | ((hc > 0).astype(np.uint8) << 1)
-                        | ((zc > 0).astype(np.uint8) << 2)
-                        | (((lc + hc + zc) >= LANES).astype(np.uint8) << 3))
+                zc_m = zc[:, :mt]
+                full = ((lc_m + hc_m + zc_m) >= LANES).astype(np.uint8)
+                st = np.where(
+                    hc_m > 0,
+                    5 + full,
+                    np.where(lc_m > 0, 3 + full, np.where(zc_m > 0, 1 + full, 0)),
+                ).astype(np.uint8)
             else:
-                bits = (lc > 0).astype(np.uint8) | ((hc > 0).astype(np.uint8) << 1)
-            sig_parts.append(bits)
-        map_sigs = np.concatenate(sig_parts, axis=1)
+                st = np.where(hc_m > 0, 2, np.where(lc_m > 0, 1, 0)).astype(np.uint8)
+            sig_parts.append(st)
+        map_sigs = np.concatenate(sig_parts, axis=1) if sig_parts else None
     else:
         map_sigs = None
 
@@ -1154,18 +1232,18 @@ def analyze_deadpass(m, cores, consts, arena, home, skip_mir=(), skip_gtile=(), 
     core_cache = {}
     for r in range(P):
         ro_r = {}
-        au_r = arena_uni[r]
-        for i in ro_l1:
-            b = int(au_r[i])
+        au_r = ro_l1_uni[r]
+        for idx_i, i in enumerate(ro_l1):
+            b = int(au_r[idx_i])
             if b >= 0:
                 ro_r[i] = (b, False)
             elif i < m.nsmall:
                 # Non-uniform one-tile slot (scalar: lane 0 only; lanes 1..1023 may be NaN or vary)
                 ro_r[i] = (int(arena_u32[r, i, 0]), True)
         if ro_hm:
-            hu_r = home_uni[r]
-            for i in ro_hm:
-                b = int(hu_r[i])
+            hu_r = ro_hm_uni[r]
+            for idx_i, i in enumerate(ro_hm):
+                b = int(hu_r[idx_i])
                 if b >= 0:
                     ro_r[ntiles + i] = (b, False)
         dm_r = dense_mids[r] if dense_mids is not None else ()
