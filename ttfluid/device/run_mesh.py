@@ -1224,7 +1224,8 @@ MGW = int(info.get("mgw", 1))
 # + the B-patch mailbox (vm_brisc.cpp), the T-gather one before it (vm_compute.cpp), the 64-B D-gather mailbox and the B_SINK dirty log
 GLOG_N = 128 if (need_mb and m.ndram) else 0
 _mesh_pad = (1600 + 16 * MGW) if K > 1 else 0
-SYNCB = -(-(E0 + _mesh_pad + (256 if need_mb else 0) + (256 if need_tmb else 0) + (64 if has_dmp else 0) + 4 * GLOG_N) // 64) * 64
+_mb_pad = (576 + 4 * GLOG_N) if GLOG_N else ((256 if need_mb else 0) + (256 if need_tmb else 0) + (64 if has_dmp else 0))
+SYNCB = -(-(E0 + _mesh_pad + _mb_pad) // 64) * 64
 
 
 def cbd(i, pages, page, fmt=ttnn.uint32):
