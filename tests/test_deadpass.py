@@ -135,7 +135,7 @@ def test_deadpass_bitwise_and_broken_arms(tmp_path):
     _, _, _, hist, state = run(tmp_path / "ctl")
     # Phase 1: --deadpass 1 + --tabdense 1 + --span 2 + --kfold 1 + --devsim + --tscheck
     _, out, _, h, s = run(tmp_path / "dp", "--deadpass", "1", "--tabdense", "1", "--span", "2",
-                          "--kfold", "1", "--tscheck", "--devsim", "--emu-check")
+                          "--kfold", "1", "--pseg", "5", "--tscheck", "--devsim", "--emu-check")
     m = re.search(r"deadpass: table at arena tile \d+ \((\d+) tile, max \d+ words, nw \d+\), (\d+) masked loops, (\d+)/(\d+) dead tile-passes, (\d+) cell_mask splits", out)
     assert m, out[-2000:]
     assert int(m.group(1)) == 1, "expected DP table to fit in 1 tile on pitzDaily"
