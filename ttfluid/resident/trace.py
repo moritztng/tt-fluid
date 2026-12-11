@@ -157,6 +157,17 @@ class Tracer:
         return a
 
     def gather(self, space, parts):
+        if len(parts) == 1 and self.space[parts[0][0]] is SCALAR:
+            s, dst, _ = parts[0]
+            if dst is self._arange.get(space.n):
+                return s
+            z = self._imm.get(self.dtype.type(0.0).tobytes())
+            if z is not None and s == z:
+                return s
+        elif parts:
+            z = self._imm.get(self.dtype.type(0.0).tobytes())
+            if z is not None and all(s == z for s, _, _ in parts):
+                return z
         r = self.reg(space)
         self.code.append(("gather", r, parts))
         return r
@@ -518,7 +529,7 @@ class T:
         new = self.c.copy()
         for ci in np.ndindex(*self.c.shape):
             v = vc[ci] if vc.shape == self.c.shape else np.broadcast_to(vc, self.c.shape)[ci]
-            if vs is SCALAR:
+            if tr.space[v] is SCALAR:
                 v = _bcast(tr, v, self.space)
                 g = v
             else:
@@ -628,7 +639,7 @@ class T:
             v = np.broadcast_to(vc, self.c.shape)[ci]
             acc = new[ci]
             for cells, pos in layers:
-                if vs is SCALAR:
+                if tr.space[v] is SCALAR:
                     m = np.zeros(self.space.n, tr.dtype)
                     m[cells] = 1
                     g = tr.ew("mul", tr.const(m, self.space), v)
