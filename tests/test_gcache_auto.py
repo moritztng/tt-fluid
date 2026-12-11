@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = (
     "--arch bh --mesh 1,1 --cores 2 --layout rcb --tiles 12 --wplace 2 --gw 1 --nsh 1 "
     "--page 16 --nwin 1024 --tabstream --lsched --phase --sliced --fuse --cse 1 --hlate 1 "
-    "--tabpin 0 --bscal 0 --jointred 0 --pseg 0 --lsplit 0 --span 0 --tdefer 0 --kfold 0 --deadpass 0 --min-free-gb 0"
+    "--tabpin 0 --bscal 0 --jointred 0 --pseg 0 --lsplit 0 --span 0 --span-homes 0 --tdefer 0 --kfold 0 --deadpass 0 --min-free-gb 0"
 ).split()
 
 
