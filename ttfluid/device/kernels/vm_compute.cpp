@@ -278,6 +278,8 @@ enum : uint32_t {
     S23_WHERE_OOP,
     S23_FMA_A,
     S23_FMA_C,
+    S23_FMS_A,
+    S23_FMS_C,
     S23_SUB,
     S23_RSUB,
     S23_OOP_ADD,
@@ -449,17 +451,20 @@ static __attribute__((noinline)) void cfd_sfpu_bin(
 // dst_is_c == false: x = x + b * c (stores L16 to x at cyc 2+3+1=6);
 // dst_is_c == true:  c = x + b * c (stores L16 to c at cyc 1+4+1=6).
 static __attribute__((noinline)) void cfd_sfpu_mul_add(
-    uint32_t b, uint32_t c, uint32_t x, bool dst_is_c, CfdSfpuState& st) {
+    uint32_t b, uint32_t c, uint32_t x, bool dst_is_c, bool sub, CfdSfpuState& st) {
     constexpr uint32_t FP32 = InstrModLoadStore::FP32;
     _llk_math_eltwise_binary_sfpu_start_<DST_SYNC_MODE>(0);
-    const uint32_t want = dst_is_c ? S23_FMA_C : S23_FMA_A;
+    if (sub) cfd_sfpu_set_i23_sub(st);
+    const uint32_t want = sub ? (dst_is_c ? S23_FMS_C : S23_FMS_A)
+                              : (dst_is_c ? S23_FMA_C : S23_FMA_A);
     if (st.s23 != want) {
-        constexpr uint32_t mul_mad = 0x80u | (0u << 3) | 5u;        // I1 (MUL: L2 * L0 -> L0), delay 0
-        constexpr uint32_t add_mad = 0x40u | (1u << 3) | 4u;        // I0 (ADD: L0 + L1 -> L16), delay 1
-        constexpr uint32_t st_x    = 0x40u | (3u << 3) | 3u;        // store L16 to x (cyc 2 -> 6)
-        constexpr uint32_t st_c    = 0x40u | (4u << 3) | 3u;        // store L16 to c (cyc 1 -> 6)
+        constexpr uint32_t mul_mad = 0x80u | (0u << 3) | 5u;            // I1 (MUL: L2 * L0 -> L0), delay 0
+        const uint32_t acc_mad = sub ? (0x80u | 0x40u | (1u << 3) | 7u) // I3 (SUB: L1 - L0 -> L16), delay 1
+                                     : (0x40u | (1u << 3) | 4u);        // I0 (ADD: L0 + L1 -> L16), delay 1
+        constexpr uint32_t st_x    = 0x40u | (3u << 3) | 3u;            // store L16 to x (cyc 2 -> 6)
+        constexpr uint32_t st_c    = 0x40u | (4u << 3) | 3u;            // store L16 to c (cyc 1 -> 6)
         cfd_sfpu_cfg_seq(2u, mul_mad << 8, dst_is_c ? (st_c << 8) : 0u);
-        cfd_sfpu_cfg_seq(3u, add_mad << 8, dst_is_c ? 0u : (st_x << 8));
+        cfd_sfpu_cfg_seq(3u, acc_mad << 8, dst_is_c ? 0u : (st_x << 8));
         ckernel::instrn_buffer[0] = TT_OP_SFPCONFIG(0x0f0u, 8, 1);
         st.s23 = want;
     }
@@ -720,24 +725,26 @@ static inline void cfd_sfpu_minmax_face(const uint dst_in0, const uint dst_in1, 
     }
 }
 
-static __attribute__((noinline)) void cfd_sfpu_max(uint32_t b, uint32_t c, uint32_t a) {
-#if defined(CFD_NFACES) && (CFD_NFACES == 1)
+template <bool IS_MAX>
+static __attribute__((noinline)) void cfd_sfpu_minmax_fast(uint32_t b, uint32_t c, uint32_t a) {
+    constexpr uint32_t FP32 = InstrModLoadStore::FP32;
     _llk_math_eltwise_binary_sfpu_start_<DST_SYNC_MODE>(0);
-    cfd_sfpu_minmax_face<true>(b, c, a);
+    ckernel::instrn_buffer[0] = TT_OP_REPLAY(0, 4, 0, 1);
+    ckernel::instrn_buffer[0] = TT_OP_SFPLOAD(p_sfpu::LREG0, FP32, ADDR_MOD_7, b << 6);
+    ckernel::instrn_buffer[0] = TT_OP_SFPLOAD(p_sfpu::LREG1, FP32, ADDR_MOD_7, c << 6);
+    ckernel::instrn_buffer[0] = TT_OP_SFPSWAP(0, p_sfpu::LREG0, p_sfpu::LREG1, sfpi::SFPSWAP_MOD1_VEC_MIN_MAX);
+    ckernel::instrn_buffer[0] = TT_OP_SFPSTORE(IS_MAX ? p_sfpu::LREG0 : p_sfpu::LREG1, FP32, ADDR_MOD_6, a << 6);
+    const uint32_t rp = TT_OP_REPLAY(0, 4, 0, 0);
+    for (uint32_t r = 0; r < CFD_RP_UN; ++r) ckernel::instrn_buffer[0] = rp;
     _llk_math_eltwise_binary_sfpu_done_();
-#else
-    _llk_math_eltwise_binary_sfpu_params_<false>(cfd_sfpu_minmax_face<true>, b, c, a, VectorMode::RC);
-#endif
+}
+
+static __attribute__((noinline)) void cfd_sfpu_max(uint32_t b, uint32_t c, uint32_t a) {
+    cfd_sfpu_minmax_fast<true>(b, c, a);
 }
 
 static __attribute__((noinline)) void cfd_sfpu_min(uint32_t b, uint32_t c, uint32_t a) {
-#if defined(CFD_NFACES) && (CFD_NFACES == 1)
-    _llk_math_eltwise_binary_sfpu_start_<DST_SYNC_MODE>(0);
-    cfd_sfpu_minmax_face<false>(b, c, a);
-    _llk_math_eltwise_binary_sfpu_done_();
-#else
-    _llk_math_eltwise_binary_sfpu_params_<false>(cfd_sfpu_minmax_face<false>, b, c, a, VectorMode::RC);
-#endif
+    cfd_sfpu_minmax_fast<false>(b, c, a);
 }
 
 
@@ -1567,13 +1574,15 @@ void kernel_main() {
 #endif
 #ifdef CFD_FAST_SFPU
             case C_MAD:
+            case C_MSB:
                 MATH(({
+                    const bool is_sub = (op == C_MSB);
                     if (a == d) {
                         SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st));
-                        cfd_sfpu_mul_add(b, c, d, false, sfpu_st);
+                        cfd_sfpu_mul_add(b, c, d, false, is_sub, sfpu_st);
                     } else if (a == c) {
                         SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st));
-                        cfd_sfpu_mul_add(b, a, d, true, sfpu_st);
+                        cfd_sfpu_mul_add(b, a, d, true, is_sub, sfpu_st);
                     } else {
                         cfd_sfpu_cold(op, a, b, c, d, si);
                     }
@@ -1581,8 +1590,8 @@ void kernel_main() {
                 break;
 #else
             case C_MAD:
-#endif
             case C_MSB:
+#endif
             case C_SQRT:
             case C_TANH:
             case C_LOG:
