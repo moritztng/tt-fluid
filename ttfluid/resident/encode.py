@@ -781,6 +781,25 @@ class Encoded:
                                         del out[i]
                                         fused = True
                                         break
+                        elif v[0] == "op" and v[1] == "sub":
+                            _, _, na, nb, nc = v
+                            if nc == ma and nb != ma:
+                                if na == ma or _slot_dead(out, j + 1, sts, ma):
+                                    if na == nb:
+                                        out[j] = ("op", "msb", na, mb, mc, na)
+                                        del out[i]
+                                        fused = True
+                                        break
+                                    elif na == mc:
+                                        out[j] = ("op", "msb", na, mb, mc, nb)
+                                        del out[i]
+                                        fused = True
+                                        break
+                                    elif na == mb:
+                                        out[j] = ("op", "msb", na, mc, mb, nb)
+                                        del out[i]
+                                        fused = True
+                                        break
                         rds, wrs = _uop_rw(v)
                         if rds is None or ma in rds or ma in wrs or mb in wrs or mc in wrs:
                             break
