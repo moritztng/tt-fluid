@@ -1415,6 +1415,8 @@ def _auto_nrows(nf):
     if not lanes:
         return 8
     mx = max(lanes)
+    if mx < 128 and P <= 128:
+        return 4
     if mx < 192 and P <= 192:
         return 6
     return 8

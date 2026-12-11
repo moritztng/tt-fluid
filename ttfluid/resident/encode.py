@@ -680,12 +680,15 @@ class Encoded:
 
         _sp_max = {k: (int(v.max()) if len(v) else 0) for k, v in m.lay.lane.items()} if hasattr(m, "lay") and hasattr(m.lay, "lane") else {}
         _fold_set = set(getattr(m, "fold", ()))
+        _fold1_set = set(getattr(m, "fold1_acc", ()))
         _cc = getattr(m.maps, "group", None) if hasattr(m, "maps") else None
         _fold_max = (max(_cc, m.P // _cc) - 1) if (m.red2 and _cc) else (m.P - 1)
         _pre_set = set(getattr(m, "pre", ()))
         def _reg_max_lane(r):
             if r == "__anchor__":
                 return 0
+            if r in _fold1_set:
+                return 1024
             if r in _fold_set:
                 return _fold_max
             if isinstance(r, int) and 0 <= r < len(m.space):
@@ -801,6 +804,31 @@ class Encoded:
                                         fused = True
                                         break
                         rds, wrs = _uop_rw(v)
+                        # If v is an immediate load into mb or mc right before an add/sub consuming (ma, v_dst),
+                        # redirect v to a free Dest slot so mul+add/sub fuses into C_MAD/C_MSB.
+                        if (j == i + 1 and j + 1 < len(out) and v[0] in ("ld", "ldr", "lds", "fill", "rvf")
+                                and v[1] in (mb, mc) and v[1] != ma):
+                            v2 = out[j + 1]
+                            d_old = v[1]
+                            if (v2[0] == "op" and v2[1] in ("add", "sub") and v2[3] != v2[4]
+                                    and ((v2[1] == "add" and {v2[3], v2[4]} == {ma, d_old})
+                                         or (v2[1] == "sub" and v2[3] == d_old and v2[4] == ma))):
+                                na = v2[2]
+                                if (na in (d_old, mb, mc)) and (na == ma or _slot_dead(out, j + 2, sts, ma)) and (na == d_old or _slot_dead(out, j + 2, sts, d_old)):
+                                    used = {ma, mb, mc, na}
+                                    free_s = [s_ for s_ in range(m.nslot) if s_ not in used and _slot_dead(out, j + 2, sts, s_)]
+                                    if free_s:
+                                        f_ = free_s[0]
+                                        out[j] = (v[0], f_) + v[2:]
+                                        if na == mb:
+                                            out[j + 1] = ("op", "mad" if v2[1] == "add" else "msb", na, mc, mb, f_)
+                                        elif na == mc:
+                                            out[j + 1] = ("op", "mad" if v2[1] == "add" else "msb", na, mb, mc, f_)
+                                        else:
+                                            out[j + 1] = ("op", "mad" if v2[1] == "add" else "msb", na, mb, mc, f_)
+                                        del out[i]
+                                        fused = True
+                                        break
                         if rds is None or ma in rds or ma in wrs or mb in wrs or mc in wrs:
                             break
                         j += 1

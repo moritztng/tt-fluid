@@ -2324,6 +2324,7 @@ class Machine:
         for r in self.fold:
             self.pre[r] = None
         self.nred = 0
+        self.fold1_acc = set()
         self._expand_extrema()
         self._lower()
         if fusepart:
@@ -2875,6 +2876,7 @@ class Machine:
                     if self.is_vec(x) and self.T > 1 and self.fold1 and not self.fusepart:   # fusepart folds once itself
                         # fold1: the masked tiles add lane by lane into one tile, folded once (not once per tile)
                         acc = self._tmp(SCALAR)
+                        self.fold1_acc.add(acc)
                         mir.append(("blk", [("ld", self.nslot - 1, "__anchor__"), ("fill", 0, 0.0)], [(0, acc)]))
                         mir.append(("blk", partial[:-1] + [("ld", 1, acc), ("op", "add", 0, 0, 1)], [(0, acc)]))
                         mir.append(("blk", [("ld", 0, acc), ("fold", 0)], [(0, part)]))
@@ -3056,10 +3058,10 @@ class Machine:
                     continue
                 stored = {s for s, _ in prod[2]}
                 free = [s for s in range(self.nslot) if s not in stored]
-                if len(free) < 3:
+                if len(free) < 2:
                     continue
-                merged[i] = (free[:3], mask, [])
-            elif merged[i][1] != mask:
+                merged[i] = (free[:3] if len(free) >= 3 else [free[0], free[1], free[0]], mask, [])
+            elif merged[i][1] != mask or len(set(merged[i][0])) < 3:
                 continue
             # the blocks in between must not touch the accumulator (its zero init moves above the producer)
             if acc is not None:
@@ -3071,7 +3073,7 @@ class Machine:
                 drop.add(init)
             merged[i][2].append((sx, part, acc, xr))
             drop.add(j)
-        if not merged:
+        if not merged and not self.fold1:
             return
         out = []
         for i, x in enumerate(mir):
@@ -3092,11 +3094,21 @@ class Machine:
                 xr = {r for _, _, _, r in parts}
                 x = ("blk", uops, [(s, r) for s, r in x[2] if r not in xr] + [(sx, part) for sx, part, _, _ in parts])
                 if once:
+                    for _, part, _, _ in parts:
+                        self.fold1_acc.add(part)
                     out.append(x)
                     x = ("blk", [u for k, (_, part, _, _) in enumerate(parts) for u in (("ld", k, part), ("fold", k))],
                          [(k, part) for k, (_, part, _, _) in enumerate(parts)])
+            elif self.fold1:
+                p = partial(x)
+                if p is not None and p[2] is not None:
+                    xr, mask, acc, part = p
+                    self.fold1_acc.add(part)
+                    out.append(("blk", list(x[1][:4]) + list(x[1][5:]), x[2]))
+                    x = ("blk", [("ld", 0, part), ("fold", 0)], [(0, part)])
             out.append(x)
-        self._log("fusepart: %d partials into %d blocks" % (sum(len(v[2]) for v in merged.values()), len(merged)))
+        if merged:
+            self._log("fusepart: %d partials into %d blocks" % (sum(len(v[2]) for v in merged.values()), len(merged)))
         self.mir = out
 
     # ---- constants live in DRAM; B fetches one into a tile before its first use in a straight-line segment.

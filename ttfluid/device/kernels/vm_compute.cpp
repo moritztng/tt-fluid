@@ -245,7 +245,14 @@ static inline void cfd_u_copy_tile(const uint32_t addr, const uint32_t dst_idx, 
 
 #if defined(ARCH_BLACKHOLE) && !defined(CFD_STOCK_SFPU) && defined(TRISC_MATH)
 #define CFD_FAST_SFPU 1
-#if defined(CFD_NROWS) && (CFD_NROWS == 6)
+#if defined(CFD_NROWS) && (CFD_NROWS == 4)
+constexpr uint32_t CFD_RP_IP = 1u;   // 2 replays * 2 rows = 4 rows (128 floats)
+constexpr uint32_t CFD_RP_OOP = 1u;  // 4 replays * 1 row  = 4 rows (128 floats)
+constexpr uint32_t CFD_RP_FILL = 1u; // 1 replay  * 4 rows = 4 rows
+constexpr uint32_t CFD_RP_CPD = 2u;  // 2 replays * 2 rows = 4 rows
+constexpr uint32_t CFD_RP_UN = 4u;   // 4 replays * 1 row  = 4 rows
+constexpr int CFD_SFPU_ROWS = 4;
+#elif defined(CFD_NROWS) && (CFD_NROWS == 6)
 constexpr uint32_t CFD_RP_IP = 1u;   // 3 replays * 2 rows = 6 rows (192 floats)
 constexpr uint32_t CFD_RP_OOP = 1u;  // 6 replays * 1 row  = 6 rows (192 floats)
 constexpr uint32_t CFD_RP_FILL = 2u; // 2 replays * 4 rows = 8 rows
@@ -399,9 +406,11 @@ static __attribute__((noinline)) void cfd_sfpu_bin(
         for (uint32_t r = 0; r < CFD_RP_IP; ++r) {
             ckernel::instrn_buffer[0] = rp;
             ckernel::instrn_buffer[0] = rp;
+#if !(defined(CFD_NROWS) && (CFD_NROWS == 4))
             ckernel::instrn_buffer[0] = rp;
 #if !(defined(CFD_NROWS) && (CFD_NROWS == 6))
             ckernel::instrn_buffer[0] = rp;
+#endif
 #endif
         }
     } else {
@@ -425,7 +434,12 @@ static __attribute__((noinline)) void cfd_sfpu_bin(
         ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO((2u << 2) | r0, FP32, ADDR_MOD_7, c << 6);
         ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO((3u << 2) | r1, FP32, ADDR_MOD_6, a << 6);
         const uint32_t rp = TT_OP_REPLAY(0, 3, 0, 0);
-#if defined(CFD_NROWS) && (CFD_NROWS == 6)
+#if defined(CFD_NROWS) && (CFD_NROWS == 4)
+        ckernel::instrn_buffer[0] = rp;
+        ckernel::instrn_buffer[0] = rp;
+        ckernel::instrn_buffer[0] = rp;
+        ckernel::instrn_buffer[0] = rp;
+#elif defined(CFD_NROWS) && (CFD_NROWS == 6)
         ckernel::instrn_buffer[0] = rp;
         ckernel::instrn_buffer[0] = rp;
         ckernel::instrn_buffer[0] = rp;
@@ -473,7 +487,12 @@ static __attribute__((noinline)) void cfd_sfpu_mul_add(
     ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO((2u << 2) | 0u, FP32, ADDR_MOD_7, c << 6);
     ckernel::instrn_buffer[0] = TT_OP_SFPLOADMACRO((3u << 2) | 1u, FP32, ADDR_MOD_6, x << 6);
     const uint32_t rp = TT_OP_REPLAY(0, 3, 0, 0);
-#if defined(CFD_NROWS) && (CFD_NROWS == 6)
+#if defined(CFD_NROWS) && (CFD_NROWS == 4)
+    ckernel::instrn_buffer[0] = rp;
+    ckernel::instrn_buffer[0] = rp;
+    ckernel::instrn_buffer[0] = rp;
+    ckernel::instrn_buffer[0] = rp;
+#elif defined(CFD_NROWS) && (CFD_NROWS == 6)
     ckernel::instrn_buffer[0] = rp;
     ckernel::instrn_buffer[0] = rp;
     ckernel::instrn_buffer[0] = rp;
@@ -587,7 +606,12 @@ static __attribute__((noinline)) void cfd_sfpu_where(
             ? TT_OP_SFPLOADMACRO(1u << 2, I32, ADDR_MOD_6, d << 6)
             : TT_OP_SFPLOAD(p_sfpu::LREG0, I32, ADDR_MOD_6, d << 6);
         const uint32_t rp = TT_OP_REPLAY(0, 3, 0, 0);
-#if defined(CFD_NROWS) && (CFD_NROWS == 6)
+#if defined(CFD_NROWS) && (CFD_NROWS == 4)
+        ckernel::instrn_buffer[0] = rp;
+        ckernel::instrn_buffer[0] = rp;
+        ckernel::instrn_buffer[0] = rp;
+        ckernel::instrn_buffer[0] = rp;
+#elif defined(CFD_NROWS) && (CFD_NROWS == 6)
         ckernel::instrn_buffer[0] = rp;
         ckernel::instrn_buffer[0] = rp;
         ckernel::instrn_buffer[0] = rp;
@@ -609,7 +633,12 @@ static __attribute__((noinline)) void cfd_sfpu_where(
         ckernel::instrn_buffer[0] = TT_OP_SFPLOAD(p_sfpu::LREG0, I32, ADDR_MOD_7, d << 6);
         ckernel::instrn_buffer[0] = TT_OP_SFPSTORE(p_sfpu::LREG0, I32, ADDR_MOD_6, a << 6);
         const uint32_t rp = TT_OP_REPLAY(0, 4, 0, 0);
-#if defined(CFD_NROWS) && (CFD_NROWS == 6)
+#if defined(CFD_NROWS) && (CFD_NROWS == 4)
+        ckernel::instrn_buffer[0] = rp;
+        ckernel::instrn_buffer[0] = rp;
+        ckernel::instrn_buffer[0] = rp;
+        ckernel::instrn_buffer[0] = rp;
+#elif defined(CFD_NROWS) && (CFD_NROWS == 6)
         ckernel::instrn_buffer[0] = rp;
         ckernel::instrn_buffer[0] = rp;
         ckernel::instrn_buffer[0] = rp;
@@ -1307,7 +1336,10 @@ void kernel_main() {
                     const uint32_t addr = v_wr_base + (((w >> 16) + to) << 8);
                     set_dst_write_addr(a);
                     program_packer_destination(addr);
-#if defined(CFD_NROWS) && (CFD_NROWS == 6)
+#if defined(CFD_NROWS) && (CFD_NROWS == 4)
+                    TTI_PACR(p_pacr::CFG_CTXT_0, p_pacr::NO_ROW_PAD_ZERO, p_pacr::DST_ACCESS_NORMAL_MODE, ADDR_MOD_0, p_pacr::ADDR_CNT_CTXT_0, p_pacr::P_ZERO_OUTPUT_DISABLED, p_pacr::ALL_INTF_ACTIVE, 0, 0, 0, 0, 0);
+                    TTI_PACR(p_pacr::CFG_CTXT_0, p_pacr::NO_ROW_PAD_ZERO, p_pacr::DST_ACCESS_NORMAL_MODE, ADDR_MOD_1, p_pacr::ADDR_CNT_CTXT_0, p_pacr::P_ZERO_OUTPUT_DISABLED, p_pacr::ALL_INTF_ACTIVE, 0, 0, 0, 0, 1);
+#elif defined(CFD_NROWS) && (CFD_NROWS == 6)
                     TTI_PACR(p_pacr::CFG_CTXT_0, p_pacr::NO_ROW_PAD_ZERO, p_pacr::DST_ACCESS_NORMAL_MODE, ADDR_MOD_0, p_pacr::ADDR_CNT_CTXT_0, p_pacr::P_ZERO_OUTPUT_DISABLED, p_pacr::ALL_INTF_ACTIVE, 0, 0, 0, 0, 0);
                     TTI_PACR(p_pacr::CFG_CTXT_0, p_pacr::NO_ROW_PAD_ZERO, p_pacr::DST_ACCESS_NORMAL_MODE, ADDR_MOD_0, p_pacr::ADDR_CNT_CTXT_0, p_pacr::P_ZERO_OUTPUT_DISABLED, p_pacr::ALL_INTF_ACTIVE, 0, 0, 0, 0, 0);
                     TTI_PACR(p_pacr::CFG_CTXT_0, p_pacr::NO_ROW_PAD_ZERO, p_pacr::DST_ACCESS_NORMAL_MODE, ADDR_MOD_1, p_pacr::ADDR_CNT_CTXT_0, p_pacr::P_ZERO_OUTPUT_DISABLED, p_pacr::ALL_INTF_ACTIVE, 0, 0, 0, 0, 1);
@@ -1419,7 +1451,17 @@ void kernel_main() {
             case C_STW:
                 PWAIT(cb_out);
                 cb_reserve_back(cb_out, 1);
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE) && defined(ARCH_BLACKHOLE)
+                PACK(({
+                    const uint32_t addr = get_local_cb_interface(cb_out).fifo_wr_ptr - 1u;
+                    set_dst_write_addr(a);
+                    program_packer_destination(addr);
+                    ckernel::ckernel_template::run();
+                    TTI_SETADCZW(p_setadc::PAC, 0, 0, 0, 0, 0b0101);
+                }));
+#else
                 pack_tile(a, cb_out);
+#endif
                 cb_push_back(cb_out, 1);
                 if (op == C_CSTWR) {
 #if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
@@ -1583,6 +1625,9 @@ void kernel_main() {
                     } else if (a == c) {
                         SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st));
                         cfd_sfpu_mul_add(b, a, d, true, is_sub, sfpu_st);
+                    } else if (a == b) {
+                        SFI(C_FAST_UNI, cfd_sfpu_uni_init(sfpu_st));
+                        cfd_sfpu_mul_add(c, a, d, true, is_sub, sfpu_st);
                     } else {
                         cfd_sfpu_cold(op, a, b, c, d, si);
                     }
