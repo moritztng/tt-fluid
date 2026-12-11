@@ -319,6 +319,80 @@ class EllOps:
             self.__dict__["_side_pos_arr"] = sp
         return sp
 
+    @property
+    def _orth(self):
+        v = self.__dict__.get("_orth_flag")
+        if v is None:
+            m = self.mesh
+            c = m.nonOrthCorrectionVectors
+            v = (c.size == 0 or float(np.max(np.abs(c))) < 1e-7)
+            if v and getattr(m, "cyclic", None):
+                for cyc in m.cyclic:
+                    if (float(np.max(np.abs(cyc.corrO))) >= 1e-7
+                            or float(np.max(np.abs(cyc.corrN))) >= 1e-7):
+                        v = False
+                        break
+            self.__dict__["_orth_flag"] = v
+        return v
+
+    @property
+    def _sf_axes(self):
+        ax = self.__dict__.get("_sf_axes_val")
+        if ax is None:
+            solD = self.mesh.solutionD
+            if all(solD) or self.e.rot:
+                ax = (0, 1, 2)
+            else:
+                Sf = self.e.Sf
+                sf_max = float(np.max(np.abs(Sf))) if Sf.size else 0.0
+                active = []
+                for i in range(3):
+                    if solD[i] or (sf_max > 0.0 and float(np.max(np.abs(Sf[..., i]))) > 1e-12 * sf_max):
+                        active.append(i)
+                ax = tuple(active) if active else (0, 1, 2)
+            self.__dict__["_sf_axes_val"] = ax
+        return ax
+
+    @property
+    def _geom_axes(self):
+        ax = self.__dict__.get("_geom_axes_val")
+        if ax is None:
+            sf_ax = self._sf_axes
+            if len(sf_ax) == 3:
+                ax = (0, 1, 2)
+            else:
+                m = self.mesh
+                c_ptp = np.ptp(m.C, axis=0) if m.C.size else np.zeros(3)
+                scale = max(float(np.max(c_ptp)), 1e-30)
+                corr = m.nonOrthCorrectionVectors
+                corr_max = max(float(np.max(np.abs(corr))) if corr.size else 0.0, 1.0)
+                active = list(sf_ax)
+                for i in range(3):
+                    if i in active:
+                        continue
+                    c_lo = float(np.min(m.C[:, i]))
+                    c_hi = float(np.max(m.C[:, i]))
+                    ok = (c_hi - c_lo) <= 1e-12 * scale
+                    if ok and m.Cf.size:
+                        cf_lo = float(np.min(m.Cf[:, i]))
+                        cf_hi = float(np.max(m.Cf[:, i]))
+                        ok = (max(c_hi, cf_hi) - min(c_lo, cf_lo)) <= 1e-12 * scale
+                    if ok and corr.size:
+                        ok = float(np.max(np.abs(corr[:, i]))) <= 1e-12 * corr_max
+                    if ok:
+                        for p in m.patches:
+                            if p.type not in NO_BC and p.Cf.size:
+                                p_lo = float(np.min(p.Cf[:, i]))
+                                p_hi = float(np.max(p.Cf[:, i]))
+                                if (max(c_hi, p_hi) - min(c_lo, p_lo)) > 1e-12 * scale:
+                                    ok = False
+                                    break
+                    if not ok:
+                        active.append(i)
+                ax = tuple(sorted(active))
+            self.__dict__["_geom_axes_val"] = ax
+        return ax
+
     @staticmethod
     def krylov(symmetric, elliptic=False):
         """The Krylov method of a solve; elliptic marks a pressure equation (a device program preconditions those
@@ -571,6 +645,13 @@ class EllOps:
     def flux(self, v, vb):
         if type(v) is np.ndarray and self.e.nCells >= 65536:
             return self._flux_host(v, vb)
+        if hasattr(v, "space") and len(self._sf_axes) < 3:
+            acc = None
+            for i in self._sf_axes:
+                vbi = None if vb is None else {k: arr[..., i] for k, arr in vb.items()}
+                term = self.e.Sf[..., i] * self.interp(v[:, i], vbi)
+                acc = term if acc is None else acc + term
+            return acc
         return _dot(self.e.Sf, self.interp(v, vb))
 
     def face_scalar(self, i, b):
@@ -590,6 +671,21 @@ class EllOps:
         n, inv = self._rec
         if per is not None:
             s = s / np.where(e.mask, per, 1)
+        if hasattr(s, "space") and len(self._sf_axes) < 3:
+            sm = np.where(e.mask, s, 0)
+            ax = self._sf_axes
+            bs = {i: self.rowsum(n[..., i] * sm) for i in ax}
+            cols = []
+            for i in range(3):
+                if i not in ax:
+                    cols.append(0.0)
+                else:
+                    acc = None
+                    for j in ax:
+                        term = inv[:, i, j] * bs[j]
+                        acc = term if acc is None else acc + term
+                    cols.append(acc)
+            return np.stack(cols, 1)
         b = self.rowsum(n * np.where(e.mask, s, 0)[..., None])
         return np.stack([inv[:, i, 0] * b[:, 0] + inv[:, i, 1] * b[:, 1] + inv[:, i, 2] * b[:, 2] for i in range(3)], 1)
 
@@ -628,6 +724,13 @@ class EllOps:
 
     def flux_tensor(self, T, Tb):
         if hasattr(T, "space"):
+            if len(self._sf_axes) < 3:
+                acc = None
+                for i in self._sf_axes:
+                    tbi = None if Tb is None else {k: arr[..., i, :] for k, arr in Tb.items()}
+                    term = self.e.Sf[..., i][..., None] * self.interp(T[:, i, :], tbi)
+                    acc = term if acc is None else acc + term
+                return acc
             return _vdot(self.e.Sf, self.interp(T, Tb))
         T = np.asarray(T, self.dtype)
         g = self._host_ghosts(T, Tb)
@@ -650,7 +753,17 @@ class EllOps:
         xb = {k: b.value for k, b in field.bc.items()}
         if hasattr(x, "space"):
             xf = self.interp(x, xb)
-            if x.ndim == 1:
+            if len(self._sf_axes) < 3:
+                ax = self._sf_axes
+                if x.ndim == 1:
+                    g = np.stack([self.rowsum(e.Sf[..., i] * xf) / e.V if i in ax else 0.0 for i in range(3)], 1)
+                else:
+                    z = np.zeros(x.shape[1], self.dtype)
+                    g = np.stack([
+                        self.rowsum(e.Sf[..., i][..., None] * xf) / e.V[:, None] if i in ax else z
+                        for i in range(3)
+                    ], 1)
+            elif x.ndim == 1:
                 g = self.rowsum(e.Sf * xf[..., None]) / e.V[:, None]
             else:
                 g = self.rowsum(e.Sf[..., :, None] * xf[..., None, :]) / e.V[:, None, None]
@@ -709,7 +822,16 @@ class EllOps:
         maxD = self.rowmax(nb, x) - x
         minD = self.rowmin(nb, x) - x
         maxD, minD = _widen(maxD, minD, k)
-        if x.ndim == 1:
+        if len(self._geom_axes) < 3:
+            acc = None
+            for i in self._geom_axes:
+                if x.ndim == 1:
+                    term = e.dlim[..., i] * g[:, None, i]
+                else:
+                    term = e.dlim[..., i][..., None] * g[:, None, i, :]
+                acc = term if acc is None else acc + term
+            ext = acc
+        elif x.ndim == 1:
             ext = _dot(e.dlim, g[:, None, :])
         else:
             ext = _vdot(e.dlim, g[:, None])
@@ -753,7 +875,11 @@ class EllOps:
         """(delta coefficients per slot, limit) of a field's laplacian or snGrad scheme: `orthogonal` takes 1 / |d|
         and no correction, the others nonOrthDeltaCoeffs and the correction times the limit (None: all of it)."""
         v = table.get(getattr(field, "name", None))
-        return (self.e.dco, 0.0) if v == "orthogonal" else (self.e.dc, v)
+        if v == "orthogonal":
+            return (self.e.dco, 0.0)
+        if self._orth:
+            return (self.e.dc, 0.0)
+        return (self.e.dc, v)
 
     def nonorth_corr(self, g, field=None, limit=None):
         """The non-orthogonal correction of snGrad(field) per slot from the cell gradient g; with `limit` the one of
@@ -761,8 +887,18 @@ class EllOps:
         e = self.e
         x = None if limit is None else field.internal
         if hasattr(g, "space"):
-            gf = self.interp(g, internal_only=True)
-            c = _dot(e.corr, gf) if g.ndim == 2 else _vdot(e.corr, gf)
+            if self._orth:
+                return np.zeros((e.nCells, e.S) + g.shape[2:], self.dtype)
+            if len(self._geom_axes) < 3:
+                acc = None
+                for i in self._geom_axes:
+                    gfi = self.interp(g[:, i], internal_only=True)
+                    term = (e.corr[..., i] * gfi) if g.ndim == 2 else (e.corr[..., i][..., None] * gfi)
+                    acc = term if acc is None else acc + term
+                c = acc
+            else:
+                gf = self.interp(g, internal_only=True)
+                c = _dot(e.corr, gf) if g.ndim == 2 else _vdot(e.corr, gf)
             if limit is not None:
                 c = fvm.limit_correction(_b(e.dc, c) * (self.nb(x) - x[:, None]), c, limit, vector=g.ndim == 3)
             return np.where(_b(e.internal, c), c, 0)
@@ -1064,20 +1200,33 @@ class EllOps:
     def _lu_flux(self, x, g, phi, phiO, own, up_self, scheme, r, dother, dself):
         """phi x linearUpwind(V) correction on the slots of rows r (all rows on the traced path)."""
         e = self.e
-        go = self.nb(g, r)
-        xo = self.nb(x, r) if scheme == "linearUpwindV" and x.ndim > 1 else None
-        r = slice(None) if r is None else r
-        if hasattr(go, "space"):
-            gup = np.where(_b(up_self, go), np.broadcast_to(g[:, None], go.shape), go)
-            d = np.where(up_self[..., None], dself, dother)
+        if hasattr(g, "space") and r is None and len(self._geom_axes) < 3:
+            xo = self.nb(x, r) if scheme == "linearUpwindV" and x.ndim > 1 else None
+            r = slice(None)
+            acc = None
+            for i in self._geom_axes:
+                gi = g[:, i]
+                goi = self.nb(gi, None)
+                gupi = np.where(_b(up_self, goi), np.broadcast_to(gi[:, None], goi.shape), goi)
+                di = np.where(up_self, dself[..., i], dother[..., i])
+                term = (di[..., None] * gupi) if x.ndim > 1 else (di * gupi)
+                acc = term if acc is None else acc + term
+            corr = acc
         else:
-            gup = go
-            np.copyto(gup, np.broadcast_to(g[r, None], gup.shape), where=_b(up_self, gup))
-            d = dother
-            np.copyto(d, dself, where=up_self[..., None])
-        del go
-        corr = _vdot(d, gup) if x.ndim > 1 else _dot(d, gup)
-        del gup, d
+            go = self.nb(g, r)
+            xo = self.nb(x, r) if scheme == "linearUpwindV" and x.ndim > 1 else None
+            r = slice(None) if r is None else r
+            if hasattr(go, "space"):
+                gup = np.where(_b(up_self, go), np.broadcast_to(g[:, None], go.shape), go)
+                d = np.where(up_self[..., None], dself, dother)
+            else:
+                gup = go
+                np.copyto(gup, np.broadcast_to(g[r, None], gup.shape), where=_b(up_self, gup))
+                d = dother
+                np.copyto(d, dself, where=up_self[..., None])
+            del go
+            corr = _vdot(d, gup) if x.ndim > 1 else _dot(d, gup)
+            del gup, d
         if scheme == "linearUpwindV" and x.ndim > 1:
             # linearUpwindV::correction: the correction may not pass the linear-interpolate's own difference
             xs = np.broadcast_to(x[r, None], xo.shape)
@@ -1161,10 +1310,22 @@ class EllOps:
             gradcf = (jump * dg).sum(axis=-1)
             return self._limited_weight(gradf, gradcf, phiO, limiter)
         xP, xN = np.where(own, x[:, None], xo), np.where(own, xo, x[:, None])
-        gs, go = np.broadcast_to(g[:, None], (e.nCells, e.S, 3)), self.nb(g)
-        gP, gN = np.where(own[..., None], gs, go), np.where(own[..., None], go, gs)
         gradf = xN - xP
-        gradcf = np.where(phiO > 0, _dot(d, gP), _dot(d, gN))
+        if hasattr(g, "space") and len(self._geom_axes) < 3:
+            up_self = (phiO > 0) == own
+            acc = None
+            for i in self._geom_axes:
+                gi = g[:, i]
+                goi = self.nb(gi)
+                gupi = np.where(up_self, gi[:, None], goi)
+                di = np.where(own, e.dCC[..., i], -e.dCC[..., i])
+                term = di * gupi
+                acc = term if acc is None else acc + term
+            gradcf = acc
+        else:
+            gs, go = np.broadcast_to(g[:, None], (e.nCells, e.S, 3)), self.nb(g)
+            gP, gN = np.where(own[..., None], gs, go), np.where(own[..., None], go, gs)
+            gradcf = np.where(phiO > 0, _dot(d, gP), _dot(d, gN))
         return self._limited_weight(gradf, gradcf, phiO, limiter)
 
     def _limited_weight(self, gradf, gradcf, phiO, limiter):
