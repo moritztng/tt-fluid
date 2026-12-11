@@ -98,7 +98,7 @@ ap.add_argument("--sysfs-nodes", default=None, help="comma list: the /sys/class/
                 "for the AICLK sampler (default: the TT_VISIBLE_DEVICES indices)")
 ap.add_argument("--block2d", action="store_true", help="R x C is the chips' own physical shape (a Wormhole Galaxy tray of 8 is 2,4); without it a 2D mesh is refused, because a view the chips do not have (4,2 on a 2x4 tray) routes over hops that are not links and wedged all eight chips of a tray in testing")
 ap.add_argument("--page", type=int, default=0, help="as run_vm.py: compute code paged from DRAM through this many 1-KB pages")
-ap.add_argument("--nwin", type=int, default=0, help="as run_vm.py: N code window in L1 (words, multiple of 256)")
+ap.add_argument("--nwin", type=int, default=None, help="as run_vm.py: N code window in L1 (words, multiple of 256)")
 ap.add_argument("--l1-check", action="store_true", help="open the mesh, size every CB, build the program and enqueue it with no work (limit 0, no upload): exit 4 if it is over the kernel config buffer")
 ap.add_argument("--gcache", type=int, default=-1, help="as run_vm.py: N gather tile cache slots of 4 KB; -1 (default): T + 1, a whole vector, "
                "so a DRAM-homed gather source is fetched once per part whatever T is; fewer if the L1 is short")
@@ -152,7 +152,7 @@ ap.add_argument("--usolve-break", type=int, default=0, help="1: broken-arm gate 
 ap.add_argument("--amg", action="store_true", help="p PCG preconditioned by smoothed aggregation (ttfluid.resident.sa), aggregates on the K x 72 global cores; "
                 "the coarse levels are chip-local (sa.setup chip_cores): only the fine level exchanges between chips")
 ap.add_argument("--amg-kind", default="sa", choices=["sa", "matched"])
-ap.add_argument("--amg-shape", default="fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=8,ac=30",
+ap.add_argument("--amg-shape", default=None,
                 help="--amg-kind matched: the cycle amg.Ops runs (agg=2|3|4 matching passes; part=core|chip|global "
                      "matching partition; mc=N max_coarse override; fine/coarse/l1 add|post|sym, "
                      "Chebyshev steps k/ck on [2/a, 2] and [2/ca, 2], kc steps on [2/ac, 2] on the last level; w/wf weights "
@@ -215,7 +215,7 @@ ap.add_argument("--gbatch", type=int, default=None, help="1: group outer-body si
                 "(cuts halo slots and L1 span fills), serve pending DRAM halos and pseg patched loads from the L1 span (Machine(gbatch=True)), bit-exact")
 ap.add_argument("--tdefer", type=int, default=None, help="1: defer narrow (nt < cur_nt) outer-body vector blocks and split gathers to post in _segments "
                 "so narrow ELL tail slices / patches do not chop full-width fused runs (Machine(tdefer=True)), bit-exact")
-ap.add_argument("--span-homes", type=int, default=0, help="1: allow equal-size vectors with disjoint intra-segment spans to share a physical L1/DRAM slot "
+ap.add_argument("--span-homes", type=int, default=None, help="1: allow equal-size vectors with disjoint intra-segment spans to share a physical L1/DRAM slot "
                 "(Machine(span_homes=True); frees an L1 colour inside Krylov loops, bit-exact)")
 ap.add_argument("--kfold", type=int, default=None, help="1: a DRAM constant page that holds one bit pattern (zeros, ones, ...) is not streamed: a per-core "
                 "table in one more arena tile tells the reader to skip it and compute to fill the slot (Machine(kfold)). Same values. Needs a lowering")
@@ -278,7 +278,7 @@ if a.cse is None:
 if a.bscal is None:
     a.bscal = 1 if _bh_auto else 0
 if a.jointred is None:
-    a.jointred = 1 if _bh_auto else 0
+    a.jointred = 0 if (_bh_ts and a.amg_stack) else (1 if _bh_auto else 0)
 if a.bjoint is None:
     a.bjoint = 1 if _bh_auto else 0
 if a.dedup is None:
@@ -286,7 +286,13 @@ if a.dedup is None:
 if a.gbatch is None:
     a.gbatch = 1 if _bh_ts else 0
 if a.pseg is None:
-    a.pseg = 5 if _bh_ts else 0
+    a.pseg = 4 if _bh_ts else 0
+if a.span_homes is None:
+    a.span_homes = 1 if _bh_ts else 0
+if a.nwin is None:
+    a.nwin = 2560 if _bh_ts else 0
+if a.amg_shape is None:
+    a.amg_shape = "auto" if (_bh_ts and a.amg_kind == "matched") else "fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=8,ac=30"
 if a.lsplit is None:
     a.lsplit = 1 if _bh_ts else 0
 if a.span is None:
@@ -361,10 +367,12 @@ if not a.from_images:
     ttfluid.resident.krylov.JOINT = bool(a.jointred)
     if (a.vpre, a.vpost, a.vcoarse, a.vgamma) != (3, 3, 8, ""):
         VSHAPE = dict(pre=a.vpre, post=a.vpost, coarse_deg=a.vcoarse, gamma={int(v): 2 for v in a.vgamma.split(",") if v})
-    if a.amg_kind == "matched":
-        VSHAPE = {k: v if k in ("fine", "coarse", "l1", "ktype", "outer", "part") else
-                  float(v) if k in ("a", "ca", "ac", "a1", "w", "wf", "r1", "r2") else int(v)
-                  for k, v in (kv.split("=") for kv in a.amg_shape.split(","))}
+    def _parse_amg_shape(spec):
+        return {k: v if k in ("fine", "coarse", "l1", "ktype", "outer", "part") else
+                float(v) if k in ("a", "ca", "ac", "a1", "w", "wf", "r1", "r2") else int(v)
+                for k, v in (kv.split("=") for kv in spec.split(","))}
+    if a.amg_kind == "matched" and a.amg_shape != "auto":
+        VSHAPE = _parse_amg_shape(a.amg_shape)
     import ttfluid.resident.trace  # noqa: E402
     if a.amg_chunk is not None:
         import ttfluid.resident.sa  # noqa: E402
@@ -542,9 +550,15 @@ else:
                     prog = synth(s, a.n)
                 elif a.amg:
                     assert a.layout == "rcb", "--amg: rcb (the owner below is Machine's rcb)"
+                    _vshape = VSHAPE
+                    if a.amg_kind == "matched" and a.amg_shape == "auto":
+                        _is_2d = (not all(s.mesh.solutionD)) or (s.ops.e.S <= 4)
+                        _spec = ("agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.35" if _is_2d else
+                                 "agg=4,fine=add,l1=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.55")
+                        _vshape = _parse_amg_shape(_spec)
                     prog = build(s, a.n, phase=2 if a.phase_levels else a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
                                  amg_stack=a.amg_stack, amg_lag=a.amg_lag, amg_lag_warm=a.amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
-                                 amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=VSHAPE, reuse_gu=bool(a.reuse_gu))
+                                 amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=_vshape, reuse_gu=bool(a.reuse_gu))
                 else:
                     prog = build(s, a.n, phase=a.phase, reuse_gu=bool(a.reuse_gu))
             # drop float64 face/metric geometry no longer needed after trace (Machine uses C, owner, neighbour, patches;
@@ -727,6 +741,11 @@ else:
                     LOWER["page"] = a.page
                     print("l1 auto: --page shrunk to %d (a tile loop spans %d code pages)" % (a.page, E.loop_pages), flush=True)
 
+        if a.l1 == "auto" and a.page and a.l1_bytes >= 1_000_000 and not ttfluid.resident.encode.WIDE and len(E.c) * 4 <= 128_000:
+            a.page = 0
+            LOWER["page"] = 0
+            E = Encoded(m, page=False, pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin)
+            print("l1 auto: --page disabled (%d B C-code fits in L1)" % (len(E.c) * 4), flush=True)
         fit_page(E)
         _tab_res = 100_000 if (_auto_tabpin and a.arch in ("bh", "bh12") and m.T > 1 and not ttfluid.resident.encode.WIDE) else 0
         _l1_tgt = a.l1_bytes - _tab_res
