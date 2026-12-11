@@ -95,9 +95,9 @@ def test_run_mesh_wave5_auto_defaults_and_compat():
     assert "1_458_000" in rm_src
     assert "a.cse = 4 if _bh_auto else 0" in rm_src
     assert "a.bscal = 1 if _bh_auto else 0" in rm_src
-    assert "a.jointred = 1 if _bh_auto else 0" in rm_src
+    assert "a.jointred = 0 if (_bh_ts and a.amg_stack) else (1 if _bh_auto else 0)" in rm_src
     assert "a.bjoint = 1 if _bh_auto else 0" in rm_src
-    assert "a.pseg = 5 if _bh_ts else 0" in rm_src
+    assert "a.pseg = 4 if _bh_ts else 0" in rm_src
     assert "0 if ap.get_default(k) is None else ap.get_default(k)" in rm_src
 
     nc_src = (ROOT / "ttfluid" / "device" / "kernels" / "vm_ncrisc.cpp").read_text()
