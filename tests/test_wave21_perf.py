@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def test_run_mesh_wave21_matched_amg_auto_shapes_and_lag():
     """Wave-21 run_mesh.py selects AMLI/agg3 matched AMG auto shapes and lag defaults cleanly."""
     rm = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text(encoding="utf-8")
+    assert 'ap.add_argument("--amg-lag", type=int, default=0)' in rm
     assert "if _is_steady_2d and not a.tabstream:" in rm
     assert "_amg_lag, _amg_lag_warm = 2, 10" in rm
     assert "a=6,coarse=sym,ck=1,ca=6,kc=4,ac=45,w=1.25,ktype=amli,kf=2,r1=1.19,r2=2.55" in rm
