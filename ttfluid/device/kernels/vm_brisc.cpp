@@ -1455,6 +1455,8 @@ void kernel_main() {
                         }
                     }
 #ifdef CFD_BMBOX
+                    invalidate_l1_cache();
+                    BSVC();
                     while (!(noc_mode == DM_DYNAMIC_NOC ? ncrisc_dynamic_noc_nonposted_writes_sent(noc_index)
                                                         : ncrisc_noc_nonposted_writes_sent(noc_index))) {
                         invalidate_l1_cache();
