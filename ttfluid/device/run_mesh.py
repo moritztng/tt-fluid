@@ -50,6 +50,7 @@ ap.add_argument("--overlap", type=int, default=0, help="--cases: 0 (default) = p
                 "and transferred over CQ 1 while k+1 runs")
 ap.add_argument("--out", default="results_mesh.jsonl")
 ap.add_argument("--noemu", action="store_true")
+ap.add_argument("--early-open", type=int, default=1, help="1 (default): a device run opens the mesh on a thread of its own while the case lowers and encodes, so the chip bring-up hides behind the host work; 0: open it after the lowering")
 ap.add_argument("--write", default="", help="as run_vm.py: write the final fields (OpenFOAM format) into this case dir copy")
 ap.add_argument("--layout", default="lattice", choices=["lattice", "rcb"])
 ap.add_argument("--tiles", type=int, default=None)
@@ -393,6 +394,23 @@ if not a.from_images:
     ttfluid.resident.krylov.UOMEGA = a.uomega
     ttfluid.resident.krylov.UBREAK = bool(a.usolve_break)
 stamp("python imports done")
+
+
+def open_mesh():   # the chips' bring-up: fast_ttnn, fabric for more than one chip, the mesh device
+    from ttfluid.device import fast_ttnn
+    t = fast_ttnn.load()
+    assert len(os.environ["TT_VISIBLE_DEVICES"].split(",")) == K
+    if K > 1:   # one chip: no fabric at all (a single BH card never starts its Ethernet cores)
+        t.set_fabric_config(t.FabricConfig.FABRIC_1D)
+    return t.open_mesh_device(t.MeshShape(R, C), num_command_queues=2 if a.cases > 1 and a.overlap else 1)
+
+
+# a run that reaches the device opens it now, behind the lowering; the CPU-only modes never open it
+EARLY_MESH = None
+if a.early_open and (a.noemu or a.ref) and not (a.save or a.images or a.cx or a.solve_census or a.plan or a.emuonly):
+    EARLY_MESH = ThreadPoolExecutor(1, thread_name_prefix="mesh-open")
+    EARLY_MESH = (EARLY_MESH, EARLY_MESH.submit(open_mesh))
+    EARLY_MESH[0].shutdown(wait=False)
 
 t0 = time.time()
 # the flags that shape the lowering and the encoding: a --load must carry the ones its --save had
@@ -1116,15 +1134,12 @@ from ttfluid.device import fast_ttnn  # noqa: E402
 ttnn = fast_ttnn.load()
 
 umd = [int(x) for x in os.environ["TT_VISIBLE_DEVICES"].split(",")]
-assert len(umd) == K
-FAB = K > 1   # one chip: no fabric at all (a single BH card never starts its Ethernet cores)
-if FAB:
-    ttnn.set_fabric_config(ttnn.FabricConfig.FABRIC_1D)
+FAB = K > 1
 stamp("python up, opening the mesh")
 if IMG is not None and not a.l1_check:
     ahead["home"] = image_dev.Ahead(staged["home"], after=ahead["consts"].all_built)
 OVL = bool(a.cases > 1 and a.overlap)
-md = ttnn.open_mesh_device(ttnn.MeshShape(R, C), num_command_queues=2 if OVL else 1)
+md = EARLY_MESH[1].result() if EARLY_MESH else open_mesh()
 stamp("mesh + fabric up")
 # the CB region runs from the allocator's L1 base to the top of L1. Metal sets that base when it opens the device, above a
 # kernel config buffer whose size depends on the board and its fabric, so it is the device's L1 + L1 small banks, not a
