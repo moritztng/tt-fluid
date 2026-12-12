@@ -33,6 +33,7 @@ def test_cli_sram_cse4_and_run_mesh_2d_steady_wcycle():
     assert "\"--cse\", \"4\"" in cli
     rm = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text(encoding="utf-8")
     assert "_is_steady_2d" in rm
+    assert "TRANSIENT + VOF" in rm
     assert "g=2,gf=2" in rm
 
 
