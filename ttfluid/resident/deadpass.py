@@ -807,6 +807,45 @@ def _compile_mir(m, skip_mir, skip_gtile, tab_stream):
     )
 
 
+class _NoLock:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+_NOLOCK = _NoLock()
+_JOBS = {}          # token -> analysis inputs, inherited by forked workers instead of pickled
+_PAR_MIN = 8        # fewer distinct cores than this run inline: a fork pool costs more than it saves
+
+
+def _core_job(token, r):
+    comp, const_uni, ro_rs, map_counts, dense_mids, dense_gather_j = _JOBS[token]
+    mc_r = {mid: (lc[r].tolist(), hc[r].tolist(), zc[r].tolist()) for mid, (lc, hc, zc) in map_counts.items()}
+    dm_r = dense_mids[r] if dense_mids is not None else ()
+    return _analyze_core(comp, const_uni[r], ro_rs[r], mc_r, dm_r, dense_gather_j)
+
+
+def _run_cores(job, rs):
+    """_analyze_core for cores `rs`, in forked worker processes when there are enough of them.
+
+    The analysis is pure Python, so threads serialize on the GIL; forked workers inherit the inputs
+    copy-on-write and return only the small per-loop masks. Results equal the serial loop's."""
+    import multiprocessing as mp
+    import os
+    token = id(job)
+    _JOBS[token] = job
+    try:
+        nw = min(len(rs), os.cpu_count() or 1)
+        if len(rs) < _PAR_MIN or nw < 2 or "fork" not in mp.get_all_start_methods():
+            return [_core_job(token, r) for r in rs]
+        with mp.get_context("fork").Pool(nw) as pool:
+            return pool.starmap(_core_job, [(token, r) for r in rs], chunksize=max(1, len(rs) // (4 * nw)))
+    finally:
+        _JOBS.pop(token, None)
+
+
 _FOLD_BIT = 1 << 32
 _U32_MASK = 0xFFFFFFFF
 
@@ -1528,10 +1567,9 @@ def analyze_deadpass(m, cores, consts, arena, home, skip_mir=(), skip_gtile=(), 
         map_sigs = None
 
     arena_u32 = arena.view(np.uint32)
-    per_core_masks = []
-    any_dead = np.zeros(len(eligible_j), bool)
     if core_cache is None:
         core_cache = {}
+    ro_rs, ckeys = [], []
     for r in range(P):
         ro_r = {}
         au_r = ro_l1_uni[r]
@@ -1549,27 +1587,32 @@ def analyze_deadpass(m, cores, consts, arena, home, skip_mir=(), skip_gtile=(), 
                 if b >= 0:
                     ro_r[ntiles + i] = (b, False)
         dm_r = dense_mids[r] if dense_mids is not None else ()
-        ckey = (
+        ro_rs.append(ro_r)
+        ckeys.append((
             const_key_arr[r].tobytes(),
             tuple(ro_r.items()),
             map_sigs[r].tobytes() if map_sigs is not None else b"",
             frozenset(dm_r) if dm_r else None,
-        )
-        if cache_lock is not None:
-            with cache_lock:
-                ms = core_cache.get(ckey)
-        else:
-            ms = core_cache.get(ckey)
-        if ms is None:
-            mc_r = {mid: (lc[r].tolist(), hc[r].tolist(), zc[r].tolist()) for mid, (lc, hc, zc) in map_counts.items()}
-            ms = _analyze_core(comp, const_uni[r], ro_r, mc_r, dm_r, dense_gather_j)
-            if cache_lock is not None:
-                with cache_lock:
-                    core_cache[ckey] = ms
-            else:
-                core_cache[ckey] = ms
-        else:
-            ms = dict(ms)
+        ))
+
+    # One representative core per distinct key not yet cached; cores with equal keys share a result.
+    lock = cache_lock if cache_lock is not None else _NOLOCK
+    with lock:
+        todo = {}
+        for r, ck in enumerate(ckeys):
+            if ck not in core_cache and ck not in todo:
+                todo[ck] = r
+    if todo:
+        job = (comp, const_uni, ro_rs, map_counts, dense_mids, dense_gather_j)
+        done = _run_cores(job, list(todo.values()))
+        with lock:
+            for ck, ms in zip(todo, done):
+                core_cache.setdefault(ck, ms)
+
+    per_core_masks = []
+    any_dead = np.zeros(len(eligible_j), bool)
+    for ck in ckeys:
+        ms = dict(core_cache[ck])
         per_core_masks.append(ms)
         for k, j in enumerate(eligible_j):
             if ms[j] != full_masks[j]:
