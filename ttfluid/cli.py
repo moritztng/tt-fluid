@@ -65,10 +65,11 @@ from ttfluid.ux import (
     validate_case,
 )
 
-# Lowering flags for a case that fits in the chips' SRAM (the pitzDaily class). Jacobi-preconditioned PCG for p
-# (--amg --amg-depth 0 builds no coarse level), fused, sliced operators, RCB partition.
+# Lowering flags for a case that fits in the chips' SRAM (the pitzDaily class). Matched-aggregation W-cycle AMG
+# with single-reduction PCG (--cg1 1), fused, sliced operators, RCB partition.
 SRAM = [
-    "--layout", "rcb", "--amg", "--amg-depth", "0", "--amg-stack", "--amg-vec", "--amg-smoothed", "0",
+    "--layout", "rcb", "--amg", "--amg-kind", "matched", "--amg-depth", "2", "--amg-stack", "--amg-vec",
+    "--amg-smoothed", "0", "--amg-shape", "auto", "--cg1", "1",
     "--lsched", "--phase", "--sliced", "--fuse", "--cse", "4", "--hlate", "1",
 ]
 # Lowering flags for large cases (> 50k cells/chip): DRAM table streaming + matched aggregation AMG (Stack-5 defaults).

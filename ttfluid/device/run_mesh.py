@@ -557,17 +557,24 @@ else:
                         from ttfluid.solver.supported import TRANSIENT, VOF, application as _case_app
                         _is_2d = (not all(s.mesh.solutionD)) or (s.ops.e.S <= 4)
                         _is_steady_2d = _is_2d and (_case_app(a.case) not in TRANSIENT + VOF)
+                        _want_stack = False
                         if _is_steady_2d:
-                            _spec = "agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.35,g=2,gf=2"
-                            if not _amg_stack:
-                                _amg_stack = True
-                                if _auto_jointred:
-                                    a.jointred = 0
-                                    ttfluid.resident.krylov.JOINT = False
+                            _kc = 6 if not a.tabstream else 4
+                            _spec = f"agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc={_kc},ac=30,w=1.35,g=2,gf=2"
+                            _want_stack = True
                         elif _is_2d:
-                            _spec = "agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.35"
+                            _spec = "agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.65,g=2,gf=2"
+                            _want_stack = True
+                        elif len(s.mesh.C) <= 2_000_000:
+                            _spec = "agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.65,g=2,gf=2"
+                            _want_stack = True
                         else:
                             _spec = "agg=4,fine=add,l1=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.55"
+                        if _want_stack and not _amg_stack:
+                            _amg_stack = True
+                            if _auto_jointred:
+                                a.jointred = 0
+                                ttfluid.resident.krylov.JOINT = False
                         _vshape = _parse_amg_shape(_spec)
                     prog = build(s, a.n, phase=2 if a.phase_levels else a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
                                  amg_stack=_amg_stack, amg_lag=a.amg_lag, amg_lag_warm=a.amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
