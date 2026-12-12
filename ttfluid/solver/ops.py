@@ -154,7 +154,7 @@ class FaceOps:
         """A face field read from disk (internal faces in face order, {patch: values})."""
         return Surf(np.asarray(i, float), {k: np.asarray(v, float) for k, v in b.items()})
 
-    def flux_tensor(self, T, Tb):
+    def flux_tensor(self, T, Tb, comps=None):
         """Sf & interpolate(T) for a tensor field (Gauss linear div of a tensor, before the surface integral)."""
         m = self.mesh
         return Surf(fvm._vdot(m.Sf, fvc.interpolate(m, T)), {k: fvm._vdot(m.patch[k].Sf, v) for k, v in Tb.items()})
