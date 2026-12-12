@@ -315,6 +315,8 @@ class RhoSimpleFoam(SimpleFoam):
         self._phase("mom")
         rho0, rho0_b = self.rho, self.rho_b
         UEqn = self.momentum(res)
+        if getattr(self.U, "grad_held", None) is not None:
+            self.U.grad_held = None
         UEqn.relax(self.case.relax("U"))
         self.solve_momentum(UEqn, res)
         self.energy(res)
