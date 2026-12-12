@@ -277,7 +277,8 @@ if a.cse is None:
     a.cse = 4 if _bh_auto else 0
 if a.bscal is None:
     a.bscal = 1 if _bh_auto else 0
-if a.jointred is None:
+_auto_jointred = a.jointred is None
+if _auto_jointred:
     a.jointred = 0 if (_bh_ts and a.amg_stack) else (1 if _bh_auto else 0)
 if a.bjoint is None:
     a.bjoint = 1 if _bh_auto else 0
@@ -551,13 +552,25 @@ else:
                 elif a.amg:
                     assert a.layout == "rcb", "--amg: rcb (the owner below is Machine's rcb)"
                     _vshape = VSHAPE
+                    _amg_stack = a.amg_stack
                     if a.amg_kind == "matched" and a.amg_shape == "auto":
+                        from ttfluid.solver.supported import TRANSIENT
                         _is_2d = (not all(s.mesh.solutionD)) or (s.ops.e.S <= 4)
-                        _spec = ("agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.35" if _is_2d else
-                                 "agg=4,fine=add,l1=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.55")
+                        _is_steady_2d = _is_2d and (s.case.application not in TRANSIENT)
+                        if _is_steady_2d:
+                            _spec = "agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.35,g=2,gf=2"
+                            if not _amg_stack:
+                                _amg_stack = True
+                                if _auto_jointred:
+                                    a.jointred = 0
+                                    ttfluid.resident.krylov.JOINT = False
+                        elif _is_2d:
+                            _spec = "agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.35"
+                        else:
+                            _spec = "agg=4,fine=add,l1=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.55"
                         _vshape = _parse_amg_shape(_spec)
                     prog = build(s, a.n, phase=2 if a.phase_levels else a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
-                                 amg_stack=a.amg_stack, amg_lag=a.amg_lag, amg_lag_warm=a.amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
+                                 amg_stack=_amg_stack, amg_lag=a.amg_lag, amg_lag_warm=a.amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
                                  amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=_vshape, reuse_gu=bool(a.reuse_gu))
                 else:
                     prog = build(s, a.n, phase=a.phase, reuse_gu=bool(a.reuse_gu))

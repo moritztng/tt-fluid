@@ -125,7 +125,7 @@ def mules_limit(mesh, rDeltaT, psi, phi_b, corr, n_iter, psi_max=1.0, psi_min=0.
 
 
 def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0, psi_min=0.0, old=None, out=0.0,
-                    xo_int=None, apply_w=None, base_aphi=None):
+                    xo_int=None, apply_w=None, base_aphi=None, zero_bnd_corr=False):
     """mules_limit on the cell-centric backend: the form the device runs. Every per-slot array is (nCells, S) and
     outward positive from the row's cell. x: cell values, xb: {patch: values}, fixes: {patch: whether it fixes the
     value}, phi_s: the full flux (read on patch slots only), corr: the flux correction. One gather of psi, then two
@@ -149,33 +149,35 @@ def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0
     mn = np.maximum(ops.rowmin(np.where(seen, xo, psi_max), x * 0 + psi_max), psi_min)
     # Pre-split cell sums so inner iterations only read c_int and cell vectors (zero c_bnd/corr/mask spills across loop).
     fused_apply = (apply_w is not None and base_aphi is not None)
+    zbc = bool(zero_bnd_corr and fused_apply)
     c_int_cols = []
     c_bnd = None if fused_apply else np.where(e.boundary, corr, 0.0)
     int_p = int_m = blim_p = blim_m = bfix_p = bfix_m = None
     for j in range(e.S):
         cj_raw = (phi_s[:, j] - base_aphi[:, j]) if (corr is None and fused_apply) else corr[:, j]
         ci = np.where(e.internal[:, j], cj_raw, 0.0)
-        cb = np.where(e.boundary[:, j], cj_raw, 0.0) if fused_apply else c_bnd[:, j]
         c_int_cols.append(ci)
         cip, cim = np.maximum(ci, 0.0), np.maximum(-ci, 0.0)
-        cbp, cbm = np.maximum(cb, 0.0), np.maximum(-cb, 0.0)
-        bl = np.where(e.boundary[:, j], (phi_s[:, j] + cb) > SMALL * SMALL, False)
-        blp, blm = np.where(bl, cbp, 0.0), np.where(bl, cbm, 0.0)
-        bfp, bfm = np.where(bl, 0.0, cbp), np.where(bl, 0.0, cbm)
         int_p = cip if int_p is None else int_p + cip
         int_m = cim if int_m is None else int_m + cim
-        blim_p = blp if blim_p is None else blim_p + blp
-        blim_m = blm if blim_m is None else blim_m + blm
-        bfix_p = bfp if bfix_p is None else bfix_p + bfp
-        bfix_m = bfm if bfix_m is None else bfix_m + bfm
+        if not zbc:
+            cb = np.where(e.boundary[:, j], cj_raw, 0.0) if fused_apply else c_bnd[:, j]
+            cbp, cbm = np.maximum(cb, 0.0), np.maximum(-cb, 0.0)
+            bl = np.where(e.boundary[:, j], (phi_s[:, j] + cb) > SMALL * SMALL, False)
+            blp, blm = np.where(bl, cbp, 0.0), np.where(bl, cbm, 0.0)
+            bfp, bfm = np.where(bl, 0.0, cbp), np.where(bl, 0.0, cbm)
+            blim_p = blp if blim_p is None else blim_p + blp
+            blim_m = blm if blim_m is None else blim_m + blm
+            bfix_p = bfp if bfix_p is None else bfix_p + bfp
+            bfix_m = bfm if bfix_m is None else bfix_m + bfm
     c_int = np.stack(c_int_cols, 1)
-    slp0 = int_p + blim_p
-    mslm0 = int_m + blim_m
-    sum_p = slp0 + bfix_p
-    msum_m = mslm0 + bfix_m
+    slp0 = int_p if zbc else (int_p + blim_p)
+    mslm0 = int_m if zbc else (int_m + blim_m)
+    sum_p = slp0 if zbc else (slp0 + bfix_p)
+    msum_m = mslm0 if zbc else (mslm0 + bfix_m)
     x0 = x if old is None else old
-    room_up_eff = ops.V * (rDeltaT * mx - x0 * rDeltaT) + out + bfix_p    # fixed boundary inflow/outflow folded in
-    room_down_eff = ops.V * (x0 * rDeltaT - rDeltaT * mn) - out + bfix_m
+    room_up_eff = ops.V * (rDeltaT * mx - x0 * rDeltaT) + out + (0.0 if zbc else bfix_p)    # fixed boundary inflow/outflow folded in
+    room_down_eff = ops.V * (x0 * rDeltaT - rDeltaT * mn) - out + (0.0 if zbc else bfix_m)
     unit = lambda v: np.minimum(np.maximum(v, 0.0), 1.0)
     inv_msum_m = 1.0 / (msum_m + tiny)
     inv_sum_p = 1.0 / (sum_p + tiny)
@@ -190,12 +192,14 @@ def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0
         lam_m = unit((SLP.t + room_up_eff) * inv_msum_m)
         lam_p = unit((MSLM.t + room_down_eff) * inv_sum_p)
         nb_m, nb_p = ops.nb(lam_m), ops.nb(lam_p)
-        slp_n = lam_p * blim_p
-        mslm_n = lam_m * blim_m
+        slp_n = None if zbc else (lam_p * blim_p)
+        mslm_n = None if zbc else (lam_m * blim_m)
         for j in range(e.S):
             cj = c_int[:, j]
-            slp_n = slp_n + np.minimum(lam_p, nb_m[:, j]) * np.maximum(cj, 0.0)
-            mslm_n = mslm_n + np.minimum(lam_m, nb_p[:, j]) * np.maximum(-cj, 0.0)
+            tp = np.minimum(lam_p, nb_m[:, j]) * np.maximum(cj, 0.0)
+            tm = np.minimum(lam_m, nb_p[:, j]) * np.maximum(-cj, 0.0)
+            slp_n = tp if slp_n is None else slp_n + tp
+            mslm_n = tm if mslm_n is None else mslm_n + tm
         SLP.set(slp_n)
         MSLM.set(mslm_n)
         IT.set(IT.t + 1.0)
@@ -207,12 +211,14 @@ def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0
             lam_m = unit((slp_f + room_up_eff) * inv_msum_m)
             lam_p = unit((mslm_f + room_down_eff) * inv_sum_p)
             nb_m, nb_p = ops.nb(lam_m), ops.nb(lam_p)
-            slp_n = lam_p * blim_p
-            mslm_n = lam_m * blim_m
+            slp_n = None if zbc else (lam_p * blim_p)
+            mslm_n = None if zbc else (lam_m * blim_m)
             for j in range(e.S):
                 cj = c_int[:, j]
-                slp_n = slp_n + np.minimum(lam_p, nb_m[:, j]) * np.maximum(cj, 0.0)
-                mslm_n = mslm_n + np.minimum(lam_m, nb_p[:, j]) * np.maximum(-cj, 0.0)
+                tp = np.minimum(lam_p, nb_m[:, j]) * np.maximum(cj, 0.0)
+                tm = np.minimum(lam_m, nb_p[:, j]) * np.maximum(-cj, 0.0)
+                slp_n = tp if slp_n is None else slp_n + tp
+                mslm_n = tm if mslm_n is None else mslm_n + tm
             slp_f, mslm_f = slp_n, mslm_n
 
     lam_m = unit((slp_f + room_up_eff) * inv_msum_m)          # limits a cell's inflows
@@ -223,12 +229,15 @@ def mules_limit_ell(ops, rDeltaT, x, xb, fixes, phi_s, corr, n_iter, psi_max=1.0
         div_sum = None
         for j in range(e.S):
             ci = c_int[:, j]
-            cb = np.where(e.boundary[:, j], (phi_s[:, j] - base_aphi[:, j]) if corr is None else corr[:, j], 0.0)
             di = (np.minimum(lam_p, nb_m[:, j]) * np.maximum(ci, 0.0)
                   - np.minimum(lam_m, nb_p[:, j]) * np.maximum(-ci, 0.0))
-            bl = np.where(e.boundary[:, j], (phi_s[:, j] + cb) > SMALL * SMALL, False)
-            db = np.where(bl, lam_p * np.maximum(cb, 0.0) - lam_m * np.maximum(-cb, 0.0), cb)
-            dj = di + db
+            if zbc:
+                dj = di
+            else:
+                cb = np.where(e.boundary[:, j], (phi_s[:, j] - base_aphi[:, j]) if corr is None else corr[:, j], 0.0)
+                bl = np.where(e.boundary[:, j], (phi_s[:, j] + cb) > SMALL * SMALL, False)
+                db = np.where(bl, lam_p * np.maximum(cb, 0.0) - lam_m * np.maximum(-cb, 0.0), cb)
+                dj = di + db
             div_sum = dj if div_sum is None else div_sum + dj
             aphi_cols.append(base_aphi[:, j] + dj if apply_w == 1.0 else base_aphi[:, j] + apply_w * dj)
         return np.stack(aphi_cols, 1), div_sum / ops.V
@@ -791,6 +800,7 @@ class InterFoam(PimpleFoam):
                 self.mixture(need_K=False)
         for corr in range(self.nAlphaCorr):
             xo_shared = None
+            same_bnd = False
             if (ops.name == "ell" and hasattr(a.internal, "space") and self._alpha_grad_cols is not None
                     and self.compress and self.alphar is None):
                 # Fused vanLeer + linear interface-compression flux: one nb(alpha) gather, active-dim grad gathers,
@@ -811,7 +821,8 @@ class InterFoam(PimpleFoam):
                 dx = xP - xN
                 w = ops._limited_weight(-dx, gradcf, phiO, van_leer)
                 lin = e.wown * dx + xN
-                bv = bv_upwind if (corr == 0 and bv_upwind is not None) else ops.bslots(self._alpha_b(), x)
+                same_bnd = (corr == 0 and bv_upwind is not None)
+                bv = bv_upwind if same_bnd else ops.bslots(self._alpha_b(), x)
                 un = np.where(e.internal,
                               phi * (w * dx + xN) + phic * self.nHatf * (lin * -1.0 + 1.0) * lin,
                               np.where(e.boundary, phi * bv, 0.0))
@@ -848,7 +859,7 @@ class InterFoam(PimpleFoam):
                     aphi, div_dphi = mules_limit_ell(
                         ops, rDeltaT, a.internal, {k: b.value for k, b in a.bc.items()},
                         {k: b.fixes_value for k, b in a.bc.items()}, un, None, self.nLimiterIter,
-                        xo_int=xo_shared, apply_w=w, base_aphi=aphi,
+                        xo_int=xo_shared, apply_w=w, base_aphi=aphi, zero_bnd_corr=same_bnd,
                     )
                     a.grad_held = None
                     self._alpha_grad_pair = None
