@@ -2255,7 +2255,8 @@ class Machine:
             self.ext[self.ren(r)] = max(self.ext.get(self.ren(r), 0), t)
         code = dce(code)
         log(f"IR: {len(code)} instructions, copies {n0} -> {sum(1 for i in code if i[0] == 'copy')}")
-        if lsched:
+        _single_tile = (tiles == 1) if tiles is not None else (mesh.nCells <= P * LANES)
+        if lsched and not _single_tile:
             code = _lsched(code, space, log)
         if self.redm:
             code = _adjacent_reduces(code)

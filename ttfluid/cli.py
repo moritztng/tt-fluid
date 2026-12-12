@@ -69,7 +69,7 @@ from ttfluid.ux import (
 # (--amg --amg-depth 0 builds no coarse level), fused, sliced operators, RCB partition.
 SRAM = [
     "--layout", "rcb", "--amg", "--amg-depth", "0", "--amg-stack", "--amg-vec", "--amg-smoothed", "0",
-    "--lsched", "--phase", "--sliced", "--fuse", "--cse", "1", "--hlate", "1",
+    "--lsched", "--phase", "--sliced", "--fuse", "--cse", "4", "--hlate", "1",
 ]
 # Lowering flags for large cases (> 50k cells/chip): DRAM table streaming + matched aggregation AMG (Stack-5 defaults).
 DRAM_AMG = [
