@@ -722,9 +722,23 @@ class EllOps:
         out[e.boundary] = g[-1 - e.face[e.boundary]]
         return out
 
-    def flux_tensor(self, T, Tb):
+    def flux_tensor(self, T, Tb, comps=None):
         if hasattr(T, "space"):
             if len(self._sf_axes) < 3:
+                if comps is not None and len(comps) < 3:
+                    z_s = np.zeros(self.e.S, self.dtype)
+                    out_c = []
+                    for j in range(3):
+                        if j not in comps:
+                            out_c.append(z_s)
+                            continue
+                        acc = None
+                        for i in self._sf_axes:
+                            tbi = None if Tb is None else {k: arr[..., i, j] for k, arr in Tb.items()}
+                            term = self.e.Sf[..., i] * self.interp(T[:, i, j], tbi)
+                            acc = term if acc is None else acc + term
+                        out_c.append(acc)
+                    return np.stack(out_c, -1)
                 acc = None
                 for i in self._sf_axes:
                     tbi = None if Tb is None else {k: arr[..., i, :] for k, arr in Tb.items()}
@@ -752,21 +766,37 @@ class EllOps:
             return g, gb
         xb = {k: b.value for k, b in field.bc.items()}
         if hasattr(x, "space"):
-            xf = self.interp(x, xb)
-            if len(self._sf_axes) < 3:
+            comps = getattr(field, "_active_comps", None) if x.ndim == 2 else None
+            if len(self._sf_axes) < 3 and comps is not None and len(comps) < 3:
                 ax = self._sf_axes
-                if x.ndim == 1:
-                    g = np.stack([self.rowsum(e.Sf[..., i] * xf) / e.V if i in ax else 0.0 for i in range(3)], 1)
-                else:
-                    z = np.zeros(x.shape[1], self.dtype)
-                    g = np.stack([
-                        self.rowsum(e.Sf[..., i][..., None] * xf) / e.V[:, None] if i in ax else z
-                        for i in range(3)
-                    ], 1)
-            elif x.ndim == 1:
-                g = self.rowsum(e.Sf * xf[..., None]) / e.V[:, None]
+                xf_c = {j: self.interp(x[:, j], {k: v[:, j] for k, v in xb.items()}) for j in comps}
+                z = np.zeros(x.shape[1], self.dtype)
+                rows = []
+                for i in range(3):
+                    if i in ax:
+                        rows.append(np.stack([
+                            self.rowsum(e.Sf[..., i] * xf_c[j]) / e.V if j in comps else 0.0
+                            for j in range(x.shape[1])
+                        ], -1))
+                    else:
+                        rows.append(z)
+                g = np.stack(rows, 1)
             else:
-                g = self.rowsum(e.Sf[..., :, None] * xf[..., None, :]) / e.V[:, None, None]
+                xf = self.interp(x, xb)
+                if len(self._sf_axes) < 3:
+                    ax = self._sf_axes
+                    if x.ndim == 1:
+                        g = np.stack([self.rowsum(e.Sf[..., i] * xf) / e.V if i in ax else 0.0 for i in range(3)], 1)
+                    else:
+                        z = np.zeros(x.shape[1], self.dtype)
+                        g = np.stack([
+                            self.rowsum(e.Sf[..., i][..., None] * xf) / e.V[:, None] if i in ax else z
+                            for i in range(3)
+                        ], 1)
+                elif x.ndim == 1:
+                    g = self.rowsum(e.Sf * xf[..., None]) / e.V[:, None]
+                else:
+                    g = self.rowsum(e.Sf[..., :, None] * xf[..., None, :]) / e.V[:, None, None]
         else:
             x = np.asarray(x, self.dtype)
             gh = self._host_ghosts(x, xb)
@@ -806,15 +836,45 @@ class EllOps:
         x = field.internal
         bvd = {k: b.value for k, b in field.bc.items()}
         if hasattr(x, "space") or hasattr(g, "space"):
-            return self._cell_limited_traced(x, g, bvd, k)
+            return self._cell_limited_traced(x, g, bvd, k, comps=getattr(field, "_active_comps", None))
         gh = self.ghosts(bvd, x)
         out = np.empty(g.shape, g.dtype)
         for r in self._rows():
             out[r] = self._cell_limited_rows(x, g, self._bslots_rows(gh, r), r, k)
         return out
 
-    def _cell_limited_traced(self, x, g, bvd, k):
+    def _cell_limited_traced(self, x, g, bvd, k, comps=None):
         e = self.e
+        if x.ndim == 2 and comps is not None and len(comps) < 3:
+            ax = self._geom_axes
+            small = 1e-15
+            lims = {}
+            for j in comps:
+                xj = x[:, j]
+                xo = self.nb(xj)
+                xs = np.broadcast_to(xj[:, None], xo.shape)
+                bv = self.bslots({bn: bv_arr[:, j] for bn, bv_arr in bvd.items()}, xj)
+                nb = np.where(e.internal, xo, np.where(e.boundary, bv, xs))
+                maxD = self.rowmax(nb, xj) - xj
+                minD = self.rowmin(nb, xj) - xj
+                maxD, minD = _widen(maxD, minD, k)
+                acc = None
+                for i in ax:
+                    term = e.dlim[..., i] * g[:, None, i, j]
+                    acc = term if acc is None else acc + term
+                pos, neg = acc > small, acc < -small
+                r = np.where(pos, maxD[:, None] / np.where(pos, acc, 1.0),
+                             np.where(neg, minD[:, None] / np.where(neg, acc, 1.0), 1.0))
+                r = np.where(e.mask, np.minimum(r, 1.0), 1.0)
+                lims[j] = self.rowmin(r, np.ones_like(xj))
+            z = np.zeros(x.shape[1], self.dtype)
+            rows = []
+            for i in range(3):
+                if i in ax:
+                    rows.append(np.stack([g[:, i, j] * lims[j] if j in comps else 0.0 for j in range(x.shape[1])], -1))
+                else:
+                    rows.append(z)
+            return np.stack(rows, 1)
         xo = self.nb(x)
         xs = np.broadcast_to(x[:, None], xo.shape)
         bv = self.bslots(bvd, x)
@@ -1183,7 +1243,8 @@ class EllOps:
             g, _ = self.grad(field, self.lu_limit.get(getattr(field, "name", None)))
             up_self = np.where(own, phiO > 0, phiO <= 0)
             if hasattr(x, "space") or hasattr(g, "space") or hasattr(phi, "space"):
-                ff = self._lu_flux(x, g, phi, phiO, own, up_self, scheme, None, e.dother, e.dself)
+                ff = self._lu_flux(x, g, phi, phiO, own, up_self, scheme, None, e.dother, e.dself,
+                                   comps=getattr(field, "_active_comps", None))
                 M.source = M.source - self.rowsum(ff)
             else:
                 rs = np.empty(M.source.shape, self.dtype)
@@ -1197,9 +1258,51 @@ class EllOps:
             M.diag = M.diag - self.rowsum(phi)
         return M
 
-    def _lu_flux(self, x, g, phi, phiO, own, up_self, scheme, r, dother, dself):
+    def _lu_flux(self, x, g, phi, phiO, own, up_self, scheme, r, dother, dself, comps=None):
         """phi x linearUpwind(V) correction on the slots of rows r (all rows on the traced path)."""
         e = self.e
+        if hasattr(g, "space") and r is None and len(self._geom_axes) < 3 and x.ndim > 1 and comps is not None and len(comps) < 3:
+            corr_c = {}
+            for j in comps:
+                acc = None
+                for i in self._geom_axes:
+                    gij = g[:, i, j]
+                    goij = self.nb(gij, None)
+                    gup = np.where(up_self, np.broadcast_to(gij[:, None], goij.shape), goij)
+                    di = np.where(up_self, dself[..., i], dother[..., i])
+                    term = di * gup
+                    acc = term if acc is None else acc + term
+                corr_c[j] = acc
+            if scheme == "linearUpwindV":
+                sfCorrs = None
+                maxCorrs = None
+                wl = e.wown
+                pos_phi = phiO > 0
+                for j in comps:
+                    xj = x[:, j]
+                    xo = self.nb(xj, None)
+                    xs = np.broadcast_to(xj[:, None], xo.shape)
+                    xP, xN = np.where(own, xs, xo), np.where(own, xo, xs)
+                    mc = np.where(pos_phi, (1.0 - wl) * (xN - xP), wl * (xP - xN))
+                    cj = corr_c[j]
+                    sfCorrs = cj * cj if sfCorrs is None else sfCorrs + cj * cj
+                    maxCorrs = cj * mc if maxCorrs is None else maxCorrs + cj * mc
+                vsmall = 1e-300 if np.dtype(self.dtype) == np.float64 else 1e-37
+                f = np.where(sfCorrs > 0, np.where(maxCorrs < 0, 0.0,
+                             np.where(sfCorrs > maxCorrs, maxCorrs / (sfCorrs + vsmall), 1.0)), 1.0)
+                for j in comps:
+                    corr_c[j] = corr_c[j] * f
+            z_s = np.zeros(e.S, self.dtype)
+            out_c = []
+            for j in range(x.shape[1]):
+                if j not in comps:
+                    out_c.append(z_s)
+                    continue
+                ff = phi * corr_c[j]
+                if scheme == "LUST":
+                    ff = ff * 0.25
+                out_c.append(np.where(e.internal, ff, 0))
+            return np.stack(out_c, -1)
         if hasattr(g, "space") and r is None and len(self._geom_axes) < 3:
             xo = self.nb(x, r) if scheme == "linearUpwindV" and x.ndim > 1 else None
             r = slice(None)
@@ -1537,6 +1640,17 @@ class EllMatrix:
     def H(self):
         x = self.psi.internal
         av = self.bdiag_av()
+        comps = getattr(self.psi, "_active_comps", None)
+        if x.ndim > 1 and hasattr(x, "space") and comps is not None and len(comps) < 3:
+            out_c = []
+            for c in range(x.shape[1]):
+                if c not in comps:
+                    out_c.append(0.0)
+                    continue
+                xc = x[:, c]
+                hc = (av - self.bdiag_c(c)) * xc - self.offx(xc) + self.source[:, c] + self._rs(self.bsrc[..., c])
+                out_c.append(hc / self.e.V)
+            return np.stack(out_c, 1)
         if x.ndim == 1:
             h = (av - self.bdiag_c(0)) * x
         else:
