@@ -657,13 +657,25 @@ class InterFoam(PimpleFoam):
         self.alpha.grad_held = None
         self._alpha_grad_cols = None
         self._alpha_grad_nb = None
+        self._alpha_nb = None
+        self._alpha_bv = None
         self._ff_cache = None
         ops = self.ops
         has_ca = any(isinstance(b, ContactAngle) for b in self.alpha.bc.values())
         if ops.name == "ell" and hasattr(self.alpha.internal, "space") and not has_ca and not ops.e.rot:
             e, a = ops.e, self.alpha
             dims = self._dims_active if len(self._dims_active) < 3 else (0, 1, 2)
-            xf = ops.interp(a.internal, self._alpha_b()) if xf_alpha is None else xf_alpha
+            if xf_alpha is None and not need_K:
+                x = a.internal
+                xo = ops.nb(x)
+                bv = ops.bslots(self._alpha_b(), x)
+                own = ops._side_pos
+                xP, xN = np.where(own, x[:, None], xo), np.where(own, xo, x[:, None])
+                xf = np.where(e.mask, np.where(e.boundary, bv, e.wown * (xP - xN) + xN), 0.0)
+                self._alpha_nb = xo
+                self._alpha_bv = bv
+            else:
+                xf = ops.interp(a.internal, self._alpha_b()) if xf_alpha is None else xf_alpha
             inv_V = (1.0 / e.V).astype(ops.dtype)
             g_cols = [ops.rowsum(e.Sf[..., d] * xf) * inv_V for d in dims]
             self._alpha_grad_cols = {d: g_cols[i] for i, d in enumerate(dims)}
@@ -765,6 +777,8 @@ class InterFoam(PimpleFoam):
             self._alpha_grad_pair = None
             self._alpha_grad_cols = None
             self._alpha_grad_nb = None
+            self._alpha_nb = None
+            self._alpha_bv = None
             if scalar_dt:
                 a.internal = a.internal - ops.surface_integrate(dphi) * inv_rDt
             else:
@@ -806,7 +820,8 @@ class InterFoam(PimpleFoam):
                 # Fused vanLeer + linear interface-compression flux: one nb(alpha) gather, active-dim grad gathers,
                 # single up_self select, and shared xP/xN for both vanLeer and linear compression.
                 e, x = ops.e, a.internal
-                xo_shared = xo_upwind if (corr == 0 and xo_upwind is not None) else ops.nb(x)
+                xo_shared = (xo_upwind if (corr == 0 and xo_upwind is not None)
+                             else (self._alpha_nb if getattr(self, "_alpha_nb", None) is not None else ops.nb(x)))
                 own = e.side > 0
                 xP, xN = np.where(own, x[:, None], xo_shared), np.where(own, xo_shared, x[:, None])
                 phiO = e.side * phi
@@ -822,7 +837,9 @@ class InterFoam(PimpleFoam):
                 w = ops._limited_weight(-dx, gradcf, phiO, van_leer)
                 lin = e.wown * dx + xN
                 same_bnd = (corr == 0 and bv_upwind is not None)
-                bv = bv_upwind if same_bnd else ops.bslots(self._alpha_b(), x)
+                bv = (bv_upwind if same_bnd
+                      else (self._alpha_bv if getattr(self, "_alpha_bv", None) is not None
+                            else ops.bslots(self._alpha_b(), x)))
                 un = np.where(e.internal,
                               phi * (w * dx + xN) + phic * self.nHatf * (lin * -1.0 + 1.0) * lin,
                               np.where(e.boundary, phi * bv, 0.0))
@@ -865,6 +882,8 @@ class InterFoam(PimpleFoam):
                     self._alpha_grad_pair = None
                     self._alpha_grad_cols = None
                     self._alpha_grad_nb = None
+                    self._alpha_nb = None
+                    self._alpha_bv = None
                     a.internal = a.internal - div_dphi * (w * inv_rDt)
                     a.correct_bc()
                 else:

@@ -573,8 +573,8 @@ else:
                         elif _is_2d:
                             _spec = "agg=4,fine=sym,k=1,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.5,ktype=amli,kf=2,r1=1.05,r2=1.8"
                             _want_stack = True
-                            if _amg_lag == 0:
-                                _amg_lag, _amg_lag_warm = 16, 1
+                            if _amg_lag == 0 and _case_app(a.case) in TRANSIENT + VOF:
+                                _amg_lag, _amg_lag_warm = 20, 1
                         elif a.tabstream and len(s.mesh.C) <= 2_000_000:
                             _spec = "agg=3,fine=sym,k=1,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.9,g=2,gf=2"
                             _want_stack = True
@@ -741,7 +741,7 @@ else:
         _e0 = _rb + 2 * _bw
         _syncb = -(-(_e0 + 1600 + 16 + 256 + 256 + 64) // 64) * 64
         fixed = 16384 + 7 * _tokd * 32 + 32 + 4096 + -(-mm.hwords * 4 // 64) * 64
-        _r0 = a.ring if a.ring else 4
+        _r0 = a.ring if a.ring else (8 if a.arch in ("bh", "bh12") and a.tabstream and mm.ndram and not ttfluid.resident.encode.WIDE else 4)
         rings = (_r0 * (4096 + DA) + _r0 * 4096 + 4096 + 32 * DA) if mm.ndram else 256
         _xr_fh = (64 + 64) if K == 1 else (512 + 2 * K * (16 if mm.red2 else 12 * PP) + 512)
         mesh = _syncb + _xr_fh + NSH * SHS * 4
