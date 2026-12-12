@@ -52,7 +52,9 @@ class Level:
             same = np.asarray(chip)[rows] == np.asarray(chip)[cols]
             self.cut = int((off_pair & ~same).sum())
             off_pair &= same
-        pairs, inv = np.unique(np.c_[I[off_pair], J[off_pair]], axis=0, return_inverse=True)
+        # unique (I, J) pairs in lexicographic order via one int64 key (np.unique(axis=0) sorts rows as structs, ~5x slower)
+        ukey, inv = np.unique(I[off_pair].astype(np.int64) * nc + J[off_pair], return_inverse=True)
+        pairs = np.c_[ukey // nc, ukey % nc].astype(I.dtype, copy=False)
         pw = np.zeros(len(pairs))
         np.add.at(pw, inv.ravel(), np.abs(np.asarray(w, np.float64).ravel()[off_pair]))
         if cap is not None and len(pairs):
