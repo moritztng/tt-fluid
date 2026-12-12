@@ -263,7 +263,8 @@ class RhoSimpleFoam(SimpleFoam):
         work = th.work
         p0 = self.p_offset
         K = 0.5 * _sqr(U.internal, getattr(U, "_active_comps", None)) + ((p.internal + p0) / self.rho if work else 0.0)
-        Kb = {k: 0.5 * _sqr(b.value) + ((p.bc[k].value + p0) / self.rho_b[k] if work else 0.0) for k, b in U.bc.items()}
+        u_act = getattr(U, "_active_comps", None)
+        Kb = {k: 0.5 * _sqr(b.value, u_act) + ((p.bc[k].value + p0) / self.rho_b[k] if work else 0.0) for k, b in U.bc.items()}
         Kf = self._Kf
         Kf.internal = K
         for k, b in Kf.bc.items():
