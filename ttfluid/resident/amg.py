@@ -376,7 +376,8 @@ def matched(nbr, mask, w, part, passes=3, max_coarse=4000, extra=2, q=4.0, min_r
                       np.concatenate((ar, np.asarray(nbr, np.int32).ravel()[k])),
                       n)
     core, aggs = np.asarray(part), []
-    while A.shape[0] > max_coarse and (depth is None or len(aggs) < depth):
+    stop = max_coarse if n > max_coarse else max(64, n // 4)
+    while A.shape[0] > stop and (depth is None or len(aggs) < depth):
         agg, Ac, cc = coarsen(A, core, passes, extra, q)
         if Ac.shape[0] * min_ratio > A.shape[0]:
             break
