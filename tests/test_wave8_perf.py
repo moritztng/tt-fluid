@@ -40,7 +40,7 @@ def test_run_mesh_ring4_cb_bytes_and_auto_nfaces():
     src = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text()
     assert "def _auto_nfaces():" in src
     assert "CFD_NFACES" in src
-    assert "RING = a.ring if a.ring else 4" in src
+    assert "RING = a.ring if a.ring else (8 if a.arch in (\"bh\", \"bh12\") and a.tabstream and m.ndram and not ttfluid.resident.encode.WIDE else 4)" in src
 
 
 def test_fold_constants_algebraic_and_zero_state():

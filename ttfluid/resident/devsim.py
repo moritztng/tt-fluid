@@ -256,7 +256,10 @@ class DevSim:
             elif op == E.C_LDS:
                 pcs[ag] = pc + 2
             elif op in (E.C_LDR2, E.C_ALDR2):
-                self._wait(self.cb_in, 2); self.cb_in.pop(2)
+                if q[(i, "rin")] < 2:
+                    return None
+                q[(i, "rin")] -= 2
+                pcs[ag] = pc + 2
             elif op in (E.C_LDR, E.C_ALDR, E.C_LDRH):
                 if q[(i, "rin")] == 0:
                     return None

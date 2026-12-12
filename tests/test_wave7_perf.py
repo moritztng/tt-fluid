@@ -43,8 +43,8 @@ def test_run_mesh_auto_ring_sizing():
     """Wave-7 run_mesh.py auto-grows RING up to 8 from spare L1 headroom on Blackhole."""
     src = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text()
     assert "ap.add_argument(\"--ring\", type=int, default=0" in src
-    assert "RING = a.ring if a.ring else 4" in src
-    assert "_r0 = a.ring if a.ring else 4" in src
+    assert "RING = a.ring if a.ring else (8 if a.arch in (\"bh\", \"bh12\") and a.tabstream and m.ndram and not ttfluid.resident.encode.WIDE else 4)" in src
+    assert "_r0 = a.ring if a.ring else (8 if a.arch in (\"bh\", \"bh12\") and a.tabstream and mm.ndram and not ttfluid.resident.encode.WIDE else 4)" in src
     assert "ring=a.ring or 4" in src
     assert "_max_r = min(8," in src
     assert "if a.ring == 0:\n        a.ring = RING" in src
