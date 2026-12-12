@@ -553,18 +553,35 @@ else:
                     assert a.layout == "rcb", "--amg: rcb (the owner below is Machine's rcb)"
                     _vshape = VSHAPE
                     _amg_stack = a.amg_stack
+                    _amg_lag = a.amg_lag
+                    _amg_lag_warm = a.amg_lag_warm
                     if a.amg_kind == "matched" and a.amg_shape == "auto":
                         from ttfluid.solver.supported import TRANSIENT, VOF, application as _case_app
                         _is_2d = (not all(s.mesh.solutionD)) or (s.ops.e.S <= 4)
                         _is_steady_2d = _is_2d and (_case_app(a.case) not in TRANSIENT + VOF)
                         _want_stack = False
-                        if _is_steady_2d:
+                        if _is_steady_2d and not a.tabstream:
                             _kc = 6 if not a.tabstream else 4
                             _spec = f"agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc={_kc},ac=30,w=1.35,g=2,gf=2"
                             _want_stack = True
-                        elif _is_2d:
-                            _spec = "agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.65,g=2,gf=2"
+                            if _amg_lag == 0:
+                                _amg_lag, _amg_lag_warm = 2, 10
+                        elif _is_steady_2d:
+                            _spec = "agg=4,fine=sym,k=1,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=45,w=1.25,ktype=amli,kf=2,r1=1.19,r2=2.55"
                             _want_stack = True
+                            if _amg_lag == 0:
+                                _amg_lag, _amg_lag_warm = 4, 5
+                        elif _is_2d:
+                            _spec = "agg=4,fine=sym,k=1,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.5,ktype=amli,kf=2,r1=1.05,r2=1.8"
+                            _want_stack = True
+                        elif a.tabstream and len(s.mesh.C) <= 2_000_000:
+                            _spec = "agg=3,fine=sym,k=1,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.9,g=2,gf=2"
+                            _want_stack = True
+                            if a.amg_chunk is None:
+                                import ttfluid.resident.sa
+                                ttfluid.resident.sa.CHUNK = 3
+                            if _amg_lag == 0:
+                                _amg_lag, _amg_lag_warm = 4, 2
                         elif len(s.mesh.C) <= 2_000_000:
                             _spec = "agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.65,g=2,gf=2"
                             _want_stack = True
@@ -577,7 +594,7 @@ else:
                                 ttfluid.resident.krylov.JOINT = False
                         _vshape = _parse_amg_shape(_spec)
                     prog = build(s, a.n, phase=2 if a.phase_levels else a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
-                                 amg_stack=_amg_stack, amg_lag=a.amg_lag, amg_lag_warm=a.amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
+                                 amg_stack=_amg_stack, amg_lag=_amg_lag, amg_lag_warm=_amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
                                  amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=_vshape, reuse_gu=bool(a.reuse_gu))
                 else:
                     prog = build(s, a.n, phase=a.phase, reuse_gu=bool(a.reuse_gu))
