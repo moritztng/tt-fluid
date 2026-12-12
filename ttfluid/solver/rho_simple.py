@@ -15,7 +15,9 @@ from .simple import SimpleFoam, _div_with_grad, _scalar
 from .thermo import Thermo
 
 
-def _sqr(v):
+def _sqr(v, dims=None):
+    if dims is not None and len(dims) < 3 and hasattr(v, "space"):
+        return sum(v[..., i] ** 2 for i in dims)
     return v[..., 0] ** 2 + v[..., 1] ** 2 + v[..., 2] ** 2
 
 
@@ -260,7 +262,7 @@ class RhoSimpleFoam(SimpleFoam):
         EEqn, ghe_pair = _div_with_grad(ops, self.phi, he, scheme, bounded)
         work = th.work
         p0 = self.p_offset
-        K = 0.5 * _sqr(U.internal) + ((p.internal + p0) / self.rho if work else 0.0)
+        K = 0.5 * _sqr(U.internal, getattr(U, "_active_comps", None)) + ((p.internal + p0) / self.rho if work else 0.0)
         Kb = {k: 0.5 * _sqr(b.value) + ((p.bc[k].value + p0) / self.rho_b[k] if work else 0.0) for k, b in U.bc.items()}
         Kf = self._Kf
         Kf.internal = K

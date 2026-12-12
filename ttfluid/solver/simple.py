@@ -290,6 +290,30 @@ class SimpleFoam:
             flow, magUbar, relaxation, mask = f
             w = mask * m.V
             self.mean_force = (flow.astype(dtype), magUbar, relaxation, mask.astype(dtype), (w / w.sum()).astype(dtype))
+        self._dims_active = tuple(i for i, d in enumerate(m.solutionD) if d)
+        inactive = ~m.solutionD
+        def _bc_inactive_zero(b):
+            if type(b).__name__ in ("NoSlip", "ZeroGradient", "Empty", "Symmetry", "SymmetryPlane", "Wedge", "Cyclic", "Slip"):
+                return True
+            for attr in ("value", "inletValue", "freestreamValue", "refValue"):
+                v = getattr(b, attr, None)
+                if v is not None:
+                    arr = np.asarray(v)
+                    if arr.ndim >= 1 and arr.shape[-1] == 3 and not bool(np.all(arr[..., inactive] == 0.0)):
+                        return False
+            return hasattr(b, "value")
+        self._u_inactive_zero = (
+            self.ops.name == "ell"
+            and not self.ops.e.rot
+            and self.mrf is None
+            and self.porous is None
+            and self.mean_force is None
+            and len(self._dims_active) < 3
+            and bool(np.all(self.U.internal[:, inactive] == 0.0))
+            and all(_bc_inactive_zero(b) for b in self.U.bc.values())
+        )
+        if self._u_inactive_zero:
+            self.U._active_comps = self._dims_active
         self.time = 0
 
     def fields(self):
@@ -330,9 +354,10 @@ class SimpleFoam:
             if held_here and gU_pair is not None:
                 U.grad_held = None
         if stress:
-            T = nuc[:, None, None] * _dev2T(gU)
-            Tb = {k: nub[k][:, None, None] * _dev2T(v) for k, v in gUb.items()}
-            add_source(UEqn, ops.V[:, None] * ops.surface_integrate(ops.flux_tensor(T, Tb)))   # - fvc::div(nuEff dev2(T(grad U)))
+            u_comps = getattr(U, "_active_comps", None)
+            T = nuc[:, None, None] * _dev2T(gU, u_comps)
+            Tb = {k: nub[k][:, None, None] * _dev2T(v, u_comps) for k, v in gUb.items()}
+            add_source(UEqn, ops.V[:, None] * ops.surface_integrate(ops.flux_tensor(T, Tb, comps=u_comps)))   # - fvc::div(nuEff dev2(T(grad U)))
         if self.porous is not None:                                        # == fvOptions(U): Cd . U in the zones
             diag, off, speed = self.porous
             Ui = U.internal
@@ -409,7 +434,12 @@ class SimpleFoam:
         ops, m, U, p = self.ops, self.mesh, self.U, self.p
         V = ops.V[:, None]
         rAU = 1.0 / UEqn.A()
-        HbyA = rAU[:, None] * UEqn.H()
+        u_comps = getattr(U, "_active_comps", None)
+        H_vec = UEqn.H()
+        if u_comps is not None and hasattr(H_vec, "space"):
+            HbyA = np.stack([rAU * H_vec[:, c] if c in u_comps else 0.0 for c in range(3)], 1)
+        else:
+            HbyA = rAU[:, None] * H_vec
         # constrainHbyA: U's value on the non-assignable patches (fixedValue, noSlip, slip), else extrapolated
         HbyAb = {k: HbyA[b.patch.faceCells] if b.assignable else b.value.copy() for k, b in U.bc.items()}
         phiHbyA = self._flux(HbyA, HbyAb)
@@ -479,8 +509,11 @@ class SimpleFoam:
         self._relax_p(p0, pb0, alpha)
         gp, _ = ops.grad(p)
         p._last_grad = gp
-        U.internal[:] = HbyA - rAtU[:, None] * gp
-        U.internal[:, ~m.solutionD] = 0.0
+        if u_comps is not None and hasattr(HbyA, "space"):
+            U.internal = np.stack([HbyA[:, c] - rAtU * gp[:, c] if c in u_comps else 0.0 for c in range(3)], 1)
+        else:
+            U.internal[:] = HbyA - rAtU[:, None] * gp
+            U.internal[:, ~m.solutionD] = 0.0
         U.correct_bc()
 
     def _p_ddt(self, pEqn):
@@ -631,8 +664,20 @@ def _div_with_grad(ops, phi, field, scheme, bounded):
     return ops.div(phi, field, scheme, bounded=bounded), None
 
 
-def _dev2T(g):
+def _dev2T(g, dims=None):
     """dev2(T(g)) = T(g) - (2/3) tr(g) I."""
+    if dims is not None and len(dims) < 3 and hasattr(g, "space"):
+        t = (2.0 / 3.0) * sum(g[..., i, i] for i in dims)
+        rows = []
+        for i in range(3):
+            if i in dims:
+                rows.append(np.stack([
+                    (g[..., i, i] - t) if j == i else (g[..., j, i] if j in dims else 0.0)
+                    for j in range(3)
+                ], axis=-1))
+            else:
+                rows.append(np.zeros(3, g.dtype))
+        return np.stack(rows, axis=-2)
     t = (2.0 / 3.0) * (g[..., 0, 0] + g[..., 1, 1] + g[..., 2, 2])
     r0 = np.stack([g[..., 0, 0] - t, g[..., 1, 0], g[..., 2, 0]], axis=-1)
     r1 = np.stack([g[..., 0, 1], g[..., 1, 1] - t, g[..., 2, 1]], axis=-1)
