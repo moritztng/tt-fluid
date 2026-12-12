@@ -259,7 +259,7 @@ class DevSim:
                 if q[(i, "rin")] < 2:
                     return None
                 q[(i, "rin")] -= 2
-                pcs[ag] = pc + 2
+                pcs[ag] = pc + 1
             elif op in (E.C_LDR, E.C_ALDR, E.C_LDRH):
                 if q[(i, "rin")] == 0:
                     return None
