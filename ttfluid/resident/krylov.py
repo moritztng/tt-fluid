@@ -266,51 +266,52 @@ def cycle(A, levels):
     of the solve, or lagged): ops with ops.vcycle(r), the preconditioner of amg_pcg and of pbicgstab(M=)."""
     from . import amg, sa
     tr = A.d.tr
-    if getattr(levels, "lag", None):
-        # lagged Galerkin: the coarse operators are recomputed on one solve in `k` and kept in loop-carried
-        # registers in between; the fine operator (the PCG's A and the fine smoother) is always the current one
-        is_sa = getattr(levels, "lmax", None) is not None
-        k, CNT, store = levels.lag
-        SKIP = tr.new_label()
-        tr.jumpif((CNT.t > 0.5).c[()], SKIP)
-        if is_sa:
-            fresh = sa.Ops(levels, levels.lmax, A.d, A.off, A.nbr, tr.dtype.type, shape=levels.vshape)
+    # Exact SSA cache: when PISO or non-orthogonal correctors reuse the identical traced
+    # (A.d, A.off) SSA registers, coarse Galerkin operators are bit-identical and reused
+    # (and lagged Galerkin counts distinct operator builds / timesteps rather than correctors).
+    key = (id(levels), A.d.c[()], tuple(A.off.c.ravel()))
+    cache = getattr(tr, "_amg_ops_cache", None)
+    if cache is None:
+        cache = tr._amg_ops_cache = {}
+    ops = cache.get(key)
+    if ops is None:
+        if getattr(levels, "lag", None):
+            # lagged Galerkin: the coarse operators are recomputed on one solve in `k` and kept in loop-carried
+            # registers in between; the fine operator (the PCG's A and the fine smoother) is always the current one
+            is_sa = getattr(levels, "lmax", None) is not None
+            k, CNT, store = levels.lag
+            SKIP = tr.new_label()
+            tr.jumpif((CNT.t > 0.5).c[()], SKIP)
+            if is_sa:
+                fresh = sa.Ops(levels, levels.lmax, A.d, A.off, A.nbr, tr.dtype.type, shape=levels.vshape)
+            else:
+                fresh = amg.Ops(levels, A.d, A.off, A.nbr, tr.dtype.type)
+            for (dv, ov), (d_, o_, _) in zip(store, fresh.A[1:]):
+                dv.set(d_)
+                for v, o in zip(ov, o_ if isinstance(o_, list) else [o_]):
+                    v.set(o)
+            tr.label(SKIP)
+            c1 = CNT.t + 1.0
+            CNT.set(c1 * (c1 < float(k)))
+            if is_sa:
+                ops = sa.Ops(levels, levels.lmax, A.d, A.off, A.nbr, tr.dtype.type, shape=levels.vshape,
+                             coarse=[(dv.t, [v.t for v in ov] if levels[0].gspaces else ov[0].t) for dv, ov in store])
+            else:
+                coarse = []
+                for L, (dv, ov) in zip(levels, store):
+                    if getattr(L, "gchunks", None):
+                        st = amg.Stacked([v.t for v in ov])
+                        st.C, st.n = L.C, L.nc
+                        coarse.append((dv.t, st))
+                    else:
+                        coarse.append((dv.t, ov[0].t))
+                ops = amg.Ops(levels, A.d, A.off, A.nbr, tr.dtype.type, coarse=coarse)
         else:
-            fresh = amg.Ops(levels, A.d, A.off, A.nbr, tr.dtype.type)
-        for (dv, ov), (d_, o_, _) in zip(store, fresh.A[1:]):
-            dv.set(d_)
-            for v, o in zip(ov, o_ if isinstance(o_, list) else [o_]):
-                v.set(o)
-        tr.label(SKIP)
-        c1 = CNT.t + 1.0
-        CNT.set(c1 * (c1 < float(k)))
-        if is_sa:
-            ops = sa.Ops(levels, levels.lmax, A.d, A.off, A.nbr, tr.dtype.type, shape=levels.vshape,
-                         coarse=[(dv.t, [v.t for v in ov] if levels[0].gspaces else ov[0].t) for dv, ov in store])
-        else:
-            coarse = []
-            for L, (dv, ov) in zip(levels, store):
-                if getattr(L, "gchunks", None):
-                    st = amg.Stacked([v.t for v in ov])
-                    st.C, st.n = L.C, L.nc
-                    coarse.append((dv.t, st))
-                else:
-                    coarse.append((dv.t, ov[0].t))
-            ops = amg.Ops(levels, A.d, A.off, A.nbr, tr.dtype.type, coarse=coarse)
-    else:
-        # Exact SSA cache: when PISO or non-orthogonal correctors reuse the identical traced
-        # (A.d, A.off) SSA registers, coarse Galerkin operators are bit-identical and reused.
-        key = (id(levels), A.d.c[()], tuple(A.off.c.ravel()))
-        cache = getattr(tr, "_amg_ops_cache", None)
-        if cache is None:
-            cache = tr._amg_ops_cache = {}
-        ops = cache.get(key)
-        if ops is None:
             if getattr(levels, "lmax", None) is not None:      # smoothed aggregation (program.SALevels)
                 ops = sa.Ops(levels, levels.lmax, A.d, A.off, A.nbr, tr.dtype.type, shape=levels.vshape)
             else:
                 ops = amg.Ops(levels, A.d, A.off, A.nbr, tr.dtype.type)
-            cache[key] = ops
+        cache[key] = ops
     ops.mark = getattr(tr, "phase_level", None)
     return ops
 
