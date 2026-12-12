@@ -173,7 +173,7 @@ ap.add_argument("--sliced", action="store_true", help="sorted rcb lanes; report 
 ap.add_argument("--lsched", action="store_true", help="reorder straight-line IR runs for fewer live vectors (machine._lsched)")
 ap.add_argument("--ptiles", action="store_true", help="wide patch spaces take their own tile count (default: the cells' T)")
 ap.add_argument("--amg-smoothed", type=int, default=99)
-ap.add_argument("--amg-lag", type=int, default=1)
+ap.add_argument("--amg-lag", type=int, default=0)
 ap.add_argument("--amg-lag-warm", type=int, default=0)
 ap.add_argument("--amg-depth", type=int, default=None, help="at most this many coarse levels")
 ap.add_argument("--amg-min-core", type=int, default=0, help="no coarse level with fewer than this many aggregates per core (r13 2x4: 10 picks depth 3, the fastest)")
