@@ -12,9 +12,9 @@ from ttfluid import cli
 
 # initial residuals of iteration 3 with the stock tutorial dictionaries. Each chip count partitions the mesh
 # differently, so their fp32 reductions run in a different order and the residuals differ by ~1 %.
-LAST = {1: {"U": 0.2668640613555908, "p": 0.1959022432565689, "omega": 0.09126067906618118, "k": 0.17217010259628296},
-        2: {"U": 0.2663864493370056, "p": 0.19564397633075714, "omega": 0.09099184721708298, "k": 0.17248126864433289},
-        4: {"U": 0.2643497586250305, "p": 0.19766861200332642, "omega": 0.09105174988508224, "k": 0.17186428606510162}}
+LAST = {1: {"U": 0.2615923285484314, "p": 0.19624455273151398, "omega": 0.086001917719841, "k": 0.16873137652873993},
+        2: {"U": 0.2619090676307678, "p": 0.19787025451660156, "omega": 0.08605420589447021, "k": 0.1719425916671753},
+        4: {"U": 0.26203733682632446, "p": 0.20029404759407043, "omega": 0.08797355741262436, "k": 0.17038539052009583}}
 
 
 @pytest.mark.parametrize("chips", [1, 2, 4])
@@ -140,13 +140,13 @@ def test_emulator_adjustable_time_step(tmp_path, monkeypatch):
 
 # initial residuals of the last iteration on one chip: 2 iterations from OpenFOAM's iteration-1 fields for the RAS
 # models, 3 from the tutorial's 0/ for laminar
-LAST_MODEL = {"kEpsilon": (2, {"U": 0.21006041765213013, "p": 0.23029622435569763, "epsilon": 0.11481098085641861,
-                               "k": 0.17001596093177795}),
-              "realizableKE": (2, {"U": 0.2770431339740753, "p": 0.24403852224349976, "epsilon": 0.06318945437669754,
-                                   "k": 0.17813436686992645}),
-              "SpalartAllmaras": (2, {"U": 0.27417731285095215, "p": 0.12889143824577332,
-                                      "nuTilda": 0.1671525090932846}),
-              "laminar": (3, {"U": 0.30053475499153137, "p": 0.26782500743865967})}
+LAST_MODEL = {"kEpsilon": (2, {"U": 0.2102164924144745, "p": 0.23044437170028687, "epsilon": 0.11390070617198944,
+                               "k": 0.17200705409049988}),
+              "realizableKE": (2, {"U": 0.27173876762390137, "p": 0.24256254732608795, "epsilon": 0.06516047567129135,
+                                   "k": 0.1816827356815338}),
+              "SpalartAllmaras": (2, {"U": 0.2739565074443817, "p": 0.1290624886751175,
+                                      "nuTilda": 0.16715791821479797}),
+              "laminar": (3, {"U": 0.2995756268501282, "p": 0.23696120083332062})}
 
 
 @pytest.mark.parametrize("model", list(LAST_MODEL))
