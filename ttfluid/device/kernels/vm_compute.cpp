@@ -186,7 +186,7 @@ enum : uint32_t {
     C_END = 0, C_ACQ, C_COMMIT, C_REL, C_LD, C_ST, C_FILL, C_RVF,
     C_ADD, C_SUB, C_MUL, C_DIV, C_MAX, C_MIN, C_WHERE, C_CPD,
     C_NEG, C_ABS, C_SQRT, C_TANH, C_LOG, C_EXP, C_GTZ, C_GEZ, C_LTZ, C_LEZ, C_EQZ, C_NEZ,
-    C_FOLD, C_TOK, C_SIGB, C_SIGN, C_WAITB, C_WAITN, C_JMP, C_BRT, C_LDS, C_TBEG, C_TEND, C_LDR, C_STW, C_MAD, C_MSB, C_LDRH, C_STWH, C_PH, C_LDK, C_TBEGM, C_BSUM, C_ALD, C_CSTR, C_CST, C_STR, C_ALDR, C_CSTWR, C_AFILL, C_ABSUM
+    C_FOLD, C_TOK, C_SIGB, C_SIGN, C_WAITB, C_WAITN, C_JMP, C_BRT, C_LDS, C_TBEG, C_TEND, C_LDR, C_STW, C_MAD, C_MSB, C_LDRH, C_STWH, C_PH, C_LDK, C_TBEGM, C_BSUM, C_ALD, C_CSTR, C_CST, C_STR, C_ALDR, C_CSTWR, C_AFILL, C_ABSUM, C_LD2, C_ALD2, C_LDR2, C_ALDR2
 };
 constexpr uint32_t TILE = 0x80;   // op bit: the tile operand is offset by the tile loop counter
 
@@ -216,7 +216,7 @@ static inline void cfd_u_copy_exit() {
     TTI_SETC16(SRCA_SET_Base_ADDR32, 0x4);
 }
 
-static inline void cfd_u_copy_tile(const uint32_t addr, const uint32_t dst_idx, const uint32_t dest_off) {
+static inline void cfd_u_copy_tile_raw(const uint32_t addr, const uint32_t dst_idx, const uint32_t dest_off) {
     const uint32_t dst_byte_addr = 16u * (4u + dest_off + (dst_idx << 6));
     wait_for_next_context(2);
     volatile uint32_t tt_reg_ptr* cfg = get_cfg_pointer();
@@ -228,7 +228,6 @@ static inline void cfd_u_copy_tile(const uint32_t addr, const uint32_t dst_idx, 
         cfg_reg_rmw_tensix<THCON_SEC0_REG5_Dest_cntx1_address_RMW>(dst_byte_addr);
     }
     semaphore_post(semaphore::UNPACK_SYNC);
-    wait_for_dest_available();
     TTI_STALLWAIT(p_stall::STALL_UNPACK, p_stall::TRISC_CFG | p_stall::UNPACK0);
     TTI_SETADCZW(0b011, 0, 0, 0, 0, 0b1111);
 #if defined(CFD_NFACES) && (CFD_NFACES == 1)
@@ -237,8 +236,13 @@ static inline void cfd_u_copy_tile(const uint32_t addr, const uint32_t dst_idx, 
     ckernel::ckernel_template::run();
 #endif
     t6_semaphore_get(semaphore::UNPACK_SYNC);
-    t6_semaphore_post<p_stall::UNPACK0>(semaphore::UNPACK_TO_DEST);
     switch_config_context(unp_cfg_context);
+}
+
+static inline void cfd_u_copy_tile(const uint32_t addr, const uint32_t dst_idx, const uint32_t dest_off) {
+    wait_for_dest_available();
+    cfd_u_copy_tile_raw(addr, dst_idx, dest_off);
+    t6_semaphore_post<p_stall::UNPACK0>(semaphore::UNPACK_TO_DEST);
 }
 #endif
 #endif
@@ -1262,6 +1266,83 @@ void kernel_main() {
                 copy_tile(cb_v, (w >> 16) + to, a);
 #endif
                 break;
+            case C_ALD2: {
+                const uint32_t w2 = CW(pc);
+                if (w2 & 1u) {
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
+                    PACK((t6_semaphore_post<p_stall::PACK>(semaphore::UNPACK_MATH_DONE)));
+                    UNPACK(({ while (semaphore_read(semaphore::UNPACK_MATH_DONE) == 0) {} semaphore_get(semaphore::UNPACK_MATH_DONE); }));
+#else
+                    PWAIT(cb_tok); cb_reserve_back(cb_tok, 1); cb_push_back(cb_tok, 1);
+                    TWAIT(cb_tok); cb_wait_front(cb_tok, 1); cb_pop_front(cb_tok, 1);
+#endif
+                }
+                tile_regs_acquire();
+                [[fallthrough]];
+            }
+            case C_LD2: {
+                const uint32_t w2 = CW(pc);
+                ++pc;
+                const uint32_t to2 = (w2 & TILE) ? tl : 0;
+                LDI(cb_v);
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
+                MATH((t6_semaphore_post<p_stall::MATH | p_stall::WAIT_SFPU>(semaphore::MATH_DONE)));
+                UNPACK(({
+                    TTI_SEMWAIT(p_stall::STALL_UNPACK | p_stall::STALL_SYNC, semaphore::t6_sem(semaphore::MATH_DONE), p_stall::STALL_ON_ZERO);
+                    t6_semaphore_get<p_stall::UNPACK0>(semaphore::MATH_DONE);
+                    wait_for_dest_available();
+                    cfd_u_copy_tile_raw(v_rd_base + (((w >> 16) + to) << 8), a, unp_dest_off);
+                    cfd_u_copy_tile_raw(v_rd_base + (((w2 >> 16) + to2) << 8), b, unp_dest_off);
+                    t6_semaphore_post<p_stall::UNPACK0>(semaphore::UNPACK_TO_DEST);
+                }));
+                MATH((math::math_unpack_to_dest_tile_ready()));
+#else
+                copy_tile(cb_v, (w >> 16) + to, a);
+                copy_tile(cb_v, (w2 >> 16) + to2, b);
+#endif
+                break;
+            }
+            case C_ALDR2:
+                tile_regs_acquire();
+                [[fallthrough]];
+            case C_LDR2: {
+                TWAIT(cb_in);
+                cb_wait_front(cb_in, 1);
+                U_LDR_SYNC();
+                LDI(cb_in);
+#if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
+                MATH((t6_semaphore_post<p_stall::MATH | p_stall::WAIT_SFPU>(semaphore::MATH_DONE)));
+                UNPACK(({
+                    TTI_SEMWAIT(p_stall::STALL_UNPACK | p_stall::STALL_SYNC, semaphore::t6_sem(semaphore::MATH_DONE), p_stall::STALL_ON_ZERO);
+                    t6_semaphore_get<p_stall::UNPACK0>(semaphore::MATH_DONE);
+                    wait_for_dest_available();
+                    cfd_u_copy_tile_raw(get_local_cb_interface(cb_in).fifo_rd_ptr + b - 1u, a, unp_dest_off);
+                }));
+                cb_pop_front(cb_in, 1);
+                TWAIT(cb_in);
+                cb_wait_front(cb_in, 1);
+                U_LDR_SYNC();
+                UNPACK(({
+                    cfd_u_copy_tile_raw(get_local_cb_interface(cb_in).fifo_rd_ptr + d - 1u, c, unp_dest_off);
+                    t6_semaphore_post<p_stall::UNPACK0>(semaphore::UNPACK_TO_DEST);
+                }));
+                MATH((math::math_unpack_to_dest_tile_ready()));
+                cb_pop_front(cb_in, 1);
+#else
+                UNPACK((get_local_cb_interface(cb_in).fifo_rd_ptr += b));
+                copy_tile(cb_in, 0, a);
+                UNPACK((get_local_cb_interface(cb_in).fifo_rd_ptr -= b));
+                cb_pop_front(cb_in, 1);
+                TWAIT(cb_in);
+                cb_wait_front(cb_in, 1);
+                U_LDR_SYNC();
+                UNPACK((get_local_cb_interface(cb_in).fifo_rd_ptr += d));
+                copy_tile(cb_in, 0, c);
+                UNPACK((get_local_cb_interface(cb_in).fifo_rd_ptr -= d));
+                cb_pop_front(cb_in, 1);
+#endif
+                break;
+            }
             case C_LDS: {   // offset load: the unpacker reads the tile from a 16-byte-unit shifted L1 address
                 const int32_t units = static_cast<int32_t>(CW(pc));
                 ++pc;

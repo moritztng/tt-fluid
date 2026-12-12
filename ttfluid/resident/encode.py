@@ -44,7 +44,7 @@ NARROW = 1 << 27        # desc bit: a bf16 constant page (vm_ncrisc window)
 C_LDK = 46              # C_LDR of a constant page the fold table may serve (Machine kfold): bits 12 up = the
 #                         constant's page offset; a non-zero code of page offset + tile fills the slot, no page comes
 C_TBEGM = 47
-C_BSUM, C_ALD, C_CSTR, C_CST, C_STR, C_ALDR, C_CSTWR, C_AFILL, C_ABSUM = 48, 49, 50, 51, 52, 53, 54, 55, 56             # fused bsum: dst s = sum_{k=0..S-1} lds(r, k*w) using scratch t; word 1 = S | (w//4)<<16            # masked tile loop (--deadpass): bits 8..15 = t0, bits 16..31 = t1; next word = dpid | body_words << 16
+C_BSUM, C_ALD, C_CSTR, C_CST, C_STR, C_ALDR, C_CSTWR, C_AFILL, C_ABSUM, C_LD2, C_ALD2, C_LDR2, C_ALDR2 = range(48, 61)             # fused bsum: dst s = sum_{k=0..S-1} lds(r, k*w) using scratch t; word 1 = S | (w//4)<<16            # masked tile loop (--deadpass): bits 8..15 = t0, bits 16..31 = t1; next word = dpid | body_words << 16
 FOLD = 1 << 26          # desc bit: the reader skips the pages of this constant that the fold table codes (vm_ncrisc)
 TILE = 0x80     # op bit: tile operand += loop counter
 # BRISC
@@ -842,9 +842,22 @@ class Encoded:
             uops_ = _fuse_mad(ins[1], ins[2])
             ui_ = 0
             need_acq = True
+            def _plain_ldr(u_):
+                return (u_[0] == "ldr" and not kfolds(u_)
+                        and not (u_[2] is not None and (m.fetched_from.get(u_[2]) in m.narrow or u_[2] in m.narrow_home)))
             if uops_:
                 u0 = uops_[0]
-                if u0[0] == "ld":
+                if u0[0] == "ld" and len(uops_) >= 2 and uops_[1][0] == "ld":
+                    u1 = uops_[1]
+                    if len(c.w) - 1 == c_last[0] and (c.w[-1] & 0x7f) == C_TOK:
+                        c.w.pop()
+                        c_last[0] = -2
+                        c(W(C_ALD2, u0[1], u1[1]) | tf(u0[2]) | phys[u0[2]] << 16, 1 | tf(u1[2]) | phys[u1[2]] << 16)
+                    else:
+                        c(W(C_ALD2, u0[1], u1[1]) | tf(u0[2]) | phys[u0[2]] << 16, tf(u1[2]) | phys[u1[2]] << 16)
+                    ui_ = 2
+                    need_acq = False
+                elif u0[0] == "ld":
                     if len(c.w) - 1 == c_last[0] and (c.w[-1] & 0x7f) == C_TOK:
                         c.w[-1] = W(C_ALD, u0[1], 1) | tf(u0[2]) | phys[u0[2]] << 16
                         c_last[0] = -2
@@ -852,7 +865,14 @@ class Encoded:
                         c(W(C_ALD, u0[1]) | tf(u0[2]) | phys[u0[2]] << 16)
                     ui_ = 1
                     need_acq = False
-                elif u0[0] == "ldr" and not kfolds(u0) and not (u0[2] is not None and (m.fetched_from.get(u0[2]) in m.narrow or u0[2] in m.narrow_home)):
+                elif _plain_ldr(u0) and len(uops_) >= 2 and _plain_ldr(uops_[1]):
+                    u1 = uops_[1]
+                    ph0 = page_phase(u0[3]) if u0[2] is not None else 0
+                    ph1 = page_phase(u1[3]) if u1[2] is not None else 0
+                    c(W(C_ALDR2, u0[1], ph0, u1[1], ph1))
+                    ui_ = 2
+                    need_acq = False
+                elif _plain_ldr(u0):
                     c(W(C_ALDR, u0[1], page_phase(u0[3]) if u0[2] is not None else 0))
                     ui_ = 1
                     need_acq = False
@@ -884,7 +904,12 @@ class Encoded:
                 ui_ += 1
                 k = u[0]
                 if k == "ld":
-                    c(W(C_LD, u[1]) | tf(u[2]) | phys[u[2]] << 16)
+                    if ui_ < len(uops_) and uops_[ui_][0] == "ld":
+                        u1 = uops_[ui_]
+                        ui_ += 1
+                        c(W(C_LD2, u[1], u1[1]) | tf(u[2]) | phys[u[2]] << 16, tf(u1[2]) | phys[u1[2]] << 16)
+                    else:
+                        c(W(C_LD, u[1]) | tf(u[2]) | phys[u[2]] << 16)
                 elif k == "lds":      # offset load: lane l reads lane l + u[3] (a multiple of 4 = 16 B)
                     assert u[3] % 4 == 0
                     c(W(C_LDS, u[1]) | tf(u[2]) | phys[u[2]] << 16, u[3] // 4)
@@ -895,6 +920,12 @@ class Encoded:
                     if u[2] is not None and (m.fetched_from.get(u[2]) in m.narrow or u[2] in m.narrow_home):
                         assert u[3] % 8 == 0 and u[4] is None
                         c(W(C_LDRH, u[1], phase_h(u[3])))
+                    elif ui_ < len(uops_) and _plain_ldr(uops_[ui_]):
+                        u1 = uops_[ui_]
+                        ui_ += 1
+                        ph0 = page_phase(u[3]) if u[2] is not None else 0
+                        ph1 = page_phase(u1[3]) if u1[2] is not None else 0
+                        c(W(C_LDR2, u[1], ph0, u1[1], ph1))
                     else:
                         c(W(C_LDR, u[1], page_phase(u[3]) if u[2] is not None else 0))
                 elif k == "fill":

@@ -206,7 +206,7 @@ class DevSim:
         if a == "c":
             if op == E.C_END:
                 return "end"
-            if op in (E.C_FILL, E.C_AFILL, E.C_BSUM, E.C_ABSUM):
+            if op in (E.C_FILL, E.C_AFILL, E.C_BSUM, E.C_ABSUM, E.C_LD2, E.C_ALD2):
                 pcs[ag] = pc + 2
             elif op in (E.C_LD, E.C_ALD, E.C_ST, E.C_CST, E.C_RVF):
                 pcs[ag] = pc + 1
@@ -255,6 +255,8 @@ class DevSim:
                 pcs[ag] = int(S[pc + 2]) if self._branch(ag, bri, f0) else pc + 3
             elif op == E.C_LDS:
                 pcs[ag] = pc + 2
+            elif op in (E.C_LDR2, E.C_ALDR2):
+                self._wait(self.cb_in, 2); self.cb_in.pop(2)
             elif op in (E.C_LDR, E.C_ALDR, E.C_LDRH):
                 if q[(i, "rin")] == 0:
                     return None
