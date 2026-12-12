@@ -554,9 +554,9 @@ else:
                     _vshape = VSHAPE
                     _amg_stack = a.amg_stack
                     if a.amg_kind == "matched" and a.amg_shape == "auto":
-                        from ttfluid.solver.supported import TRANSIENT
+                        from ttfluid.solver.supported import TRANSIENT, VOF, application as _case_app
                         _is_2d = (not all(s.mesh.solutionD)) or (s.ops.e.S <= 4)
-                        _is_steady_2d = _is_2d and (s.case.application not in TRANSIENT)
+                        _is_steady_2d = _is_2d and (_case_app(a.case) not in TRANSIENT + VOF)
                         if _is_steady_2d:
                             _spec = "agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.35,g=2,gf=2"
                             if not _amg_stack:
