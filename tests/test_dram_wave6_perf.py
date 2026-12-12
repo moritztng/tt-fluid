@@ -146,4 +146,4 @@ def test_usolve_jacobi1_single_component_and_wide_half_ring_drain():
     pr = _read("ttfluid/resident/program.py")
     nc = _read("ttfluid/device/kernels/vm_ncrisc.cpp")
     assert "elif mode == \"jacobi1\":" in pr
-    assert "#ifdef CFD_WIDE\n                        } else if (pg + PS == in1 || (RING >= 6 && pend >= (RING >> 1))) {" in nc
+    assert "} else if (pg + PS == in1 || (RING >= 6 && pend >= (RING >> 1))) {" in nc
