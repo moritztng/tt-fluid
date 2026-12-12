@@ -561,8 +561,7 @@ else:
                         _is_steady_2d = _is_2d and (_case_app(a.case) not in TRANSIENT + VOF)
                         _want_stack = False
                         if _is_steady_2d and not a.tabstream:
-                            _kc = 6 if not a.tabstream else 4
-                            _spec = f"agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc={_kc},ac=30,w=1.35,g=2,gf=2"
+                            _spec = "part=chip,mc=200,agg=4,fine=sym,k=2,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.4"
                             _want_stack = True
                             if _amg_lag == 0:
                                 _amg_lag, _amg_lag_warm = 2, 10
@@ -574,9 +573,13 @@ else:
                         elif _is_2d:
                             _spec = "agg=4,fine=sym,k=1,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.5,ktype=amli,kf=2,r1=1.05,r2=1.8"
                             _want_stack = True
+                            if _amg_lag == 0:
+                                _amg_lag, _amg_lag_warm = 16, 1
                         elif a.tabstream and len(s.mesh.C) <= 2_000_000:
                             _spec = "agg=3,fine=sym,k=1,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.9,g=2,gf=2"
                             _want_stack = True
+                            if _amg_lag == 0:
+                                _amg_lag, _amg_lag_warm = 14, 1
                             if a.amg_chunk is None:
                                 import ttfluid.resident.sa
                                 ttfluid.resident.sa.CHUNK = 3
@@ -1219,7 +1222,7 @@ if a.nwin:
 CB_V, CB_CC, CB_BC_, CB_NC_, CB_TAB, CB_HALO, CB_SYNC, CB_STAGE = range(8)
 CB_TOK, CB_CB, CB_BC, CB_CN, CB_NC, CB_BN, CB_NB, CB_DONE, CB_HDR = range(8, 17)
 CB_IN, CB_OUT, CB_RS, CB_BS, CB_GC, CB_XR, CB_SH, CB_FH, CB_TS, CB_H, CB_OH = range(17, 28)
-RING = a.ring if a.ring else 4
+RING = a.ring if a.ring else (8 if a.arch in ("bh", "bh12") and a.tabstream and m.ndram and not ttfluid.resident.encode.WIDE else 4)
 RING_IN = RING
 RING_OUT = RING
 XB = 16 if m.red2 else 12 * PP   # all-gather block per chip (vm_brisc.cpp): its chip sum, or P partials per sum (up to 3)
