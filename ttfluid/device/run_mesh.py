@@ -182,7 +182,7 @@ ap.add_argument("--vpost", type=int, default=3, help="sa V-cycle: Chebyshev degr
 ap.add_argument("--vcoarse", type=int, default=8, help="sa V-cycle: Chebyshev degree on the coarsest level (sa.COARSE_DEG)")
 ap.add_argument("--vgamma", default="", help="sa cycle: comma list of levels taking two coarse corrections (a W at each), e.g. 1")
 ap.add_argument("--amg-global", action="store_true", help="multigrid across all K chips (coarse halo plans ride the chip gateways)")
-ap.add_argument("--hoist", type=int, default=0, help="Machine(hoist=True): a gather, halo or reduction independent of a fused run moves around it, so a cross-chip wait can sit behind interior work")
+ap.add_argument("--hoist", type=int, default=None, help="Machine(hoist=True): a gather, halo or reduction independent of a fused run moves around it, so a cross-chip wait can sit behind interior work")
 ap.add_argument("--wide", action="store_true", help="22-bit gather entries even at T <= 64 (forced on above: a test of the T > 64 format)")
 ap.add_argument("--tscheck", action="store_true", help="with --tabstream: replay the streamed table walk on the CPU (tabstream.check)")
 ap.add_argument("--tabstream", action="store_true", help="as run_vm.py: residue tables streamed from DRAM (ttfluid/resident/tabstream.py), per chip")
@@ -209,7 +209,7 @@ ap.add_argument("--lsplit", type=int, default=None, help="1: a vector that holds
                 "a vector it left in DRAM (the solve's own solution register). Data movement only: same values. Needs a lowering")
 ap.add_argument("--gsmin", type=float, default=0.0, help="F > 0: a gather map is split into a shifted block plus a patch of the rest only if its commonest shift (or its zero fill) covers at least the share F of the values the map writes; below it the gather writes every lane (Machine(gsmin=F)). "
                 "0: the split from 24 covered values a core. Needs a lowering. Same values: bit-exact")
-ap.add_argument("--hpack", type=int, default=0, help="1 (with --sliced): a core's cells that other cores read sort behind its interior cells inside each face-count class, grouped by receiver set, "
+ap.add_argument("--hpack", type=int, default=None, help="1 (with --sliced): a core's cells that other cores read sort behind its interior cells inside each face-count class, grouped by receiver set, "
                 "so a halo send list is a few long runs (Machine(hpack=True)). Changes the lane order, so reductions sum in another order: not bitwise against 0")
 ap.add_argument("--gbatch", type=int, default=None, help="1: group outer-body single-source gathers by source before halo allocation "
                 "(cuts halo slots and L1 span fills), serve pending DRAM halos and pseg patched loads from the L1 span (Machine(gbatch=True)), bit-exact")
@@ -304,6 +304,10 @@ if a.kfold is None:
     a.kfold = 1 if _bh_ts else 0
 if a.deadpass is None:
     a.deadpass = 1 if _bh_ts else 0
+if a.hoist is None:
+    a.hoist = 1 if _bh_ts else 0
+if a.hpack is None:
+    a.hpack = 1 if (_bh_auto and not a.wide and a.sliced and a.layout == "rcb" and a.order != "box") else 0
 if a.os is None:
     a.os = 1 if (a.bscal and a.arch in ("bh", "bh12")) else 0
 _auto_tabpin = (a.tabpin is None) and _bh_ts
@@ -578,13 +582,14 @@ else:
                         elif a.tabstream and len(s.mesh.C) <= 2_000_000:
                             _spec = "agg=3,fine=sym,k=1,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.9,g=2,gf=2"
                             _want_stack = True
-                            if _amg_lag == 0:
-                                _amg_lag, _amg_lag_warm = 14, 1
                             if a.amg_chunk is None:
                                 import ttfluid.resident.sa
                                 ttfluid.resident.sa.CHUNK = 3
                             if _amg_lag == 0:
-                                _amg_lag, _amg_lag_warm = 4, 2
+                                if _case_app(a.case) in ("icoFoam", "pisoFoam", "pimpleFoam"):
+                                    _amg_lag, _amg_lag_warm = 15, 0
+                                else:
+                                    _amg_lag, _amg_lag_warm = 4, 2
                         elif len(s.mesh.C) <= 2_000_000:
                             _spec = "agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.65,g=2,gf=2"
                             _want_stack = True

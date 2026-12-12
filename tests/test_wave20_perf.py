@@ -22,7 +22,7 @@ def test_cli_sram_profile_matched_amg_wcycle_and_cg1():
 def test_run_mesh_wave20_matched_amg_auto_shapes():
     """Wave-20 run_mesh.py selects stacked W-cycle auto shapes for small SRAM 2D, 2D VOF, and 1M-class 3D."""
     rm = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text(encoding="utf-8")
-    assert "_kc = 6 if not a.tabstream else 4" in rm
+    assert "part=chip,mc=200,agg=4,fine=sym,k=2,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.4" in rm
     assert "w=1.65,g=2,gf=2" in rm
     assert "elif len(s.mesh.C) <= 2_000_000:" in rm
     assert "if _want_stack and not _amg_stack:" in rm
