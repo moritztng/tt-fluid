@@ -36,3 +36,17 @@ def test_uniform_piso_and_other_solvers_unchanged():
     for app in ("simpleFoam", "rhoSimpleFoam", "interFoam", "rhoPimpleFoam"):
         assert auto_amg_shape(app, False, True, 2_928_128, aniso=528.0) == auto_amg_shape(app, False, True, 2_928_128)
     assert auto_amg_shape("pimpleFoam", True, True, 1_000_000, aniso=528.0) == auto_amg_shape("pimpleFoam", True, True, 1_000_000)
+
+
+def test_chip_wide_amg_turns_the_hoist_default_off():
+    """BH --hoist 1 (the tabstream default) with a part=chip AMG shape never finishes on the device (cd3m_les: 14 halo
+    slots instead of 13, cores busy at full clock past 10 min for a 25 s run). The default goes off for those shapes,
+    an explicit --hoist is kept, and a --load takes the value the --save resolved."""
+    from pathlib import Path
+    rm = (Path(__file__).resolve().parent.parent / "ttfluid" / "device" / "run_mesh.py").read_text(encoding="utf-8")
+    assert "_auto_hoist = a.hoist is None" in rm
+    assert 'if _auto_hoist and a.hoist and (_vshape or {}).get("part") == "chip":' in rm
+    assert 'a.hoist = LOWER["hoist"] = 0' in rm
+    assert 'if _auto_hoist and saved["hoist"] != a.hoist:' in rm
+    assert rm.index('a.hoist = LOWER["hoist"] = 0') < rm.index("prog = build(s, a.n, phase=2 if a.phase_levels")
+    assert "part=chip" in CHIP_WIDE_3D
