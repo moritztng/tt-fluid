@@ -308,6 +308,7 @@ if a.hoist is None:
     a.hoist = 1 if _bh_ts else 0
 if a.hpack is None:
     a.hpack = 1 if (_bh_auto and not a.wide and a.sliced and a.layout == "rcb" and a.order != "box") else 0
+OS_AUTO = a.os is None   # no --os given: a program over the kernel config buffer is rebuilt for size (enqueue)
 if a.os is None:
     a.os = 1 if (a.bscal and a.arch in ("bh", "bh12")) else 0
 _auto_tabpin = (a.tabpin is None) and _bh_ts
@@ -1665,7 +1666,7 @@ def main():
             launch(rr, io)
             with Aiclk() as clk:
                 w0 = time.time()
-                ttnn.generic_op(io, mesh_program())
+                enqueue(io)
                 print("run %d: enqueued after %.1f s (compile included), waiting for the device" % (rr, time.time() - w0), flush=True)
                 if rr + 1 < a.cases:
                     nxt = image_dev.Ahead(staged["home"])
@@ -1733,6 +1734,22 @@ def mesh_program():
     return mpd
 
 
+def enqueue(io):
+    """generic_op, and with no --os given a program over the kernel config buffer is rebuilt for size (--os 1, then 2)
+    instead of aborting: metal refuses it while finalizing offsets, before anything reaches the device. -Os changes
+    code size only, never the arithmetic."""
+    while True:
+        try:
+            return ttnn.generic_op(io, mesh_program())
+        except RuntimeError as e:
+            over = re.search(r"Program size \((\d+)\) too large for kernel config buffer \((\d+)\)", str(e))
+            if not (over and OS_AUTO and a.os < 2):
+                raise
+            a.os += 1
+            defs[:] = [d for d in defs if d[0] != "CFD_OS"] + [("CFD_OS", str(a.os))]
+            print("config buffer: program %s B over %s B, rebuilding at --os %d" % (*over.groups(), a.os), flush=True)
+
+
 def next_homes():   # the next case's homes as one multi-device host tensor (the image's start or --state-in)
     return image_dev.host_shards(md, K, DEVBLK, *filled("home"))[0]
 
@@ -1768,7 +1785,7 @@ def main_overlap(io):
         launch(rr, io)
         with Aiclk() as clk:
             w0 = time.time()
-            ttnn.generic_op(io, mesh_program())
+            enqueue(io)
             print("run %d: enqueued after %.1f s (compile included), waiting for the device" % (rr, time.time() - w0), flush=True)
             if prev is not None:   # case rr-1's answer, read over CQ 1 while case rr runs
                 report_copies(*prev)

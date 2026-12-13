@@ -64,6 +64,17 @@ def test_writer_opens_behind_the_run():
     assert "s2 = _WRITER.result()" in src and "_WRITER.append" not in src
 
 
+def test_config_buffer_overflow_rebuilds_for_size_unless_os_given():
+    """With no --os, a program over the kernel config buffer is rebuilt at --os 1, then 2, instead of aborting;
+    an explicit --os is kept, and every run enqueue goes through that path."""
+    src = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text(encoding="utf-8")
+    assert src.index("OS_AUTO = a.os is None") < src.index("if a.os is None:")
+    body = src[src.index("def enqueue(io):"):src.index("def next_homes():")]
+    assert "OS_AUTO and a.os < 2" in body and '("CFD_OS", str(a.os))' in body
+    assert src.count("enqueue(io)\n") == 2
+    assert src.count("ttnn.generic_op(io, mesh_program())") == 2   # enqueue itself and --l1-check
+
+
 def test_no_em_dashes_in_wave24_files():
     for rel in [
         "ttfluid/resident/deadpass.py",
