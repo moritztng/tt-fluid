@@ -2195,8 +2195,9 @@ def _dram_stride(n):
 class Machine:
     def __init__(self, prog, mesh, P, nslot=NSLOT, log=print, layout="rcb", tiles=None, l1_vec=None, fuse=False, scratch_cap=32,
                  span_homes=False, hoist=False, cap_min=False, sched=False, amg_vec=False, ptiles=False, bcast_run=False, joint_red=False, fold1=False,
-                 gsplit=False, fusepart=False, bgather=False, wplace=False, mad=False, bscal=False, hsplit=False, bloc=0, hrun=False, chip_cores=None, red2=None, chip_line=False, redm=False, red2_joint=False, pseg=False, dedup=False, narrow=False, lsched=False, sliced=False, cse_ir=False, hlate=False, hre=0, span=0, lsplit=False, order="index", hpack=False, gsmin=0.0, gbatch=False, tdefer=False, kfold=False, deadpass=False, deadpass_broken=0, workers=1, owner=None):
+                 gsplit=False, fusepart=False, bgather=False, wplace=False, mad=False, bscal=False, hsplit=False, bloc=0, hrun=False, chip_cores=None, red2=None, chip_line=False, redm=False, red2_joint=False, pseg=False, dedup=False, narrow=False, lsched=False, sliced=False, cse_ir=False, hlate=False, hre=0, span=0, lsplit=False, order="index", hpack=False, gsmin=0.0, gbatch=False, tdefer=False, kfold=False, deadpass=False, deadpass_broken=0, workers=1, owner=None, zero_tiles=False):
         self.workers = max(1, int(workers))
+        self.zero_tiles, self.ztiles = zero_tiles, []
         self._passed_owner = owner
         # two-stage reductions: fold the chip's partials, then the K chip sums. Needed when K * P partials do not fit
         # one fold tile, and the default from 8 chips (r13 2x4: 520.3 vs 546.9 ms/it). Joint sums ride both stages.
@@ -4152,6 +4153,17 @@ class Machine:
                 cm[c] |= 1 << ri
             slot[r] = c
         nsmall = len(color_members.get(0, ()))
+        if self.zero_tiles:
+            # zero tiles for the dense gathers (encode.py use_twin): never written, at the top of the one-tile pool and
+            # every 63 tiles below it, so every pool tile has one within the 16-bit reach of a dense index
+            nz = 1
+            while nsmall + nz - 1 - 63 * (nz - 1) > 63:
+                nz += 1
+            top = nsmall + nz - 1
+            self.ztiles = sorted(top - 63 * k for k in range(nz))
+            pos = [p for p in range(nsmall + nz) if p not in self.ztiles]
+            slot = {r: (pos[c] if not is_pool[reg_id[r]] and cls_arr[reg_id[r]] == 0 else c) for r, c in slot.items()}
+            nsmall += nz
         sizes = sorted((cr for cr in color_members if cr != 0), reverse=True)
         gid, self.vsize0 = {}, []
         for sz in sizes:
@@ -5180,7 +5192,7 @@ class Machine:
             self._cocc_cache = (ckey, cocc_b)
         FIXED_BIT = 1 << R
         tile_members = [0] * end
-        for t in ({phys["__anchor__"]} | {phys[r] for r in self.fold if r in phys}):
+        for t in ({phys["__anchor__"]} | {phys[r] for r in self.fold if r in phys} | set(self.ztiles)):
             if 0 <= t < end:
                 tile_members[t] |= FIXED_BIT
         for y, p in phys.items():
@@ -5344,7 +5356,7 @@ class Machine:
             phys, T = self.phys, self.T
             wr = {r for _, d in ud for r in d}
             vslot_of = {t: b0 for b0, n0 in self.vslots for t in range(b0, b0 + n0)}
-            always_busy = {phys["__anchor__"]} | {phys[r] for r in self.fold if r in phys}
+            always_busy = {phys["__anchor__"]} | {phys[r] for r in self.fold if r in phys} | set(self.ztiles)
             state_regs = {self.ren(r) for _, c in self.prog.state for r in c.ravel()}
             pin = set(self.masks.values()) | set(self.live_entry) | state_regs | {r for r in self.pre if r not in wr}
             for r in pin:
