@@ -491,6 +491,10 @@ else:
         saved = {**{k: ap.get_default(k) for k in LOWER}, **saved}   # a key added since the --save had its default
         if "floor" in LOWER:
             saved.setdefault("floor", 0)   # except this one: a --save from before --floor is the program of --floor 0
+        if a.l1 == "auto" and saved.get("l1") == "auto" and saved["page"] != a.page:
+            # --l1 auto sized the code ring at the lowering (raised, shrunk or disabled --page): the file carries it
+            a.page = LOWER["page"] = saved["page"]
+            print("--load: lowered with --page %d (--l1 auto)" % a.page, flush=True)
         assert saved == LOWER, ("--load: lowering flags differ from the --save", {k: (saved[k], LOWER[k]) for k in LOWER if saved[k] != LOWER[k]})
         print("loaded %s in %.1f s" % (a.load, time.time() - t0), flush=True)
     elif a.mcache and os.path.exists(a.mcache):
