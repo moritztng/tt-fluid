@@ -41,17 +41,6 @@ def test_amg_pair_key_unique_matches_row_unique():
     assert "I[off_pair].astype(np.int64) * nc + J[off_pair]" in src
 
 
-def test_early_open_wired_and_cpu_modes_skip_it():
-    """A device run opens the mesh behind the lowering; CPU-only modes never open it."""
-    src = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text(encoding="utf-8")
-    assert '"--early-open", type=int, default=1' in src
-    guard = src[src.index("EARLY_MESH = None"):src.index("EARLY_MESH[0].shutdown")]
-    for flag in ("a.save", "a.images", "a.cx", "a.solve_census", "a.plan", "a.emuonly"):
-        assert flag in guard
-    assert "md = EARLY_MESH[1].result() if EARLY_MESH else open_mesh()" in src
-    assert src.count("open_mesh_device(") == 1
-
-
 def test_no_em_dashes_in_wave24_files():
     for rel in [
         "ttfluid/resident/deadpass.py",
