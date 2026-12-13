@@ -304,7 +304,8 @@ if a.kfold is None:
     a.kfold = 1 if _bh_ts else 0
 if a.deadpass is None:
     a.deadpass = 1 if _bh_ts else 0
-if a.hoist is None:
+_auto_hoist = a.hoist is None   # a chip-wide (part=chip) AMG shape turns the default off again at the trace
+if _auto_hoist:
     a.hoist = 1 if _bh_ts else 0
 if a.hpack is None:
     a.hpack = 1 if (_bh_auto and not a.wide and a.sliced and a.layout == "rcb" and a.order != "box") else 0
@@ -495,6 +496,8 @@ else:
             # --l1 auto sized the code ring at the lowering (raised, shrunk or disabled --page): the file carries it
             a.page = LOWER["page"] = saved["page"]
             print("--load: lowered with --page %d (--l1 auto)" % a.page, flush=True)
+        if _auto_hoist and saved["hoist"] != a.hoist:   # the lowering resolved the --hoist default (a part=chip AMG shape)
+            a.hoist = LOWER["hoist"] = saved["hoist"]
         assert saved == LOWER, ("--load: lowering flags differ from the --save", {k: (saved[k], LOWER[k]) for k in LOWER if saved[k] != LOWER[k]})
         print("loaded %s in %.1f s" % (a.load, time.time() - t0), flush=True)
     elif a.mcache and os.path.exists(a.mcache):
@@ -582,6 +585,11 @@ else:
                                 a.jointred = 0
                                 ttfluid.resident.krylov.JOINT = False
                         _vshape = _parse_amg_shape(_spec)
+                    if _auto_hoist and a.hoist and (_vshape or {}).get("part") == "chip":
+                        # hoisted halos around chip-wide (cross-core) AMG levels never finish on the device
+                        # (conicalDiffuser 3M, Wave 30): the default stays off for these shapes
+                        a.hoist = LOWER["hoist"] = 0
+                        print("--hoist 0: chip-wide AMG shape", flush=True)
                     prog = build(s, a.n, phase=2 if a.phase_levels else a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
                                  amg_stack=_amg_stack, amg_lag=_amg_lag, amg_lag_warm=_amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
                                  amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=_vshape, reuse_gu=bool(a.reuse_gu))
