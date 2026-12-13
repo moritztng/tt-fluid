@@ -82,6 +82,29 @@ def _hdir(E, i):
     return NH - 1 + len(E.m.maps.plans) if E.halo_dir[i] else 0
 
 
+def lane_extent(lay, P):
+    """Lanes in use on each core for every space: its last lane + 1 (the dense last-tile trim). Not the row count: a
+    stacked space puts slot k at lane k w + lane(row) (sa._chunks), so a core with fewer rows than w leaves gaps and
+    its last lane sits past its row count."""
+    out = {}
+    for name, own in lay.owner.items():
+        ext = np.zeros(P, np.int64)
+        np.maximum.at(ext, own, np.asarray(lay.lane[name], np.int64) + 1)
+        out[name] = ext
+    return out
+
+
+def zero_word(mx_src, zw, src_ext):
+    """The source word a DENSE_Z table points its empty lanes at, or None for an explicit zero section. vm_ncrisc.cpp
+    dense_kick zeroes it for the gather and puts it back after, so it must be a lane of the source register (zw tiles,
+    the narrowest register the twin reads) that no local entry and no other reader of the register touches: the
+    register's last lane, when it lies past every local entry and past every lane of the source space on this core
+    (src_ext). The header carries its tile (DENSE_ZT)."""
+    z = zw * 1024 - 1
+    assert z < 1 << 16, "dense index tables are 16-bit"
+    return z if mx_src < z and src_ext <= z else None
+
+
 def _by_src_tile(ent, bounds):
     """sort: within each page tile, a local section's entries by source tile (idx >> 10), so patch() walks runs of one
     cached tile (vm_ncrisc.cpp CFD_TSORT). A lane is patched at most once per map, so the order is free."""
@@ -95,7 +118,7 @@ def _by_src_tile(ent, bounds):
 
 DENSE = 1 << 31
 DENSE_Z = 1 << 30
-DENSE_ZF = 1 << 29   # header word 1 of a map (the halo mask): its local section is a dense uint16 index table
+DENSE_ZT = 8         # header word 1 bits 8..13 of a DENSE_Z map (one part, halo mask bit 0 only): its zero word's tile
 WIDE_U16 = 1 << 28   # WIDE map with H[-1] < 65536: section offsets packed as uint16 (two per word)
 
 
@@ -226,9 +249,9 @@ def stream(E, sort=False, dense=None, brk=0, workers=8, pin_words=0):
     P, T, nm = len(E.tab), m.T, len(m.maps.tab)      # E's rows: every core, or the cores of Encoded(cores=)
     nparts = [t["nparts"] for t in m.maps.tab]
     wide = _enc.WIDE
-    # Exact active cell count on each core for each map's destination space (for last-tile dense trimming)
-    _sp_cnt = {nm_: np.bincount(own_, minlength=m.P) for nm_, own_ in m.lay.owner.items()}
+    _sp_cnt = lane_extent(m.lay, m.P)
     _map_dsp = [m.maps.maps[orig_][0].name for orig_ in range(nm)]
+    _map_ssp = [m.maps.maps[orig_][1][0][0].name for orig_ in range(nm)]   # part 0's source (a dense twin has one)
     nparts += [nparts[de[0]] for de in dense]
     assert all(nparts[nm + j] == 1 for j in range(len(dense))), "a dense twin has one part"
 
@@ -241,10 +264,11 @@ def stream(E, sort=False, dense=None, brk=0, workers=8, pin_words=0):
         stg, stg_b, loc_i, nd_i = 0, 0, [], 0
         for mid in range(len(nparts)):
             if mid < nm:
-                orig, dsh, dmin, ftm = mid, 0, 0, 0
+                orig, dsh, dmin, ftm, zw = mid, 0, 0, 0, T
             else:
                 de = dense[mid - nm]
                 orig, dsh, dmin, ftm = de[0], de[1], de[2], de[3] if len(de) > 3 else 0
+                zw = de[4] if len(de) > 4 else T
             secs, counts = _sections(tab, orig, nparts[mid])
             tm_nat = max([int(_lane(k, e.astype(np.int64)).max()) // 1024 + 1 for k, e in secs if len(e)] or [1])
             dn = mid >= nm and len(secs[0][1]) >= dmin * tm_nat
@@ -269,11 +293,9 @@ def stream(E, sort=False, dense=None, brk=0, workers=8, pin_words=0):
                 if dsh in (None, "zero") and len(secs_eff[2][1]) > 0:
                     loc_src = secs[0][1].astype(np.int64) & _xm()
                     mx_src = int(loc_src.max()) if len(loc_src) else -1
-                    if mx_src < 1023:
-                        dz, dz_idx = True, 1023
-                        secs_eff = [secs_eff[0], secs_eff[1], ("z", np.zeros(0, np.uint32))]
-                    elif T > 1 and mx_src < T * 1024 - 1:
-                        dz, dz_idx = True, T * 1024 - 1
+                    z = zero_word(mx_src, zw, int(_sp_cnt[_map_ssp[orig]][int(E.cores[i])]))
+                    if z is not None:
+                        dz, dz_idx = True, z
                         secs_eff = [secs_eff[0], secs_eff[1], ("z", np.zeros(0, np.uint32))]
                 # Trim last tile (t == tm - 1) to ceil(active_cells_in_last_tile / 16) chunks of 16 lanes
                 gcore = int(E.cores[i])
@@ -357,7 +379,7 @@ def stream(E, sort=False, dense=None, brk=0, workers=8, pin_words=0):
                 assert tb <= TSB_BYTES, f"core {i} map {mid} tile {t}: aligned staging {tb} B > CB_TS {TSB_BYTES} B"
             # section offsets: two uint16 a word whenever H[-1] < 65536 (WIDE_U16 marks packed uint16 on WIDE), else uint32
             wide_u16 = wide and H[-1] < (1 << 16)
-            L += [base, sum(1 << k for k, (_, nh) in enumerate(counts) if nh) | (DENSE if dn else 0) | ((DENSE_Z | (DENSE_ZF if dz_idx > 1023 else 0)) if (dn and dz) else 0) | (WIDE_U16 if wide_u16 else 0) | ((n16_last if dn else 64) << 16)] + (_half(H) if (not wide or wide_u16) else H)
+            L += [base, sum(1 << k for k, (_, nh) in enumerate(counts) if nh) | (DENSE if dn else 0) | ((DENSE_Z | (dz_idx >> 10) << DENSE_ZT) if (dn and dz) else 0) | (WIDE_U16 if wide_u16 else 0) | ((n16_last if dn else 64) << 16)] + (_half(H) if (not wide or wide_u16) else H)
             if mid < nm:
                 loc_i.append(loc_tile[loc_tile > 0])
             stg = max(stg, int(per_tile.max()) if T else 0)
@@ -497,6 +519,7 @@ def check(E, S, tab=None):
     """tab: the cursor tables (E.tab of a tab_stream=False encoding, or E.tab_cursor)."""
     m = E.m
     tab = E.tab if tab is None else tab
+    ext = lane_extent(m.lay, m.P)
     for i in range(m.P):
         nm = len(m.maps.tab)
         for mid, nparts in enumerate(S["nparts"]):
@@ -511,7 +534,13 @@ def check(E, S, tab=None):
                 q_m = int(S["l1"][i][1 + mid]) & 0xFFFFF
                 hw1 = int(S["l1"][i][q_m + 1])
                 dz = bool(hw1 & DENSE_Z)
-                z_fill = (m.T * 1024 - 1) if (hw1 & DENSE_ZF) else (1023 if dz else 0)
+                z_fill = ((hw1 >> DENSE_ZT & 63) << 10 | 1023) if dz else 0
+                if dz:   # the zero word the kernel borrows: inside the source register, no lane of the source space
+                    de = S["dense"][mid - nm]
+                    zw = de[4] if len(de) > 4 else m.T
+                    ssp = m.maps.maps[orig][1][0][0].name
+                    assert z_fill < zw * 1024 and z_fill >= ext[ssp][int(E.cores[i])], \
+                        f"core {i} map {mid}: zero word {z_fill} outside the {zw}-tile source register or on a live lane"
                 for t, (ta, tb) in enumerate(zip(a, b)):
                     if not tb:
                         assert not ta

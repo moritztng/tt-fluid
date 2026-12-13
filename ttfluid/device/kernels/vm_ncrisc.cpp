@@ -828,7 +828,7 @@ void kernel_main() {
                 nN = (n16 - nh * q16) * 16u;
             }
         }
-        const uint32_t zpos = ((hw1 >> 29) & 1) ? (NT * 1024u - 1u) : 1023u;
+        const uint32_t zpos = ((hw1 >> 8) & 63u) << 10 | 1023u;   // tabstream.DENSE_ZT: the source register's last lane
         uint32_t zsav = 0;
         if (dz) { zsav = gs[zpos]; const_cast<uint32_t*>(gs)[zpos] = 0; }
         uint32_t off = nN;
