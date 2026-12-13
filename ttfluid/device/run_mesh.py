@@ -565,11 +565,14 @@ else:
                     _amg_lag = a.amg_lag
                     _amg_lag_warm = a.amg_lag_warm
                     if a.amg_kind == "matched" and a.amg_shape == "auto":
-                        from ttfluid.device.amg_auto import auto_amg_shape
+                        from ttfluid.device.amg_auto import PISO, auto_amg_shape, face_anisotropy
                         from ttfluid.solver.supported import application as _case_app
                         _is_2d = (not all(s.mesh.solutionD)) or (s.ops.e.S <= 4)
+                        _app = _case_app(a.case)
+                        _aniso = 1.0 if _is_2d or _app not in PISO else face_anisotropy(
+                            s.mesh.owner, s.mesh.neighbour, s.mesh.magSf, s.mesh.deltaCoeffs)
                         _spec, _want_stack, _amg_lag, _amg_lag_warm, _chunk = auto_amg_shape(
-                            _case_app(a.case), _is_2d, a.tabstream, len(s.mesh.C), _amg_lag, _amg_lag_warm, a.amg_chunk)
+                            _app, _is_2d, a.tabstream, len(s.mesh.C), _amg_lag, _amg_lag_warm, a.amg_chunk, aniso=_aniso)
                         if _chunk is not None:
                             import ttfluid.resident.sa
                             ttfluid.resident.sa.CHUNK = _chunk
