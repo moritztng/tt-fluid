@@ -154,7 +154,7 @@ OpenFOAM fp64:
 |---|---|---|---|---|---|
 | `simpleFoam` SST, `HPC_motorbike Small` | 8.66 M | Cd -4.2 +- 4.7 counts (pass) | **1.49x** (`brae` k=3) / **1.99x** (SPUMA k=8) | **4.49x** | measured, n=3 each side |
 | `simpleFoam` SST, `HPC_motorbike Medium` | 17.4 M | Cd +12.1 +- 18.3 counts (pass) | **1.88x** dev / **1.07x** proc (`brae` k=1) | - | 32 chips as 1 case; n=3 GPU mean 1.95x / 1.11x |
-| `icoFoam`, `cavity3D` 1M / 8M | 1 M / 8 M | U 9.1e-5, p 7.7e-4 (pass) | **1.42x** / **1.37x** loop (SPUMA) | **3.14x** / **6.03x** | provisional: GPU step-15 field grade pending |
+| `icoFoam`, `cavity3D` 1M / 8M | 1 M / 8 M | U 1.1e-4 / 1.0e-3, p 8.9e-4 / 7.3e-3 (pass) | **3.96x** / **3.09x** loop (SPUMA, one chip each) | **3.14x** / **6.03x** | provisional: GPU step-15 field grade pending; CPU column is the older, slower chip time |
 | `simpleFoam` `kEpsilon`, `HPC_motorbike Small` | 8.66 M | pitzDaily dp +0.015 % (pass) | **1.95x** (SPUMA k=8, projected) | - | projected from k=8 SPUMA ratio |
 | `simpleFoam` limited/non-orth, `diffuser3M` | 3.0 M | Cp within bar (pass) | **4.06x** (SPUMA k=24, provisional) | - | GPU Cp verified (-0.0009 % vs OF) |
 | `pimpleFoam` 3D LES WALE, `conicalDiffuser` | 3.0 M | dp 0.71 % (pass) | **2.25x** mixed / **2.35x** rated (SPUMA DP k=8) | - | 1 chip/case, n=3 each side |
