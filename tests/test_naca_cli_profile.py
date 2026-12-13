@@ -1,6 +1,7 @@
 """`ttfluid run` on the 1.024 M NACA 0012 case (rhoSimpleFoam, 2D, over 50k cells) must lower with the AMG flags the
 coverage runs validated against OpenFOAM. The dram-amg profile once named the HPC_motorbike cycle and `--amg-chunk 3`;
-on this case either one takes the pressure solve to its 1000-iteration cap and k/omega to NaN at the first iteration."""
+on this case either one takes the pressure solve to its 1000-iteration cap and k/omega to NaN at the first iteration.
+With those fixed, the profile's --phase markers (with --order boxu and --reuse-gu 1) aborted the run on a halo wait."""
 from argparse import Namespace
 
 from ttfluid import cli
@@ -28,6 +29,7 @@ def test_naca_1m_cli_profile_matches_validated_amg_flags(monkeypatch, tmp_path):
     pairs = _pairs(flags)
     assert {k: pairs.get(k) for k in VALIDATED_AMG} == VALIDATED_AMG
     assert "--amg-chunk" not in flags
+    assert "--phase" not in flags   # an instrument: with boxu + reuse-gu its markers deadlock this case's halos
 
 
 def test_auto_cycle_for_naca_is_the_2d_steady_one():
