@@ -125,6 +125,9 @@ All notable changes to this project are documented here. The format follows
   (7.6 s).
 
 ### Changed
+- icoFoam, pisoFoam and pimpleFoam keep the 1M pressure cycle above 2M cells. HPC cavity3D 8M on one Blackhole
+  chip needs 10 PCG iterations a solve instead of 34 and 24.7 % less device time (7.79 s to 5.87 s for 15 steps),
+  inside the OpenFOAM fp64 bar. The cavity3D per-dollar ratios against H100 SPUMA are restated from one chip.
 - A linear solve asked for more than single precision holds ends at the rounding floor of its system instead of
   going NaN: `tolerance 1e-8; relTol 0` on PBiCGStab (as the bump2D tutorial ships it) and fixed iteration counts with
   `tolerance 0` run unedited in fp32. The exit and what it was measured against are in

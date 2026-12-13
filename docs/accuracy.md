@@ -415,7 +415,9 @@ The HPC cavity is a benchmark that fixes the pressure solver at 67 PCG iteration
 residual falls from 0.20 to 0.029), so its fields depend on the preconditioner. tt-fluid instead solves the pressure
 to the residual OpenFOAM's 67 iterations reach, and is compared with a converged OpenFOAM run of the same case. The
 bar is how far OpenFOAM's own 67-iteration run is from that converged run. `bench/fieldgrade.py RUN REF --bar U=1.24e-3 --bar p=9.1e-3`
-prints the grade for a device state or an OpenFOAM time directory.
+prints the grade for a device state or an OpenFOAM time directory. The 8M case (200^3 cells, 116 iterations,
+deltaT 5e-4) has the bar U 1.31e-3, p 9.31e-3; one Blackhole chip, solving p to relTol 0.0518 (the GPU baseline's
+setting), reads U 1.03e-3, p 7.32e-3 at step 15.
 
 For 3D industrial LES, tt-fluid runs the HPC Technical Committee `pimpleFoam/LES/conicalDiffuser/3M/fixedTol` case
 (2,928,128 cells, WALE, `cubeRootVol`, `backward`, `filteredLinear3V 0.1`, `nutUSpaldingWallFunction`, `fixedMean`
