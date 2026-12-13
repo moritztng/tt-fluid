@@ -561,41 +561,14 @@ else:
                     _amg_lag = a.amg_lag
                     _amg_lag_warm = a.amg_lag_warm
                     if a.amg_kind == "matched" and a.amg_shape == "auto":
-                        from ttfluid.solver.supported import TRANSIENT, VOF, application as _case_app
+                        from ttfluid.device.amg_auto import auto_amg_shape
+                        from ttfluid.solver.supported import application as _case_app
                         _is_2d = (not all(s.mesh.solutionD)) or (s.ops.e.S <= 4)
-                        _is_steady_2d = _is_2d and (_case_app(a.case) not in TRANSIENT + VOF)
-                        _want_stack = False
-                        if _is_steady_2d and not a.tabstream:
-                            _spec = "part=chip,mc=200,agg=4,fine=sym,k=2,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.4"
-                            _want_stack = True
-                            if _amg_lag == 0:
-                                _amg_lag, _amg_lag_warm = 2, 10
-                        elif _is_steady_2d:
-                            _spec = "agg=4,fine=sym,k=1,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=45,w=1.25,ktype=amli,kf=2,r1=1.19,r2=2.55"
-                            _want_stack = True
-                            if _amg_lag == 0:
-                                _amg_lag, _amg_lag_warm = 4, 5
-                        elif _is_2d:
-                            _spec = "agg=4,fine=sym,k=1,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.5,ktype=amli,kf=2,r1=1.05,r2=1.8"
-                            _want_stack = True
-                            if _amg_lag == 0 and _case_app(a.case) in TRANSIENT + VOF:
-                                _amg_lag, _amg_lag_warm = 20, 1
-                        elif a.tabstream and len(s.mesh.C) <= 2_000_000:
-                            _spec = "agg=3,fine=sym,k=1,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.9,g=2,gf=2"
-                            _want_stack = True
-                            if a.amg_chunk is None:
-                                import ttfluid.resident.sa
-                                ttfluid.resident.sa.CHUNK = 3
-                            if _amg_lag == 0:
-                                if _case_app(a.case) in ("icoFoam", "pisoFoam", "pimpleFoam"):
-                                    _amg_lag, _amg_lag_warm = 15, 0
-                                else:
-                                    _amg_lag, _amg_lag_warm = 4, 2
-                        elif len(s.mesh.C) <= 2_000_000:
-                            _spec = "agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.65,g=2,gf=2"
-                            _want_stack = True
-                        else:
-                            _spec = "agg=4,fine=add,l1=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.55"
+                        _spec, _want_stack, _amg_lag, _amg_lag_warm, _chunk = auto_amg_shape(
+                            _case_app(a.case), _is_2d, a.tabstream, len(s.mesh.C), _amg_lag, _amg_lag_warm, a.amg_chunk)
+                        if _chunk is not None:
+                            import ttfluid.resident.sa
+                            ttfluid.resident.sa.CHUNK = _chunk
                         if _want_stack and not _amg_stack:
                             _amg_stack = True
                             if _auto_jointred:
@@ -626,7 +599,8 @@ else:
                            forces=a.forces and [a.forces.rsplit(":", 1)[-1], ":" in a.forces and lcache.tree_digest(a.forces.rsplit(":", 1)[0])],
                            owner=a.owner and lcache.tree_digest(a.owner), env={k: v for k, v in os.environ.items() if k.startswith(("CFD_AMG", "WM_PROJECT"))},
                            source=lcache.source_digest(["ttfluid.solver", "ttfluid.resident.trace", "ttfluid.resident.program", "ttfluid.resident.krylov",
-                                                        "ttfluid.resident.sa", "ttfluid.resident.amg", "ttfluid.resident.synth"]),
+                                                        "ttfluid.resident.sa", "ttfluid.resident.amg", "ttfluid.resident.synth",
+                                                        "ttfluid.device.amg_auto"]),
                            rcb=a.amg and lcache.source_digest(["ttfluid.resident.machine"]))   # --amg aggregates on the cores' partition
             CACHE = lcache.Cache(a.cache, a.min_free_gb, omit=a.cache_omit.split(","), keep_gb=a.cache_keep_gb)
             # the sizes this exact line came to before: a refusal that took the whole lowering to reach is raised here instead

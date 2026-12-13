@@ -31,10 +31,10 @@ def test_cli_sram_cse4_and_run_mesh_2d_steady_wcycle():
     """Wave-19 cli.py SRAM profile uses --cse 4 and run_mesh.py selects 2D steady-state W-cycle + amg_stack."""
     cli = (ROOT / "ttfluid" / "cli.py").read_text(encoding="utf-8")
     assert "\"--cse\", \"4\"" in cli
-    rm = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text(encoding="utf-8")
-    assert "_is_steady_2d" in rm
-    assert "TRANSIENT + VOF" in rm
-    assert "g=2,gf=2" in rm
+    from ttfluid.device.amg_auto import auto_amg_shape
+    spec, stack, *_ = auto_amg_shape("simpleFoam", True, False, 12_225)
+    assert stack and spec.startswith("part=chip,")
+    assert "g=2,gf=2" in auto_amg_shape("simpleFoam", False, False, 1_000_000)[0]
 
 
 def test_no_em_dashes_in_wave19_files():
