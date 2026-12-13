@@ -19,7 +19,7 @@ VSHAPE = dict(agg=4, fine="add", k=1, a=4.0, coarse="sym", ck=1, ca=4.0, kc=4, a
 
 
 def test_tabstream_dense_zero_n16_last_and_tabpin():
-    """tabstream.stream() exercises DENSE_Z/DENSE_ZF, last-tile n16_last trimming, and L1 pin_words,
+    """tabstream.stream() exercises DENSE_Z, last-tile n16_last trimming, and L1 pin_words,
     and passes full CPU replay verification (tabstream.check)."""
     sf = SimpleFoam(str(PITZ), backend="ell", dtype=np.float32, log=lambda *x: None)
     # 5 cores gives ~2445 cells/core (T=3 tiles, last tile ~397 active cells -> n16_last == 25 < 64).
@@ -51,11 +51,11 @@ def test_tabstream_dense_zero_n16_last_and_tabpin():
                 n16_last = (hw1 >> 16) & 0x7F
                 if 0 < n16_last < 64:
                     saw_trim = True
-                if hw1 & (tabstream.DENSE_Z | tabstream.DENSE_ZF):
+                if hw1 & tabstream.DENSE_Z:
                     saw_zero_lane = True
     assert saw_pinned, "expected at least one L1-pinned table (bit 31 set in L[q])"
     assert saw_trim, "expected at least one last-tile trimmed dense gather (0 < n16_last < 64)"
-    assert saw_zero_lane, "expected at least one DENSE_Z or DENSE_ZF dense gather"
+    assert saw_zero_lane, "expected at least one DENSE_Z dense gather"
     # Full bit-exact CPU replay of streamed + pinned tables vs raw Machine gather tables.
     tabstream.check(E, S, tab=E.tab_cursor)
 

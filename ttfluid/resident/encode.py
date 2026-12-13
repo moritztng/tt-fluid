@@ -261,6 +261,21 @@ class Encoded:
         assert not (tab_stream and getattr(m, "hrun", False)), "hrun marks the L1 gather tables"
         assert not (tab_dense and (not tab_stream or WIDE)), "dense index tables: streamed, 16-bit lanes"
         twin = {}    # (map, shift) -> the dense twin's map id (tabstream.py dense), in order of first use
+        twin_w = {}  # (map, shift) -> tiles of the narrowest source register the twin reads (tabstream.zero_word)
+
+        vslot_end = {t: b0 + n0 for b0, n0 in getattr(m, "vslots", ()) for t in range(b0, b0 + n0)}
+
+        def use_twin(key, src):
+            # tiles the source owns past its base for the whole gather, where the dense zero word may go (vm_ncrisc
+            # dense_kick zeroes it and puts it back): its size, cut at the end of its L1 colour slot. A register
+            # overlaid on the one-tile pool (wplace 2) shares its tiles over time with one-tile registers; a zero word
+            # in a narrow overlay corrupts the cycle on device (cavity3D 1M), so only a full-width overlay keeps one.
+            # Anything else: one tile.
+            t = phys[src]
+            room = (min(m.size(src), vslot_end[t] - t) if t in vslot_end else
+                    m.T if src in getattr(m, "ovl", ()) and m.size(src) >= m.T else 1)
+            twin_w[key] = min(twin_w.get(key, m.T), room)
+            return twin.setdefault(key, len(m.maps.tab) + len(twin))
         assert tab_stream or not WIDE, "wide gather entries carry the lane within its tile: only the streamed walk"
         self.loop_pages = 1     # paged: the most code pages the ring holds at once (a tile loop's body, or an N_CODE's
         #   pages past compute's release point); the ring needs more than this
@@ -655,12 +670,12 @@ class Encoded:
                     if tab_dense and mid is not None:
                         if u[2] is not None and phys[u[2]] < DBASE and [x for x, _ in u[5]] == [u[2]]:
                             # window and residue from one L1 vector: this page reads the map's dense twin
-                            mid = twin.setdefault((mid, u[3]), len(m.maps.tab) + len(twin))
+                            mid = use_twin((mid, u[3]), u[2])
                         elif (getattr(m.prog, "amg", False) and u[2] is None
                               and (mid not in m.base or m.base[mid] is None)
                               and len(u[5]) == 1 and phys[u[5][0][0]] < DBASE):
                             # non-split (or zero-fill base) 1-part L1 gather to a DRAM destination (AMG)
-                            mid = twin.setdefault((mid, "zero" if mid in m.base else None), len(m.maps.tab) + len(twin))
+                            mid = use_twin((mid, "zero" if mid in m.base else None), u[5][0][0])
                     if u[4] is not None:
                         xs = [y for y, _ in u[5]]
                         self.gops.append(("page %d-part %s, window %s" % (len(xs), gsrc(xs), "none" if u[2] is None else
@@ -1069,11 +1084,11 @@ class Encoded:
                     if split:
                         # from one L1 vector both halves are one dense table: the op reads the twin and writes every
                         # lane of its tiles (the block's copy stays, overwritten)
-                        mid = twin.setdefault((mid, xb[1][-1][3]), len(m.maps.tab) + len(twin))
+                        mid = use_twin((mid, xb[1][-1][3]), ins[3][0][0])
                     elif getattr(m.prog, "amg", False) and (mid not in m.base or m.base[mid] is None):
                         # non-split (or zero-fill base) 1-part L1 gather (multigrid coarse SpMV, restrict, prolong):
                         # dense twin with default index 0; halo and zero sections overwrite non-local lanes after gather16
-                        mid = twin.setdefault((mid, "zero" if mid in m.base else None), len(m.maps.tab) + len(twin))
+                        mid = use_twin((mid, "zero" if mid in m.base else None), ins[3][0][0])
                 xs = [y for y, _ in ins[3]]
                 self.gops.append(("gather %d-part %s%s%s" % (len(xs), gsrc(xs), ", split" if split else "",
                                   ", mode %d" % ins[4] if len(ins) > 4 and ins[4] else ""), ins[2], mid if mid != ins[2] else None, len(xs), cur_ph[0]))
@@ -1188,7 +1203,7 @@ class Encoded:
         if tab_stream:      # residue tables in DRAM, a tile-offset index in L1 (tabstream.py)
             from . import tabstream as _ts
             self.tab_cursor, self.tab_halo_cursor = self.tab, self.tab_halo
-            dense_spec = [(o, sh, tab_dense, dense_ftm.get((o, sh), 0)) for o, sh in twin]
+            dense_spec = [(o, sh, tab_dense, dense_ftm.get((o, sh), 0), twin_w[(o, sh)]) for o, sh in twin]
             if _ts.RUNSTATS is not None:
                 S = _ts.stream(self, sort=tab_sort, dense=dense_spec, brk=tab_break,
                                workers=max(8, self.workers), pin_words=tab_pin)
@@ -1224,22 +1239,23 @@ class Encoded:
             xm = (1 << xs) - 1
             DENSE = _ts.DENSE
             DENSE_Z = _ts.DENSE_Z
-            DENSE_ZF = _ts.DENSE_ZF
+            DENSE_ZT = _ts.DENSE_ZT
             WIDE_U16 = _ts.WIDE_U16
             TSB_BYTES = _ts.TSB_BYTES
             _aligned_tile_bytes = _ts._aligned_tile_bytes
             dense_index = _ts.dense_index
             n_maps = len(nparts)
             nplans = len(m.maps.plans)
-            _sp_cnt = {nm_: np.bincount(own_, minlength=m.P) for nm_, own_ in m.lay.owner.items()} if dense else None
+            _sp_cnt = _ts.lane_extent(m.lay, m.P) if dense else None
             _map_dsp = [m.maps.maps[orig_][0].name for orig_ in range(nm)] if dense else None
+            _map_ssp = [m.maps.maps[orig_][1][0][0].name for orig_ in range(nm)] if dense else None
             tile_edges = [np.arange(t + 1, dtype=np.int64) * 1024 for t in range(T + 1)]
             tab_all = self.tab
             tab_halo_all = self.tab_halo
             halo_dir_all = self.halo_dir
             tab_len_all = self.tab_len
             cores_all = self.cores
-            dense_meta = [(de[0], de[1], de[2], de[3] if len(de) > 3 else 0) for de in dense]
+            dense_meta = [(de[0], de[1], de[2], de[3] if len(de) > 3 else 0, de[4] if len(de) > 4 else T) for de in dense]
 
             def _half_u32(arr):
                 a = np.asarray(arr, np.uint32)
@@ -1288,9 +1304,9 @@ class Encoded:
                 sorted_l_cache = {} if sort else None
                 for mid in range(n_maps):
                     if mid < nm:
-                        orig, dsh, dmin, ftm = mid, 0, 0, 0
+                        orig, dsh, dmin, ftm, zw = mid, 0, 0, 0, T
                     else:
-                        orig, dsh, dmin, ftm = dense_meta[mid - nm]
+                        orig, dsh, dmin, ftm, zw = dense_meta[mid - nm]
                     npt = nparts[mid]
                     q0 = int(tab[1 + orig])
                     if npt == 1:
@@ -1371,11 +1387,9 @@ class Encoded:
                             secs_eff = (secs[0], secs[1], ("z", np.flatnonzero(~occ).astype(np.uint32)))
                         if dsh in (None, "zero") and len(secs_eff[2][1]) > 0:
                             mx_src = int((l_ent0 & xm).max()) if len(l_ent0) else -1
-                            if mx_src < 1023:
-                                dz, dz_idx = True, 1023
-                                secs_eff = (secs_eff[0], secs_eff[1], ("z", np.zeros(0, np.uint32)))
-                            elif T > 1 and mx_src < T * 1024 - 1:
-                                dz, dz_idx = True, T * 1024 - 1
+                            z = _ts.zero_word(mx_src, zw, int(_sp_cnt[_map_ssp[orig]][int(cores_all[i])]))
+                            if z is not None:
+                                dz, dz_idx = True, z
                                 secs_eff = (secs_eff[0], secs_eff[1], ("z", np.zeros(0, np.uint32)))
                         gcore = int(cores_all[i])
                         nc_dst = int(_sp_cnt[_map_dsp[orig]][gcore])
@@ -1537,7 +1551,7 @@ class Encoded:
                     wide_u16 = wide and H[-1] < (1 << 16)
                     w1 = (hmask
                           | (DENSE if dn else 0)
-                          | ((DENSE_Z | (DENSE_ZF if dz_idx > 1023 else 0)) if (dn and dz) else 0)
+                          | ((DENSE_Z | (dz_idx >> 10) << DENSE_ZT) if (dn and dz) else 0)
                           | (WIDE_U16 if wide_u16 else 0)
                           | ((n16_last if dn else 64) << 16))
                     L_words.append(base)
