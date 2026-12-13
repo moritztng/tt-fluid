@@ -1112,6 +1112,15 @@ if IMG is not None and not a.l1_check:
     ahead = dict(consts=image_dev.Ahead(staged["consts"]), state=early.submit(with_state))
     early.shutdown(wait=False)
 stamp("host tables built")
+
+
+def _open_writer():   # the host solver --write fills with the device's state; one writes every copy of --pack
+    # with a reference height the writer fits the same one: apply_state turns the device's p_rgh back by it
+    return SimpleFoam(a.case, backend="ell", dtype=np.float64, log=lambda *x: None, ell_order=ELL_ORDER, **H_REF)
+
+
+# the writer reads and sets up the case on a thread of its own, behind the upload, the kernel build and the run
+_WRITER = ThreadPoolExecutor(1).submit(_open_writer) if a.write and a.what == "case" else None
 from ttfluid.device import fast_ttnn  # noqa: E402
 ttnn = fast_ttnn.load()
 
@@ -1809,7 +1818,6 @@ def mesh_np(h, dt):   # a multi-device HOST tensor back in block order (from_dev
     return x.reshape(K, -1, *x.shape[1:])[list(place)].reshape(x.shape)
 
 
-_WRITER = []
 
 
 def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, home=None):
@@ -1903,16 +1911,12 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
     if a.write and a.what == "case" and not res["abort"]["cores"]:
         import shutil
         from ttfluid.resident.program import apply_state
-        from ttfluid.solver.pimple import open_case as SimpleFoam
         out = Path(a.write + (tag if a.pack > 1 else ""))
         if not out.exists():
             out.mkdir(parents=True)
             for d in ("0", "constant", "system"):
                 shutil.copytree(Path(a.case) / d, out / d)
-        if not _WRITER:   # one host solver writes every copy of --pack: apply_state replaces all it writes
-            # with a reference height the writer fits the same one: apply_state turns the device's p_rgh back by it
-            _WRITER.append(SimpleFoam(a.case, backend="ell", dtype=np.float64, log=lambda *x: None, ell_order=ELL_ORDER, **H_REF))
-        s2 = _WRITER[0]
+        s2 = _WRITER.result()   # apply_state replaces all it writes, so every --pack copy shares it
         apply_state(s2, {kk: np.asarray(v, np.float64) for kk, v in dev_state.items()}, nrow)
         s2.write(out)
         res["written"] = f"{out}/{nrow}"

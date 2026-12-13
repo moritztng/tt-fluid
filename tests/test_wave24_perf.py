@@ -41,10 +41,34 @@ def test_amg_pair_key_unique_matches_row_unique():
     assert "I[off_pair].astype(np.int64) * nc + J[off_pair]" in src
 
 
+def test_field_format_matches_per_value_format():
+    """The one-shot %-format of a nonuniform list gives the per-value f"{x:.10g}" text, byte for byte."""
+    from ttfluid.solver.foamio import _fmt_value
+    rng = np.random.default_rng(24)
+    sc = np.r_[rng.standard_normal(5000) * 10.0 ** rng.integers(-30, 30, 5000),
+               0.0, -0.0, np.nan, np.inf, -np.inf, 5e-324, 1.7976931348623157e308, 0.1]
+    ve = rng.standard_normal((3000, 3)) * 1e-7
+    ve[0] = [-0.0, np.nan, 1e300]
+    for v, w in ((sc, 1), (ve, 3), (np.zeros(0), 1), (np.zeros((0, 3)), 3), (sc[:1], 1), (ve[:1], 3)):
+        tname = {1: "scalar", 3: "vector"}[w]
+        rows = [f"{x:.10g}" for x in v] if w == 1 else ["(" + " ".join(f"{x:.10g}" for x in r) + ")" for r in v]
+        assert _fmt_value(v, w) == "\n".join([f"nonuniform List<{tname}> ", str(len(v)), "("] + rows + [")"])
+    assert _fmt_value(np.float64(2.5), 1) == "uniform 2.5"
+
+
+def test_writer_opens_behind_the_run():
+    """--write builds its host solver on a thread once the tables are built, and the report waits on it."""
+    src = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text(encoding="utf-8")
+    assert src.index('stamp("host tables built")') < src.index("_WRITER = ThreadPoolExecutor(1).submit(_open_writer)")
+    assert src.index("_WRITER = ThreadPoolExecutor(1)") < src.index("ttnn = fast_ttnn.load()")
+    assert "s2 = _WRITER.result()" in src and "_WRITER.append" not in src
+
+
 def test_no_em_dashes_in_wave24_files():
     for rel in [
         "ttfluid/resident/deadpass.py",
         "ttfluid/resident/amg.py",
+        "ttfluid/solver/foamio.py",
         "ttfluid/device/run_mesh.py",
         "tests/test_wave24_perf.py",
     ]:
