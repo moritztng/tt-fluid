@@ -74,8 +74,10 @@ SRAM = [
 ]
 # Lowering flags for large cases (> 50k cells/chip): DRAM table streaming + matched aggregation AMG (Stack-5 defaults).
 # The AMG cycle stays auto (ttfluid/device/amg_auto.py): a cycle tuned on one mesh class diverges on another.
+# No --phase: its markers split fused blocks, and on naca_1Mb they pushed the program over the kernel config buffer
+# and, with --order boxu and --reuse-gu 1, into a halo deadlock. Pass `-- --phase` to time the phases.
 DRAM_AMG = [
-    "--layout", "rcb", "--wplace", "3", "--tabstream", "--lsched", "--phase", "--sliced", "--fuse",
+    "--layout", "rcb", "--wplace", "3", "--tabstream", "--lsched", "--sliced", "--fuse",
     "--cse", "4", "--gbatch", "1", "--hlate", "1", "--tsort", "1",
     "--l1", "auto", "--lsplit", "1", "--span", "3", "--span-homes", "1",
     "--pseg", "4", "--dedup", "2", "--tdefer", "1", "--deadpass", "1", "--kfold", "1", "--gcache", "-1",
