@@ -651,7 +651,7 @@ else:
                         l1_vec=None if a.l1 in (None, "auto") else int(a.l1), fuse=a.fuse, redm=bool(a.redm), red2_joint=bool(a.red2_joint), sched=a.sched, hoist=bool(a.hoist),
                         joint_red=bool(a.jointred), fold1=bool(a.fold1), fusepart=bool(a.fusepart), gsplit=bool(a.gsplit), wplace=a.wplace,
                         bcast_run=bool(a.bcast), bgather=bool(a.bgather), bscal=bool(a.bscal), scratch_cap=a.cap, narrow=a.narrow,
-                        amg_vec=a.amg_vec, ptiles=a.ptiles, lsched=a.lsched, sliced=a.sliced, dedup=a.dedup, cse_ir=a.cse, hlate=bool(a.hlate), hre=a.hre, pseg=a.pseg, span=a.span, lsplit=a.lsplit, order=a.order, hpack=bool(a.hpack), gsmin=a.gsmin, gbatch=bool(a.gbatch), span_homes=bool(a.span_homes), tdefer=bool(a.tdefer), kfold=bool(a.kfold), deadpass=bool(a.deadpass), deadpass_broken=a.deadpass_broken, workers=a.workers, owner=_own)
+                        amg_vec=a.amg_vec, ptiles=a.ptiles, lsched=a.lsched, sliced=a.sliced, dedup=a.dedup, cse_ir=a.cse, hlate=bool(a.hlate), hre=a.hre, pseg=a.pseg, span=a.span, lsplit=a.lsplit, order=a.order, hpack=bool(a.hpack), gsmin=a.gsmin, gbatch=bool(a.gbatch), span_homes=bool(a.span_homes), tdefer=bool(a.tdefer), kfold=bool(a.kfold), deadpass=bool(a.deadpass), deadpass_broken=a.deadpass_broken, workers=a.workers, owner=_own, zero_tiles=bool(a.tabstream and a.tabdense))
         if (a.images or a.preflight) and not (a.save or a.mcache):
             del mesh
             import gc

@@ -260,22 +260,29 @@ class Encoded:
         self.cores = np.arange(m.P) if cores is None else np.asarray(cores)
         assert not (tab_stream and getattr(m, "hrun", False)), "hrun marks the L1 gather tables"
         assert not (tab_dense and (not tab_stream or WIDE)), "dense index tables: streamed, 16-bit lanes"
-        twin = {}    # (map, shift) -> the dense twin's map id (tabstream.py dense), in order of first use
-        twin_w = {}  # (map, shift) -> tiles of the narrowest source register the twin reads (tabstream.zero_word)
+        twin = {}    # (map, shift, zero room) -> the dense twin's map id (tabstream.py dense), in order of first use
 
         vslot_end = {t: b0 + n0 for b0, n0 in getattr(m, "vslots", ()) for t in range(b0, b0 + n0)}
 
         def use_twin(key, src):
-            # tiles the source owns past its base for the whole gather, where the dense zero word may go (vm_ncrisc
-            # dense_kick zeroes it and puts it back): its size, cut at the end of its L1 colour slot. A register
-            # overlaid on the one-tile pool (wplace 2) shares its tiles over time with one-tile registers; a zero word
-            # in a narrow overlay corrupts the cycle on device (cavity3D 1M), so only a full-width overlay keeps one.
-            # Anything else: one tile.
-            t = phys[src]
-            room = (min(m.size(src), vslot_end[t] - t) if t in vslot_end else
-                    m.T if src in getattr(m, "ovl", ()) and m.size(src) >= m.T else 1)
-            twin_w[key] = min(twin_w.get(key, m.T), room)
-            return twin.setdefault(key, len(m.maps.tab) + len(twin))
+            # A zero-fill twin points its empty lanes at one word of its source register that vm_ncrisc dense_kick
+            # zeroes for the gather and puts back after (tabstream.zero_word), so the word must lie in tiles the source
+            # owns for the whole gather: its size, cut at the end of its L1 colour slot. A register overlaid on the
+            # one-tile pool (wplace 2) shares its tiles over time with one-tile registers; a zero word in a narrow
+            # overlay corrupts the cycle on device (cavity3D 1M), so only a full-width overlay keeps one. Anything
+            # The table is shared by every gather of its key, so the room is part of the key: a wide
+            # source keeps its zero word when a narrow register reads the same map.
+            # else one tile, or a zero tile (Machine.ztiles) up to 63 tiles past the source: always zero, so the zero
+            # and restore change nothing.
+            room = m.T
+            if key[1] in (None, "zero"):
+                t = phys[src]
+                room = (min(m.size(src), vslot_end[t] - t) if t in vslot_end else
+                        m.T if src in getattr(m, "ovl", ()) and m.size(src) >= m.T else 1)
+                if room == 1:
+                    w = min(m.size(src), m.T)
+                    room = next((z - t + 1 for z in getattr(m, "ztiles", ()) if t + w <= z <= t + 63), 1)
+            return twin.setdefault(key + (room,), len(m.maps.tab) + len(twin))
         assert tab_stream or not WIDE, "wide gather entries carry the lane within its tile: only the streamed walk"
         self.loop_pages = 1     # paged: the most code pages the ring holds at once (a tile loop's body, or an N_CODE's
         #   pages past compute's release point); the ring needs more than this
@@ -1203,7 +1210,7 @@ class Encoded:
         if tab_stream:      # residue tables in DRAM, a tile-offset index in L1 (tabstream.py)
             from . import tabstream as _ts
             self.tab_cursor, self.tab_halo_cursor = self.tab, self.tab_halo
-            dense_spec = [(o, sh, tab_dense, dense_ftm.get((o, sh), 0), twin_w[(o, sh)]) for o, sh in twin]
+            dense_spec = [(o, sh, tab_dense, dense_ftm.get((o, sh), 0), zw) for o, sh, zw in twin]
             if _ts.RUNSTATS is not None:
                 S = _ts.stream(self, sort=tab_sort, dense=dense_spec, brk=tab_break,
                                workers=max(8, self.workers), pin_words=tab_pin)
