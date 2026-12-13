@@ -22,11 +22,10 @@ def test_run_mesh_wave22_bh_defaults_and_matched_amg_lag():
     assert 'ap.add_argument("--hpack", type=int, default=None' in rm
     assert "a.hoist = 1 if _bh_ts else 0" in rm
     assert 'a.hpack = 1 if (_bh_auto and not a.wide and a.sliced and a.layout == "rcb" and a.order != "box") else 0' in rm
-    assert "part=chip,mc=200,agg=4,fine=sym,k=2,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.4" in rm
-    assert "if _amg_lag == 0 and _case_app(a.case) in TRANSIENT + VOF:" in rm
-    assert "_amg_lag, _amg_lag_warm = 20, 1" in rm
-    assert 'if _case_app(a.case) in ("icoFoam", "pisoFoam", "pimpleFoam"):' in rm
-    assert "_amg_lag, _amg_lag_warm = 15, 0" in rm
+    from ttfluid.device.amg_auto import auto_amg_shape
+    assert auto_amg_shape("interFoam", True, True, 1_000_000)[2:4] == (20, 1)
+    assert auto_amg_shape("interFoam", True, True, 1_000_000, amg_lag=3, amg_lag_warm=1)[2:4] == (3, 1)
+    assert auto_amg_shape("icoFoam", False, True, 1_000_000)[2:4] == (15, 0)
     assert '8 if a.arch in ("bh", "bh12") and a.tabstream and mm.ndram and not ttfluid.resident.encode.WIDE else 4' in rm
     assert '8 if a.arch in ("bh", "bh12") and a.tabstream and m.ndram and not ttfluid.resident.encode.WIDE else 4' in rm
 

@@ -73,6 +73,7 @@ SRAM = [
     "--lsched", "--phase", "--sliced", "--fuse", "--cse", "4", "--hlate", "1",
 ]
 # Lowering flags for large cases (> 50k cells/chip): DRAM table streaming + matched aggregation AMG (Stack-5 defaults).
+# The AMG cycle stays auto (ttfluid/device/amg_auto.py): a cycle tuned on one mesh class diverges on another.
 DRAM_AMG = [
     "--layout", "rcb", "--wplace", "3", "--tabstream", "--lsched", "--phase", "--sliced", "--fuse",
     "--cse", "4", "--gbatch", "1", "--hlate", "1", "--tsort", "1",
@@ -81,8 +82,7 @@ DRAM_AMG = [
     "--page", "32", "--nwin", "2560",
     "--order", "boxu", "--usolve", "jacobi1", "--ucad", "4", "--uomega", "1.0", "--tsolve", "mr",
     "--reuse-gu", "1",
-    "--amg", "--amg-kind", "matched", "--amg-stack", "--amg-chunk", "3",
-    "--amg-shape", "fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=20,w=1.5",
+    "--amg", "--amg-kind", "matched", "--amg-stack", "--amg-shape", "auto",
 ]
 P300_SUBSYSTEMS = {"0x0044", "0x0045", "0x0046"}
 # Blackhole Galaxy: a tray of 8 chips is a 4x2 ladder (0-1-2-3 over 4-5-6-7), and two adjacent trays (0..15, or 16..31)

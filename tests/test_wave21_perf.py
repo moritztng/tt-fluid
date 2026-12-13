@@ -8,15 +8,16 @@ def test_run_mesh_wave21_matched_amg_auto_shapes_and_lag():
     """Wave-21 run_mesh.py selects AMLI/agg3 matched AMG auto shapes and lag defaults cleanly."""
     rm = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text(encoding="utf-8")
     assert 'ap.add_argument("--amg-lag", type=int, default=0)' in rm
-    assert "if _is_steady_2d and not a.tabstream:" in rm
-    assert "_amg_lag, _amg_lag_warm = 2, 10" in rm
-    assert "a=6,coarse=sym,ck=1,ca=6,kc=4,ac=45,w=1.25,ktype=amli,kf=2,r1=1.19,r2=2.55" in rm
-    assert "_amg_lag, _amg_lag_warm = 4, 5" in rm
-    assert "a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.5,ktype=amli,kf=2,r1=1.05,r2=1.8" in rm
-    assert "elif a.tabstream and len(s.mesh.C) <= 2_000_000:" in rm
-    assert "agg=3,fine=sym,k=1,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.9,g=2,gf=2" in rm
-    assert "ttfluid.resident.sa.CHUNK = 3" in rm
-    assert "_amg_lag, _amg_lag_warm = 4, 2" in rm
+    from ttfluid.device.amg_auto import auto_amg_shape
+    assert auto_amg_shape("simpleFoam", True, False, 12_225)[2:4] == (2, 10)
+    spec, _, lag, warm, chunk = auto_amg_shape("rhoSimpleFoam", True, True, 1_024_000)
+    assert spec.endswith("a=6,coarse=sym,ck=1,ca=6,kc=4,ac=45,w=1.25,ktype=amli,kf=2,r1=1.19,r2=2.55")
+    assert (lag, warm, chunk) == (4, 5, None)
+    assert auto_amg_shape("pimpleFoam", True, True, 1_000_000)[0].endswith("ac=30,w=1.5,ktype=amli,kf=2,r1=1.05,r2=1.8")
+    spec, _, lag, warm, chunk = auto_amg_shape("simpleFoam", False, True, 1_000_000)
+    assert spec == "agg=3,fine=sym,k=1,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.9,g=2,gf=2"
+    assert (lag, warm, chunk) == (4, 2, 3)
+    assert auto_amg_shape("simpleFoam", False, True, 1_000_000, amg_chunk=0)[4] is None
 
 
 def test_no_em_dashes_in_wave21_files():
