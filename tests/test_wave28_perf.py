@@ -66,6 +66,14 @@ def test_zero_tiles_add_dense_zero_tables(encoded):
     assert tabstream.check(E, S, tab=E.tab_cursor)
 
 
+def test_no_zero_tiles_over_64_tiles():
+    """Over 64 tiles a vector the gather entries are wide and the dense tables go off after the Machine is built
+    (run_mesh): zero tiles there would only move registers (cavity3D 8M, T=72, aborted on chip)"""
+    sf = SimpleFoam(str(PITZ), backend="ell", dtype=np.float32, log=lambda *x: None)
+    m = Machine(build(sf, 1), sf.mesh, 6, layout="rcb", chip_cores=6, tiles=65, wplace=3, zero_tiles=True)
+    assert m.T == 65 and not m.ztiles
+
+
 def test_no_em_dashes_in_wave28_files():
     for rel in ("ttfluid/resident/encode.py", "ttfluid/resident/machine.py", "ttfluid/device/run_mesh.py",
                 "tests/test_wave28_perf.py"):

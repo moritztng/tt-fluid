@@ -4153,9 +4153,10 @@ class Machine:
                 cm[c] |= 1 << ri
             slot[r] = c
         nsmall = len(color_members.get(0, ()))
-        if self.zero_tiles:
+        if self.zero_tiles and self.T <= 64:
             # zero tiles for the dense gathers (encode.py use_twin): never written, at the top of the one-tile pool and
-            # every 63 tiles below it, so every pool tile has one within the 16-bit reach of a dense index
+            # every 63 tiles below it, so every pool tile has one within the 16-bit reach of a dense index. Over 64
+            # tiles a vector the gather entries are wide and run_mesh turns the dense tables off: no zero tiles
             nz = 1
             while nsmall + nz - 1 - 63 * (nz - 1) > 63:
                 nz += 1
