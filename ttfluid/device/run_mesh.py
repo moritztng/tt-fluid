@@ -226,7 +226,7 @@ ap.add_argument("--deadpass", type=int, default=None, help="1: bitwise-exact two
 ap.add_argument("--deadpass-broken", type=int, default=0, help="test arms of --deadpass, the result has to differ: 1 flips one live tile bit to dead on core 0; "
                 "2 drops the masked tail tile(s) of split cell_mask loops")
 ap.add_argument("--pseg", type=int, default=None, help="as run_vm.py: a split gather joins its fused run as one reader-patched page (Machine(pseg)); 3..5 need --tabstream (mesh has no trid); 5 applies inside Krylov loops only, leaving outer-body gathers open for --span 3. Default 0 keeps the built images unchanged")
-ap.add_argument("--os", type=int, default=None, help="1: BRISC built for size (#pragma GCC optimize Os), 2: NCRISC too, for a program over the kernel config buffer")
+ap.add_argument("--os", type=int, default=None, help="1: BRISC built for size (#pragma GCC optimize Os), 2: NCRISC too, for a program over the kernel config buffer. Unset: a program over the buffer is rebuilt at 1, then 2, on its own")
 ap.add_argument("--stock-sfpu", action="store_true", help="disable Blackhole fast SFPU ops (CFD_STOCK_SFPU), for A/B comparison")
 ap.add_argument("--sfpu-break", action="store_true", help=argparse.SUPPRESS)   # broken-arm test: zero fast SFPU tile fold (CFD_BREAK_SFPU)
 ap.add_argument("--prof", action="store_true", help="census build: per-op cycles of every interpreter (CFD_PROF), means over all K x 72 cores")
