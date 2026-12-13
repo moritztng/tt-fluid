@@ -148,6 +148,11 @@ All notable changes to this project are documented here. The format follows
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Fixed
+- `ttfluid run` on large 2D cases (the 1.024 M `naca_1Mb` rhoSimpleFoam case on one p300 chip) no longer goes NaN in
+  k and omega at the first iteration. The `dram-amg` profile now lets the lowering pick the pressure multigrid cycle
+  for the mesh instead of always using the one tuned for the 3D motorbike, and no longer builds in the `--phase`
+  timers. On the OpenFOAM tight-solve check (5 iterations, `docs/accuracy.md`) the chip run is within 0.31 % of
+  OpenFOAM v2412 fp64 on every field (bar 1 %, AICLK 1350 MHz).
 - `vm_ncrisc.cpp` skipped waiting on active halo slots when a core had `nh == 0` for a gather or stream map. When
   multi-plan halo slots alias the same `cb_halo` offset (`Machine.hoff`), an unawaited `B_HALO` could overwrite a
   subsequent slot sharing that offset, causing non-determinism on cross-core AMG levels (`part=chip`). All four
