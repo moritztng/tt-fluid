@@ -15,7 +15,17 @@ from pathlib import Path
 
 import numpy as np
 
-T_START = time.time()
+
+
+def _process_start():   # stamps count from the exec, not from here, so the interpreter and import cost shows (10 ms steps)
+    try:
+        start = int(open("/proc/self/stat").read().rsplit(")", 1)[1].split()[19]) / os.sysconf("SC_CLK_TCK")
+        return time.time() - (float(open("/proc/uptime").read().split()[0]) - start)
+    except (OSError, ValueError, IndexError):
+        return time.time()
+
+
+T_START = _process_start()
 
 
 def stamp(what):   # host step timestamps, seconds from process start: where a launch spends its wall clock
@@ -1974,7 +1984,9 @@ try:
         raise SystemExit(4)
     _exit_ok = True
 finally:   # a failed build or run must still release the mesh, or the interpreter hangs at exit
+    stamp("closing the mesh")
     ttnn.close_mesh_device(md)
+    stamp("mesh closed")
     if FAB:
         ttnn.set_fabric_config(ttnn.FabricConfig.DISABLED)
     try:
@@ -1983,6 +1995,7 @@ finally:   # a failed build or run must still release the mesh, or the interpret
     finally:
         _SAVER.shutdown(wait=True)
 if _exit_ok:
+    stamp("exit")
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(0)
