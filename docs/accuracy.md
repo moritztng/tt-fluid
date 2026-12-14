@@ -388,6 +388,7 @@ On one Blackhole chip (fp32):
 | control: the Smagorinsky and WALE device runs against OpenFOAM with k-omega SST | as above | 35.3 / 14.4 batch errors | fails, as it must |
 | pimpleFoam, HPC conicalDiffuser 3M LES (WALE, cubeRootVol, backward, filteredLinear3V 0.1, nutUSpaldingWallFunction), 2,928,128 cells, 4 Blackhole chips | 100 steps from developed state (t = 0.001 to 0.002 s) | dp 0.49 %, U L2 0.0008 %, p L2 0.57 %, nut L2 0.047 % | dp 1 %, U 1 %, p 2 % |
 | pimpleFoam, HPC conicalDiffuser 3M LES, 2,928,128 cells, 1 Blackhole chip (`part=chip`, `agg=2`, `mc=16000`) | 100 steps from developed state (t = 0.001 to 0.002 s) | dp 0.71 %, U L2 0.31 %, p L2 0.98 %, nut L2 0.51 % | dp 1 %, U 1 %, p 2 % |
+| the same case through the default `ttfluid run` profile, 1 Blackhole chip (BiCGStab momentum solve, picked automatically for wall-resolved 3D PISO/PIMPLE meshes) | as above, 306.3 s per 100 steps at AICLK 1350 MHz, 2 runs bit-identical | dp 0.98 %, U L2 0.021 %, p L2 1.07 %, nut L2 0.056 % | dp 1 %, U 1 %, p 2 % |
 | control: same 3M case with upwind velocity convection (4 chips / 1 chip) | as above | U L2 1.30 % / 1.35 %, nut L2 40.86 % / 40.82 % | fails, as it must |
 
 The pitzDaily bar is five times what OpenFOAM itself moves between solver tolerances of 1e-13 and the case's 1e-6 to
