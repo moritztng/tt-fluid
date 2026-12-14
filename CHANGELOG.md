@@ -158,6 +158,12 @@ All notable changes to this project are documented here. The format follows
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Fixed
+- Steady SA, k-epsilon and k-omega SST cases now stop by residualControl on the device the way OpenFOAM does. A
+  `smoothSolver` entry in a steady case on one chip runs as the damped Jacobi smoother (`--usolve jacobi3`, `--tsolve
+  jacobi`, weight 0.9) instead of BiCGStab, which plateaued above OpenFOAM's residuals: SA pitzDaily used to run to its
+  2000-iteration limit and now stops at 575 (OpenFOAM 522), and SST/k-epsilon pitzDaily no longer stop earlier than
+  OpenFOAM (394 and 291 against 381 and 281). Large DRAM cases and transient solvers keep their solvers
+  (`docs/accuracy.md` sections 2a and 2b).
 - `ttfluid run` on large 2D cases (the 1.024 M `naca_1Mb` rhoSimpleFoam case on one p300 chip) no longer goes NaN in
   k and omega at the first iteration. The `dram-amg` profile now lets the lowering pick the pressure multigrid cycle
   for the mesh instead of always using the one tuned for the 3D motorbike, and no longer builds in the `--phase`
