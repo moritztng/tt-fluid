@@ -66,3 +66,69 @@ def test_every_program_site_is_guarded():
     assert image_dev.count("ttnn.generic_op(") == 1 and "program_cache_for(ttnn, md, source" in image_dev
     assert run_mesh.count("ttnn.slice(") == 1 and 'program_cache_for(ttnn, md, "slice"' in run_mesh
     assert "forget_programs(md)\n    ttnn.close_mesh_device(md)" in run_mesh
+
+
+# ---- the lowering cache of `ttfluid run` (ttfluid/lower/run_cache.py) ----
+import os
+import shutil
+import subprocess
+import sys
+
+from ttfluid.lower import run_cache
+
+RUNNER = ["case", "100", "--case", "CASE", "--arch", "bh", "--mesh", "1,1", "--out", "a.jsonl", "--runs", "1", "--layout", "rcb",
+          "--tabstream", "--noemu", "--write", "/tmp/out"]
+
+
+def _case(tmp_path):
+    c = tmp_path / "pitz"
+    shutil.copytree(ROOT / "cases" / "pitzDaily", c)
+    return c
+
+
+def test_key_is_the_lowering_not_the_run(tmp_path):
+    c = _case(tmp_path)
+    k = run_cache.key(c, RUNNER)
+    other_run = [x.replace("100", "300").replace("a.jsonl", "b.jsonl").replace("/tmp/out", "/tmp/o2") for x in RUNNER]
+    assert run_cache.key(c, other_run) == k   # iterations, result file and write directory are the run's own
+    assert run_cache.key(c, RUNNER + ["--pseg", "3"]) != k   # a lowering flag
+    fvs = c / "system" / "fvSolution"
+    fvs.write_text(fvs.read_text().replace("1e-06", "1e-07", 1))
+    assert run_cache.key(c, RUNNER) != k     # a dictionary
+    k2 = run_cache.key(c, RUNNER)
+    os.environ["CFD_WAVE35_TEST"] = "1"
+    try:
+        assert run_cache.key(c, RUNNER) != k2   # a CFD_ environment variable
+    finally:
+        del os.environ["CFD_WAVE35_TEST"]
+
+
+def test_store_hit_and_prune(tmp_path):
+    c = _case(tmp_path)
+    rc = run_cache.RunCache(tmp_path / "cache", keep_gb=1e-6)
+    e = rc.entry(c, RUNNER)
+    assert not e.hit and not e.store()   # nothing lowered: nothing kept
+    e.tmp.mkdir()
+    (e.tmp / "digests.json").write_text("{}")
+    (e.tmp / "x").write_bytes(b"0" * 4000)
+    assert e.store() and rc.entry(c, RUNNER).hit
+    e2 = rc.entry(c, RUNNER + ["--pseg", "3"])
+    e2.tmp.mkdir()
+    (e2.tmp / "digests.json").write_text("{}")
+    assert e2.store()
+    assert not e.path.exists() and e2.path.exists()   # over keep_gb the older entry goes, never the one just stored
+
+
+def _images(d, seed):
+    # pitzDaily on two Blackhole chips of four cores each (tests/test_lower_cache.py): streamed tables, DRAM homes, halos
+    flags = ("--arch bh --mesh 1,2 --cores 4 --layout rcb --strips --wplace 2 --gw 1 --nsh 1 --page 16 --nwin 8192 --tabstream --tsort 1 "
+             "--lsched --phase --sliced --fuse --cse 1 --hlate 1 --l1 1 --tabpin 0 --min-free-gb 1").split()
+    r = subprocess.run([sys.executable, "-m", "ttfluid.device.run_mesh", "case", "20", *flags, "--case", str(ROOT / "cases" / "pitzDaily"),
+                        "--images", str(d)], cwd=ROOT, env=dict(os.environ, PYTHONHASHSEED=str(seed)), capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    return (d / "digests.json").read_text()
+
+
+def test_images_do_not_depend_on_the_hash_seed(tmp_path):
+    """Why the key leaves PYTHONHASHSEED out: two seeds lower to the same images."""
+    assert _images(tmp_path / "s1", 1) == _images(tmp_path / "s2", 2)
