@@ -51,18 +51,20 @@ The two partitions give different numbers: after 3 pitzDaily iterations the 1-ch
 
 The comparison that matters is the converged answer. OpenFOAM v2412 (simpleFoam, kOmegaSST, fp64) stops pitzDaily by
 residualControl at iteration 381. `ttfluid run cases/pitzDaily -n 1000 --no-check --write DIR` on the same case stops
-at iteration 355 on one p300 chip and at 400 on two (AICLK 1350 MHz); the emulator stops at 371. Differences of the
-converged cell fields to OpenFOAM, relative to the field's largest value:
+at iteration 394 on one p300 chip (AICLK 1350 MHz), and the emulator stops at 394 too. Differences of the cell fields
+to OpenFOAM, relative to the field's largest value:
 
-| run | U max / rms | p max / rms | k rms | omega rms | nut rms |
-|---|---|---|---|---|---|
-| device, 1 chip (355 its) | 0.40 % / 0.03 % | 0.76 % / 0.37 % | 0.09 % | 0.11 % | 0.18 % |
-| device, 2 chips (400 its) | 0.46 % / 0.05 % | 1.6 % / 0.90 % | 0.16 % | 0.11 % | 0.26 % |
-| emulator (371 its) | 0.71 % / 0.09 % | 3.1 % / 1.7 % | 0.24 % | 0.03 % | 0.39 % |
+| run | U max / rms | p max / rms | k rms | omega rms | nut rms | pressure drop | reattachment |
+|---|---|---|---|---|---|---|---|
+| device at its stop (394 its) vs OpenFOAM at its stop (381) | 0.63 % / 0.08 % | 2.4 % / 1.3 % | 0.21 % | 0.05 % | 0.36 % | +2.9 % | +0.12 % |
+| OpenFOAM at its stop (381) vs OpenFOAM at 2000 its | 0.45 % / 0.06 % | 2.2 % / 1.3 % | 0.19 % | 0.06 % | 0.29 % | -2.5 % | -0.63 % |
+| device vs OpenFOAM, both 2000 its without residualControl | 0.20 % / 0.005 % | 0.07 % / 0.03 % | 0.02 % | 0.09 % | 0.15 % | +0.07 % | +0.01 % |
 
-The largest single-cell omega and nut differences (up to 10 % and 9 %) sit in the few near-wall cells where omega is
-largest; their rms is the column above. All three runs stop at a residual level of 1e-3, so differences of this size
-are what the convergence criterion leaves open, not what the arithmetic adds.
+The stop itself leaves a few percent open: OpenFOAM's own stop state is 2.5 % from its converged pressure drop, and the
+device stops on the other side of the converged answer (+0.33 %), so the two stop states differ by more than either
+differs from convergence. Run to convergence, the device and OpenFOAM agree to 0.07 % in pressure drop. The largest
+single-cell omega and nut differences sit in the few near-wall cells where omega is largest; their rms is the column
+above.
 
 ## 2b. The other turbulence models
 
