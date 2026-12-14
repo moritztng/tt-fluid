@@ -50,3 +50,16 @@ def test_chip_wide_amg_turns_the_hoist_default_off():
     assert 'if _auto_hoist and saved["hoist"] != a.hoist:' in rm
     assert rm.index('a.hoist = LOWER["hoist"] = 0') < rm.index("prog = build(s, a.n, phase=2 if a.phase_levels")
     assert "part=chip" in CHIP_WIDE_3D
+
+
+def test_chip_wide_amg_turns_the_tabdense_default_off():
+    """BH --tabdense 250 (the tabstream default) under a part=chip AMG shape leaves p at its start state on the device
+    (cd3m_les: p moves 0.12 from 0/ in 10 steps vs 7.7 with --tabdense 0). The default goes off for those shapes before
+    the build, an explicit --tabdense is kept, and a --load adopts the lowering's choice."""
+    from pathlib import Path
+    rm = (Path(__file__).resolve().parent.parent / "ttfluid" / "device" / "run_mesh.py").read_text(encoding="utf-8")
+    assert "_auto_tabdense = a.tabdense is None and not a.from_images" in rm
+    off = 'if _auto_tabdense and a.tabdense and (_vshape or {}).get("part") == "chip":'
+    assert off in rm and rm.index(off) < rm.index("prog = build(s, a.n, phase=2 if a.phase_levels")
+    assert rm.index("_auto_tabdense = a.tabdense is None") < rm.index('LOWER["tabdense"] = a.tabdense') < rm.index(off)
+    assert 'if _auto_tabdense and "tabdense" in LOWER and not saved.get("tabdense"):' in rm
