@@ -418,10 +418,34 @@ def _build_parser(json_mode=False):
         p.add_argument("--resume", action="store_true", help="skip compute if a matching completed .ttfluid_receipt.json already exists")
         if name == "run":
             p.add_argument("--no-check", action="store_true", help="skip the CPU emulator reference")
+            p.add_argument("--cache", default=os.environ.get("TTFLUID_CACHE", "~/.cache/tt-fluid"), metavar="DIR",
+                           help="with --no-check: keep the lowered program here, so a run of the same case, dictionaries "
+                                "and flags starts on the device without lowering again (env TTFLUID_CACHE)")
+            p.add_argument("--no-cache", action="store_true", help="lower in memory and keep nothing")
         else:
             p.add_argument("--preflight", action="store_true", help="run fast zero-compute case validation instead of the CPU emulator")
 
     return ap
+
+
+CACHE_FLOOR_GB = 20   # a lowering is not kept when its images would leave the cache's disk under this
+CACHE_KEEP_GB = 20    # the cache drops its least recently used programs beyond this
+
+
+def _cache_entry(a, case, runner):
+    """The lowering cache's entry for this run, or None: the cache is off, the run checks against the emulator (which
+    reads the lowering itself), or the flags already name where the program comes from."""
+    if a.cmd != "run" or not getattr(a, "no_check", False) or getattr(a, "no_cache", False) or not getattr(a, "cache", ""):
+        return None
+    if any(f in runner for f in ("--from-images", "--images", "--load", "--save", "--mcache", "--preflight", "--plan", "--ref", "--emuonly")):
+        return None
+    from ttfluid.lower.run_cache import RunCache
+    try:
+        rc = RunCache(a.cache, CACHE_KEEP_GB)
+        e = rc.entry(case, runner)
+    except OSError:
+        return None
+    return e if e.hit or shutil.disk_usage(rc.root).free > CACHE_FLOOR_GB * 1e9 else None
 
 
 def _receipt_dir_for(a, case):
@@ -742,7 +766,14 @@ def _handle_run_or_check(a, extra, ap, is_json):
             _mesh_descriptor(a.chips)
         os.environ.setdefault("TT_VISIBLE_DEVICES", ",".join(str(i) for i in range(a.chips)))
 
-    sys.argv = ["ttfluid.device.run_mesh", *plan["runner_flags"]]
+    runner = list(plan["runner_flags"])
+    entry = _cache_entry(a, case, runner)
+    if entry is None:
+        passes = [runner]
+    elif entry.hit:
+        passes = [runner + ["--from-images", str(entry.path)]]
+    else:   # lower once into the cache, then run from it
+        passes = [runner + ["--images", str(entry.tmp), "--min-free-gb", str(CACHE_FLOOR_GB)], None]
 
     if not is_json:
         print(format_run_header(plan), flush=True)
@@ -778,16 +809,28 @@ def _handle_run_or_check(a, extra, ap, is_json):
     _saved_vals = [(mod, k, getattr(mod, k)) for mod, keys in _saved_globals for k in keys]
 
     with contextlib.redirect_stdout(stdout_tee), contextlib.redirect_stderr(stderr_tee):
-        try:
-            runpy.run_module("ttfluid.device.run_mesh", run_name="__main__")
-        except SystemExit as exc:
-            raised_exit = True
-            raw_rc = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
-        except Exception as exc:
-            exc_caught = exc
-        finally:
-            for mod, k, v in _saved_vals:
-                setattr(mod, k, v)
+        for argv in passes:
+            if argv is None:   # the lowering pass is done: run from the images it kept, or lower in memory without them
+                lowered = not (exc_caught or raw_rc) and entry.store()
+                entry.discard()
+                print("lowering cache: %s" % ("stored %s" % entry.path if lowered else "not stored, lowering in memory"), flush=True)
+                argv = runner + ["--from-images", str(entry.path)] if lowered else runner
+                raised_exit, raw_rc, exc_caught = False, 0, None
+                import gc
+                gc.collect()
+            elif entry is not None and entry.hit:
+                print("lowering cache: hit %s" % entry.path, flush=True)
+            sys.argv = ["ttfluid.device.run_mesh", *argv]
+            try:
+                runpy.run_module("ttfluid.device.run_mesh", run_name="__main__")
+            except SystemExit as exc:
+                raised_exit = True
+                raw_rc = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+            except Exception as exc:
+                exc_caught = exc
+            finally:
+                for mod, k, v in _saved_vals:
+                    setattr(mod, k, v)
     stdout_tee.flush()
     stderr_tee.flush()
 
