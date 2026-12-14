@@ -159,7 +159,7 @@ OpenFOAM fp64:
 | `simpleFoam` limited/non-orth, `diffuser3M` | 3.0 M | Cp within bar (pass) | **4.06x** (SPUMA k=24, provisional) | - | GPU Cp verified (-0.0009 % vs OF) |
 | `pimpleFoam` 3D LES WALE, `conicalDiffuser` | 3.0 M | dp 0.71 % (pass) | **2.25x** mixed / **2.35x** rated (SPUMA DP k=8) | - | 1 chip/case, n=3 each side |
 | `simpleFoam` MRF, porosity, cyclic | 6.4 k - 191 k | torque 3e-7, cyclic 1e-4 (pass) | - | - | small cases; CPU is cheaper at this size |
-| `interFoam` VOF, `damBreak` 1M / `DTCHull` | 1.0 M / 845 k | front 0.014 %, vol 0.0002 % (pass) | **1.53x** (`brae` k=12, `damBreak` 1M) | **4.24x** | provisional: GPU field grade pending; `DTCHull` resistance +8.6 % vs OF |
+| `interFoam` VOF, `damBreak` 1M / `DTCHull` | 1.0 M / 845 k | front 0.014 %, vol 0.0002 % (pass) | **1.53x** (`brae` k=12, `damBreak` 1M) | **4.24x** | provisional: GPU field grade pending; `DTCHull` resistance 8.6 % below OF |
 | `rhoSimpleFoam`, `aerofoilNACA0012` | 1.0 M | U 0.0007 %, T 0.006 % (pass) | **1.34x** dev / **0.96x** proc (`brae` k=12) | **5.81x** | provisional: GPU accuracy grade pending |
 | `buoyantSimpleFoam`, `buoyantCavity` + `buoyantPimpleFoam` | 1.0 M / 79 k | wall heat -0.065 % / -0.23 % (pass) | **6.93x** dev / **3.47x** proc (SPUMA DP k=12) | **2.92x** | measured, n=3 each side |
 | `SpalartAllmaras`, `SA-DDES`, `SST-DDES` | 12 k - 49 k | worst field 1.2e-4 (pass) | - | - | large 3D DDES GPU benchmark pending |
