@@ -1140,13 +1140,17 @@ deviations of OpenFOAM's own value over its last 1000 iterations where that is l
 | totalPressure | same | inlet pressure | 1.9e-4 | 1e-3 | pass |
 | outletInlet | same | inlet pressure | 8.9e-5 | 1.5e-4 | pass |
 | inletOutlet on k and omega, with inflow | same | inlet pressure | 1.7e-4 | 3.3e-4 | pass |
-| porous zone, DarcyForchheimer, axes turned 30 degrees | porous car | pressure drop | 2.2e-4 | 1e-4 | miss |
-| porous zone, fixedCoeff | porous car | pressure drop | 1.1e-4 | 1e-4 | miss |
-| fixedFluxPressure | porous car | pressure drop | 2.0e-4 | 1e-4 | miss |
+| porous zone, DarcyForchheimer, axes turned 30 degrees | porous car | pressure drop | 2.5e-4 | 1e-4 | miss |
+| porous zone, fixedCoeff | porous car | pressure drop | 1.6e-4 | 1e-4 | miss |
+| fixedFluxPressure | porous car | pressure drop | 2.6e-4 | 1e-4 | miss |
 
-The three misses are single precision, not the features: the float64 solver is 6.3e-5, 9.8e-6 and 5.6e-5 from OpenFOAM
-on the same cases, and the CPU solver in fp32 lands between -1.5e-5 and +2.7e-4 depending on the order of its
-rounding. Expect the pressure drop over a porous zone on the device to be good to about 2e-4.
+The three porous rows were measured on one chip at AICLK 1350 MHz. They miss because of single precision, not the
+features: the float64 solver passes on the same cases (6.3e-5, 9.8e-6 and 5.6e-5 from OpenFOAM), while the CPU solver
+in fp32 lands between -1.5e-5 and +2.7e-4 depending on the order of its rounding. Two subtractions lose the digits:
+the k and omega gradients in the SST cross-diffusion term, and the Rhie-Chow flux in the porous cells, where the
+resistance term is much larger than the net flux. Each needs roughly twice fp32's precision to reach 1e-4, so the
+device holds the pressure drop over a porous zone to about 2.5e-4. When a porous pressure drop must be within 1e-4,
+run that case with OpenFOAM or the float64 solver in `ttfluid.solver` (see [architecture](architecture.md)).
 
 Every row has an arm that fails: the device state after 20 or 200 iterations is between 0.4 % and 35 % off the same
 reference, and the tests break each feature once (a rotational pair without its rotation, MRF without the Coriolis
