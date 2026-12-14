@@ -574,7 +574,8 @@ else:
                     _mclass = (_app, _is_2d, _aniso)
                 if a.usolve == "auto":
                     a.usolve = LOWER["usolve"] = auto_usolve(*_mclass)
-                    ttfluid.resident.krylov.USOLVE = a.usolve
+                    from ttfluid.resident import krylov as _krylov   # trace() imports ttfluid.* below: no bare name here
+                    _krylov.USOLVE = a.usolve
                     print("--usolve %s: auto" % a.usolve, flush=True)
                 if a.what == "synth":
                     from ttfluid.resident.synth import synth
