@@ -125,6 +125,13 @@ All notable changes to this project are documented here. The format follows
   (7.6 s).
 
 ### Changed
+- HPC `pimpleFoam/LES/conicalDiffuser/3M` on one Blackhole chip now runs through the default `ttfluid run` profile:
+  `--usolve auto` picks BiCGStab for the momentum solve on wall-resolved 3D PISO/PIMPLE meshes (Jacobi everywhere
+  else, so other cases keep their programs), and `part=chip` AMG gets the chip-wide cycle with `--hoist` and
+  `--tabdense` off. 100 steps take 3.064 s/step at AICLK 1343 to 1350 MHz, 11.4 % faster than the commit behind the
+  earlier one-chip number on the same card (interleaved A/B), with dp 0.98 %, U L2 0.021 %, p L2 1.07 % against
+  OpenFOAM v2412 fp64 (pass). Restated per dollar against H100 SXM SPUMA v2512 DP: 2.54x mixed, 2.65x both rated
+  (was 2.25x / 2.35x).
 - icoFoam, pisoFoam and pimpleFoam keep the 1M pressure cycle above 2M cells. HPC cavity3D 8M on one Blackhole
   chip needs 10 PCG iterations a solve instead of 34 and 24.7 % less device time (7.79 s to 5.87 s for 15 steps),
   inside the OpenFOAM fp64 bar. The cavity3D per-dollar ratios against H100 SPUMA are restated from one chip.

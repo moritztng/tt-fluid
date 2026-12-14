@@ -157,7 +157,7 @@ OpenFOAM fp64:
 | `icoFoam`, `cavity3D` 1M / 8M | 1 M / 8 M | U 1.1e-4 / 1.0e-3, p 8.9e-4 / 7.3e-3 (pass) | **3.96x** / **3.09x** loop (SPUMA, one chip each) | **3.14x** / **6.03x** | provisional: GPU step-15 field grade pending; CPU column is the older, slower chip time |
 | `simpleFoam` `kEpsilon`, `HPC_motorbike Small` | 8.66 M | pitzDaily dp +0.015 % (pass) | **1.95x** (SPUMA k=8, projected) | - | projected from k=8 SPUMA ratio |
 | `simpleFoam` limited/non-orth, `diffuser3M` | 3.0 M | Cp within bar (pass) | **4.06x** (SPUMA k=24, provisional) | - | GPU Cp verified (-0.0009 % vs OF) |
-| `pimpleFoam` 3D LES WALE, `conicalDiffuser` | 3.0 M | dp 0.71 % (pass) | **2.25x** mixed / **2.35x** rated (SPUMA DP k=8) | - | 1 chip/case, n=3 each side |
+| `pimpleFoam` 3D LES WALE, `conicalDiffuser` | 3.0 M | dp 0.98 % (pass) | **2.54x** mixed / **2.65x** rated (SPUMA DP k=8) | - | 1 chip/case, default `ttfluid run` profile; chip time restated by a same-card A/B (0.886x) against the measured commit |
 | `simpleFoam` MRF, porosity, cyclic | 6.4 k - 191 k | torque 3e-7, cyclic 1e-4 (pass) | - | - | small cases; CPU is cheaper at this size |
 | `interFoam` VOF, `damBreak` 1M / `DTCHull` | 1.0 M / 845 k | front 0.014 %, vol 0.0002 % (pass) | **1.53x** (`brae` k=12, `damBreak` 1M) | **4.24x** | provisional: GPU field grade pending; `DTCHull` resistance 8.6 % below OF |
 | `rhoSimpleFoam`, `aerofoilNACA0012` | 1.0 M | U 0.0007 %, T 0.006 % (pass) | **1.34x** dev / **0.96x** proc (`brae` k=12) | **5.81x** | provisional: GPU accuracy grade pending |
