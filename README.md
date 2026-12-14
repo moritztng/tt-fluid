@@ -162,7 +162,8 @@ OpenFOAM fp64:
 | `interFoam` VOF, `damBreak` 1M / `DTCHull` | 1.0 M / 845 k | front 0.014 %, vol 0.0002 % (pass) | **1.53x** (`brae` k=12, `damBreak` 1M) | **4.24x** | provisional: GPU field grade pending; `DTCHull` resistance 8.6 % below OF |
 | `rhoSimpleFoam`, `aerofoilNACA0012` | 1.0 M | U 0.0007 %, T 0.006 % (pass) | **1.34x** dev / **0.96x** proc (`brae` k=12) | **5.81x** | provisional: GPU accuracy grade pending |
 | `buoyantSimpleFoam`, `buoyantCavity` + `buoyantPimpleFoam` | 1.0 M / 79 k | wall heat -0.065 % / -0.23 % (pass) | **6.93x** dev / **3.47x** proc (SPUMA DP k=12) | **2.92x** | measured, n=3 each side |
-| `SpalartAllmaras`, `SA-DDES`, `SST-DDES` | 12 k - 49 k | worst field 1.2e-4 (pass) | - | - | large 3D DDES GPU benchmark pending |
+| `SpalartAllmaras`, `SA-DDES`, `SST-DDES` | 12 k - 49 k | worst field 1.2e-4 (pass) | - | - | small cases |
+| `pimpleFoam` 3D `SA-DDES`, extruded pitzDaily | 1.0 M | nut 8.2e-5, p 2.3e-5 (pass) | **2.31x** dev / **0.90x** proc (SPUMA SPDP k=24) | - | 1 chip/case, 100 steps; process wall is 73 s of one-time lowering plus 56 s of solve |
 
 ## How it works
 
@@ -239,7 +240,7 @@ device emulator on one and two chips. CI runs on Python 3.10 and 3.12 with `ruff
 
 - Measure both boards of a QuietBox 2 running concurrently on the current program.
 - Close the first-iteration `kOmegaSST` gap on `pitzDaily`.
-- Broaden device coverage for remaining OpenFOAM boundary conditions and large 3D DDES benchmarks.
+- Broaden device coverage for remaining OpenFOAM boundary conditions.
 
 ## Repository layout
 
