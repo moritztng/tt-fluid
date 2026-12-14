@@ -305,7 +305,7 @@ if a.kfold is None:
 if a.deadpass is None:
     a.deadpass = 1 if _bh_ts else 0
 _auto_hoist = a.hoist is None   # a chip-wide (part=chip) AMG shape turns the default off again at the trace
-if _auto_hoist:
+if _auto_hoist and not a.from_images:   # a run from images takes the images' own (image_dev.setup)
     a.hoist = 1 if _bh_ts else 0
 if a.hpack is None:
     a.hpack = 1 if (_bh_auto and not a.wide and a.sliced and a.layout == "rcb" and a.order != "box") else 0
