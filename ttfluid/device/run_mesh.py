@@ -1134,6 +1134,7 @@ def _open_writer():   # the host solver --write fills with the device's state; o
 _WRITER = ThreadPoolExecutor(1).submit(_open_writer) if a.write and a.what == "case" else None
 from ttfluid.device import fast_ttnn  # noqa: E402
 ttnn = fast_ttnn.load()
+from ttfluid.device.fast_ttnn import forget_programs, program_cache_for  # noqa: E402
 
 umd = [int(x) for x in os.environ["TT_VISIBLE_DEVICES"].split(",")]
 assert len(umd) == K
@@ -1717,6 +1718,7 @@ def l1_check(io):
     """The kernel config buffer (binaries + runtime args + CB and semaphore config per core) is sized by metal when the
     program is enqueued, so the check enqueues it: limit 0 ends every kernel at entry, nothing runs."""
     try:
+        vm_program()
         ttnn.generic_op(io, mesh_program())
         ttnn.synchronize_device(md)
     except RuntimeError as e:
@@ -1736,6 +1738,10 @@ def launch(rr, io):
     print("run %d: program built, launching" % rr, flush=True)
 
 
+def vm_program():   # the solver's binaries are compiled from these defines (--os moves them on a config-buffer refusal)
+    program_cache_for(ttnn, md, "vm", tuple(map(tuple, defs)))
+
+
 def mesh_program():
     mpd = ttnn.MeshProgramDescriptor()
     for rc in cells:
@@ -1750,6 +1756,7 @@ def enqueue(io):
     code size only, never the arithmetic."""
     while True:
         try:
+            vm_program()
             return ttnn.generic_op(io, mesh_program())
         except RuntimeError as e:
             over = re.search(r"Program size \((\d+)\) too large for kernel config buffer \((\d+)\)", str(e))
@@ -1814,7 +1821,11 @@ def main_overlap(io):
         home3 = ttnn.reshape(t_home, ttnn.Shape([P, HPG, image_dev.LANES]))   # each device's homes as (core, page, lane)
         # the dump is read here on CQ 0 (~1.3 s): a row-major clone stages whole rows in L1 and t_out's (1 + nv) * 4 KB
         # rows do not fit (1.58 MB on Small k32); the history and the state pages have narrow rows and are copied
-        snap = (ttnn.from_device(t_out), ttnn.clone(t_hist), [ttnn.slice(home3, [0, lo, 0], [P, hi, image_dev.LANES]) for lo, hi in pr])
+        # one slice over the span of the state page ranges: one program, where a slice per range compiled one per range
+        # and nearby ranges can share a program cache key on ttnn 0.68.0 (fast_ttnn.program_cache_for)
+        if pr:
+            program_cache_for(ttnn, md, "slice", (P, HPG, pr[0][0], pr[-1][1]))
+        snap = (ttnn.from_device(t_out), ttnn.clone(t_hist), pr and ttnn.slice(home3, [0, pr[0][0], 0], [P, pr[-1][1], image_dev.LANES]))
         done = ttnn.record_event(md, cq_id=Q0)
         stamp("run %d done (wall %.3f s), outputs copied on the device" % (rr, wall))
         prev = (rr, snap, done, pr, wall, clk.summary())
@@ -1825,12 +1836,13 @@ def main_overlap(io):
 def report_copies(rr, snap, done, pr, wall, clk):
     Q1 = ttnn.QueueId(1)
     ttnn.wait_for_event(Q1, done)
-    t_o, t_h, pages = snap
+    t_o, t_h, t_span = snap
     rd = lambda t: ttnn.from_device(t, queue_id=Q1)
     o = mesh_np(t_o, np.uint32).reshape(K * P, -1)   # already on the host
     hist = mesh_np(rd(t_h), np.uint32)
-    hp = [ttnn.to_numpy(rd(t), mesh_composer=ttnn.ConcatMeshToTensor(md, dim=0)).view(np.uint32) for t in pages]
-    for t in (t_h, *pages):
+    span = pr and ttnn.to_numpy(rd(t_span), mesh_composer=ttnn.ConcatMeshToTensor(md, dim=0)).view(np.uint32)
+    hp = [span[:, lo - pr[0][0]:hi - pr[0][0]] for lo, hi in pr]
+    for t in (t_h, t_span) if pr else (t_h,):
         ttnn.deallocate(t)
     stamp("case %d: outputs read on CQ 1" % rr)
 
@@ -1984,6 +1996,7 @@ try:
         raise SystemExit(4)
     _exit_ok = True
 finally:   # a failed build or run must still release the mesh, or the interpreter hangs at exit
+    forget_programs(md)
     ttnn.close_mesh_device(md)
     if FAB:
         ttnn.set_fabric_config(ttnn.FabricConfig.DISABLED)

@@ -255,3 +255,30 @@ def load():
     except Exception:
         _CACHED = _wrap_full_ttnn()
     return _CACHED
+
+
+_PROGRAMS = {}   # id(mesh device) -> {kind: signature of the program of that kind now in its program cache}
+
+
+def program_cache_for(ttnn, md, kind, sig):
+    """Call before launching a program of this kind (a kernel source, a ttnn op) whose compiled content is sig.
+
+    ttnn 0.68.0 keys its program cache on a 64-bit hash (boost hash_combine over identity-hashed ints) with no
+    equality check behind it (tt-metal #45821, fixed in ttnn 0.74.0): two programs of one kind that differ in a few
+    integers (a compile-time arg, a CB size, a slice range) can share a key, and the second then runs the first's
+    binary with only its runtime args refreshed. So a cache holds one signature per kind: when a kind's signature
+    changes, the device is synchronized (queued work may still use the programs) and the cache cleared. A repeat of one
+    signature stays warm, and so does every program while no kind changes. Returns True when it cleared."""
+    seen = _PROGRAMS.setdefault(id(md), {})
+    if seen.get(kind, sig) == sig:
+        seen[kind] = sig
+        return False
+    ttnn.synchronize_device(md)
+    md.clear_program_cache()
+    _PROGRAMS[id(md)] = {kind: sig}
+    return True
+
+
+def forget_programs(md):
+    """The device is closing: its program cache goes with it."""
+    _PROGRAMS.pop(id(md), None)

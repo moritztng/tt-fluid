@@ -420,6 +420,8 @@ def workers(md, cells, grid, cores, DEVBLK, source, ct, tensors, out, common, ar
         prog.kernels = kernels
         mc = ttnn.MeshCoordinate(*rc)
         mpd[ttnn.MeshCoordinateRange(mc, mc)] = prog
+    from ttfluid.device.fast_ttnn import program_cache_for
+    program_cache_for(ttnn, md, source, (tuple(ct), tuple(acc), l1, str(grid)))   # what the binary is compiled from
     ttnn.generic_op([x for x in tensors if x is not out] + [out], mpd)
     ttnn.synchronize_device(md)
 
