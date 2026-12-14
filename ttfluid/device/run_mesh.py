@@ -498,6 +498,9 @@ else:
             print("--load: lowered with --page %d (--l1 auto)" % a.page, flush=True)
         if _auto_hoist and saved["hoist"] != a.hoist:   # the lowering resolved the --hoist default (a part=chip AMG shape)
             a.hoist = LOWER["hoist"] = saved["hoist"]
+        if _auto_tabdense and "tabdense" in LOWER and not saved.get("tabdense"):   # the lowering turned dense tables off (part=chip)
+            a.tabdense = 0
+            LOWER.pop("tabdense"), saved.pop("tabdense", None)
         assert saved == LOWER, ("--load: lowering flags differ from the --save", {k: (saved[k], LOWER[k]) for k in LOWER if saved[k] != LOWER[k]})
         print("loaded %s in %.1f s" % (a.load, time.time() - t0), flush=True)
     elif a.mcache and os.path.exists(a.mcache):
@@ -590,6 +593,12 @@ else:
                         # (conicalDiffuser 3M, Wave 30): the default stays off for these shapes
                         a.hoist = LOWER["hoist"] = 0
                         print("--hoist 0: chip-wide AMG shape", flush=True)
+                    if _auto_tabdense and a.tabdense and (_vshape or {}).get("part") == "chip":
+                        # dense tables under a chip-wide AMG cycle leave p at its start state on the device
+                        # (conicalDiffuser 3M, Wave 30; also with the AMG zero-fill twins off): the default stays off
+                        a.tabdense = 0
+                        LOWER.pop("tabdense", None)
+                        print("--tabdense 0: chip-wide AMG shape", flush=True)
                     prog = build(s, a.n, phase=2 if a.phase_levels else a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
                                  amg_stack=_amg_stack, amg_lag=_amg_lag, amg_lag_warm=_amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
                                  amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=_vshape, reuse_gu=bool(a.reuse_gu))
