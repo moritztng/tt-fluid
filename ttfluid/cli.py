@@ -82,7 +82,7 @@ DRAM_AMG = [
     "--l1", "auto", "--lsplit", "1", "--span", "3", "--span-homes", "1",
     "--pseg", "4", "--dedup", "2", "--tdefer", "1", "--deadpass", "1", "--kfold", "1", "--gcache", "-1",
     "--page", "32", "--nwin", "2560",
-    "--order", "boxu", "--usolve", "jacobi1", "--ucad", "4", "--uomega", "1.0", "--tsolve", "mr",
+    "--order", "boxu", "--usolve", "auto", "--ucad", "4", "--uomega", "1.0", "--tsolve", "mr",
     "--reuse-gu", "1",
     "--amg", "--amg-kind", "matched", "--amg-stack", "--amg-shape", "auto",
 ]

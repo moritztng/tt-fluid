@@ -138,8 +138,8 @@ ap.add_argument("--pshare", default="", help="N,B,U,M,P (five non-negative ints 
 ap.add_argument("--nfaces", type=int, default=0, help="compute tile faces (0 auto, 1 when max live lane < 256 and P <= 256, 4 full). Bit-exact")
 ap.add_argument("--sprefetch", type=int, default=1, help="1 (with --tabstream): double-buffer N_STREAM table reads into CB_TS's second staging slot, "
                 "push landed unpatched slots early, and pre-issue the next unpatched window read behind dense_tile/patch (CFD_SPREFETCH). 0 off. Bit-exact")
-ap.add_argument("--usolve", default="bicgstab", choices=["bicgstab", "bicgstab3", "bicgstab3s", "jacobi1", "jacobi3", "mr3"],
-                help="multi-component asymmetric U solve: bicgstab (default), bicgstab3 (3-RHS bitwise), bicgstab3s (split X), jacobi3 (3-RHS smoothSolver), mr3 (3-RHS MR)")
+ap.add_argument("--usolve", default="bicgstab", choices=["auto", "bicgstab", "bicgstab3", "bicgstab3s", "jacobi1", "jacobi3", "mr3"],
+                help="multi-component asymmetric U solve: auto (jacobi1, or bicgstab on a wall-resolved 3D PISO/PIMPLE mesh: ttfluid/device/amg_auto.py), bicgstab (default), bicgstab3 (3-RHS bitwise), bicgstab3s (split X), jacobi3 (3-RHS smoothSolver), mr3 (3-RHS MR)")
 ap.add_argument("--reuse-gu", type=int, default=0, help="1: reuse KOmegaSST grad(U) in next iteration momentum() (bit-exact, DRAM mode)")
 ap.add_argument("--tsolve", default="bicgstab", choices=["bicgstab", "jacobi", "mr"],
                 help="single-component asymmetric k/omega solve: bicgstab (default), jacobi (smoothSolver), mr (GMRES(1))")
@@ -496,6 +496,8 @@ else:
             # --l1 auto sized the code ring at the lowering (raised, shrunk or disabled --page): the file carries it
             a.page = LOWER["page"] = saved["page"]
             print("--load: lowered with --page %d (--l1 auto)" % a.page, flush=True)
+        if a.usolve == "auto":   # the lowering resolved --usolve auto for the case's mesh
+            a.usolve = LOWER["usolve"] = saved["usolve"]
         if _auto_hoist and saved["hoist"] != a.hoist:   # the lowering resolved the --hoist default (a part=chip AMG shape)
             a.hoist = LOWER["hoist"] = saved["hoist"]
         if _auto_tabdense and "tabdense" in LOWER and not saved.get("tabdense"):   # the lowering turned dense tables off (part=chip)
@@ -561,6 +563,19 @@ else:
             # drop it before trace() so 65 M-cell meshes do not carry points/faces/allCf/allSf through AMG + build.
             s.mesh.points = s.mesh.face_offsets = s.mesh.face_points = s.mesh.allCf = s.mesh.allSf = None
             with ST("trace"):
+                _mclass = None
+                if a.usolve == "auto" or (a.amg and a.amg_kind == "matched" and a.amg_shape == "auto"):
+                    from ttfluid.device.amg_auto import PISO, auto_usolve, face_anisotropy
+                    from ttfluid.solver.supported import application as _case_app
+                    _is_2d = (not all(s.mesh.solutionD)) or (s.ops.e.S <= 4)
+                    _app = _case_app(a.case)
+                    _aniso = 1.0 if _is_2d or _app not in PISO else face_anisotropy(
+                        s.mesh.owner, s.mesh.neighbour, s.mesh.magSf, s.mesh.deltaCoeffs)
+                    _mclass = (_app, _is_2d, _aniso)
+                if a.usolve == "auto":
+                    a.usolve = LOWER["usolve"] = auto_usolve(*_mclass)
+                    ttfluid.resident.krylov.USOLVE = a.usolve
+                    print("--usolve %s: auto" % a.usolve, flush=True)
                 if a.what == "synth":
                     from ttfluid.resident.synth import synth
                     prog = synth(s, a.n)
@@ -571,12 +586,8 @@ else:
                     _amg_lag = a.amg_lag
                     _amg_lag_warm = a.amg_lag_warm
                     if a.amg_kind == "matched" and a.amg_shape == "auto":
-                        from ttfluid.device.amg_auto import PISO, auto_amg_shape, face_anisotropy
-                        from ttfluid.solver.supported import application as _case_app
-                        _is_2d = (not all(s.mesh.solutionD)) or (s.ops.e.S <= 4)
-                        _app = _case_app(a.case)
-                        _aniso = 1.0 if _is_2d or _app not in PISO else face_anisotropy(
-                            s.mesh.owner, s.mesh.neighbour, s.mesh.magSf, s.mesh.deltaCoeffs)
+                        from ttfluid.device.amg_auto import auto_amg_shape
+                        _app, _is_2d, _aniso = _mclass
                         _spec, _want_stack, _amg_lag, _amg_lag_warm, _chunk = auto_amg_shape(
                             _app, _is_2d, a.tabstream, len(s.mesh.C), _amg_lag, _amg_lag_warm, a.amg_chunk, aniso=_aniso)
                         if _chunk is not None:
