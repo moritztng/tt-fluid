@@ -100,6 +100,11 @@ Other options:
 - `--show-plan` prints the resolved profile, architecture, memory estimate, auto-detected `forceCoeffs` object, and
   runner flags, then exits 0 without running compute.
 - `--no-check` skips the emulator (for large cases the emulator is slow).
+- With `--no-check`, `ttfluid run` keeps the lowered per-chip images in a disk cache (`~/.cache/tt-fluid`, or
+  `--cache DIR` / `$TTFLUID_CACHE`), keyed on the case tree, the lowering flags and the tt-fluid source. A repeat run of
+  the same case skips lowering and launches straight from the images; any change to the mesh, dictionaries, flags or
+  code is a miss. The cache is pruned to 20 GB and is skipped when the disk has less than 20 GB free. `--no-cache`
+  turns it off.
 - Everything after `--` goes to the underlying runner, `python -m ttfluid.device.run_mesh --help`.
 
 By default `run` uses cards `0..chips-1`. Set `TT_VISIBLE_DEVICES` to choose others.

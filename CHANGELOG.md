@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- On-disk lowering cache for `ttfluid run --no-check` (`ttfluid/lower/run_cache.py`): lowered per-chip images are
+  keyed on the case tree, lowering flags, tt-fluid source and environment, so a repeat run skips the one-time lowering.
+  The 1.0 M SA-DDES case drops from 128 s to 67 s process wall with byte-identical written fields. Program-cache guard
+  (`program_cache_for` in `ttfluid/device/fast_ttnn.py`) syncs and clears the ttnn program cache when a program site
+  changes shape signature in one process (tt-metal #45821). Faster `--l1 auto` slot search and a default of
+  `--workers` from the host core count.
 - Memory-bounded parallel lowering (`--workers N` in `ttfluid/device/run_mesh.py`, plus hashed constant keys,
   vectorized AMG targets and dropping raw polyMesh arrays after trace) and full-Galaxy 32-chip execution of
   `occDrivAer 65.33 M` (65,334,765 cells, OHC-1 / HPC TC B10, unmodified `simpleFoam` + `kOmegaSST`). `--workers 8`
