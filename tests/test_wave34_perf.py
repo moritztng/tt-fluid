@@ -44,3 +44,20 @@ def test_cli_sram_profile_wires_the_smoother():
     """The SRAM profile appends smoother_flags; the DRAM profile (cav1m, naca_1Mb, db1m) is untouched."""
     src = (ROOT / "ttfluid" / "cli.py").read_text()
     assert 'if profile == "sram":\n        base_flags += smoother_flags(case, solver)' in src
+
+
+def test_ddes1m_gpu_dictionary_matches_the_device_timing_profile():
+    """Cell 11 ddes1m: the H100 leg solves to the same tolerances and PIMPLE loop as the timed chip runs."""
+    from ttfluid.solver import foamio
+    from ttfluid.solver.simple import _lookup
+    d = foamio.read_dict(ROOT / "bench" / "nvidia" / "fvSolution.spuma.ddes1m")
+    s = d["solvers"]
+    first = lambda e, k: float(e[k][0]) if isinstance(e[k], list) else float(e[k])
+    p, pf = _lookup(s, "p"), _lookup(s, "pFinal")
+    assert p["solver"][0] == "GAMG" and first(p, "tolerance") == 1e-6 and first(p, "relTol") == 0.05
+    assert first(pf, "relTol") == 0
+    for f in ("U", "UFinal", "nuTilda", "nuTildaFinal"):
+        e = _lookup(s, f)
+        assert e["solver"][0] == "smoothSolver" and first(e, "tolerance") == 1e-5 and first(e, "relTol") == 0
+    pimple = d["PIMPLE"]
+    assert (first(pimple, "nOuterCorrectors"), first(pimple, "nCorrectors")) == (1, 2)
