@@ -275,12 +275,12 @@ _bh_ts = _bh_auto and a.tabstream and not a.wide
 _auto_bjoint = (not a.from_images) and (a.bjoint is None)
 if a.cse is None:
     a.cse = 4 if _bh_auto else 0
-if a.bscal is None:
+if a.bscal is None and not a.from_images:   # a run from images takes the images' own (image_dev.setup)
     a.bscal = 1 if _bh_auto else 0
 _auto_jointred = a.jointred is None
 if _auto_jointred:
     a.jointred = 0 if (_bh_ts and a.amg_stack) else (1 if _bh_auto else 0)
-if a.bjoint is None:
+if a.bjoint is None and not a.from_images:
     a.bjoint = 1 if _bh_auto else 0
 if a.dedup is None:
     a.dedup = 2 if _bh_ts else 0
@@ -465,10 +465,11 @@ if a.from_images:   # the device run from per-chip images (lower/image_dev.py): 
         a.tsort = int(IMG.shared["flags"].get("tsort", 0))
     if a.tabdense is None:
         a.tabdense = int(IMG.shared["flags"].get("tabdense", 0))
-    if not a.bscal and IMG.shared["flags"].get("bscal"):
-        a.bscal = int(IMG.shared["flags"]["bscal"])
-        if not a.os and a.arch in ("bh", "bh12"):
-            a.os = 1
+    for k, v in LOWER.items():   # a flag this run left unset or auto: the value the images were lowered with
+        if getattr(a, k, v) in (None, "auto") and v not in (None, "auto"):
+            setattr(a, k, v)
+    if a.bscal and OS_AUTO and a.arch in ("bh", "bh12"):
+        a.os = max(a.os, 1)
     mp = m.maps
     NPL = len(getattr(mp, "plans", [None]))
     chip = lambda g: g // P
@@ -808,15 +809,35 @@ else:
         _full_gc = not ttfluid.resident.encode.WIDE   # WIDE (T > 64): prefer 1+ L1 vector slot for --span 3 over pre-reserving T+1 gcache slots
         if a.l1 == "auto" and cb_bytes(E, full_gcache=_full_gc) > _l1_tgt:   # as run_vm.py: as many vector slots in L1 as fit
             k = max(0, int((_l1_tgt - (cb_bytes(E, full_gcache=_full_gc) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
-            while True:
+            limit = lambda k: _l1_tgt if k >= 6 else a.l1_bytes
+
+            def at(k):   # lower with k vector slots in L1: (fits, encoding, CB bytes)
                 m.place(k, print)
                 E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin)
                 fit_page(E)
                 cb = cb_bytes(E, full_gcache=_full_gc)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
-                if cb <= (_l1_tgt if k >= 6 else a.l1_bytes) or k == 0:
-                    break
-                k -= 1
+                return cb <= limit(k) or k == 0, E, cb
+
+            # The most slots from k down that fit (CB bytes fall with every slot taken out). A slot holds T tiles, so
+            # the excess predicts how many to take out: try the count above that guess, then the guess. The answer is
+            # the one trying k, k - 1, ... in turn finds, in fewer lowerings (15, 13, 12 instead of 15, 14, 13, 12).
+            fits, E, cb = at(k)
+            while not fits:
+                hi, g = k, max(0, k - max(1, -(-(cb - limit(k)) // (m.T * 4096))))
+                if g + 1 < hi:
+                    fits, E, cb = at(g + 1)
+                    if fits:   # the guess took out too many: walk up to the last count that fits
+                        k = g + 1
+                        while k + 1 < hi:
+                            up = at(k + 1)
+                            if not up[0]:
+                                fits, E, cb = at(k)   # the machine placed as the encoding it keeps
+                                break
+                            k, (fits, E, cb) = k + 1, up
+                        break
+                k = g
+                fits, E, cb = at(k)
         if _auto_tabpin and E.tab_stream is not None and not ttfluid.resident.encode.WIDE:
             _cb_now = cb_bytes(E, full_gcache=True)
             _tabpin_cap = a.l1_bytes
@@ -1127,7 +1148,8 @@ stamp("host tables built")
 
 def _open_writer():   # the host solver --write fills with the device's state; one writes every copy of --pack
     # with a reference height the writer fits the same one: apply_state turns the device's p_rgh back by it
-    return SimpleFoam(a.case, backend="ell", dtype=np.float64, log=lambda *x: None, ell_order=ELL_ORDER, **H_REF)
+    from ttfluid.solver.pimple import open_case   # a run from images imported no solver
+    return open_case(a.case, backend="ell", dtype=np.float64, log=lambda *x: None, ell_order=ELL_ORDER, **H_REF)
 
 
 # the writer reads and sets up the case on a thread of its own, behind the upload, the kernel build and the run

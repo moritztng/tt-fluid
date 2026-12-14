@@ -65,6 +65,9 @@ def setup(d, LOWER, K, P, R, C):
         LOWER["page"] = flags["page"]
     if LOWER.get("l1") == "auto" and flags.get("page", 0) == 0 and LOWER["page"] > 0:   # --l1 auto disabled --page (C-code fits in L1)
         LOWER["page"] = 0
+    for k in LOWER:   # a flag the run left unset or auto (bscal, bjoint, usolve) is the one the lowering resolved
+        if k not in ("case", "n") and LOWER[k] in (None, "auto") and flags.get(k) not in (None, "auto"):
+            LOWER[k] = flags[k]
     # the case directory may sit elsewhere on the device host: the images carry everything the run reads from it
     diff = {k: (flags.get(k), LOWER[k]) for k in LOWER
             if k not in ("case", "n") and flag_value(k, flags.get(k)) != flag_value(k, LOWER[k])}
