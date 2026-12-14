@@ -20,6 +20,14 @@ ANISO = 10.0
 CHIP_WIDE_3D = "agg=2,part=chip,mc=16000,fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=16,ac=50,w=1.35,rst=8,rst_every=0"
 
 
+def auto_usolve(app, is_2d, aniso=1.0):
+    """The momentum solve `--usolve auto` picks: Jacobi sweeps (jacobi1) for every case but a wall-resolved 3D PISO/PIMPLE
+    mesh, whose boundary-layer cells leave Jacobi's smooth error in U at the same residual: on HPC conicalDiffuser 3M LES
+    jacobi1 meets its tolerance in 2 sweeps yet misses the OpenFOAM U field by 3.4 % and the pressure drop by 18 %
+    after 100 steps, where BiCGStab is within 0.02 % and 1 %. The same mesh test as the chip-wide pressure cycle."""
+    return "bicgstab" if (app in PISO and not is_2d and aniso > ANISO) else "jacobi1"
+
+
 def face_anisotropy(owner, neighbour, magSf, deltaCoeffs):
     """Median over cells of max/min internal-face coefficient |Sf|/|d|: 1 on a uniform hex mesh."""
     nf = len(neighbour)
