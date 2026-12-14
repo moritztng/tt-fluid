@@ -12,6 +12,8 @@ loads solves what its dictionaries state.
 - **Controls and zones:** `relaxationFactors` for fields (`p`) and equations, `constant/MRFProperties` (constant
   omega), pinned pressure (`pRefCell`), and `explicitPorositySource` in `fvOptions` (`DarcyForchheimer` or
   `fixedCoeff` on a `cellZone`).
+- **Limitations:** On the device, the pressure drop over a porous zone agrees with OpenFOAM to about 2.5e-4, not
+  1e-4, because of single precision ([accuracy](accuracy.md#10-rotating-frames-porous-zones-cyclic-pairs-and-open-patches-against-openfoam-v2412)).
 
 ### Transient incompressible (`icoFoam`, `pisoFoam`, `pimpleFoam`)
 
