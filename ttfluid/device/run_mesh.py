@@ -1151,7 +1151,8 @@ stamp("host tables built")
 def _open_writer():   # the host solver --write fills with the device's state; one writes every copy of --pack
     # with a reference height the writer fits the same one: apply_state turns the device's p_rgh back by it
     from ttfluid.solver.pimple import open_case   # a run from images imported no solver
-    return open_case(a.case, backend="ell", dtype=np.float64, log=lambda *x: None, ell_order=ELL_ORDER, **H_REF)
+    return open_case(a.case, backend="ell", dtype=np.float64, log=lambda *x: None, ell_order=ELL_ORDER, fields_only=True,
+                     **H_REF)
 
 
 # the writer reads and sets up the case on a thread of its own, behind the upload, the kernel build and the run

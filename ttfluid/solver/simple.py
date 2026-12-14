@@ -170,7 +170,10 @@ class SimpleFoam:
     needs_reference = True    # a pressure no patch fixes is pinned in a cell; psi ddt(p) needs none
 
     def __init__(self, case, turbulence=True, backend="face", dtype=np.float64, log=print, ell_order="face",
-                 merge_patches=True, chunk=1 << 16, host_solver=None):
+                 merge_patches=True, chunk=1 << 16, host_solver=None, fields_only=False):
+        # fields_only: the fields and their patches as read, nothing derived from them (no wall distance, first nut
+        # or flux); what writing a device state needs (resident.program.apply_state), not a solver that can step
+        self.fields_only = fields_only
         self.case = Case(case)
         model = turbulence_model(self.case.path) if turbulence else "laminar"
         transported = ("U",) + self._scalars() + supported.TRANSPORTED.get(model, ())
@@ -210,9 +213,9 @@ class SimpleFoam:
                                                           "laminar, " + ", ".join(MODELS))])
         if turbulence and model != "laminar":
             M = MODELS[model]
-            self.turb = M(m, self.U, self.nu, self.case.path, ops=self.ops,
-                          relax=self._turb_relax(M.solves),
-                          div={n: self.case.div_scheme(f"div(phi,{n})") for n in M.solves}, **self._turb_kw())
+            self.turb = M.read_fields(m, self.case.path) if fields_only else \
+                M(m, self.U, self.nu, self.case.path, ops=self.ops, relax=self._turb_relax(M.solves),
+                  div={n: self.case.div_scheme(f"div(phi,{n})") for n in M.solves}, **self._turb_kw())
         # Euler in a steady case; the transient solvers set the models' own ddt hook
         if (self.turb is not None and self.algorithm == "SIMPLE"
                 and supported._words(self.case.schemes.get("ddtSchemes", {}).get("default", "")) == "Euler"):
@@ -220,7 +223,11 @@ class SimpleFoam:
             self.turb.rDeltaT = 1.0 / float(dt[0] if isinstance(dt, list) else dt)   # U and p have no ddt in simpleFoam
         for f in self.fields():
             f.internal = f.internal.astype(dtype)
-            f.correct_bc()
+            if not fields_only:
+                f.correct_bc()
+        if fields_only:   # what a state carries beside the fields (state_holders) is not written either
+            self.phi = self.mean_force = None
+            return
         if self.turb is not None:
             self.turb.validate(dtype)
         # createPhi reads 0/phi when it exists (potentialFoam -writephi in motorBike's Allrun), else Sf & U_f
