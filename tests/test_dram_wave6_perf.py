@@ -127,12 +127,12 @@ def test_run_mesh_preserves_gcache_gcdm_over_ring_out():
 
 
 def test_dram_amg_wave15_defaults_and_sram_untouched():
-    """DRAM_AMG enables reuse-gu, jacobi1 U-solve (keeping mr for k/omega) and the auto AMG shape; SRAM is untouched."""
+    """DRAM_AMG enables reuse-gu, the auto U-solve (jacobi1 off wall-resolved 3D PISO) (keeping mr for k/omega) and the auto AMG shape; SRAM is untouched."""
     from ttfluid import cli
     flags = cli.DRAM_AMG
     pairs = {flags[i]: flags[i + 1] for i in range(len(flags) - 1) if flags[i].startswith("--")}
     assert pairs.get("--reuse-gu") == "1"
-    assert pairs.get("--usolve") == "jacobi1"
+    assert pairs.get("--usolve") == "auto"   # jacobi1 but on wall-resolved 3D PISO meshes (Wave 32)
     assert pairs.get("--ucad") == "4"
     assert pairs.get("--uomega") == "1.0"
     assert pairs.get("--tsolve") == "mr"
