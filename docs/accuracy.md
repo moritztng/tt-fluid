@@ -1209,6 +1209,15 @@ On one Blackhole Galaxy chip (AICLK 1350 MHz, three runs each), 100 `pimpleFoam`
 | pitzDaily `SpalartAllmarasDDES` | 12,225 | `cubeRootVol` | 1.6e-5 | 4.1e-5 | 9.1e-5 (nuTilda) | - | 1.2e-4 | 2.32 (nut) fail |
 | pitzDaily `kOmegaSSTDDES` | 12,225 | `cubeRootVol` | 1.3e-5 | 7.1e-5 | 1.6e-5 (k) | 2.1e-5 (omega) | 6.5e-5 | 1.21 (k) fail |
 | 3D extruded pitzDaily `SpalartAllmarasDDES` | 48,900 | `maxDeltaxyz` | 1.7e-5 | 7.7e-5 | 5.6e-5 (nuTilda) | - | 6.6e-5 | 1.92 (nut) fail |
+| 3D extruded pitzDaily `SpalartAllmarasDDES` | 1,002,450 | `maxDeltaxyz` | 3.7e-6 | 2.3e-5 | 6.0e-5 (nuTilda) | - | 8.2e-5 | 1.81 (nuTilda) fail |
 
 Each chip run finishes in 2.0 s (`12k` cells) or 10.6 s (`49k` cells) of device time for 100 steps.
+
+The 1M-cell row extrudes pitzDaily to 82 spanwise cells over 32.8 mm with symmetry planes front and back, runs at
+dt 1e-5 from OpenFOAM's own state at t = 5e-4 and is graded at t = 1e-3 against a reference solved at 1e-11. It takes
+1.178 s per step on one chip at those tight tolerances, one run. For the speed comparison both sides run the same
+looser dictionary (`p` GAMG 1e-6 relTol 0.05, `U` and `nuTilda` smoothSolver 1e-5;
+`bench/nvidia/fvSolution.spuma.ddes1m`): 0.565 s per step on the chip, three runs bit-identical, against 24.8 s per
+100-step case on an H100 SXM packing 24 cases under MPS. Both reach the same last-step residuals (p 0.0138 chip,
+0.0135 GPU).
 
