@@ -78,19 +78,20 @@ at zero), the reattachment length is taken on the lower wall:
 
 | case | OpenFOAM | device | pressure drop | reattachment length |
 |---|---|---|---|---|
-| k-epsilon, the tutorial as shipped | stops at 281 | stops at 277 | -2.0 % | +0.6 % |
+| k-epsilon, the tutorial as shipped | stops at 281 | stops at 291 | -1.8 % | +0.2 % |
 | k-epsilon, 2000 iterations each | | | +0.015 % | -0.014 % |
-| realizable k-epsilon, the tutorial with the model switched | stops at 257 | stops at 270 | -4.6 % | +0.3 % |
+| realizable k-epsilon, the tutorial with the model switched | stops at 257 | stops at 261 | +0.5 % | -0.3 % |
 | realizable k-epsilon, 2000 iterations each | | | -0.11 % | -0.12 % |
-| Spalart-Allmaras | stops at 522 | 800 iterations | +0.19 % | +0.14 % |
-| laminar, viscosity 1e-3 | stops at 253 | stops at 250 | -0.24 % | +0.08 % |
+| Spalart-Allmaras | stops at 522 | stops at 575 | +0.24 % | -0.0005 % |
+| laminar, viscosity 1e-3 | stops at 253 | stops at 255 | -0.05 % | -0.2 % |
 
 The tutorial's residualControl (1e-3) stops a run while the answer still moves by about 1 %: OpenFOAM's own state at
 iteration 281 is 0.8 % in pressure drop and 1.3 % in reattachment length away from its state at 2000. Run that long,
 the device and OpenFOAM agree to 0.015 %. Realizable k-epsilon is the same story with a larger open margin: OpenFOAM's
-state at its stop is 3.7 % in pressure drop from its state at 2000 iterations, and at 2000 the two agree to 0.12 %. With Spalart-Allmaras the pressure residual of this case hovers at 1e-2,
-the stopping threshold, in OpenFOAM as on the device (1.1e-2 and 1.3e-2), so the device run does not stop by itself;
-set the iteration count. Laminar pitzDaily does not reach a steady state at the tutorial's viscosity, so that row uses
+state at its stop is 3.7 % in pressure drop from its state at 2000 iterations, and at 2000 the two agree to 0.12 %. The device solves a steady case's `smoothSolver`
+entries with a Jacobi smoother (weight 0.9), not BiCGStab. Both meet the same tolerance, but the residuals of a SIMPLE
+run settle where its inner solves leave them: with BiCGStab the Spalart-Allmaras pressure residual plateaus at 1.2e-2
+and never meets the 1e-2 threshold, and k-epsilon stops at 275, before OpenFOAM. Laminar pitzDaily does not reach a steady state at the tutorial's viscosity, so that row uses
 a viscosity of 1e-3.
 
 ## 3. Drag and lift against OpenFOAM fp64 (HPC_motorbike Small)
