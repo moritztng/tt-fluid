@@ -86,6 +86,11 @@ DRAM_AMG = [
     "--reuse-gu", "1",
     "--amg", "--amg-kind", "matched", "--amg-stack", "--amg-shape", "auto",
 ]
+# Threads for the parallel parts of the lowering (Maps.finish, encode, kfold/deadpass, per-chip images): the images are
+# byte-identical to one thread's (tests/test_parallel_lower.py), 61 -> 54 s on the 1M-cell SA-DDES case.
+LOWER_WORKERS = max(1, min(8, (os.cpu_count() or 2) // 2))
+
+
 def smoother_flags(case, solver):
     """An fvSolution smoothSolver for U or for every turbulence field, solved by the device's Jacobi smoother (weight
     0.9) instead of BiCGStab, in a steady SIMPLE case. Both meet the same tolerance, but a SIMPLE run's residuals settle
@@ -504,6 +509,7 @@ def resolve_run_plan(a, extra, case, sysfs_root="/sys/class/tenstorrent"):
     base_flags = [
         "case", str(a.iterations), "--case", str(case), "--arch", arch,
         "--mesh", mesh_shape(a.chips), "--out", a.out, "--runs", "1", *profile_flags,
+        "--workers", str(LOWER_WORKERS),
     ]
     if profile == "dram-amg" and a.chips >= 4:
         base_flags.append("--amg-global")
