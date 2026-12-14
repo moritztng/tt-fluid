@@ -164,6 +164,12 @@ All notable changes to this project are documented here. The format follows
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Fixed
+- `ttfluid run --chips 1` on `HPC_motorbike Small` (77 tiles per core) no longer hangs on the device. `--l1 auto` used
+  to take an L1 vector slot on wide cases, which left too little L1 for the gather cache ring; it now budgets the full
+  gather cache on every width. The one-chip run finishes 100 iterations in 81.0 s of device time at 1350 MHz.
+- `ttfluid run --write` on steady incompressible cases reads only the fields it writes instead of building the full
+  host solver (wall distance, initial turbulence viscosity) next to the device run. On `HPC_motorbike Small` with a
+  warm lowering cache the whole process drops from 370 s to 141 s for 100 iterations, with byte-identical fields.
 - Steady SA, k-epsilon and k-omega SST cases now stop by residualControl on the device the way OpenFOAM does. A
   `smoothSolver` entry in a steady case on one chip runs as the damped Jacobi smoother (`--usolve jacobi3`, `--tsolve
   jacobi`, weight 0.9) instead of BiCGStab, which plateaued above OpenFOAM's residuals: SA pitzDaily used to run to its
