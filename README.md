@@ -163,7 +163,7 @@ OpenFOAM fp64:
 | `rhoSimpleFoam`, `aerofoilNACA0012` | 1.0 M | U 0.0007 %, T 0.006 % (pass) | **1.34x** dev / **0.96x** proc (`brae` k=12) | **5.81x** | provisional: GPU accuracy grade pending |
 | `buoyantSimpleFoam`, `buoyantCavity` + `buoyantPimpleFoam` | 1.0 M / 79 k | wall heat -0.065 % / -0.23 % (pass) | **6.93x** dev / **3.47x** proc (SPUMA DP k=12) | **2.92x** | measured, n=3 each side |
 | `SpalartAllmaras`, `SA-DDES`, `SST-DDES` | 12 k - 49 k | worst field 1.2e-4 (pass) | - | - | small cases |
-| `pimpleFoam` 3D `SA-DDES`, extruded pitzDaily | 1.0 M | nut 8.2e-5, p 2.3e-5 (pass) | **2.31x** dev / **0.90x** proc (SPUMA SPDP k=24) | - | 1 chip/case, 100 steps; process wall is 73 s of one-time lowering plus 56 s of solve |
+| `pimpleFoam` 3D `SA-DDES`, extruded pitzDaily | 1.0 M | nut 8.2e-5, p 2.3e-5 (pass) | **2.31x** dev / **1.95x** proc warm, **1.09x** cold (SPUMA SPDP k=24) | - | 1 chip/case, 100 steps; process wall 67 s with the lowering cache warm (120 s on a first run, which lowers and stores) |
 
 ## How it works
 
