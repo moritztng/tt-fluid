@@ -86,6 +86,34 @@ DRAM_AMG = [
     "--reuse-gu", "1",
     "--amg", "--amg-kind", "matched", "--amg-stack", "--amg-shape", "auto",
 ]
+def smoother_flags(case, solver):
+    """An fvSolution smoothSolver for U or for every turbulence field, solved by the device's Jacobi smoother (weight
+    0.9) instead of BiCGStab, in a steady SIMPLE case. Both meet the same tolerance, but a SIMPLE run's residuals settle
+    where its inner solves leave them. With BiCGStab the SpalartAllmaras pitzDaily p residual plateaus at 1.2e-2 and
+    never meets the 1e-2 of residualControl (OpenFOAM stops at 522), and kOmegaSST pitzDaily and kEpsilon stop at 360
+    and 275, before OpenFOAM's 381 and 281. With the smoother they stop at 575, 394 and 291. The weight: undamped
+    Jacobi stalls at maxIter on the airFoil2D momentum solve (6.4x the device time), 0.9 runs it at BiCGStab's pace."""
+    from ttfluid.solver import foamio
+    from ttfluid.solver.simple import _lookup, case_fields
+    from ttfluid.solver.supported import TRANSIENT, VOF
+    if solver in TRANSIENT + VOF:
+        return []
+    try:
+        solvers = foamio.read_dict(Path(case) / "system" / "fvSolution").get("solvers", {})
+        names = [n for n in case_fields(case)[2:] if _lookup(solvers, n) is not None]   # nut has no solve
+    except Exception:
+        return []
+
+    def smooth(name):
+        d = _lookup(solvers, name)
+        return isinstance(d, dict) and d.get("solver", [""])[0] == "smoothSolver"
+
+    out = ["--usolve", "jacobi3"] if smooth("U") else []
+    if names and all(smooth(n) for n in names):
+        out += ["--tsolve", "jacobi"]
+    return out + ["--uomega", "0.9"] if out else []
+
+
 P300_SUBSYSTEMS = {"0x0044", "0x0045", "0x0046"}
 # Blackhole Galaxy: a tray of 8 chips is a 4x2 ladder (0-1-2-3 over 4-5-6-7), and two adjacent trays (0..15, or 16..31)
 # form a 4x4 mesh with >= 2 Ethernet channels on every edge. Other blocks: set TT_VISIBLE_DEVICES (docs/architecture.md).
@@ -455,6 +483,8 @@ def resolve_run_plan(a, extra, case, sysfs_root="/sys/class/tenstorrent"):
     ]
     if profile == "dram-amg" and a.chips >= 4:
         base_flags.append("--amg-global")
+    if profile == "sram":
+        base_flags += smoother_flags(case, solver)
     if a.chips >= 2 and arch.startswith("bh"):
         # Blackhole neighbours (a p300 board, a Galaxy) share Ethernet links 0 and 1: halos on 0, the reductions on 1
         base_flags += ["--gw", "1", "--links", "0", "--rlink", "1"]
