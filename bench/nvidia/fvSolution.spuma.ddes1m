@@ -1,0 +1,45 @@
+/*  Cell 11 ddes1m (1.0 M cell extruded pitzDaily, SpalartAllmarasDDES, pimpleFoam dt 1e-5): the same tolerances and
+    PIMPLE loop as the Tenstorrent timing profile (p GAMG 1e-6 relTol 0.05, pFinal relTol 0, U/nuTilda smoothSolver
+    1e-5 relTol 0), with SPUMA's GPU smoother twoStageSymGaussSeidel and the Cell 6 GAMG agglomeration. */
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+
+solvers
+{
+    p
+    {
+        solver                GAMG;
+        smoother              twoStageSymGaussSeidel;
+        tolerance             1e-06;
+        relTol                0.05;
+        maxIter               500;
+        nCellsInCoarsestLevel 20000;
+        interpolateCorrection no;
+        nPreSweeps            0;
+        nPostSweeps           1;
+        coarsestLevelCorr { solver PCG; preconditioner aDIC; tolerance 0; relTol 0.01; maxIter 15; }
+    }
+    pFinal
+    {
+        $p;
+        relTol                0;
+    }
+    "(U|nuTilda).*"
+    {
+        solver                smoothSolver;
+        smoother              twoStageSymGaussSeidel;
+        tolerance             1e-05;
+        relTol                0;
+        maxIter               100;
+    }
+}
+
+PIMPLE
+{
+    nOuterCorrectors         1;
+    nCorrectors              2;
+    nNonOrthogonalCorrectors 0;
+    pRefCell                 0;
+    pRefValue                0;
+}
+
+relaxationFactors { equations { ".*" 1; } }
