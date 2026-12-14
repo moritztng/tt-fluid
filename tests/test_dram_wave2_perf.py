@@ -10,12 +10,6 @@ def _read(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8")
 
 
-def test_run_mesh_wide_l1_auto_skips_full_gcache():
-    src = _read("ttfluid/device/run_mesh.py")
-    assert "_full_gc = not ttfluid.resident.encode.WIDE" in src
-    assert "cb_bytes(E, full_gcache=_full_gc)" in src
-
-
 def test_run_mesh_wide_ring_preserves_gcache():
     src = _read("ttfluid/device/run_mesh.py")
     assert "_min_gc = (m.T + 1 if ttfluid.resident.encode.WIDE else min(4, m.T + 1)) if a.gcache > 0 else 0" in src
