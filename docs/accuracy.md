@@ -690,14 +690,14 @@ the waterline in both the device program and OpenFOAM v2412 fp64 itself). Over t
 0.1670 s per step at steady state), `alpha.water` stays in `[-1.7e-6, 1 + 7.5e-6]` (inside OpenFOAM's own
 `[-1.1e-3, 1 + 8.1e-4]`) and the wetted hull area matches OpenFOAM to 0.04 % (3.166 vs 3.168 m^2).
 
-Over iterations 3001..4000 (ten batches of 100), the chip reads a mean total x force on `hull` of -15.443 +- 0.040 N
-(pressure -2.762 N, viscous -12.681 N) against OpenFOAM v2412 fp64's -16.894 +- 0.069 N (pressure -3.212 N, viscous
--13.683 N), a miss of +8.59 % against the 2.0 % bar. The gap comes from the waterline air/interface region: OpenFOAM's
-8-rank `symGaussSeidel` run develops sustained spurious air velocity above the hull (`|U|` up to 26.8 m/s, `k` up to
-5.9..14.0, `bounding k` in 3,276 of 4,000 steps), raising `k` in the waterline water 5.1x and viscous drag by 1.0 N
-after step 1000 (at step 1000 the two agree to 0.7 %: -13.65 vs -13.75 N). With `--tsolve jacobi` the chip keeps
-`|U|` under 7.8 m/s and `k` under 0.53. Started from OpenFOAM's iteration-3900 state for 100 steps, the chip tracks
-OpenFOAM to -1.07 % (-16.976 vs -17.159 N, viscous -14.01 vs -14.01 N). Both failing arms diverge on the chip:
+Over iterations 3001..4000 the chip (main at 44dae89, 0.1390 s per step, AICLK 1343..1350) reads a mean total x
+force on `hull` of -15.425 N (viscous -12.689 N) against OpenFOAM v2412 fp64's -15.317 +- 0.141 N (pressure -2.692 N,
+viscous -12.625 N): +0.71 % in total and +0.51 % in viscous drag, inside the 2.0 % bar. The reference (8 ranks) converges every
+solve, including the MULES alpha predictor, solved to 1e-14. An earlier reference stopped that predictor after one
+`symGaussSeidel` sweep; that run grows spurious air velocity at the
+stern waterline (`|U|` up to 26.8 m/s), which raises near-wall `k` and hull shear and lands at -16.894 N, 10.3 % away
+from its converged self. Started from that run's iteration-3900 state for 100 steps, the chip still tracks it to
+-1.07 % (-16.976 vs -17.159 N), so the chip follows OpenFOAM's equations either way. Both failing arms diverge on the chip:
 laminar (`--broken-arm no-sst`) at step 272 and unsmoothed `rDeltaT` (`--broken-arm no-smoothing`) at step 336.
 
 On a filled Blackhole Galaxy (32 one-chip cases at once, 3 batches of 200 steps, 96 runs), the slowest run takes
