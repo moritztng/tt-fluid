@@ -741,17 +741,6 @@ class RAS:
                     b.value = self.Cmu ** 0.75 * kb.value ** 1.5 / float(b.entry["mixingLength"])
 
     @classmethod
-    def read_fields(cls, mesh, case_dir, time="0"):
-        """The model with its fields as read and nothing else (SimpleFoam fields_only): no wall distance, no nut."""
-        t = cls.__new__(cls)
-        t.mesh = mesh
-        for n in cls.names():
-            f = VolField.read(mesh, Path(case_dir) / str(time) / n, registry=REGISTRY)
-            f.name = n
-            setattr(t, n, f)
-        return t
-
-    @classmethod
     def names(cls):
         """The model's fields in state order: the transported ones, last solved first, then nut."""
         return tuple(reversed(cls.solves)) + ("nut",)
