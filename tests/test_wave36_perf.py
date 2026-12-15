@@ -44,3 +44,24 @@ def test_fields_only_writer_writes_what_the_full_solver_writes(tmp_path):
         s.write(d)
         outs.append({p.relative_to(d): p.read_bytes() for p in sorted(d.rglob("*")) if p.is_file()})
     assert outs[0] and outs[0] == outs[1]
+
+
+def test_streams_at_patches_the_brisc_stream_under_bscal():
+    """Images lowered with --bscal (the Blackhole default) carry the outer test as uops inside a B_SCAL block of
+    BRISC's stream, not in the compute stream: a cached Small motorbike image lowered at n=100 refused -n 800 with
+    "no site in the compute stream". The compute stream's own 100.0 immediates (turbulence clips) stay untouched."""
+    import numpy as np
+    from ttfluid.lower.image_dev import streams_at
+    from ttfluid.resident.encode import B_END, B_SCAL, C_BIN, C_FILL, C_UN
+    imm = int(np.float32(100).view(np.uint32))
+    cap = lambda r: [C_FILL | r << 8, imm, C_BIN["sub"] | 2 << 8 | r << 16, C_UN["ltz"] | 2 << 8]
+    c = np.array([7, C_FILL | 1 << 8, imm, C_BIN["min"], 7], np.uint32)
+    b = np.array([B_SCAL, 4] + cap(3) + [B_SCAL, 4] + cap(1) + [B_END], np.uint32)
+    c2, b2 = streams_at(c, b, {"n": 100, "bscal": 1}, 800)
+    assert c2 is c
+    assert np.nonzero(b2 != b)[0].tolist() == [9]
+    assert b2[9] == np.float32(800).view(np.uint32)
+    assert streams_at(c, b, {"n": 100, "bscal": 1}, 100) == (c, b)
+    cc = np.array(cap(2) + [7], np.uint32)
+    c3, b3 = streams_at(cc, b, {"n": 100, "bscal": 0}, 5)
+    assert b3 is b and c3[1] == np.float32(5).view(np.uint32)
