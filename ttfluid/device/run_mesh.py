@@ -806,18 +806,16 @@ else:
         fit_page(E)
         _tab_res = 100_000 if (_auto_tabpin and a.arch in ("bh", "bh12") and m.T > 1 and not ttfluid.resident.encode.WIDE) else 0
         _l1_tgt = a.l1_bytes - _tab_res
-        # --l1 auto budgets the T + 1 gather-cache slots the run resolves an auto cache to. On WIDE (T > 64) the run keeps
-        # at least T (GC_DM) and shrinks the DRAM ring to make room, so budgeting 6 there let the search take an L1 vector
-        # slot that hung the one-chip HPC_motorbike Small run (ring 2).
-        if a.l1 == "auto" and cb_bytes(E, full_gcache=True) > _l1_tgt:   # as run_vm.py: as many vector slots in L1 as fit
-            k = max(0, int((_l1_tgt - (cb_bytes(E, full_gcache=True) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
+        _full_gc = not ttfluid.resident.encode.WIDE   # WIDE (T > 64): prefer 1+ L1 vector slot for --span 3 over pre-reserving T+1 gcache slots
+        if a.l1 == "auto" and cb_bytes(E, full_gcache=_full_gc) > _l1_tgt:   # as run_vm.py: as many vector slots in L1 as fit
+            k = max(0, int((_l1_tgt - (cb_bytes(E, full_gcache=_full_gc) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
             limit = lambda k: _l1_tgt if k >= 6 else a.l1_bytes
 
             def at(k):   # lower with k vector slots in L1: (fits, encoding, CB bytes)
                 m.place(k, print)
                 E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin)
                 fit_page(E)
-                cb = cb_bytes(E, full_gcache=True)
+                cb = cb_bytes(E, full_gcache=_full_gc)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
                 return cb <= limit(k) or k == 0, E, cb
 
@@ -1151,8 +1149,7 @@ stamp("host tables built")
 def _open_writer():   # the host solver --write fills with the device's state; one writes every copy of --pack
     # with a reference height the writer fits the same one: apply_state turns the device's p_rgh back by it
     from ttfluid.solver.pimple import open_case   # a run from images imported no solver
-    return open_case(a.case, backend="ell", dtype=np.float64, log=lambda *x: None, ell_order=ELL_ORDER, fields_only=True,
-                     **H_REF)
+    return open_case(a.case, backend="ell", dtype=np.float64, log=lambda *x: None, ell_order=ELL_ORDER, **H_REF)
 
 
 # the writer reads and sets up the case on a thread of its own, behind the upload, the kernel build and the run

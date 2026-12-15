@@ -28,7 +28,7 @@ KERNELS = Path(__file__).resolve().parent.parent / "device" / "kernels"
 
 
 def set_outer(c, n_old, n_new):
-    """The stream (compute, or BRISC's under --bscal) with the outer-iteration cap n_old replaced by n_new. program.build ends every pass with
+    """The compute stream with the outer-iteration cap n_old replaced by n_new. program.build ends every pass with
     `jumpif IT < max_outer`, encoded as C_FILL slot <- max_outer, C_SUB d <- IT - slot, C_UN ltz d: the cap is that
     fill's immediate and nothing else reads it, so images lowered at one n run any other n in one launch (the same
     passes as a chain of launches: IT is not state, every launch counts from 0). Lowering at another n is not an
@@ -45,16 +45,6 @@ def set_outer(c, n_old, n_new):
     c[hit[-1]] = np.float32(n_new).view(np.uint32)
     print("outer-iteration cap %d -> %d (compute word %d of sites %s)" % (n_old, n_new, hit[-1], hit), flush=True)
     return c
-
-
-def streams_at(c, b, flags, n):
-    """The compute and BRISC streams of images lowered with `flags`, run for n outer iterations. With --bscal (the
-    Blackhole default) every scalar block, the outer test among them, is uops in BRISC's stream, so the cap is there."""
-    if flags.get("n") == n:
-        return c, b
-    if flags.get("bscal"):
-        return c, set_outer(b, flags["n"], n)
-    return set_outer(c, flags["n"], n), b
 
 
 def flag_value(k, v):
@@ -93,9 +83,9 @@ def setup(d, LOWER, K, P, R, C):
                         hwords=s.get("hwords", max(s["nhalo"] * s["hmax"], 1)), kfold_tile=s.get("kfold_tile"), dp_tile=s.get("dp_tile"))
     tab_halo = np.concatenate([np.asarray(img.chip(k)["tab_halo"]) for k in range(K)])
     sizes = dict(sh["sizes"])
-    c, b = streams_at(sh["c"], sh["b"], flags, LOWER["n"])
+    c = sh["c"] if flags.get("n") == LOWER["n"] else set_outer(sh["c"], flags["n"], LOWER["n"])
     # tab_stream as the encoding has it where run_mesh reads it: the local entry counts of --bpatch auto
-    E = SimpleNamespace(c=c, b=b, n=sh["n"], tab_stream=dict(loc=info["loc"]) if "loc" in info else s["tab_stream"], loop_pages=s["loop_pages"],
+    E = SimpleNamespace(c=c, b=sh["b"], n=sh["n"], tab_stream=dict(loc=info["loc"]) if "loc" in info else s["tab_stream"], loop_pages=s["loop_pages"],
                         n_maxop=lambda: s["nmaxop"], sizes=lambda: sizes, out_names=list(sh["out_names"]),
                         tab_halo=tab_halo)
     gtab = {int(g): v for g, v in sh["gtab"].items()}

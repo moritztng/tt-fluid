@@ -567,10 +567,9 @@ class PimpleFoam(SimpleFoam):
         return history, wall
 
 
-def open_case(case, fields_only=False, **kw):
+def open_case(case, **kw):
     """The solver of a case: InterFoam, PimpleFoam, RhoPimpleFoam, BuoyantPimpleFoam, RhoSimpleFoam or
-    BuoyantSimpleFoam when controlDict's application is one of theirs, else SimpleFoam. fields_only: only the
-    fields a state is written through (SimpleFoam's), for steady incompressible cases; the others build in full."""
+    BuoyantSimpleFoam when controlDict's application is one of theirs, else SimpleFoam."""
     from .simple import Case
     app = Case(case).control.get("application", ["simpleFoam"])[0]
     if app == "interFoam":
@@ -582,6 +581,4 @@ def open_case(case, fields_only=False, **kw):
     if app in supported.COMPRESSIBLE:
         from .rho_simple import BuoyantSimpleFoam, RhoSimpleFoam
         return (BuoyantSimpleFoam if app in supported.BUOYANT else RhoSimpleFoam)(case, **kw)
-    if app in ("icoFoam", "pisoFoam", "pimpleFoam"):
-        return PimpleFoam(case, **kw)
-    return SimpleFoam(case, fields_only=fields_only, **kw)
+    return (PimpleFoam if app in ("icoFoam", "pisoFoam", "pimpleFoam") else SimpleFoam)(case, **kw)
