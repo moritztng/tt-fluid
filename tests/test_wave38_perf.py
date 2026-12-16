@@ -43,3 +43,46 @@ def test_slot_dlim_copies(ell):
     lim = ell.slot_dlim(r)
     assert lim.flags.writeable and lim is not d
     np.testing.assert_array_equal(ell.slot_dself(r), before)
+
+
+# ---- --l1 auto slot walk (ttfluid/lower/l1_slots.py) ----------------------------------------------------------------
+from ttfluid.lower.l1_slots import most_slots  # noqa: E402
+
+
+def _walk(cb_of, k, T, tgt, full):
+    calls = []
+    limit = lambda j: tgt if j >= 6 else full
+
+    def at(j):
+        calls.append(j)
+        cb = cb_of(j)
+        return cb <= limit(j) or j == 0, ("E", j), cb
+    k, E = most_slots(at, k, T, limit)
+    return k, E, calls
+
+
+def test_most_slots_naca_and_db1m_sizes():
+    # CB bytes the 1 M-cell lowerings measured at each slot count (naca_1Mb T=10, db1m T=9), budget 1,358,000 B
+    naca = {22: 1406016, 21: 1365120, 20: 1324288}
+    db = {24: 1411456, 23: 1374528, 22: 1337728}
+    assert _walk(naca.__getitem__, 22, 10, 1358000, 1458000) == (20, ("E", 20), [22, 20])
+    assert _walk(db.__getitem__, 24, 9, 1358000, 1458000) == (22, ("E", 22), [24, 22])
+
+
+def test_most_slots_is_the_most_that_fit():
+    # every slot frees T tiles give or take 64 B: the walk ends on the largest count that fits, from any start
+    T, tile = 7, 4096
+    for base in range(800000, 1000000, 9973):
+        cb_of = lambda j: base + j * T * tile + (64 if j % 2 else -64)
+        for k in range(8, 30):
+            got, _, calls = _walk(cb_of, k, T, 1100000, 1100000)
+            want = max([j for j in range(k + 1) if cb_of(j) <= 1100000] or [0])
+            assert got == want, (base, k, got, want)
+            assert calls[-1] == got
+
+
+def test_most_slots_walks_back_up_below_six():
+    # under 6 slots the budget is the whole L1: a guess that lands below 6 climbs to the last count that fits
+    cb_of = lambda j: 1000000 + j * 40960
+    k, _, calls = _walk(cb_of, 12, 10, 1100000, 1180000)
+    assert k == 4 and calls[-1] == 4
