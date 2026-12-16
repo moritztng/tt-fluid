@@ -837,7 +837,7 @@ def _run_cores(job, rs):
     token = id(job)
     _JOBS[token] = job
     try:
-        nw = min(len(rs), os.cpu_count() or 1)
+        nw = min(len(rs), os.cpu_count() or 1, 8)
         if len(rs) < _PAR_MIN or nw < 2 or "fork" not in mp.get_all_start_methods():
             return [_core_job(token, r) for r in rs]
         with mp.get_context("fork").Pool(nw) as pool:
