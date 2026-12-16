@@ -2016,4 +2016,6 @@ finally:   # a failed build or run must still release the mesh, or the interpret
 if _exit_ok:
     sys.stdout.flush()
     sys.stderr.flush()
-    os._exit(0)
+    import ttfluid.device
+    if not ttfluid.device.IN_CLI:   # standalone: skip interpreter teardown; under `ttfluid run` the cli still reports
+        os._exit(0)

@@ -86,3 +86,31 @@ def test_most_slots_walks_back_up_below_six():
     cb_of = lambda j: 1000000 + j * 40960
     k, _, calls = _walk(cb_of, 12, 10, 1100000, 1180000)
     assert k == 4 and calls[-1] == 4
+
+
+# ---- `ttfluid run` keeps control after a finished device run ----------------------------------------------------------
+def test_cli_runs_run_mesh_with_in_cli_set(tmp_path, monkeypatch):
+    # run_mesh leaves through os._exit only when standalone; under the cli IN_CLI is set for the run and reset after,
+    # so the cli still writes its summary, receipt and --json envelope
+    import shutil
+
+    import ttfluid.cli as cli
+    import ttfluid.device
+
+    seen = []
+
+    def fake_run_module(name, run_name=None):
+        seen.append((name, ttfluid.device.IN_CLI))
+        raise SystemExit(0)
+
+    monkeypatch.setattr(cli.runpy, "run_module", fake_run_module)
+    case = tmp_path / "pitzDaily"
+    shutil.copytree(CASE, case)
+    try:
+        cli.main(["check", str(case), "-n", "1"])
+    except SystemExit:
+        pass
+    assert seen == [("ttfluid.device.run_mesh", True)]
+    assert ttfluid.device.IN_CLI is False
+    src = (Path(cli.__file__).parent / "device" / "run_mesh.py").read_text()
+    assert "if not ttfluid.device.IN_CLI:" in src
