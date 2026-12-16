@@ -131,6 +131,10 @@ All notable changes to this project are documented here. The format follows
   (7.6 s).
 
 ### Changed
+- README per-$ rows for `damBreak` 1M (`interFoam`) and `aerofoilNACA0012` 1M (`rhoSimpleFoam`) now quote one chip per
+  case on the `ttfluid run` user path (AICLK 1343 to 1350 MHz, n=3): `damBreak` 3.88x warm / 1.87x cold per $ vs H100
+  `brae` k=12 (15.20 s process wall for 600 steps), NACA 1.59x warm / 0.57x cold process, 3.45x device (12.18 s for
+  100 iterations). The earlier 1.53x and 0.96x were 32-chip Galaxy packs.
 - HPC `pimpleFoam/LES/conicalDiffuser/3M` on one Blackhole chip now runs through the default `ttfluid run` profile:
   `--usolve auto` picks BiCGStab for the momentum solve on wall-resolved 3D PISO/PIMPLE meshes (Jacobi everywhere
   else, so other cases keep their programs), and `part=chip` AMG gets the chip-wide cycle with `--hoist` and
