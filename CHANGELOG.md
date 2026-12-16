@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `--l1 auto` probes no longer re-sort the streamed gather tables: the sorted sections and dense index tables
+  are kept across probes on one lowering. Lowered images of naca_1Mb and cav1m are byte-identical to before.
 - Faster first (cold) `ttfluid run`: the trace builds each row block's per-slot mesh vectors once instead of once
   per field and term, and `--l1 auto` takes the most vector slots that can fit as soon as they fit (one full
   encode fewer, `ttfluid/lower/l1_slots.py`). Lowered images of naca_1Mb are byte-identical and written fields
