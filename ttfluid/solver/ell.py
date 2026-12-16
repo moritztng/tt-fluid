@@ -36,6 +36,23 @@ def slot_order(layout, order):
     return "dir" if layout == "lattice" or order in ("box", "boxu") else "face"
 
 
+def _rows_memo(fn):
+    """A per-slot vector of rows r depends only on the mesh: keep the last rows' result per vector, read-only. The host
+    ops ask for the same rows' vectors once per field and term (a 1 M-cell rhoSimpleFoam lowering rebuilt them 45
+    times, 4.4 s); one entry per vector keeps the row blocks' memory bound on meshes cut into several blocks."""
+    @functools.wraps(fn)
+    def get(self, r):
+        memo = self.__dict__.setdefault("_rows_memo", {})
+        key = (r.start, r.stop, r.step)
+        hit = memo.get(fn.__name__)
+        if hit is None or hit[0] != key:
+            v = fn(self, r)
+            v.flags.writeable = False
+            memo[fn.__name__] = hit = (key, v)
+        return hit[1]
+    return get
+
+
 class Ell:
     def __init__(self, mesh, dtype=np.float64, order="face"):
         """order: slot order within a row. "face" = face index (OpenFOAM's order); "dir" = by the direction of the
@@ -315,17 +332,20 @@ class Ell:
         return self._f(out)
 
     # per-slot vectors of rows r (a slice), built from the mesh on access; the properties are all rows
+    @_rows_memo
     def slot_corr(self, r):
         """nonOrthCorrectionVectors, oriented from the row cell."""
         I = self.inner[r]
         return self._cyc(self._vslots(r, I, self.mesh.nonOrthCorrectionVectors[self.face[r][I]]
                                       * self.side[r][I][:, None]), r, "corrO", "corrN", signed=True)
 
+    @_rows_memo
     def slot_dself(self, r):
         """linearUpwind displacement from the face centre to the row cell's centre."""
         I, m = self.inner[r], self.mesh
         return self._cyc(self._vslots(r, I, m.Cf[self.face[r][I]] - m.C[self._rowcells(r, I)]), r, "dO", "dN")
 
+    @_rows_memo
     def slot_dother(self, r):
         """... and to the other side's cell centre (across a cyclic pair: in the row cell's frame)."""
         I, m = self.inner[r], self.mesh
@@ -333,11 +353,12 @@ class Ell:
 
     def slot_dlim(self, r):
         """cellLimited extrapolation: face centre minus the row cell's centre, boundary faces too."""
-        d = self.slot_dself(r)
+        d = self.slot_dself(r).copy()
         B = self.boundary[r]
         d[B] = self._gCf[-1 - self.face[r][B]] - self.mesh.C[self._rowcells(r, B)]
         return d
 
+    @_rows_memo
     def slot_dCC(self, r):
         I, m = self.inner[r], self.mesh
         return self._cyc(self._vslots(r, I, m.C[self.nbr[r][I]] - m.C[self._rowcells(r, I)]), r, "deltaO", "deltaN",
