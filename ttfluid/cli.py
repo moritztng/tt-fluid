@@ -827,6 +827,8 @@ def _handle_run_or_check(a, extra, ap, is_json):
             elif entry is not None and entry.hit:
                 print("lowering cache: hit %s" % entry.path, flush=True)
             sys.argv = ["ttfluid.device.run_mesh", *argv]
+            import ttfluid.device
+            ttfluid.device.IN_CLI = True   # a finished run returns here (run_mesh skips its os._exit)
             try:
                 runpy.run_module("ttfluid.device.run_mesh", run_name="__main__")
             except SystemExit as exc:
@@ -835,6 +837,7 @@ def _handle_run_or_check(a, extra, ap, is_json):
             except Exception as exc:
                 exc_caught = exc
             finally:
+                ttfluid.device.IN_CLI = False
                 for mod, k, v in _saved_vals:
                     setattr(mod, k, v)
     stdout_tee.flush()
