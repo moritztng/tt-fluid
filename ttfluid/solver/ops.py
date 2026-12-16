@@ -1325,8 +1325,7 @@ class EllOps:
             else:
                 gup = go
                 np.copyto(gup, np.broadcast_to(g[r, None], gup.shape), where=_b(up_self, gup))
-                d = dother
-                np.copyto(d, dself, where=up_self[..., None])
+                d = np.where(up_self[..., None], dself, dother)   # dself / dother are the mesh's (Ell rows memo): read-only
             del go
             corr = _vdot(d, gup) if x.ndim > 1 else _dot(d, gup)
             del gup, d
