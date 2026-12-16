@@ -1297,8 +1297,23 @@ class Encoded:
                             out_e[a_i:b_i] = ent[a_i:b_i][np.argsort(ks, kind="stable")]
                 return ent if out_e is None else out_e
 
+            # Per-core memo of the sorted local sections and dense halves across calls on the same tables: the --l1 auto
+            # probes re-stream the same gather tables (the _tables cache hands every probe the same object) and only
+            # the dense twin spec moves with the placement, so an entry is keyed by everything that shapes it.
+            _memo = getattr(m, "_enc_tabstream_memo", None)
+            if _memo is None or _memo[0] is not tab_all or _memo[1] != (bool(sort), wide):
+                _memo = (tab_all, (bool(sort), wide), [{} for _ in range(len(tab_all))])
+                if type(self) is Encoded:
+                    m._enc_tabstream_memo = _memo
+            core_memo = _memo[2]
+
+            def _frozen(a):
+                a.flags.writeable = False
+                return a
+
             def _core(i):
                 tab = tab_all[i]
+                memo_i = core_memo[i]
                 L_words = [n_maps] + [0] * n_maps
                 l_len = 1 + n_maps
                 B_chunks = []
@@ -1308,7 +1323,7 @@ class Encoded:
                 loc_sum = 0
                 loc_cnt = 0
                 nd_i = 0
-                sorted_l_cache = {} if sort else None
+                sorted_l_cache = memo_i if sort else None
                 for mid in range(n_maps):
                     if mid < nm:
                         orig, dsh, dmin, ftm, zw = mid, 0, 0, 0, T
@@ -1455,7 +1470,7 @@ class Encoded:
                                             ent = cached
                                         else:
                                             ent = _sort_src_tile(ent, (0, ne))
-                                            sorted_l_cache[orig] = ent
+                                            sorted_l_cache[orig] = ent = _frozen(ent)
                                     else:
                                         ent = _sort_src_tile(ent, (0, ne))
                                 if wide:
@@ -1502,12 +1517,17 @@ class Encoded:
                                 assert npt == 1 and kind == "l" and (ne <= 1 or (lanes[1:] > lanes[:-1]).all())
                                 loc_tile += bounds[1:] - bounds[:-1]
                                 H.extend((b_len - base + np.arange(tm) * 512).tolist())
-                                idx = dense_index(ent, tm, dsh, z_fill=dz_idx if dz else 0)
-                                if brk and i == 0:
-                                    ln_brk = lanes[:2 * min(brk, ne // 2)]
-                                    idx[ln_brk[0::2]], idx[ln_brk[1::2]] = idx[ln_brk[1::2]].copy(), idx[ln_brk[0::2]].copy()
                                 n_keep = (tm - 1) * 512 + n16_last * 8
-                                h_arr = _half_u32(idx[:n_keep * 2])
+                                dkey = ("d", orig, tm, dsh, dz_idx if dz else 0, n_keep)
+                                h_arr = None if brk and i == 0 else memo_i.get(dkey)
+                                if h_arr is None:
+                                    idx = dense_index(ent, tm, dsh, z_fill=dz_idx if dz else 0)
+                                    if brk and i == 0:
+                                        ln_brk = lanes[:2 * min(brk, ne // 2)]
+                                        idx[ln_brk[0::2]], idx[ln_brk[1::2]] = idx[ln_brk[1::2]].copy(), idx[ln_brk[0::2]].copy()
+                                    h_arr = _frozen(_half_u32(idx[:n_keep * 2]))
+                                    if not (brk and i == 0):
+                                        memo_i[dkey] = h_arr
                                 B_chunks.append(h_arr)
                                 b_len += len(h_arr)
                                 per_tile += 512
@@ -1520,7 +1540,7 @@ class Encoded:
                                         ent = cached
                                     else:
                                         ent = _sort_src_tile(ent, bounds)
-                                        sorted_l_cache[orig] = ent
+                                        sorted_l_cache[orig] = ent = _frozen(ent)
                                 else:
                                     ent = _sort_src_tile(ent, bounds)
                             H.extend((b_len - base + bounds[:tm]).tolist())
