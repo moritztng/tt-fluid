@@ -316,6 +316,7 @@ _auto_tabpin = (a.tabpin is None) and _bh_ts
 if a.tabpin is None:
     a.tabpin = 0
 from ttfluid.lower.image import check_free  # noqa: E402
+from ttfluid.lower.l1_slots import most_slots  # noqa: E402
 for out in (a.images, a.save, a.mcache and not Path(a.mcache).exists() and a.mcache):
     if out:   # fail before a lowering that can take an hour, not after it
         check_free(out, 0, a.min_free_gb)
@@ -821,22 +822,7 @@ else:
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
                 return cb <= limit(k) or k == 0, E, cb
 
-            # The most slots from k down that fit (CB bytes fall with every slot taken out). A slot holds T tiles and
-            # taking it out frees at most T + 1 (the other CB parts move by under a tile; measured: T tiles +- 64 B), so
-            # the excess names the most slots that can fit: when that count fits it is the answer, else the walk goes on
-            # down from it. One lowering fewer than probing the count above first (naca_1Mb 22, 20; db1m 24, 22).
-            fits, E, cb = at(k)
-            while not fits:
-                hi = k
-                k = max(0, k - max(1, -(-(cb - limit(k)) // ((m.T + 1) * 4096))))
-                fits, E, cb = at(k)
-                if fits and k < 6 <= hi:   # the limit relaxes below 6 slots: walk up to the last count that fits
-                    while k + 1 < hi:
-                        up = at(k + 1)
-                        if not up[0]:
-                            fits, E, cb = at(k)   # the machine placed as the encoding it keeps
-                            break
-                        k, (fits, E, cb) = k + 1, up
+            k, E = most_slots(at, k, m.T, limit)
         if _auto_tabpin and E.tab_stream is not None and not ttfluid.resident.encode.WIDE:
             _cb_now = cb_bytes(E, full_gcache=True)
             _tabpin_cap = a.l1_bytes
