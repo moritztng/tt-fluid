@@ -168,6 +168,8 @@ All notable changes to this project are documented here. The format follows
   there). The ones that change the solution or end the run are refused by name. Before, all were read past.
 
 ### Fixed
+- `ttfluid run` on the device now finishes its report: a successful run used to end the process before the
+  summary, the run receipt, the ParaView `.foam` handoff and the `--json` envelope were written.
 - `ttfluid run --chips 1` on `HPC_motorbike Small` (77 tiles per core) no longer hangs on the device. `--l1 auto` used
   to take an L1 vector slot on wide cases, which left too little L1 for the gather cache ring; it now budgets the full
   gather cache on every width. The one-chip run finishes 100 iterations in 81.0 s of device time at 1350 MHz.
