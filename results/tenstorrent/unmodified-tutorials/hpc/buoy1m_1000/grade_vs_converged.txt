@@ -1,0 +1,10 @@
+buoyantCavity 1M (1,004,500 cells), fieldgrade.py max-norm distance per field, fraction of the reference field's max.
+Reference: OpenFOAM v2412 fp64, stock fvSolution, residualControl met at iteration 2563 (pc, 4 ranks, ClockTime 2271 s),
+ref/buoy1m_ship4000/2563 (run script results/openfoam/buoyantcavity-1m/run_buoy1m_4000.sh).
+                          U       T        p_rgh    k       omega
+tt-fluid 1000 it (8c12c66) 0.337   0.0154   0.00155  0.809   0.00933
+OpenFOAM stock 1000 it     0.341   0.0147   0.00148  0.787   0.00914
+OpenFOAM tight 1000 it     0.337   0.0147   0.00148  0.787   0.00917
+Reading: at the shipped 1000 it neither code is converged; tt-fluid is no farther from the converged field than OpenFOAM.
+The pre-registered bar (OpenFOAM stock vs tight at 1000 it, U 0.138) measured transient path; tt-fluid misses it (U 0.381 vs tight).
+Converged-state grade pending: tt-fluid -n 4000 on qb1 card 0.
