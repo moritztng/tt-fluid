@@ -9,7 +9,8 @@
 #                 (a) packed throughput on ALL GPUs (k cases/GPU under MPS, n=REPS cold + warm check, Cd/Cl)
 #                 (b) single-case time to solution on ALL GPUs (SPUMA v2512 SPDP Richardson MPI np=N on mbs_np8_bin, n=REPS)
 #                     (--tts-mpi-reps, default REPS) plus the 1-GPU brae single case, cold + warm, n=--tts-1gpu-reps
-#                     cases run at once on separate GPUs.
+#                     cases run at once on separate GPUs (or one after another when the box has fewer GPUs than reps).
+#                 --tts-first 1 runs (b) before (a), so a deadline cuts throughput rather than time to solution.
 #
 # Usage:
 #   run_server.sh --mode dev|timed --gpus 0[,1,...] --work /root/s [--iters 800] [--reps 3] [--k 3] [--write 1]
@@ -29,6 +30,7 @@ TTS_MPI_REPS=""
 TTS_1GPU_WARM_REPS=1
 PACK_K=3
 TPUT_SOLVER=brae
+TTS_FIRST=0
 SPUMA_KS="1,8"
 BRAE_KS=""
 WRITE=1
@@ -52,6 +54,7 @@ while [ $# -gt 0 ]; do
     --tts-1gpu-warm-reps) TTS_1GPU_WARM_REPS="$2"; shift 2 ;;
     --k)                  PACK_K="$2"; shift 2 ;;
     --tput-solver)        TPUT_SOLVER="$2"; shift 2 ;;
+    --tts-first)          TTS_FIRST="$2"; shift 2 ;;
     --spuma-ks)           SPUMA_KS="$2"; shift 2 ;;
     --brae-ks)            BRAE_KS="$2"; shift 2 ;;
     --write)              WRITE="$2"; shift 2 ;;
@@ -278,6 +281,55 @@ PY
 FVS_SPUMA_RICH="$HERE/../nvidia/fvSolution.spuma.mbs.richardson"
 [ -f "$FVS_SPUMA_RICH" ] || FVS_SPUMA_RICH="$WORK/fvSolution.spuma.mbs.richardson"
 
+tput_cells() {
+  # (a) Whole-server throughput: ALL NG GPUs packed at k=PACK_K under MPS with TPUT_SOLVER, n=REPS cold.
+  #     Warm reps apply to brae only (its -partition cache); SPUMA has no per-case cache, so every rep is cold.
+  for r in $(seq 1 "$REPS"); do
+    if [ "$TPUT_SOLVER" = spuma ]; then
+      run_cell "T_spumaD_mps_k${PACK_K}_cold_r${r}" spuma mps "$PACK_K" "$ITERS" 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np1_bin" /opt/brae ""
+    else
+      run_cell "T_brae_mps_k${PACK_K}_cold_r${r}" brae mps "$PACK_K" "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
+    fi
+  done
+  if [ "$TPUT_SOLVER" = brae ]; then
+    for r in $(seq 1 "$WARM_REPS"); do
+      run_cell "T_brae_mps_k${PACK_K}_warm_r${r}" brae mps "$PACK_K" "$ITERS" 0 "" "$WORK/mbs_np1_bin_warm" /opt/brae ""
+    done
+  fi
+}
+
+tts_cells() {
+  # (b) Time to solution: ONE Small case across ALL NG GPUs (SPUMA v2512 SPDP Richardson MPI np=NG on mbs_np8_bin), n=REPS
+  #     --tts-mpi-reps 0 skips it: on the 8x RTX PRO 6000 S server (driver 620.73.04) np=8 ran at 1.48 s/it, 22 % GPU util,
+  #     4x slower than one case on one GPU, with every rank blocked in the driver's rwlock (same collapse as packed SPUMA).
+  if [ -d "$WORK/mbs_np${NG}_bin" ]; then
+    for r in $(seq 1 "${TTS_MPI_REPS:-$REPS}"); do
+      run_cell "TTS_spumaD_mpi_np${NG}_r${r}" spuma mpi "$NG" "$ITERS" 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np${NG}_bin" /opt/brae ""
+    done
+  else
+    stamp "WARNING: $WORK/mbs_np${NG}_bin missing, skipping 8-GPU MPI TTS"
+  fi
+
+  # Single-case 1-GPU brae TTS, cold then warm: n=TTS_1GPU_REPS cases, each alone on its own GPU (no MPS). They run at
+  # once when the box has n GPUs (the n reps cost one case's wall), else one after another on the first GPU.
+  # The CELL line lists every case's wall and loop.
+  if [ "$TTS_1GPU_REPS" -gt 0 ]; then
+    if [ "$TTS_1GPU_REPS" -le "$NG" ]; then per=$TTS_1GPU_REPS rounds=1; else per=1 rounds=$TTS_1GPU_REPS; fi
+    local_arr=("${GPU_ARR[@]:0:$per}")
+    T_GPU_ARR=("${GPU_ARR[@]}") T_GPUS=$GPUS T_NG=$NG
+    GPU_ARR=("${local_arr[@]}"); GPUS=$(IFS=,; echo "${GPU_ARR[*]}"); NG=$per
+    for r in $(seq 1 "$rounds"); do
+      sfx=""; [ "$rounds" -gt 1 ] && sfx="_r$r"
+      run_cell "TTS_brae_1gpu_cold$sfx" brae off 1 "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
+    done
+    for r in $(seq 1 "$TTS_1GPU_WARM_REPS"); do
+      sfx=""; [ "$TTS_1GPU_WARM_REPS" -gt 1 ] && sfx="_r$r"
+      run_cell "TTS_brae_1gpu_warm$sfx" brae off 1 "$ITERS" 0 "" "$WORK/mbs_np1_bin_warm" /opt/brae ""
+    done
+    GPU_ARR=("${T_GPU_ARR[@]}") GPUS=$T_GPUS NG=$T_NG
+  fi
+}
+
 if [ "$MODE" = "dev" ]; then
   # 1. Preserve staged ef66d0f brae under /opt/brae_ef66d0f for A/B comparison, then build newest stock brae natively
   if [ "$SKIP_BRAE_BUILD" = "0" ]; then
@@ -382,44 +434,7 @@ elif [ "$MODE" = "timed" ]; then
     )
   fi
 
-  # (a) Whole-server throughput: ALL NG GPUs packed at k=PACK_K under MPS with TPUT_SOLVER, n=REPS cold.
-  #     Warm reps apply to brae only (its -partition cache); SPUMA has no per-case cache, so every rep is cold.
-  for r in $(seq 1 "$REPS"); do
-    if [ "$TPUT_SOLVER" = spuma ]; then
-      run_cell "T_spumaD_mps_k${PACK_K}_cold_r${r}" spuma mps "$PACK_K" "$ITERS" 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np1_bin" /opt/brae ""
-    else
-      run_cell "T_brae_mps_k${PACK_K}_cold_r${r}" brae mps "$PACK_K" "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
-    fi
-  done
-  if [ "$TPUT_SOLVER" = brae ]; then
-    for r in $(seq 1 "$WARM_REPS"); do
-      run_cell "T_brae_mps_k${PACK_K}_warm_r${r}" brae mps "$PACK_K" "$ITERS" 0 "" "$WORK/mbs_np1_bin_warm" /opt/brae ""
-    done
-  fi
-
-  # (b) Time to solution: ONE Small case across ALL NG GPUs (SPUMA v2512 SPDP Richardson MPI np=NG on mbs_np8_bin), n=REPS
-  #     --tts-mpi-reps 0 skips it: on the 8x RTX PRO 6000 S server (driver 620.73.04) np=8 ran at 1.48 s/it, 22 % GPU util,
-  #     4x slower than one case on one GPU, with every rank blocked in the driver's rwlock (same collapse as packed SPUMA).
-  if [ -d "$WORK/mbs_np${NG}_bin" ]; then
-    for r in $(seq 1 "${TTS_MPI_REPS:-$REPS}"); do
-      run_cell "TTS_spumaD_mpi_np${NG}_r${r}" spuma mpi "$NG" "$ITERS" 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np${NG}_bin" /opt/brae ""
-    done
-  else
-    stamp "WARNING: $WORK/mbs_np${NG}_bin missing, skipping 8-GPU MPI TTS"
-  fi
-
-  # Single-case 1-GPU brae TTS, cold then warm: n=TTS_1GPU_REPS cases at once, each alone on its own GPU (no MPS),
-  # so the n reps cost one case's wall. The CELL line lists every case's wall and loop.
-  if [ "$TTS_1GPU_REPS" -gt 0 ]; then
-    [ "$TTS_1GPU_REPS" -le "$NG" ] || { echo "--tts-1gpu-reps $TTS_1GPU_REPS > $NG GPUs" >&2; exit 2; }
-    GPU_ARR=("${GPU_ARR[@]:0:$TTS_1GPU_REPS}")
-    GPUS=$(IFS=,; echo "${GPU_ARR[*]}")
-    NG=${#GPU_ARR[@]}
-    run_cell "TTS_brae_1gpu_cold" brae off 1 "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
-    if [ "$TTS_1GPU_WARM_REPS" -gt 0 ]; then
-      run_cell "TTS_brae_1gpu_warm" brae off 1 "$ITERS" 0 "" "$WORK/mbs_np1_bin_warm" /opt/brae ""
-    fi
-  fi
+  if [ "$TTS_FIRST" = 1 ]; then tts_cells; tput_cells; else tput_cells; tts_cells; fi
 else
   echo "bad --mode $MODE" >&2
   exit 2
