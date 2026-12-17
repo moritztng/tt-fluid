@@ -50,7 +50,7 @@ ttfluid validate cases/pitzDaily                                      # zero-com
 ttfluid run cases/pitzDaily -n 300 --show-plan                        # preview profile, arch, memory, and flags
 ttfluid check cases/pitzDaily -n 3                                    # CPU emulator only, no card (~5 s)
 ttfluid run cases/pitzDaily -n 300 --chips 1 --write out/pitzDaily    # 1 Blackhole chip (3.5 s on device, compile included)
-ttfluid run cases/pitzDaily -n 300 --chips 1 --no-check               # skip the CPU emulator reference
+ttfluid run cases/pitzDaily -n 300 --chips 1 --no-check               # skip the 3-iteration CPU emulator check
 ```
 
 `--profile auto` (the default) keeps cases up to 50k cells/chip in SRAM and switches larger cases to DRAM-streamed AMG,

@@ -99,7 +99,8 @@ Other options:
   Pass `--arch wh` for Wormhole or `--arch bh12` for a 12x10 Blackhole Galaxy chip (120 cores per chip).
 - `--show-plan` prints the resolved profile, architecture, memory estimate, auto-detected `forceCoeffs` object, and
   runner flags, then exits 0 without running compute.
-- `--no-check` skips the emulator (for large cases the emulator is slow).
+- Without `--no-check`, `run` emulates the first 3 iterations on the CPU and prints how far the chip is from them
+  (the `check:` line). `--no-check` skips that (on large cases even 3 emulated iterations take minutes).
 - With `--no-check`, `ttfluid run` keeps the lowered per-chip images in a disk cache (`~/.cache/tt-fluid`, or
   `--cache DIR` / `$TTFLUID_CACHE`), keyed on the case tree, the lowering flags and the tt-fluid source. A repeat run of
   the same case skips lowering and launches straight from the images; any change to the mesh, dictionaries, flags or
