@@ -81,6 +81,11 @@ for did, dev in ctx.devices.items():
                     lines.append("CBTAB dev%s %s mask=%#x %s" % (did, loc.to_str("logical"), cbm, " ".join("%d:%#x+%#x" % (i, t[0], t[1]) for i, t in tab.items())))
                 elif tab != cbtab[did]:
                     lines.append("CBTAB-DIFF dev%s %s %s" % (did, loc.to_str("logical"), " ".join("%d:%#x+%#x" % (i, t[0], t[1]) for i, t in tab.items())))
+                if 16 in tab:   # CB_HDR: hdr[30] fail reason, hdr[31] pc, hdr[60..63] debug-trap record (code, w0, n, xy)
+                    hw = read_from_device(loc, tab[16][0], did, 64 * 4, context=ctx)
+                    hw = [int.from_bytes(bytes(hw[i:i + 4]), "little") for i in range(0, 256, 4)]
+                    if hw[30] or hw[60]:
+                        lines.append("HDR dev%s %s why=%d pc=%d trap=%d w=%#x n=%d xy=%#x" % (did, loc.to_str("logical"), hw[30], hw[31], hw[60], hw[61], hw[62], hw[63]))
                 if 6 in tab:
                     a0, sz = tab[6][0], tab[6][1]
                     tail = read_from_device(loc, a0 + sz - 640, did, 640, context=ctx)
