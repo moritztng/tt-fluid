@@ -1,0 +1,2 @@
+PETSC4FOAM_AMGX_SCREEN np=16 wall=10.66s iters=1
+PETSC4FOAM_AMGX_SCREEN np=1 wall=28.97s iters=1

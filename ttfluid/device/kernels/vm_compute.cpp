@@ -32,6 +32,10 @@
 #include "vm_gather.h"
 #endif
 
+#if defined(CFD_OS) && CFD_OS >= 2   // run_mesh --os 2: compute built for size (hot gather/wait helpers stay -O3); --os 3 adds NCRISC
+#pragma GCC optimize("Os")
+#endif
+
 #if defined(CFD_TMBOX) && defined(TRISC_UNPACK)
 // Out-of-line UNPACK gather helper at -O3: TWAIT only checks the sequence word inline.
 static __attribute__((noinline, optimize("O3"))) void cfd_tsvc_run(volatile uint32_t* mb, uint32_t q) {
@@ -132,7 +136,7 @@ static __attribute__((noinline, optimize("O3"))) void cfd_dsvc_run(
 static __attribute__((noinline, optimize("O3"))) void cfd_twait(
     volatile uint32_t* sw, uint32_t& tseen, volatile uint32_t* rec_ptr, uint16_t acked) {
     constexpr uint32_t TMB = CFD_SYNCB / 4 - 128;
-    while (static_cast<uint16_t>(reg_read(reinterpret_cast<uint32_t>(rec_ptr)) - acked) == 0) {
+    while (static_cast<uint16_t>(reg_read(reinterpret_cast<uint32_t>(rec_ptr)) - acked) == 0 && !sw[1004]) {
         const uint32_t q = sw[TMB];
         if (q != tseen) {
             cfd_tsvc_run(sw + TMB, q);
@@ -146,7 +150,7 @@ static __attribute__((noinline, optimize("O3"))) void cfd_twait(
 static __attribute__((noinline, optimize("O3"))) void cfd_mwait_u(
     volatile uint32_t* sw, uint32_t sync_off, uint32_t usync, uint32_t& mseen) {
     constexpr uint32_t DMB = CFD_SYNCB / 4 - 144;
-    while (static_cast<int32_t>(sw[DMB + sync_off] - usync) < 0) {
+    while (static_cast<int32_t>(sw[DMB + sync_off] - usync) < 0 && !sw[1004]) {
         const uint32_t q = sw[DMB + 4];
         if (q != mseen) {
             cfd_dsvc_run(sw + DMB, 5, 6, q);
@@ -160,7 +164,7 @@ static __attribute__((noinline, optimize("O3"))) void cfd_mwait_u(
 static __attribute__((noinline, optimize("O3"))) void cfd_pwait_u(
     volatile uint32_t* sw, uint32_t sync_off, uint32_t usync, uint32_t& pseen) {
     constexpr uint32_t DMB = CFD_SYNCB / 4 - 144;
-    while (static_cast<int32_t>(sw[DMB + sync_off] - usync) < 0) {
+    while (static_cast<int32_t>(sw[DMB + sync_off] - usync) < 0 && !sw[1004]) {
         const uint32_t q = sw[DMB + 8];
         if (q != pseen) {
             cfd_dsvc_run(sw + DMB, 9, 10, q);
@@ -172,7 +176,7 @@ static __attribute__((noinline, optimize("O3"))) void cfd_pwait_u(
 static __attribute__((noinline, optimize("O3"))) void cfd_pwait(
     volatile uint32_t* sw, uint32_t& pseen, volatile uint32_t* ack_ptr, uint16_t rec, uint16_t cap) {
     constexpr uint32_t DMB = CFD_SYNCB / 4 - 144;
-    while (static_cast<uint16_t>(cap - (rec - static_cast<uint16_t>(reg_read(reinterpret_cast<uint32_t>(ack_ptr))))) == 0) {
+    while (static_cast<uint16_t>(cap - (rec - static_cast<uint16_t>(reg_read(reinterpret_cast<uint32_t>(ack_ptr))))) == 0 && !sw[1004]) {
         const uint32_t q = sw[DMB + 8];
         if (q != pseen) {
             cfd_dsvc_run(sw + DMB, 9, 10, q);
@@ -1190,15 +1194,17 @@ void kernel_main() {
                     sw[W_CUNP] = hi + 1;
                 }));
                 MATH(({
-                    while (sw[W_CUNP] <= hi) {
+                    while (sw[W_CUNP] <= hi && !sw[W_ABORT]) {
                         MSVC();
                     }
+                    if (sw[W_ABORT] && !hw[36]) hw[36] = (0x7eu << 24) | (pc & 0xffffffu);
                     sw[W_CMATH] = hi + 1;
                 }));
                 PACK(({
-                    while (sw[W_CUNP] <= hi) {
+                    while (sw[W_CUNP] <= hi && !sw[W_ABORT]) {
                         PSVC();
                     }
+                    if (sw[W_ABORT] && !hw[37]) hw[37] = (0x7eu << 24) | (pc & 0xffffffu);
                 }));
                 asm volatile("" ::: "memory");
                 ++hi;
@@ -1206,9 +1212,10 @@ void kernel_main() {
                 if (r > rel) {
                     rel = r;
                     PACK(({
-                        while (sw[W_CMATH] < hi) {   // MATH has entered this page, so it left the released ones
+                        while (sw[W_CMATH] < hi && !sw[W_ABORT]) {   // MATH has entered this page, so it left the released ones
                             PSVC();
                         }
+                        if (sw[W_ABORT] && !hw[37]) hw[37] = (0x7fu << 24) | (pc & 0xffffffu);
                         sw[W_CREL] = r;
                     }));
                 }
@@ -1250,7 +1257,7 @@ void kernel_main() {
                 if (b) {
 #if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
                     PACK((t6_semaphore_post<p_stall::PACK>(semaphore::UNPACK_MATH_DONE)));
-                    UNPACK(({ while (semaphore_read(semaphore::UNPACK_MATH_DONE) == 0) {} semaphore_get(semaphore::UNPACK_MATH_DONE); }));
+                    UNPACK(({ while (semaphore_read(semaphore::UNPACK_MATH_DONE) == 0 && !sw[W_ABORT]) {} if (semaphore_read(semaphore::UNPACK_MATH_DONE) != 0) semaphore_get(semaphore::UNPACK_MATH_DONE); else if (!hw[35]) hw[35] = (op << 24) | (pc & 0xffffffu); }));
 #else
                     PWAIT(cb_tok); cb_reserve_back(cb_tok, 1); cb_push_back(cb_tok, 1);
                     TWAIT(cb_tok); cb_wait_front(cb_tok, 1); cb_pop_front(cb_tok, 1);
@@ -1271,7 +1278,7 @@ void kernel_main() {
                 if (w2 & 1u) {
 #if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
                     PACK((t6_semaphore_post<p_stall::PACK>(semaphore::UNPACK_MATH_DONE)));
-                    UNPACK(({ while (semaphore_read(semaphore::UNPACK_MATH_DONE) == 0) {} semaphore_get(semaphore::UNPACK_MATH_DONE); }));
+                    UNPACK(({ while (semaphore_read(semaphore::UNPACK_MATH_DONE) == 0 && !sw[W_ABORT]) {} if (semaphore_read(semaphore::UNPACK_MATH_DONE) != 0) semaphore_get(semaphore::UNPACK_MATH_DONE); else if (!hw[35]) hw[35] = (op << 24) | (pc & 0xffffffu); }));
 #else
                     PWAIT(cb_tok); cb_reserve_back(cb_tok, 1); cb_push_back(cb_tok, 1);
                     TWAIT(cb_tok); cb_wait_front(cb_tok, 1); cb_pop_front(cb_tok, 1);
@@ -1451,6 +1458,9 @@ void kernel_main() {
                     if (b) { if (b == 1u) goto do_tok; if (b == 3u) goto do_swn; goto do_sign; }
                 }
                 break;
+            case C_ALDR:
+                tile_regs_acquire();
+                goto do_ldr;
 #ifdef CFD_KFOLD
             case C_LDK: {   // C_LDR (phase 0) of constant page (w >> 12) + tile, unless the table codes it: then MATH fills
                 const uint32_t i = (w >> 12) + tl, k = KF[4 + (i >> 4)] >> (2 * (i & 15)) & 3;
@@ -1468,10 +1478,8 @@ void kernel_main() {
             }
             [[fallthrough]];
 #endif
-            case C_ALDR:
-                tile_regs_acquire();
-                [[fallthrough]];
-            case C_LDR: {   // next reader page; the tile starts ph 16-B units in (the DRAM source's 32-B phase)
+            case C_LDR:
+            do_ldr: {   // next reader page; the tile starts ph 16-B units in (the DRAM source's 32-B phase)
                 const uint32_t ph =
 #ifdef CFD_KFOLD
                     op == C_LDK ? 0 :
@@ -1479,11 +1487,7 @@ void kernel_main() {
                     b;
                 TWAIT(cb_in);
                 cb_wait_front(cb_in, 1);
-#ifdef CFD_KFOLD
-                if (op != C_LDK) { U_LDR_SYNC(); }
-#else
                 U_LDR_SYNC();
-#endif
                 LDI(cb_in);
 #if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
                 CFD_COPY_TILE(get_local_cb_interface(cb_in).fifo_rd_ptr + ph - 1u, a);
@@ -1499,6 +1503,7 @@ void kernel_main() {
             case C_LDRH:   // C_LDR of a bf16 page: CB CFD_NARROW (bfloat16) views cb_in's front page, srcA widens it to fp32
                 TWAIT(cb_in);
                 cb_wait_front(cb_in, 1);
+                U_LDR_SYNC();
                 LDX();
                 copy_tile_to_dst_init_short_with_dt(cb_in, CFD_NARROW);
                 UNPACK((get_local_cb_interface(CFD_NARROW).fifo_rd_ptr = get_local_cb_interface(cb_in).fifo_rd_ptr + b));
@@ -1738,8 +1743,9 @@ void kernel_main() {
 #if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
                 PACK((t6_semaphore_post<p_stall::PACK>(semaphore::UNPACK_MATH_DONE)));
                 UNPACK(({
-                    while (semaphore_read(semaphore::UNPACK_MATH_DONE) == 0) {}
-                    semaphore_get(semaphore::UNPACK_MATH_DONE);
+                    while (semaphore_read(semaphore::UNPACK_MATH_DONE) == 0 && !sw[W_ABORT]) {}
+                    if (semaphore_read(semaphore::UNPACK_MATH_DONE) != 0) semaphore_get(semaphore::UNPACK_MATH_DONE);
+                    else if (!hw[35]) hw[35] = (op << 24) | (pc & 0xffffffu);
                 }));
 #else
                 PWAIT(cb_tok);
@@ -1775,6 +1781,9 @@ void kernel_main() {
                 const uint32_t target = CR ? (pc + 2 + PW - 1) / PW * PW : CW(pc + 1);
                 pc += 2;
                 if (read_tile_value(cb_sync, 0, W_ABORT)) {   // a data mover gave up: run out to END
+                    UNPACK(({ if (!hw[35]) hw[35] = (C_BRT << 24) | (pc & 0xffffffu); }));
+                    MATH(({ if (!hw[36]) hw[36] = (C_BRT << 24) | (pc & 0xffffffu); }));
+                    PACK(({ if (!hw[37]) hw[37] = (C_BRT << 24) | (pc & 0xffffffu); }));
                     run = false;
                     break;
                 }
@@ -1816,6 +1825,11 @@ void kernel_main() {
         }
     }));
 #endif
+    if (sw[W_ABORT]) {
+        UNPACK(({ if (!hw[35]) hw[35] = (0x7du << 24) | (pc & 0xffffffu); }));
+        MATH(({ if (!hw[36]) hw[36] = (0x7du << 24) | (pc & 0xffffffu); }));
+        PACK(({ if (!hw[37]) hw[37] = (0x7du << 24) | (pc & 0xffffffu); }));
+    }
     UNPACK((hw[0] = 0xC0DE0000u | (taken & 0xffff), hw[4] = nops));
     MATH((hw[1] = 0xC0DE0000u | (taken & 0xffff), hw[5] = nops));
     PACK((hw[2] = 0xC0DE0000u | (taken & 0xffff), hw[6] = nops));

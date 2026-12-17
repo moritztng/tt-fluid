@@ -1,0 +1,1 @@
+/root/s/TTS_spumaD_mpi_np8_r1_c0 solver=spuma cold=1 rc=0 iters=800/800 nan=0 wall=1506.96s loop=1495.0s first_it=10.31s s/iter_med=1.4800 s/iter_mean=1.4917

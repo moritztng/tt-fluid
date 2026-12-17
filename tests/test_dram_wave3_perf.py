@@ -56,15 +56,6 @@ def test_run_mesh_passes_cfd_nt_when_gcache_covers_t():
     assert "m.T > 0 and a.gcache >= m.T and src == \"vm_ncrisc.cpp\"" in src
 
 
-def test_vm_compute_skips_ldr_sync_on_unpatched_const_loads():
-    src = (KERNELS / "vm_compute.cpp").read_text(encoding="utf-8")
-    assert "if (op != C_LDK) { U_LDR_SYNC(); }" in src
-    # C_LDRH is always an unpatched bf16 constant load
-    i = src.index("case C_LDRH:")
-    j = src.index("break;", i)
-    assert "U_LDR_SYNC()" not in src[i:j]
-
-
 def test_no_em_dashes_in_wave12_touched_files():
     touched = [
         "ttfluid/resident/tabstream.py",
