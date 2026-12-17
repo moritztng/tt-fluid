@@ -1,0 +1,82 @@
+tt-fluid 0.1.0 | icoFoam (laminar) | hpc/cav8m (8,000,000 cells)
+Plan: profile=dram-amg | arch=bh | chips=1 (110 cores, 72,728 cells/core) | max_iters=15, endTime=0.015
+Output: /home/ttuser/flx/flx3-cover/hpc_runs_8c12/cav8m_15/out | mode=run (device, --no-check)
+lowering cache: hit /dev/shm/flx3-cover-cache/images-a6751c53bdb687e9cf70736b
+[t     0.0 s] python imports done
+outer-iteration cap 1 -> 15 (compute word 1954 of sites [np.int64(1954)])
+images lowered with --page 8: code ring raised
+images /dev/shm/flx3-cover-cache/images-a6751c53bdb687e9cf70736b: {"K": 1, "mesh": [1, 1], "place": {"0": [0, 0]}, "T": 72, "hmax": 11588, "nhalo": 6, "shs": 4, "nsh": 2, "cross_pairs": {}, "gateways": {}, "shadow_kb": 0.03125, "gw_load": {}, "cells_per_chip": [8000000], "loc": [160895617, 399151], "ldr_psync": true}
+[t     0.0 s] images set up
+[t     0.0 s] host tables built
+[t     0.0 s] python up, opening the mesh
+2026-12-17 09:40:25.596 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-17 09:40:25.598 | info     |             UMD | Established firmware bundle version: 19.15.0 (topology_discovery.cpp:471)
+2026-12-17 09:40:25.598 | info     |             UMD | Firmware bundle version 19.15.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-17 09:40:25.603 | info     |          Device | Opening user mode device driver (tt_cluster.cpp:224)
+2026-12-17 09:40:25.603 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-17 09:40:25.605 | info     |             UMD | Established firmware bundle version: 19.15.0 (topology_discovery.cpp:471)
+2026-12-17 09:40:25.605 | info     |             UMD | Firmware bundle version 19.15.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-17 09:40:25.609 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-17 09:40:25.610 | info     |             UMD | Established firmware bundle version: 19.15.0 (topology_discovery.cpp:471)
+2026-12-17 09:40:25.610 | info     |             UMD | Firmware bundle version 19.15.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-17 09:40:25.624 | info     |             UMD | Harvesting masks for chip 0 tensix: 0xc0 dram: 0x0 eth: 0x120 pcie: 0x2 l2cpu: 0x0 (cluster.cpp:325)
+2026-12-17 09:40:25.661 | info     |             UMD | Opening local chip ids/PCIe ids: {0}/[3] and remote chip ids {} (cluster.cpp:180)
+2026-12-17 09:40:25.661 | info     |             UMD | IOMMU: disabled (cluster.cpp:155)
+2026-12-17 09:40:25.661 | info     |             UMD | KMD version: 2.11.0 (cluster.cpp:158)
+2026-12-17 09:40:25.662 | info     |             UMD | Starting devices in cluster (cluster.cpp:951)
+2026-12-17 09:40:25.664 | info     |             UMD | Mapped hugepage 0x200000000 to NOC address 0x1000000000000000 (silicon_sysmem_manager.cpp:215)
+2026-12-17 09:40:25.915 | info     |     Distributed | Using auto discovery to generate mesh graph. (metal_env.cpp:330)
+2026-12-17 09:40:25.915 | info     |     Distributed | Constructing control plane using auto-discovery (no mesh graph descriptor). (metal_env.cpp:392)
+2026-12-17 09:40:25.915 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-17 09:40:25.917 | info     |             UMD | Established firmware bundle version: 19.15.0 (topology_discovery.cpp:471)
+2026-12-17 09:40:25.917 | info     |             UMD | Firmware bundle version 19.15.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-17 09:40:25.921 | info     |          Fabric | TopologyMapper: Logical Multi-Mesh Adjacency Map: (topology_mapper.cpp:1474)
+2026-12-17 09:40:25.921 | info     |          Fabric | 
+=== Logical Mesh-Level Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-12-17 09:40:25.921 | info     |          Fabric | 
+=== Logical Mesh 0 Internal Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-12-17 09:40:25.921 | info     |          Fabric | TopologyMapper: Physical Multi-Mesh Adjacency Map: (topology_mapper.cpp:1485)
+2026-12-17 09:40:25.921 | info     |          Fabric | 
+=== Physical Mesh-Level Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-12-17 09:40:25.921 | info     |          Fabric | 
+=== Physical Mesh 0 Internal Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-12-17 09:40:25.921 | info     |          Fabric | Starting multi-mesh mapping: 1 logical mesh(es) to 1 physical mesh(es) (topology_mapper_utils.cpp:1117)
+2026-12-17 09:40:25.921 | info     |          Fabric | Multi-mesh mapping attempt 1/2: Trying inter-mesh mapping (topology_mapper_utils.cpp:1158)
+2026-12-17 09:40:25.921 | info     |          Fabric | Attempt 1: Inter-mesh mapping succeeded, found 1 mesh pair(s) (topology_mapper_utils.cpp:1187)
+2026-12-17 09:40:25.921 | info     |          Fabric | Multi-mesh mapping succeeded after 1 attempt(s): 1 mesh pair(s) mapped (topology_mapper_utils.cpp:1326)
+2026-12-17 09:40:25.927 | info     |    BuildKernels | Using pre-compiled firmware from: /home/ttuser/bcx_e2e_venv/lib/python3.12/site-packages/ttnn/tt_metal/pre-compiled/6745986192171285359/ (build_env_manager.cpp:259)
+[t     0.5 s] mesh + fabric up
+--bpatch auto: 403.1 local residue entries per patched map tile (min 64) -> 6
+--bgts / --tgts auto: 6 / 3
+--tpat auto: 3 (WIDE)
+gcache 73 slots (T 72, ring 12/4)
+L1 bytes per core 1259840 of 1461760 (sync 10560, shadow 32)
+2026-12-17 09:40:26.433 | info     |           Metal | Clearing program cache on MeshDevice 0 (mesh_device.cpp:972)
+[t     1.8 s] images uploaded (arena, consts, home, blob, tab)
+run 0: program built, launching
+run 0: enqueued after 2.1 s (compile included), waiting for the device
+run 0 wall 12.347 s core0 ticks [13937407829] aiclk {'min': 1350, 'max': 1350, 'n': 1}
+[t    14.1 s] run 0 done, dump read
+state: 1008 of 8261 home pages read, ranges [(144, 432), (504, 648), (720, 792), (864, 1008), (1656, 1728), (2448, 2520), (7560, 7776)]
+[t    15.7 s] state downloaded
+{"tabdense": 0, "jointred": 0, "cg1": 0, "fold1": 0, "fusepart": 0, "gsplit": 0, "wplace": 3, "bcast": 0, "ring": 12, "page": 8, "nwin": 2560, "sched": 3, "dedup": 2, "tsort": 1, "bpatch": 6, "bgts": 6, "tgts": 3, "tpat": 3, "dshare": "auto", "pshare": "", "sprefetch": 1, "usolve": "jacobi1", "tsolve": "mr", "ucad": 4, "uomega": 1.0, "gtile": 0, "amg": true, "amg_kind": "matched", "amg_shape": "auto", "amg_depth": null, "amg_min_core": 0, "hoist": 1, "tabstream": true, "state_in": null, "gcache": 73, "icache": 1, "red2": false, "redm": true, "red2_joint": 0, "fuse": true, "what": "case", "n": 15, "chips": [2], "mesh": [1, 1], "K": 1, "layout": "rcb", "T": 72, "l1_vec": "auto", "ndram": 169, "narrow": 0, "case": "/home/ttuser/flx/flx3-cover/hpc/cav8m", "plan": {"K": 1, "mesh": [1, 1], "place": {"0": [0, 0]}, "T": 72, "hmax": 11588, "nhalo": 6, "shs": 4, "nsh": 2, "cross_pairs": {}, "gateways": {}, "shadow_kb": 0.03125, "gw_load": {}, "cells_per_chip": [8000000], "loc": [160895617, 399151], "ldr_psync": true}, "sizes": {"page": true, "loop_pages": 5, "c_words": 14592, "b_words": 1965, "n_words": 13736, "tab_words": 39559, "arena_kb": 596, "home_mb": 3549.6484375, "const_mb": 1887.6171875, "halo": [6, 11588, 11588], "consts": 61}, "l1": 1259840, "cores": 110, "pack": 1, "rows": 15, "walls": [12.347455263137817], "ticks": [[13937407829]], "ms_device": [10324.00579925926], "aiclk": [{"min": 1350, "max": 1350, "n": 1}], "aiclk_suspect": null, "same_history_all_chips": true, "all_cores_done": true, "abort": {"cores": 0, "brisc": [], "ncrisc": [], "chips": {"0": [{}, {}]}, "gw": {}}, "counts": {"red": 2652, "halo": 54896, "rows": 15}, "stage": {"root": [7], "gw": {}}, "mesh_cyc": {"barrier": [116], "xred": [0], "xred_n": [0], "halo_all_max": 0, "halo_all_med": 0.0, "gw": {}}, "last": {"p": 0.0015375722432509065, "its0": 26.0, "its1": 26.0, "outer": 15.0}, "diverged": null, "written": "/home/ttuser/flx/flx3-cover/hpc_runs_8c12/cav8m_15/out/15"}
+[t    35.2 s] state saved
+ttfluid run [ok] cav8m (n=15, wall=35.17s)
+  residuals: p=1.538e-03
+  hardware: device=10.324s  AICLK=1350 MHz
+  paraview: paraview /home/ttuser/flx/flx3-cover/hpc_runs_8c12/cav8m_15/out/cav8m.foam
+  resume: ttfluid run /home/ttuser/flx/flx3-cover/hpc/cav8m -n 15 --profile dram-amg --arch bh --chips 1 --write /home/ttuser/flx/flx3-cover/hpc_runs_8c12/cav8m_15/out --resume
+2026-12-17 09:41:00.799 | info     |          Device | Closing user mode device drivers (tt_cluster.cpp:478)
+2026-12-17 09:41:00.799 | info     |             UMD | Closing devices in cluster (cluster.cpp:962)

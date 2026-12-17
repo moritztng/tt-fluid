@@ -1,0 +1,22 @@
+{
+  "ok": false,
+  "schema_version": "1.0",
+  "command": "run",
+  "exit_code": 3,
+  "data": {
+    "case": "/home/ttuser/flx/flx3-cover/stock/arm_DTCHullMoving",
+    "wall_s": 0.0716
+  },
+  "verdict": {
+    "status": "error",
+    "summary": "/home/ttuser/flx/flx3-cover/stock/arm_DTCHullMoving asks for what tt-fluid does not implement:\n  constant/dynamicMeshDict: dynamicFvMesh dynamicMotionSolverFvMesh  (implemented: staticFvMesh, or no such file)"
+  },
+  "next_actions": [
+    "ttfluid validate /home/ttuser/flx/flx3-cover/stock/arm_DTCHullMoving --json"
+  ],
+  "warnings": [],
+  "error": {
+    "code": "UNSUPPORTED_CASE",
+    "message": "/home/ttuser/flx/flx3-cover/stock/arm_DTCHullMoving asks for what tt-fluid does not implement:\n  constant/dynamicMeshDict: dynamicFvMesh dynamicMotionSolverFvMesh  (implemented: staticFvMesh, or no such file)"
+  }
+}
