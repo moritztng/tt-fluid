@@ -316,7 +316,8 @@ def amg_setup(ops, owner, log=print, kind="pairwise", shape=None, chip_cores=Non
             part = np.zeros_like(owner)
         else:
             raise ValueError(f"amg_shape part={part_mode!r}: expected core, chip, or global")
-        max_coarse = int(shape["mc"]) if (shape and "mc" in shape) else 18 * (int(np.max(owner)) + 1)
+        n_cores = int(np.max(owner)) + 1
+        max_coarse = int(shape["mc"]) if (shape and "mc" in shape) else (min(18 * n_cores, 4000) if chip_cores is None else 18 * n_cores)
         aggs = amg.matched(ops.cnbr, e.internal, w, part, passes=passes, max_coarse=max_coarse, depth=depth)
     else:
         assert depth is None, "--amg-depth: --amg-kind sa or matched"
@@ -374,7 +375,7 @@ def _outs_when_final(code):
 
 
 def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoothed=99, amg_stack=False, amg_lag=1, amg_lag_warm=0,
-          amg_chip_cores=None, amg_depth=None, amg_min_core=0, phase=False, amg_vshape=None, start=None, reuse_gu=False):
+          amg_chip_cores=None, amg_depth=None, amg_min_core=0, phase=False, amg_vshape=None, start=None, reuse_gu=False, final_res=False):
     """start: a saved state (name -> array, as a run leaves it) to start from in place of the solver's own."""
     if start is not None and getattr(solver, "adjust", False):
         # the time step and the averaged time are scalars of the program, not state yet
@@ -649,6 +650,22 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
     for i, (kind, perf) in enumerate(tops.perfs):
         tr.out(f"its{i}", perf.iterations.c[()])
         outs.append(f"its{i}")
+    if final_res and tops.perfs:
+        # Fit inner linear-solver final residuals into the 15-slot history row (reserve 1 for outer, +1 if adjust).
+        rem = 15 - len(outs) - 1 - (1 if adjust else 0)
+        if len(tops.perfs) <= rem:
+            for i, (_, perf) in enumerate(tops.perfs):
+                tr.out(f"rf{i}", perf.final.c[()])
+                outs.append(f"rf{i}")
+        elif len(tops.perfs) >= 3 and len(tops.perfs) - 2 <= rem:
+            rfU = np.maximum(np.maximum(tops.perfs[0][1].final, tops.perfs[1][1].final), tops.perfs[2][1].final)
+            tr.out("rfU", rfU.c[()])
+            outs.append("rfU")
+            for i in range(3, len(tops.perfs)):
+                tr.out(f"rf{i}", tops.perfs[i][1].final.c[()])
+                outs.append(f"rf{i}")
+        else:
+            raise ValueError(f"final_res: {len(tops.perfs)} solves do not fit in {rem} free history slots (omit --forces)")
     if adjust:
         dt, at = solver.deltaT, solver.averaged_time
         DT.set(dt)

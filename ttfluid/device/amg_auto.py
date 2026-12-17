@@ -40,12 +40,14 @@ def face_anisotropy(owner, neighbour, magSf, deltaCoeffs):
     return float(np.median(hi / lo))
 
 
-def auto_amg_shape(app, is_2d, tabstream, n_cells, amg_lag=0, amg_lag_warm=0, amg_chunk=None, aniso=1.0):
+def auto_amg_shape(app, is_2d, tabstream, n_cells, amg_lag=0, amg_lag_warm=0, amg_chunk=None, aniso=1.0, K=1):
     """Return (spec, want_stack, amg_lag, amg_lag_warm, chunk) for `--amg-kind matched --amg-shape auto`.
 
     chunk is the stacked coarse chunk to set when the caller gave no `--amg-chunk` (None: leave it).
-    aniso is `face_anisotropy` of the mesh (only read for 3D PISO/PIMPLE cases)."""
+    aniso is `face_anisotropy` of the mesh (only read for 3D PISO/PIMPLE cases).
+    K is the chip count: the 2 M-cell threshold is per chip (strong scaling shrinks per-chip working set into L1)."""
     transient = app in TRANSIENT + VOF
+    n_chip = int(n_cells) // max(1, int(K))
     chunk = None
     if is_2d and not transient and not tabstream:
         spec, stack = "part=chip,mc=200,agg=4,fine=sym,k=2,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.4", True
@@ -61,7 +63,7 @@ def auto_amg_shape(app, is_2d, tabstream, n_cells, amg_lag=0, amg_lag_warm=0, am
             amg_lag, amg_lag_warm = 20, 1
     elif app in PISO and aniso > ANISO:
         spec, stack = CHIP_WIDE_3D, True
-    elif tabstream and (n_cells <= 2_000_000 or app in PISO):
+    elif tabstream and (n_chip <= 2_000_000 or app in PISO):
         spec, stack = "agg=3,fine=sym,k=1,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.9,g=2,gf=2", True
         chunk = 3 if amg_chunk is None else None
         if amg_lag == 0:
@@ -69,7 +71,7 @@ def auto_amg_shape(app, is_2d, tabstream, n_cells, amg_lag=0, amg_lag_warm=0, am
     elif tabstream:
         spec, stack = LARGE_3D_STREAMED, True
         chunk = 3 if amg_chunk is None else None
-    elif n_cells <= 2_000_000:
+    elif n_chip <= 2_000_000:
         spec, stack = "agg=4,fine=sym,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.65,g=2,gf=2", True
     else:
         spec, stack = "agg=4,fine=add,l1=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.55", False

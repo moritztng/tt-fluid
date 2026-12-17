@@ -650,20 +650,16 @@ void kernel_main() {
     }
 #endif
     size_t cidx = 9 + K;
+    static_assert(CFD_MESH <= 64, "mpos_of_pid limit");
     const bool fab = core == 0;
-    bool row_contig = fab && mw > 1 && mh > 1;
-    uint32_t row_p0 = 0;
-    if (row_contig) {
-        for (uint32_t r = 0; r < mh && row_contig; ++r) {
-            uint32_t pmin = K, pmax = 0;
+    const uint32_t mpos = my * mw + mx;
+    uint8_t mpos_of_pid[64];
+    if (fab) {
+        for (uint32_t r = 0; r < mh; ++r)
             for (uint32_t c = 0; c < mw; ++c) {
                 const uint32_t pv = get_arg_val<uint32_t>(9 + r * mw + c);
-                if (pv < pmin) pmin = pv;
-                if (pv > pmax) pmax = pv;
+                if (pv < 64u) mpos_of_pid[pv] = static_cast<uint8_t>(r * mw + c);
             }
-            if (pmax - pmin + 1u != mw) row_contig = false;
-            if (r == my) row_p0 = pmin;
-        }
     }
     uint32_t ccol_exp[2] = {0, 0};
 #if CFD_MESH > 1
@@ -897,12 +893,13 @@ void kernel_main() {
                 const uint32_t gP_ = gpo ? T[tab_gw + gpo + 1] : 0;
                 if (gw && gR_) {
                     if (!WAIT_GE(&S[(E0 + 512 + 16 * s) / 4], k * gR_, 30)) { run = false; break; }
+                    noc_async_writes_flushed(get_fabric_worker_noc());
                     auto* ph = pkt(0);
                     fabric_set_unicast_route<false>((LowLatencyPacketHeader*)ph, 1);
                     ph->to_noc_unicast_atomic_inc(NocUnicastAtomicIncCommandHeader{
                         get_noc_addr(rgw & 0xffff, rgw >> 16, sync + E0 + 1024 + 16 * s), 1, true});
                     if (!slot(gconn, 44)) { run = false; break; }
-                    gconn.send_payload_flush_blocking_from_address((uint32_t)ph, HDR);
+                    gconn.send_payload_flush_non_blocking_from_address((uint32_t)ph, HDR);
                 }
                 MESH_ACC(50, th0);
                 const uint32_t nr = nrem[s];
@@ -912,12 +909,13 @@ void kernel_main() {
                 // this gateway; pass it on to the remote gateway as one increment of its rcred[s]
                 if (gw && gR && hp0[s]) {
                     if (!WAIT_GE(&S[(E0 + 512 + 16 * s) / 4], k * gR, 30)) { run = false; break; }
+                    noc_async_writes_flushed(get_fabric_worker_noc());
                     auto* ph = pkt(0);
                     fabric_set_unicast_route<false>((LowLatencyPacketHeader*)ph, 1);
                     ph->to_noc_unicast_atomic_inc(NocUnicastAtomicIncCommandHeader{
                         get_noc_addr(rgw & 0xffff, rgw >> 16, sync + E0 + 1024 + 16 * s), 1, true});
                     if (!slot(gconn, 44)) { run = false; break; }
-                    gconn.send_payload_flush_blocking_from_address((uint32_t)ph, HDR);
+                    gconn.send_payload_flush_non_blocking_from_address((uint32_t)ph, HDR);
                 }
                 MESH_ACC(50, th0);
                 const uint32_t nr = hp0[s] ? nrem : 0;
@@ -1130,6 +1128,7 @@ void kernel_main() {
                         MESH_ACC(51, th1);
                         if (!WAIT_GE(&S[(E0 + 1024 + 16 * s) / 4], k, 32)) { run = false; break; }
                         MESH_ACC(52, th1);
+                        noc_async_writes_flushed(get_fabric_worker_noc());
                         const uint32_t maxpay = gconn.buffer_size_bytes >= 4096u + HDR ? 4096u : MAXPAY;
                         uint32_t pi = 0;
                         const uint32_t nrcv_ = T[tab_gw + gpo + 2];
@@ -1174,6 +1173,7 @@ void kernel_main() {
                     MESH_ACC(51, th1);
                     if (!WAIT_GE(&S[(E0 + 1024 + 16 * s) / 4], k, 32)) { run = false; break; }
                     MESH_ACC(52, th1);
+                    noc_async_writes_flushed(get_fabric_worker_noc());
                     const uint32_t maxpay = gconn.buffer_size_bytes >= 4096u + HDR ? 4096u : MAXPAY;
                     uint32_t pi = 0;
                     uint32_t q = tab_gw + 4;
@@ -1241,6 +1241,40 @@ void kernel_main() {
                 const uint32_t scope = 1, nb = P;
 #endif
                 volatile tt_l1_ptr uint32_t* land = ST + 4096 - 4;
+#if defined(CFD_MESH) && defined(CFD_RED2)
+                // Two-stage reduction stage 1 (scope == 1): only core 0 reads the stage-1 chip sum in stage 2
+                // (scope == 2). Skip the chip-wide NoC multicast and 109-core barrier: core 0 gathers straight
+                // into its own fold tile(s) while cores 1..P-1 run their dummy C_FOLD and wait at stage 2.
+                if (scope == 1) {
+                    if (core != 0) {
+                        land[0] = A[part * 1024];
+                        land[1] = nred;
+                        land[2] = more ? A[part2 * 1024] : 0;
+                        land[3] = more > 1 ? A[part3 * 1024] : 0;
+                        noc_async_write_one_packet(stage + (4096 - 4) * 4,
+                                        get_noc_addr(x00 & 0xffff, x00 >> 16, sync + GB + 16 * (par * P + core)), 16);
+                        if (!wbar(22)) { run = false; break; }
+                    } else {
+                        uint32_t* F0 = const_cast<uint32_t*>(A + fold * 1024);
+                        uint32_t* F1 = more ? const_cast<uint32_t*>(A + fold2 * 1024) : nullptr;
+                        uint32_t* F2 = more > 1 ? const_cast<uint32_t*>(A + fold3 * 1024) : nullptr;
+                        F0[0] = A[part * 1024];
+                        if (more) F1[0] = A[part2 * 1024];
+                        if (more > 1) F2[0] = A[part3 * 1024];
+                        invalidate_l1_cache();
+                        volatile tt_l1_ptr uint32_t* R = S + (GB + 16 * par * P) / 4;
+                        for (uint32_t k = 1; k < P && run; ++k) {
+                            if (!WAIT_EQ(&R[4 * k + 1], nred, 8)) run = false;
+                            F0[k] = R[4 * k];
+                            if (more) F1[k] = R[4 * k + 2];
+                            if (more > 1) F2[k] = R[4 * k + 3];
+                        }
+                        if (!run) break;
+                        asm volatile("" ::: "memory");
+                    }
+                    break;
+                }
+#endif
                 if (scope != 2 && core != 0) {
                     land[0] = A[part * 1024];
                     land[1] = nred;
@@ -1272,14 +1306,15 @@ void kernel_main() {
                         if (more) stp[KW] = A[part2 * 1024];
                         if (more > 1) stp[2 * KW] = A[part3 * 1024];
                     } else if (K > 1 && scope != 1) {
-                        // chip blocks: own block into slot pid, the row's by multicast, then the row's blocks down
-                        // and up the column; then all K blocks in partition order
+                        // chip blocks: own block into slot mpos = my * mw + mx (every row is contiguous regardless
+                        // of partition numbering), row multicast, single contiguous column multicast when mw*bs <= MAXPAY,
+                        // then unpack all K blocks in partition order via mpos_of_pid
                         MESH_T(tr);
                         ++nxg;
                         const uint32_t bs = scope == 2 ? 16 : CBS * (1 + more);   // block bytes
                         const uint32_t blk = xr + 512 + (nxg & 1) * K * XB, u = (nxg + 1) >> 1;
                         const uint32_t crow = E0 + 1536 + 16 * (2 * (nxg & 1)), ccol = crow + 16;   // sync offsets
-                        uint32_t* own = reinterpret_cast<uint32_t*>(blk + pid * bs);
+                        uint32_t* own = reinterpret_cast<uint32_t*>(blk + mpos * bs);
                         if (scope == 2) {
                             own[0] = A[part * 1024];
                             if (more) own[1] = A[part2 * 1024];
@@ -1288,14 +1323,14 @@ void kernel_main() {
                             for (uint32_t j = 0; j <= more; ++j)
                                 for (uint32_t k = 0; k < P; ++k) own[j * PP + k] = stp[j * KW + k];
                         asm volatile("" ::: "memory");
-                        mcast(0, blk + pid * bs, bs, sync + crow);
+                        mcast(0, blk + mpos * bs, bs, sync + crow);
                         if (!WAIT_GE(&S[crow / 4], u * (mw - 1), 35)) { run = false; break; }
-                        if (row_contig && mw * bs <= MAXPAY) {
-                            mcast(1, blk + row_p0 * bs, mw * bs, sync + ccol);
+                        if (mw * bs <= MAXPAY) {
+                            mcast(1, blk + my * mw * bs, mw * bs, sync + ccol);
                             ccol_exp[nxg & 1] += mh - 1;
                         } else {
                             for (uint32_t c = 0; c < mw; ++c)
-                                mcast(1, blk + get_arg_val<uint32_t>(9 + my * mw + c) * bs, bs, sync + ccol);
+                                mcast(1, blk + (my * mw + c) * bs, bs, sync + ccol);
                             ccol_exp[nxg & 1] += (mh - 1) * mw;
                         }
                         if (!WAIT_GE(&S[ccol / 4], ccol_exp[nxg & 1], 36)) { run = false; break; }
@@ -1303,11 +1338,13 @@ void kernel_main() {
                         const uint32_t* all = reinterpret_cast<const uint32_t*>(blk);
                         if (scope == 2)
                             for (uint32_t j = 0; j <= more; ++j)
-                                for (uint32_t k = 0; k < K; ++k) stp[j * KW + k] = all[4 * k + j];
+                                for (uint32_t k = 0; k < K; ++k) stp[j * KW + k] = all[4 * mpos_of_pid[k] + j];
                         else
-                            for (uint32_t c = 0; c < K; ++c)
+                            for (uint32_t c = 0; c < K; ++c) {
+                                const uint32_t mp_ = mpos_of_pid[c];
                                 for (uint32_t j = 0; j <= more; ++j)
-                                    for (uint32_t k = 0; k < P; ++k) stp[j * KW + c * P + k] = all[((1 + more) * c + j) * PP + k];
+                                    for (uint32_t k = 0; k < P; ++k) stp[j * KW + c * P + k] = all[((1 + more) * mp_ + j) * PP + k];
+                            }
                         MESH_ACC(48, tr);
                         ++hdr[49];
 #if defined(CFD_STOP) && CFD_STOP == 2
@@ -1589,7 +1626,7 @@ void kernel_main() {
     hdr[57] |= 4;
 #if CFD_MESH > 1
     for (uint32_t d = 0; d < 4; ++d) if (hasd[d]) shut(conn[d], 46 + d);
-    if (gw) shut(gconn, 50);
+    if (gw) { noc_async_writes_flushed(get_fabric_worker_noc()); shut(gconn, 50); }
 #endif
 #endif
     hdr[10] = t1 - t0;

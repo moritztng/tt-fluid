@@ -89,7 +89,7 @@ ap.add_argument("--emu-check", action="store_true", help="memu checks every read
 ap.add_argument("--ref", help="emulator reference file: --emuonly writes it, a device run reads it instead of emulating, so the "
                 "emulator (minutes at 576+ cores) runs outside the chip locks and their bound")
 ap.add_argument("--fuse", action="store_true", help="segment tile-loop fusion (Machine(fuse=True))")
-ap.add_argument("--red2-joint", type=int, default=0, help="1: joint sums (--redm) on both stages of a two-stage reduction too (fewer barriers from 8 chips)")
+ap.add_argument("--red2-joint", type=int, default=-1, help="-1: auto (1 when two-stage reductions and --redm are on), 0: off, 1: on")
 ap.add_argument("--redm", type=int, default=1, help="1: pair adjacent independent global sums into one reduction (same values, fewer all-gathers); 0: one per sum")
 ap.add_argument("--owner", help="npz with key parts: the global core of every cell (drivaer part2d), in place of rcb")
 ap.add_argument("--strips", action="store_true", help="chip blocks as strips along the longest axis on any R x C mesh (snake placement)")
@@ -200,6 +200,7 @@ ap.add_argument("--hlate", type=int, default=0, help="1: fewer finest halos live
 ap.add_argument("--hre", type=int, default=0, help="G > 0: a halo whose last gather is more than G MIR back is sent again "
                 "instead of held in its slot (fewer finest halos live at once, more halo sends; Machine(hre=G))")
 ap.add_argument("--forces", default=None, metavar="FUNC", help="Cd/Cl of each outer iteration's incoming state in the history (result keys Cd_in, Cl_in), from the controlDict function FUNC (ttfluid.solver.forces.coeff_hook)")
+ap.add_argument("--final-res", action="store_true", help="log inner linear-solver final residuals (rfU/rf{i}) in the history row (omit --forces when > 15 outputs)")
 ap.add_argument("--phase", action="store_true", help="per-SIMPLE-phase device cycles (program.PHASES markers, CFD_PHASE): result key phase")
 ap.add_argument("--phase-levels", action="store_true", help="--phase with the multigrid cycle's coarse levels as phases p_l1, p_l2, p_l3 "
                 "(--amg-kind matched with --amg-shape; the markers split blocks, so compare the sum with a --phase run)")
@@ -592,7 +593,7 @@ else:
                         from ttfluid.device.amg_auto import auto_amg_shape
                         _app, _is_2d, _aniso = _mclass
                         _spec, _want_stack, _amg_lag, _amg_lag_warm, _chunk = auto_amg_shape(
-                            _app, _is_2d, a.tabstream, len(s.mesh.C), _amg_lag, _amg_lag_warm, a.amg_chunk, aniso=_aniso)
+                            _app, _is_2d, a.tabstream, len(s.mesh.C), _amg_lag, _amg_lag_warm, a.amg_chunk, aniso=_aniso, K=K)
                         if _chunk is not None:
                             import ttfluid.resident.sa
                             ttfluid.resident.sa.CHUNK = _chunk
@@ -615,9 +616,9 @@ else:
                         print("--tabdense 0: chip-wide AMG shape", flush=True)
                     prog = build(s, a.n, phase=2 if a.phase_levels else a.phase, amg_owner=placed(s.mesh), amg_kind=a.amg_kind, amg_smoothed=a.amg_smoothed,
                                  amg_stack=_amg_stack, amg_lag=_amg_lag, amg_lag_warm=_amg_lag_warm, amg_chip_cores=None if a.amg_global else P,
-                                 amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=_vshape, reuse_gu=bool(a.reuse_gu))
+                                 amg_depth=a.amg_depth, amg_min_core=a.amg_min_core, amg_vshape=_vshape, reuse_gu=bool(a.reuse_gu), final_res=bool(a.final_res))
                 else:
-                    prog = build(s, a.n, phase=a.phase, reuse_gu=bool(a.reuse_gu))
+                    prog = build(s, a.n, phase=a.phase, reuse_gu=bool(a.reuse_gu), final_res=bool(a.final_res))
             # drop float64 face/metric geometry no longer needed after trace (Machine uses C, owner, neighbour, patches;
             # grid_lanes uses Sf only for box/boxu ordering)
             if not a.cache:
@@ -630,7 +631,7 @@ else:
         if a.cache:   # the stage's key: every flag, file, environment variable and source file the trace reads (lower/cache.py)
             from ttfluid.lower import cache as lcache
             TRACE_FLAGS = ("what", "n", "layout", "mesh", "strips", "blocks", "arch", "cores", "phase", "phase_levels", "amg", "amg_kind", "amg_shape", "amg_smoothed", "amg_stack", "amg_lag", "amg_lag_warm",
-                           "amg_global", "amg_depth", "amg_min_core", "amg_chunk", "vpre", "vpost", "vcoarse", "vgamma", "jointred", "cg1", "bjoint", "hlate", "usolve", "tsolve", "ucad", "uomega", "usolve_break", "reuse_gu", "floor")
+                           "amg_global", "amg_depth", "amg_min_core", "amg_chunk", "vpre", "vpost", "vcoarse", "vgamma", "jointred", "cg1", "bjoint", "hlate", "usolve", "tsolve", "ucad", "uomega", "usolve_break", "reuse_gu", "floor", "final_res")
             with ST("cache key"):
                 key = dict({k: getattr(a, k) for k in TRACE_FLAGS}, ell_order=ELL_ORDER,
                            case=lcache.tree_digest(a.case),
@@ -686,7 +687,7 @@ else:
         with ST("machine"):
             _own = placed(mesh) if a.layout == "rcb" else None
             m = Machine(prog, mesh, K * P, layout=a.layout, tiles=a.tiles, chip_cores=P, red2=None if a.red2 < 0 else bool(a.red2), chip_line=CHIP_LINE,
-                        l1_vec=None if a.l1 in (None, "auto") else int(a.l1), fuse=a.fuse, redm=bool(a.redm), red2_joint=bool(a.red2_joint), sched=a.sched, hoist=bool(a.hoist),
+                        l1_vec=None if a.l1 in (None, "auto") else int(a.l1), fuse=a.fuse, redm=bool(a.redm), red2_joint=(bool(a.redm) if a.red2_joint < 0 else bool(a.red2_joint)), sched=a.sched, hoist=bool(a.hoist),
                         joint_red=bool(a.jointred), fold1=bool(a.fold1), fusepart=bool(a.fusepart), gsplit=bool(a.gsplit), wplace=a.wplace,
                         bcast_run=bool(a.bcast), bgather=bool(a.bgather), bscal=bool(a.bscal), scratch_cap=a.cap, narrow=a.narrow,
                         amg_vec=a.amg_vec, ptiles=a.ptiles, lsched=a.lsched, sliced=a.sliced, dedup=a.dedup, cse_ir=a.cse, hlate=bool(a.hlate), hre=a.hre, pseg=a.pseg, span=a.span, lsplit=a.lsplit, order=a.order, hpack=bool(a.hpack), gsmin=a.gsmin, gbatch=bool(a.gbatch), span_homes=bool(a.span_homes), tdefer=bool(a.tdefer), kfold=bool(a.kfold), deadpass=bool(a.deadpass), deadpass_broken=a.deadpass_broken, workers=a.workers, owner=_own, zero_tiles=bool(a.tabstream and a.tabdense and not a.wide))
