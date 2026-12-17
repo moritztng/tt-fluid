@@ -139,6 +139,8 @@ prep_mbs() {
     # Ensure HPC committee GAMG pressure solver (keep forceCoeffsAll for Cd/Cl verification)
     foamDictionary -entry solvers.p -set '{solver GAMG; smoother GaussSeidel; tolerance 1e-7; relTol 0.01;}' system/fvSolution >/dev/null
     foamDictionary -entry solvers.Phi -set '{solver PCG; preconditioner DIC; tolerance 1e-7; relTol 0.01;}' system/fvSolution >/dev/null
+    md5sum system/fvSolution system/fvSchemes system/controlDict constant/polyMesh/owner 0/U 0/p 0/k 0/omega 0/nut \
+      > "$OUT_DIR/mbs_md5.txt" 2>/dev/null || true
   )
   touch "$BASE/mbs_gamg/.ready"
 }
@@ -339,5 +341,20 @@ run_cell db1m 1 "$P" "$REPS"
 run_cell nacaP 1 "$P" "$REPS"
 [ "$PACK_K" -gt 1 ] && run_cell nacaP "$PACK_K" "$PACK_R" "$REPS"
 run_cell naca 1 "$P" 1
+
+# 6. Check renumberMesh -overwrite effect on HPC_motorbike Small (RT-05 audit)
+if [ -f "$BASE/mbs_gamg/.ready" ]; then
+  log "Testing renumberMesh -overwrite on mbs_gamg (1x$P)"
+  rm -rf "$BASE/mbs_gamg_renum"
+  cp -a "$BASE/mbs_gamg" "$BASE/mbs_gamg_renum"
+  rm -f "$BASE/mbs_gamg_renum/.ready"
+  (
+    cd "$BASE/mbs_gamg_renum"
+    renumberMesh -overwrite > "$OUT_DIR/logs/renumberMesh.log" 2>&1 || true
+  )
+  touch "$BASE/mbs_gamg_renum/.ready"
+  decomp mbs_gamg_renum "$P"
+  run_cell mbs_gamg_renum 1 "$P" 1
+fi
 
 log "=== DONE ==="
