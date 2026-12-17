@@ -64,6 +64,9 @@ done
 
 [ -n "$MODE" ] || { echo "need --mode dev|timed" >&2; exit 2; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# brae runtimes packed before build_brae.sh excluded it carry the build box's libcuda.so.1; it shadows the host driver and
+# every MPS client fails (cudaErrorSystemDriverMismatch) or hangs at start-up. The host library is the only right one.
+rm -f /opt/brae*/lib/libcuda.so* /opt/brae*/lib/libnvidia-*.so*
 T0=$(date +%s)
 IFS=, read -ra GPU_ARR <<< "$GPUS"
 NG=${#GPU_ARR[@]}
@@ -365,7 +368,7 @@ if [ "$MODE" = "dev" ]; then
 elif [ "$MODE" = "timed" ]; then
   # Build warm cache copy once (not timed inside any run; cold runs use fresh mbs_np1_bin, warm runs use mbs_np1_bin_warm)
   # Only when a brae warm cell will run; bounded so a brae hang cannot stall a SPUMA-only session.
-  if [ "$TPUT_SOLVER" = brae ] || [ $((TTS_1GPU_REPS * TTS_1GPU_WARM_REPS)) -gt 0 ]; then
+  if { [ "$TPUT_SOLVER" = brae ] && [ "$WARM_REPS" -gt 0 ]; } || [ $((TTS_1GPU_REPS * TTS_1GPU_WARM_REPS)) -gt 0 ]; then
     rm -rf "$WORK/mbs_np1_bin_warm"
     clone_case "$WORK/mbs_np1_bin" "$WORK/mbs_np1_bin_warm"
     stamp "Pre-building brae -partition cache for warm cells"
