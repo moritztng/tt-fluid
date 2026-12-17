@@ -28,7 +28,7 @@ Finite-volume CFD on GPUs is bound by memory bandwidth. A Tenstorrent chip is a 
 with local SRAM, linked by an on-chip network and chip-to-chip Ethernet. tt-fluid keeps the full iteration resident on
 that grid: each core owns a block of cells, exchanges halos directly with its neighbours, and never returns to the host
 inside a run. On `HPC_motorbike Small` (8.66 M cells, 800 SIMPLE iterations), a 32-chip Blackhole Galaxy delivers
-**$0.0469 per case**: **1.91x** cheaper than `brae` on a measured 8x H100 SXM server (24 cases at once, n=2) and **1.97x** cheaper than packed SPUMA (derived from one H100),
+**$0.0469 per case**: **1.47x** cheaper than `brae` on an H100 (the faster `ef66d0f` build, scaled to 8 GPUs) and **1.97x** cheaper than packed SPUMA (derived from one H100),
 with mean drag 4 counts (0.1 %) from OpenFOAM fp64.
 
 ## Quickstart
@@ -89,15 +89,15 @@ reproduced by `python3 bench/per_dollar.py` from raw logs in `results/`.
 
 ![Cost per case and drag coefficient vs OpenFOAM](docs/figures/headline.svg)
 
-*The figure shows the SPUMA row. The measured `brae` server row is the bar to compare against. The SPUMA and derived `brae` rows come from single-H100 measurements under NVIDIA MPS scaled to 8 GPUs, not from a measured 8-GPU server. The Galaxy batch loads a pre-lowered image of the case, so its batch wall excludes lowering; the GPU codes read the mesh inside their wall.*
+*The figure shows the SPUMA row. The derived `brae` `ef66d0f` row is the bar to compare against. The SPUMA and derived `brae` rows come from single-H100 measurements under NVIDIA MPS scaled to 8 GPUs; the measured 8-GPU server row ran the slower `cef8739` build. The Galaxy batch loads a pre-lowered image of the case, so its batch wall excludes lowering; the GPU codes read the mesh inside their wall.*
 
 | system | price | cases at once | batch wall | $/case | vs Galaxy ($/case) | vs QuietBox 2 ($/case) | raw data |
 |---|---|---|---|---|---|---|---|
 | Blackhole Galaxy (32 chips) | $160,000 | 16 (2 chips/case) | 336.1 s | **$0.0469** | 1.00x | 0.80x | [logs](results/tenstorrent/galaxy-blackhole) |
 | QuietBox 2 (4 chips, 1 board busy) | $9,999 | 1 (other board idle) | 334.9 s | $0.0590 | 1.26x | 1.00x | [logs](results/tenstorrent/quietbox2-p300x4) |
 | 8x H100 SXM, SPUMA SPDP (8/GPU, Richardson) | $247,500 | 64 (MPS, 8x derived) | 2062.2 s | $0.0924 | 1.97x | 1.57x | [cells](results/nvidia/h100-packed) |
-| 8x H100 SXM, `brae` (3/GPU), one H100 scaled to 8 | $247,500 | 24 (MPS, 8x derived) | 559.7 s | $0.0691 | 1.47x | 1.17x | [cells](results/nvidia/h100-brae) |
-| 8x H100 SXM server, `brae` (3/GPU), measured | $247,500 | 24 (MPS) | 741.3 s | **$0.0897** | **1.91x** | **1.52x** | [cells](results/nvidia/h100-server) |
+| 8x H100 SXM, `brae` `ef66d0f` (3/GPU), one H100 scaled to 8 | $247,500 | 24 (MPS, 8x derived) | 559.7 s | **$0.0691** | **1.47x** | **1.17x** | [cells](results/nvidia/h100-brae) |
+| 8x H100 SXM server, `brae` `cef8739` (3/GPU), measured | $247,500 | 24 (MPS) | 741.3 s | $0.0897 | 1.91x | 1.52x | [cells](results/nvidia/h100-server) |
 
 Ratios above `1.00x` mean the Tenstorrent system is cheaper per case. Unpacked one-case-per-GPU rows (H100 `5.73x`, B200 `7.84x`) and the v0.1.0 QuietBox 2 row are in [performance.md](docs/performance.md); they are not the GPU at its best. At tutorial sizes, CPUs remain cheaper:
 `pitzDaily` (12,225 cells, `kEpsilon`) costs 3x less per case on a 32-core EPYC server than on a Galaxy running 640
@@ -120,7 +120,10 @@ copies at once (Galaxy `0.32x` per dollar; see [details](docs/performance.md#a-s
   cost $0.1569 / $0.1184 / $0.0952 per case ($0.0924 with Richardson smoother). Under `brae`, 3 cases fill 79.1 GiB of
   80 GiB (`k=4` OOMs). One H100 ran them in 559.7 s at 1980 MHz, but a full rented 8x H100 SXM server took 741.3 s
   (mean of two complete batches, 1980 MHz, Cd and Cl pass; a third was cut by the session deadline), so the measured
-  server row ($0.0897/case, 1.91x on Galaxy) is the bar. The other packed rows scale one measured H100 to 8 GPUs.
+  server row is $0.0897/case (1.91x on Galaxy). That server ran the newer `brae` `cef8739`, which took 1.3x longer per
+  packed case than `ef66d0f` in our one-GPU control (`results/nvidia/h100-1gpu/`), so the faster `ef66d0f` row
+  ($0.0691/case, 1.47x) stays the bar until `cef8739` is shown to match it on one H100. The other packed rows scale one
+  measured H100 to 8 GPUs.
 
 </details>
 
@@ -152,7 +155,7 @@ graded against OpenFOAM fp64 on the case named in that cell, which is not always
 
 | solver / case | cells | accuracy vs OpenFOAM fp64 | per $ vs H100 (GPU logs in `results/` for Small only) | per $ vs CPU (device time) | status / caveats |
 |---|---|---|---|---|---|
-| `simpleFoam` SST, `HPC_motorbike Small` | 8.66 M | Cd -4.2 +- 4.7 counts pooled, earlier build; -0.6 single draw, current (pass) | **1.91x** (`brae` k=3, measured server) / **1.97x** (SPUMA k=8, derived) | **4.46x** | Galaxy: 3 batches. H100: brae on a full server, n=2; SPUMA scaled from one GPU |
+| `simpleFoam` SST, `HPC_motorbike Small` | 8.66 M | Cd -4.2 +- 4.7 counts pooled, earlier build; -0.6 single draw, current (pass) | **1.47x** (`brae` k=3, `ef66d0f`, one H100 scaled to 8) / **1.97x** (SPUMA k=8, derived) | **4.46x** | Galaxy: 3 batches. H100: brae and SPUMA scaled from one GPU; a measured 8x server on the slower `cef8739` build gives 1.91x |
 | `simpleFoam` SST, `HPC_motorbike Medium` | 17.4 M | Cd +12.1 +- 18.3 counts (pass) | **1.88x** dev / **1.07x** proc (`brae` k=1) | - | 32 chips as 1 case; n=3 GPU mean 1.95x / 1.11x |
 | `icoFoam`, `cavity3D` 1M / 8M | 1 M / 8 M | U 1.1e-4 / 1.0e-3, p 8.9e-4 / 7.3e-3 (pass) | **3.96x** / **3.09x** loop (SPUMA, one chip each) | **3.14x** / **6.03x** | provisional: GPU step-15 field grade pending; CPU column is the older, slower chip time |
 | `simpleFoam` `kEpsilon`, `HPC_motorbike Small` | 8.66 M | not graded on this mesh; `pitzDaily` tutorial dp +0.015 % (pass) | **1.95x** (SPUMA k=8, projected) | - | projected from k=8 SPUMA ratio |

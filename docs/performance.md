@@ -61,7 +61,8 @@ the Galaxy batch covers them.
 | cases in the batch | 16 |
 | batch wall | 336.1 s (first launch to last exit, mean of three batches: 336.1, 336.3, 336.0 s) |
 | $/case | **0.0469** |
-| Galaxy advantage per $ over `brae` k=3 on a measured 8x H100 server ($0.0897) | **1.91x** (one H100 scaled to 8: $0.0691, 1.47x) |
+| Galaxy advantage per $ over `brae` `ef66d0f` k=3, one H100 scaled to 8 ($0.0691) | **1.47x** (bar) |
+| Same, over `brae` `cef8739` on a measured 8x H100 server ($0.0897, build 1.3x slower per case in the one-GPU control) | 1.91x |
 | Galaxy advantage per $ over SPUMA k=8 H100 ($0.0924, scaled from one GPU) | **1.97x** |
 
 Three batches ran on one Galaxy (`results/tenstorrent/galaxy-blackhole/k2main.status`: flags, chips, commit `c305a9f`,
@@ -113,7 +114,9 @@ captured, so it has no time here (`results/nvidia/rtx-pro-6000-dev/amgx/`).
 
 The `brae` k=3 column (`results/nvidia/h100-brae/`) is the fastest open GPU path measured on this case: three cases fill
 79.1 GiB of an H100's 80 GiB (`k=4` OOMs) in 559.7 s on one H100 at 1980 MHz ($0.0691/case if scaled to 8 GPUs, `Cd +3.2 counts` PASS), but 741.3 s on a full 8-GPU server
-($0.0897/case, 1.91x on the Galaxy), which is the bar. `brae` reads the shipped `fvSolution` but preconditions the
+($0.0897/case, 1.91x on the Galaxy). That server ran the newer `cef8739`, which our one-GPU control found 1.3x slower
+per packed case than `ef66d0f`, so the `ef66d0f` row ($0.0691/case, 1.47x) is the bar until an A/B on one H100 shows
+the two builds match. `brae` reads the shipped `fvSolution` but preconditions the
 pressure PCG with its own multigrid instead of the DIC the file asks for (its log says so, and p takes about 13
 iterations per outer step at iteration 400); U, k and omega run DILU-PBiCGStab as asked
 (`results/nvidia/rtx-pro-6000-dev/brae_solvers_excerpt.txt`). Under SPUMA, eight cases with the Richardson smoother
