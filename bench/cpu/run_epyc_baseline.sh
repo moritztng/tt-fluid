@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bench/cpu/run_epyc_baseline.sh — Dual-socket AMD EPYC Genoa/Turin OpenFOAM v2412 fp64 (-march=native) baseline.
+# bench/cpu/run_epyc_baseline.sh: Dual-socket AMD EPYC Genoa/Turin OpenFOAM v2412 fp64 (-march=native) baseline.
 # Measures HPC_motorbike Small (800 its, HPC committee fvSolution, n=3) plus cavity 1M, damBreak 1M, NACA 1M (n=3)
 # using scotch decomposition, all physical cores pinned (1 rank/core), recording both loop wall and process wall.
 set -Eeuo pipefail
