@@ -1916,7 +1916,10 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
                           # per chip: {reason: cores} for BRISC / NCRISC, and each gateway's own reason
                           chips={k: [dict(sorted(collections.Counter(int(x) for x in hdr[k * P:(k + 1) * P, c] if x).items()))
                                      for c in (30, 32)] for k in range(K)},
-                          gw={int(g): int(hdr[g, 30]) for g in gws}),
+                          gw={int(g): int(hdr[g, 30]) for g in gws},
+                          compute={k_: sorted({(int(x) >> 24, int(x) & 0xffffff) for x in hdr[:, c_] if x})
+                                   for k_, c_ in (("unpack", 35), ("math", 36), ("pack", 37))},
+                          cdone_timeout=int(np.sum(hdr[:, 38] != 0))),
                counts=dict(red=int(hdr[0, 13]), halo=int(hdr[0, 17]), rows=nrow),
                stage=dict(root=[int(h[q, 57]) for q in root], gw={int(g): int(h[g, 57]) for g in gws}),
                mesh_cyc=dict(barrier=[int(h[q, 56]) for q in root], xred=[int(h[q, 48]) for q in root],

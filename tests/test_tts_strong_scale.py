@@ -209,3 +209,14 @@ def test_most_slots_climbs_after_halo_shrink_all_regimes():
         return True, j, 1000000
     got_no, _ = most_slots(at_no, 1, 20, limit, can_climb=lambda: False)
     assert got_no == 1 and calls_no == [1], (got_no, calls_no)
+
+
+def test_abort_drain_never_wedges_cb_done_and_reports_compute_pc():
+    brisc = (ROOT / "ttfluid" / "device" / "kernels" / "vm_brisc.cpp").read_text()
+    comp = (ROOT / "ttfluid" / "device" / "kernels" / "vm_compute.cpp").read_text()
+    rm = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text()
+    assert "hdr[38] = 0xDEAD0000u" in brisc
+    assert "if (!(S[W_ABORT] || hdr[30]) || cb_pages_available_at_front(cb_done, 1))" in brisc
+    assert comp.count("&& !sw[1004]") >= 4
+    assert "hw[35]" in comp and "hw[36]" in comp and "hw[37]" in comp
+    assert "cdone_timeout" in rm and '("unpack", 35)' in rm

@@ -1606,7 +1606,11 @@ void kernel_main() {
             cfd_try_drain_cb(cb_out, true);
         }
     }
-    cb_wait_front(cb_done, 1);
+    if (!(S[W_ABORT] || hdr[30]) || cb_pages_available_at_front(cb_done, 1)) {
+        cb_wait_front(cb_done, 1);
+    } else {
+        hdr[38] = 0xDEAD0000u | (pc & 0xffffu);
+    }
     S[W_CDONE] = 1;
     {
         const uint32_t s0 = get_timestamp_32b();
