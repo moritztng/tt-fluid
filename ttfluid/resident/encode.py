@@ -1659,7 +1659,14 @@ class Encoded:
         m = self.m
         maps, cores = m.maps, self.cores
         hrun = getattr(m, "hrun", False)
-        _tkey = (cores.tobytes(), hrun, WIDE) if (type(self) is Encoded and getattr(self, "_tab_stream_flag", False)) else None
+        _halo_sig = (
+            (m.nhalo, tuple(sorted(m.halo_plan.items())), tuple(m.hoff[:m.nhalo]))
+            if len(maps.plans) > 1 else ()
+        )
+        _tkey = (
+            (cores.tobytes(), hrun, WIDE, _halo_sig, getattr(m, "_place_gen", 0) if hrun else 0)
+            if (type(self) is Encoded and getattr(self, "_tab_stream_flag", False)) else None
+        )
         _tcache = getattr(m, "_enc_tables_cache", None) if _tkey is not None else None
         if _tcache is not None and _tcache[0] == _tkey:
             _, self.tab, self.tab_halo, self.halo_off, self.halo_dir, self.tab_len, hrun_stat = _tcache
@@ -1866,6 +1873,13 @@ class Encoded:
                 self.tab[r, off:off + ln] = arr
                 off += ln
         self.tab_halo = np.array(self.halo_off, np.uint32)
+        if len(maps.plans) > 1 and P > 0:
+            for s in range(m.nhalo):
+                q = m.halo_plan.get(s, 0)
+                assert m.hoff[s] + maps.hmax_q[q] <= m.hwords, (
+                    f"halo slot {s} (plan {q}) [{m.hoff[s]}..{m.hoff[s] + maps.hmax_q[q]}) exceeds hwords={m.hwords}"
+                )
+                assert int(self.tab[0][int(self.tab_halo[0]) - 1 - s]) == (q | (m.hoff[s] << 8))
         if _tkey is not None:
             m._enc_tables_cache = (_tkey, self.tab, self.tab_halo, self.halo_off, self.halo_dir, self.tab_len, list(self.hrun_stat))
 
