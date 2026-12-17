@@ -816,8 +816,13 @@ else:
         # at least T (GC_DM) and shrinks the DRAM ring to make room, so budgeting 6 there let the search take an L1 vector
         # slot that hung the one-chip HPC_motorbike Small run (ring 2).
         if a.l1 == "auto" and cb_bytes(E, full_gcache=True) > _l1_tgt:   # as run_vm.py: as many vector slots in L1 as fit
-            k = max(0, int((_l1_tgt - (cb_bytes(E, full_gcache=True) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
+            _cb_non_arena = cb_bytes(E, full_gcache=True) - m.ntiles * 4096
+            k = max(0, int((_l1_tgt - _cb_non_arena) // 4096 - m.nsmall) // m.T)
+            if k < 6:
+                # Below 6 slots the budget is a.l1_bytes (no _tab_res deduction); also non-arena CBs (halo, bwin) can shrink on place.
+                k = min(5, max(0, int((a.l1_bytes - _cb_non_arena) // 4096 - m.nsmall) // m.T))
             limit = lambda k: _l1_tgt if k >= 6 else a.l1_bytes
+            _failed_min = [1 << 30]
 
             def at(k):   # lower with k vector slots in L1: (fits, encoding, CB bytes)
                 m.place(k, print)
@@ -825,9 +830,18 @@ else:
                 fit_page(E)
                 cb = cb_bytes(E, full_gcache=True)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
-                return cb <= limit(k) or k == 0, E, cb
+                ok = cb <= limit(k) or k == 0
+                if not ok and k < _failed_min[0]:
+                    _failed_min[0] = k
+                return ok, E, cb
 
             k, E = most_slots(at, k, m.T, limit)
+            while m.ndram > 0 and k + 1 < min(6, _failed_min[0]) and cb_bytes(E, full_gcache=True) + m.T * 4096 <= a.l1_bytes + 65536:
+                up = at(k + 1)
+                if not up[0]:
+                    _, E, _ = at(k)
+                    break
+                k, E = k + 1, up[1]
         if _auto_tabpin and E.tab_stream is not None and not ttfluid.resident.encode.WIDE:
             _cb_now = cb_bytes(E, full_gcache=True)
             _tabpin_cap = a.l1_bytes

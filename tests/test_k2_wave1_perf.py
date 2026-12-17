@@ -34,3 +34,27 @@ def test_run_mesh_asym_ring_bwin_and_gcache_t_for_large_non_wide_dram():
     assert "BWIN = 2048 if (m.ndram and (ttfluid.resident.encode.WIDE or m.T > 16) and code[\"b\"].shape[1] > 2048) else 0" in src
     assert "RING_OUT = 4" in src
     assert "if _asym_nw and a.gcache == 0:" in src
+
+
+def test_l1_auto_below_six_uses_full_l1_budget_and_climbs_after_shrink():
+    """When initial --l1 auto guess is < 6, use full a.l1_bytes (not _l1_tgt) and climb if place() shrinks CBs."""
+    src = (ROOT / "ttfluid/device/run_mesh.py").read_text()
+    assert "k = min(5, max(0, int((a.l1_bytes - _cb_non_arena) // 4096 - m.nsmall) // m.T))" in src
+    assert "while m.ndram > 0 and k + 1 < min(6, _failed_min[0]) and cb_bytes(E, full_gcache=True) + m.T * 4096 <= a.l1_bytes + 65536:" in src
+
+
+def test_l1_auto_below_six_behaviorally_recovers_slot_without_reprobing():
+    import os, subprocess, sys
+    r = subprocess.run(
+        [sys.executable, "-m", "ttfluid.device.run_mesh", "synth", "1",
+         "--arch", "bh", "--mesh", "1,1", "--cores", "2", "--layout", "rcb", "--tiles", "12",
+         "--wplace", "2", "--gw", "1", "--nsh", "1", "--page", "16", "--nwin", "1024",
+         "--tabstream", "--lsched", "--phase", "--sliced", "--fuse", "--cse", "1", "--hlate", "1",
+         "--min-free-gb", "0", "--l1", "auto", "--l1-bytes", "300000", "--plan"],
+        cwd=ROOT, env=dict(os.environ, PYTHONPATH=str(ROOT)), capture_output=True, text=True, timeout=180,
+    )
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out[-2000:]
+    lines = [ln for ln in out.splitlines() if ln.startswith("l1 auto: ")]
+    assert lines and lines[-1].startswith("l1 auto: 1 vector slots in L1"), lines
+    assert sum(1 for ln in lines if ln.startswith("l1 auto: 2 vector slots")) <= 1, lines
