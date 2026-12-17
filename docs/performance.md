@@ -105,6 +105,12 @@ same precision mode, every case passing the drag check. The server is priced as 
 | QuietBox 2 advantage per $ | 2.68x | 2.02x | 1.62x | **1.58x** | **1.18x** |
 | Galaxy advantage per $ | 3.39x | 2.56x | 2.06x | **1.99x** | **1.49x** |
 
+`brae` is an open-source GPU build of OpenFOAM's incompressible solvers ([simd-ai/brae](https://github.com/simd-ai/brae),
+AGPL-3.0). `bench/gpu/build_brae.sh` builds it unmodified from upstream `main` (`cef8739`, 2026-12-10; the last tag,
+v0.4.1, is from October) and every run uses its defaults: the pressure solve is an FP64 conjugate gradient on the
+GPU with an FP32 multigrid preconditioner (`BRAE_AMG_FP32`, on by default). The H100 column below ran the earlier
+`ef66d0f`, which ran 1.7 % slower than `cef8739` over 100 iterations on one RTX PRO 6000.
+
 The `brae` k=3 column (`results/nvidia/h100-brae/`) is the fastest open GPU path measured on this case: three cases fill
 79.1 GiB of an H100's 80 GiB (`k=4` OOMs) in 559.7 s at 1980 MHz ($0.0695/case, `Cd +3.2 counts` PASS), with a three-run
 mean of 571.6 s ($0.0709/case -> 1.52x on the Galaxy). `brae` reads the shipped `fvSolution` but preconditions the
