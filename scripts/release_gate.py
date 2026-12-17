@@ -2,10 +2,10 @@
 
     python scripts/release_gate.py                 # every leg, exit 1 if any fails
     python scripts/release_gate.py --legs device-cavity
-    python scripts/release_gate.py --break         # can-fail arm: the same legs with a known device fault, must FAIL
+    python scripts/release_gate.py --break         # can-fail arm: the same legs with a known fault, must FAIL
 
-Each leg runs `ttfluid run` (device + CPU emulator, docs/accuracy.md section 2) and grades the result row's `vs_emu`.
-The AICLK sampled during the run is printed beside the verdict.
+Each leg runs `ttfluid run` on one chip and grades the fields it writes against OpenFOAM v2412, with the reference
+and bar of the matching CPU test. The AICLK sampled during the run is printed beside the verdict.
 """
 import argparse
 import json
@@ -14,34 +14,41 @@ import sys
 import tempfile
 from pathlib import Path
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parent.parent
-# name: (case, steps, bar on vs_emu.state, max-norm relative per field). The device and the emulator share the
-# instruction stream and differ only in the chip's own sqrt/div/exp, so a short laminar case stays far below 1e-3.
+sys.path.insert(0, str(ROOT))
+from ttfluid.solver.foamio import read_field  # noqa: E402
+
+# name: (case, steps, written time, OpenFOAM reference, bar on max-norm relative error per field).
+# Reference and bar are those of tests/test_transient.py::test_icofoam_cavity_end_time (fp32).
 LEGS = {
-    "device-cavity": ("cases/cavity", 20, 1e-3),
+    "device-cavity": ("cases/cavity", 100, "0.5", "tests/data/cavity_t0.5_v2412.npz", 5e-6),
 }
-BREAK = ["--usolve-break", "1"]   # corrupts one velocity component's off-diagonal gather (ttfluid/resident/krylov.py)
+# Drops the old-time value from every time derivative (docs/accuracy.md); a correct device cannot pass with it.
+BREAK = ["--broken-arm", "ddt-old"]
 
 
 def leg(name, broken):
-    case, steps, bar = LEGS[name]
+    case, steps, time, ref, bar = LEGS[name]
+    ref = np.load(ROOT / ref)
     with tempfile.TemporaryDirectory() as d:
-        out = Path(d) / "runs.jsonl"
-        cmd = [sys.executable, "-m", "ttfluid", "run", str(ROOT / case), "-n", str(steps), "--out", str(out)]
+        out, write = Path(d) / "runs.jsonl", Path(d) / "case"
+        cmd = [sys.executable, "-m", "ttfluid", "run", str(ROOT / case), "-n", str(steps),
+               "--out", str(out), "--write", str(write)]
         if broken:
             cmd += ["--", *BREAK]
         p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
-        sys.stdout.write(p.stdout[-4000:] + p.stderr[-4000:])
-        rows = [json.loads(x) for x in out.read_text().splitlines()] if out.exists() else []
-    if p.returncode or not rows or "vs_emu" not in rows[-1]:
-        return False, f"exit {p.returncode}, {len(rows)} result rows"
-    r = rows[-1]
-    v = r["vs_emu"]
-    worst = max(v["state"].values())
-    clk = r.get("aiclk", "unrecorded")
-    ok = worst <= bar and v["its_equal"]
-    return ok, f"state worst {worst:.3g} (bar {bar:g}), its_equal {v['its_equal']}, " \
-               f"history worst_rel {v['worst_rel']:.3g}, AICLK {clk}"
+        sys.stdout.write(p.stdout[-3000:] + p.stderr[-3000:])
+        try:
+            rows = [json.loads(x) for x in out.read_text().splitlines()]
+            err = {f: np.abs(np.asarray(read_field(write / time / f)["internal"], float) - ref[f]).max()
+                   / np.abs(ref[f]).max() for f in ("U", "p")}
+        except (OSError, KeyError, ValueError) as e:
+            return False, f"exit {p.returncode}, no result ({e})"
+    clk = rows[-1].get("aiclk", "unrecorded") if rows else "unrecorded"
+    ok = p.returncode == 0 and max(err.values()) <= bar
+    return ok, ", ".join(f"{f} {e:.3g}" for f, e in err.items()) + f" vs OpenFOAM at t={time} (bar {bar:g}), AICLK {clk}"
 
 
 def main():
