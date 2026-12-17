@@ -188,11 +188,26 @@ EOF
     cd "$R"
     sed -i -E "s/^endTime .*/endTime $ITERS;/; s/^writeInterval .*/writeInterval 100000;/" system/controlDict
     printf 'FoamFile{version 2.0;format ascii;class dictionary;object decomposeParDict;}\nnumberOfSubdomains %d;\nmethod scotch;\n' "$NP" > system/decomposeParDict
-    decomposePar > log.decomposePar 2>&1
-    t0=$(date +%s.%N)
-    timeout 420 mpirun -np "$NP" --allow-run-as-root --bind-to none simpleFoam -parallel -noFunctionObjects > log.simpleFoam 2>&1 || true
-    t1=$(date +%s.%N)
-    echo "PETSC4FOAM_AMGX_SCREEN np=$NP wall=$(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.2f", b-a}')s iters=$(grep -c '^Time = ' log.simpleFoam || echo 0)" | tee "$WORK/petsc_screen.txt"
+    : > "$WORK/petsc_screen.txt"
+    # One run per rank count: the stock multi-rank run first, then one rank as a cross-check (and a fallback
+    # when ranks sharing one GPU fail). Each run keeps its solver log so a short run can be diagnosed.
+    for np in $(printf '%s\n' "$NP" 1 | awk '!seen[$0]++'); do
+      rm -rf processor*
+      if [ "$np" -gt 1 ]; then
+        printf 'FoamFile{version 2.0;format ascii;class dictionary;object decomposeParDict;}\nnumberOfSubdomains %d;\nmethod scotch;\n' "$np" > system/decomposeParDict
+        decomposePar -force > "log.decomposePar.np$np" 2>&1
+        run=(mpirun -np "$np" --allow-run-as-root --bind-to none simpleFoam -parallel -noFunctionObjects)
+      else
+        run=(simpleFoam -noFunctionObjects)
+      fi
+      t0=$(date +%s.%N)
+      timeout 420 "${run[@]}" > "log.simpleFoam.np$np" 2>&1 || true
+      t1=$(date +%s.%N)
+      it=$(grep -c '^Time = ' "log.simpleFoam.np$np" || true)
+      echo "PETSC4FOAM_AMGX_SCREEN np=$np wall=$(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.2f", b-a}')s iters=${it:-0}" | tee -a "$WORK/petsc_screen.txt"
+      cp "log.simpleFoam.np$np" "$WORK/" 2>/dev/null || true
+      [ -f "log.decomposePar.np$np" ] && cp "log.decomposePar.np$np" "$WORK/"
+    done
   )
 fi
 stamp "AMGX-PETSC-DONE"
