@@ -62,7 +62,7 @@ if [ "$SKIP_BUILD" = "0" ] && [ ! -x "$OF_ROOT/platforms/linux64GccDPInt32Opt/bi
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
   apt-get install -y -qq --no-install-recommends \
-    build-essential flex bison cmake zlib1g-dev libboost-system-dev libboost-thread-dev \
+    build-essential flex libfl-dev bison gawk cmake zlib1g-dev libboost-system-dev libboost-thread-dev \
     libopenmpi-dev openmpi-bin gnuplot libreadline-dev libncurses-dev libxt-dev \
     libscotch-dev libptscotch-dev libfftw3-dev curl ca-certificates zstd tar numactl hwloc python3 procps > "$OUT_DIR/logs/apt.log" 2>&1
 
