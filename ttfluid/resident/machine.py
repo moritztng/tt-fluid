@@ -134,9 +134,8 @@ def _left_mask_stable(cd, m):
     return lt
 
 
-def _rcb_core(xyz, P, faces=None, pool=None, weights=None, cap=None):
+def _rcb_core(xyz, P, faces=None, pool=None):
     n_tot = len(xyz)
-    W = None if weights is None else np.asarray(weights, np.float64)
     parts = np.zeros(n_tot, np.int64)
     D = xyz.shape[1]
     cols = [np.ascontiguousarray(xyz[:, d]) for d in range(D)]
@@ -146,15 +145,6 @@ def _rcb_core(xyz, P, faces=None, pool=None, weights=None, cap=None):
     def _split_one(idx, fo, fn, k, left_buf, axis_pool):
         k1 = k // 2
         m = int(round(len(idx) * k1 / k))
-
-        def _m(cd):   # the left half's cell count: k1 / k of the weight along cd, then no part over cap cells
-            mm = m
-            if W is not None:
-                cw = np.cumsum(W[idx][np.argsort(cd, kind="stable")])
-                mm = int(np.searchsorted(cw, cw[-1] * k1 / k)) + 1
-            if cap:
-                mm = min(max(mm, len(idx) - (k - k1) * cap), k1 * cap)
-            return mm
         if fo is None:
             best_d, best_span = 0, -1.0
             for d in range(D):
@@ -163,12 +153,12 @@ def _rcb_core(xyz, P, faces=None, pool=None, weights=None, cap=None):
                 if sp > best_span:
                     best_span, best_d = sp, d
             order = idx[np.argsort(cols[best_d][idx], kind="stable")]
-            return order, _m(cols[best_d][idx]), k1, None, None, None, None
+            return order, m, k1, None, None, None, None
         full = len(idx) == n_tot
         if axis_pool is not None and len(idx) >= 32768 and D > 1:
             def _eval_axis(d):
                 cd = cols[d] if full else cols[d][idx]
-                lm = _left_mask_stable(cd, _m(cd))
+                lm = _left_mask_stable(cd, m)
                 if full:
                     lb = lm
                 else:
@@ -193,7 +183,7 @@ def _rcb_core(xyz, P, faces=None, pool=None, weights=None, cap=None):
         best_c, best_d, best_cd, best_lm = None, -1, None, None
         for d in range(D):
             cd = cols[d] if full else cols[d][idx]
-            lm = _left_mask_stable(cd, _m(cd))
+            lm = _left_mask_stable(cd, m)
             if full:
                 c = int(np.count_nonzero(lm[fo] != lm[fn]))
             else:
@@ -261,9 +251,8 @@ def _rcb_core(xyz, P, faces=None, pool=None, weights=None, cap=None):
     return parts
 
 
-def rcb(xyz, P, chips=None, faces=None, weights=None, cap=None):
-    """weights (one chip only): per-point work, each bisection splits the weight k1 : k - k1 instead of the count, cap:
-    no part over cap points (the tile count every core is sized to). Recursive coordinate bisection of points into P parts of near-equal size. chips = K > 1: chip first, for a
+def rcb(xyz, P, chips=None, faces=None):
+    """Recursive coordinate bisection of points into P parts of near-equal size. chips = K > 1: chip first, for a
     line of K chips: K equal strips along the longest axis (strip k on chip k, neighbours one hop apart, _strips), then
     bisection of each strip into its P / K cores. chips = (R, C): chip first, for an R x C mesh of chips: C strips along
     the longest axis, each cut into R along the other axis that cuts fewer faces, block (r, c) on chip r * C + c. Every
@@ -287,7 +276,6 @@ def rcb(xyz, P, chips=None, faces=None, weights=None, cap=None):
             strip, chips = best[1] * C + col, R * C
         else:
             strip = _strips(xyz[:, d], chips, faces)
-        assert weights is None and not cap, "rcb: weights/cap are one chip only"
         parts = np.full(len(xyz), -1, np.int64)
         per = P // chips
         fo_all, fn_all = (None, None) if faces is None else (np.asarray(faces[0]), np.asarray(faces[1]))
@@ -324,7 +312,7 @@ def rcb(xyz, P, chips=None, faces=None, weights=None, cap=None):
             for k, sel, sub in strip_tasks:
                 parts[sel] = _rcb_core(xyz[sel], per, faces=sub, pool=pool) + k * per
         return parts
-    return _rcb_core(xyz, P, faces=faces, pool=pool, weights=weights, cap=cap)
+    return _rcb_core(xyz, P, faces=faces, pool=pool)
 
 
 def chip_split(P, chip_cores, chip_line):
@@ -335,25 +323,6 @@ def chip_split(P, chip_cores, chip_line):
 def mesh_faces(mesh):
     """(owner, neighbour) of a mesh's internal faces, rcb's faces argument."""
     return mesh.owner[:mesh.nInternalFaces], mesh.neighbour
-
-
-PWEIGHT = None   # (beta, cap_tiles): rcb weighs a cell 1 + beta * its wall faces, no core over cap_tiles * LANES cells
-
-
-def rcb_args(mesh, chips=None):
-    """rcb's faces argument and, under PWEIGHT on one chip, its weights and cap. A wall face is work no interior cell
-    has (the wall-function terms of U, k and omega, the boundary rows of every assembly): on motorBike's 110-core
-    rcb the cores' work tracks their motorBike wall faces (r 0.81, +1.1 cells of work per face), so equal cell
-    counts leave the wall cores the slowest of every barrier."""
-    kw = dict(faces=mesh_faces(mesh))
-    if PWEIGHT and not (chips and chips != 1):
-        beta, cap_t = PWEIGHT
-        nw = np.zeros(len(mesh.C), np.float64)
-        for q in mesh.patches:
-            if q.type == "wall" and q.size:
-                nw += np.bincount(mesh.owner[q.start:q.start + q.size], minlength=len(mesh.C))
-        kw.update(weights=1.0 + beta * nw, cap=int(cap_t) * LANES if cap_t else None)
-    return kw
 
 
 def _quarter(m, r, Q):
@@ -2319,10 +2288,10 @@ class Machine:
             own = strip_owner(X, P, int(layout[4:] or 1))
             self.lay = Layout(prog, own, P, row_lanes(X, own, P), amg_vec=amg_vec, ptiles=ptiles)
         elif layout.startswith("rcbq") and not sliced:   # rcbq<Q>: rcb cores, quarter-interleaved lanes (quarter_lanes)
-            own = rcb(mesh.C, P, **rcb_args(mesh))
+            own = rcb(mesh.C, P, faces=mesh_faces(mesh))
             self.lay = Layout(prog, own, P, quarter_lanes(own, P, int(layout[4:])), amg_vec=amg_vec, ptiles=ptiles)
         else:
-            own = self._own if sliced else (self._passed_owner if self._passed_owner is not None else rcb(mesh.C, P, chips=chip_split(P, chip_cores, chip_line), **rcb_args(mesh, chip_split(P, chip_cores, chip_line))))
+            own = self._own if sliced else (self._passed_owner if self._passed_owner is not None else rcb(mesh.C, P, chips=chip_split(P, chip_cores, chip_line), faces=mesh_faces(mesh)))
             Q = int(layout[4:]) if layout.startswith("rcbq") else LANES // 4 if order == "box" else 0
             assert not hpack or (sliced and not Q), "--hpack sorts the --sliced rcb lanes"
             hkey = export_key(own, *mesh_faces(mesh)) if hpack else None   # exported cells last in their face-count class, by receiver set
@@ -2662,7 +2631,7 @@ class Machine:
         when the accumulator dies there)."""
         if space is None:
             space = prog.space
-        self._own = own = self._passed_owner if self._passed_owner is not None else rcb(mesh.C, P, chips=chips, **rcb_args(mesh, chips))
+        self._own = own = self._passed_owner if self._passed_owner is not None else rcb(mesh.C, P, chips=chips, faces=mesh_faces(mesh))
         fc = face_counts(mesh)
         T = max(-(-gmax(int(np.bincount(own, minlength=P).max())) // LANES), tiles or 1)
         self.slotL = L = [max(1, -(-gmax(int(np.bincount(own[fc > k], minlength=P).max())) // LANES))
