@@ -29,10 +29,10 @@ log() { echo "[$(date -u +%FT%TZ)] $*" | tee -a "$LOG"; }
 # 1. Host & CPU provenance
 ulimit -n 65536 2>/dev/null || true
 export OMPI_MCA_btl_vader_single_copy_mechanism=none
-lscpu > "$OUT_DIR/lscpu.txt"
+lscpu > "$OUT_DIR/lscpu.txt" 2>&1 || true
 numactl --hardware > "$OUT_DIR/numactl.txt" 2>&1 || true
-free -h > "$OUT_DIR/free.txt"
-uname -a > "$OUT_DIR/uname.txt"
+free -h > "$OUT_DIR/free.txt" 2>&1 || true
+uname -a > "$OUT_DIR/uname.txt" 2>&1 || true
 
 # Map physical core IDs (one logical CPU per unique (SOCKET, CORE))
 mapfile -t PHYS_CPUS < <(lscpu -p=CPU,CORE,SOCKET | grep -v '^#' | awk -F, '!seen[$3","$2]++ {print $1}')
@@ -60,7 +60,7 @@ if [ "$SKIP_BUILD" = "0" ] && [ ! -x "$OF_ROOT/platforms/linux64GccDPInt32Opt/bi
   apt-get install -y -qq --no-install-recommends \
     build-essential flex bison cmake zlib1g-dev libboost-system-dev libboost-thread-dev \
     libopenmpi-dev openmpi-bin gnuplot libreadline-dev libncurses-dev libxt-dev \
-    libscotch-dev libptscotch-dev libfftw3-dev curl ca-certificates zstd tar numactl hwloc python3 > "$OUT_DIR/logs/apt.log" 2>&1
+    libscotch-dev libptscotch-dev libfftw3-dev curl ca-certificates zstd tar numactl hwloc python3 procps > "$OUT_DIR/logs/apt.log" 2>&1
 
   mkdir -p /opt
   if [ ! -d "$OF_ROOT" ]; then
