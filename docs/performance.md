@@ -62,7 +62,7 @@ the Galaxy batch covers them.
 | batch wall | 336.1 s (first launch to last exit, mean of three batches: 336.1, 336.3, 336.0 s) |
 | $/case | **0.0469** |
 | Galaxy advantage per $ over `brae` `ef66d0f` k=3, one H100 scaled to 8 ($0.0691) | **1.47x** (bar) |
-| Same, over `brae` `cef8739` on a measured 8x H100 server ($0.0897, build 1.3x slower per case in the one-GPU control) | 1.91x |
+| Same, over `brae` `cef8739` on a measured 8x H100 server ($0.0897, shipped `fvSolution`, 1.25x slower than the tuned one on the same H100) | 1.91x |
 | Galaxy advantage per $ over SPUMA k=8 H100 ($0.0924, scaled from one GPU) | **1.97x** |
 
 Three batches ran on one Galaxy (`results/tenstorrent/galaxy-blackhole/k2main.status`: flags, chips, commit `c305a9f`,
@@ -107,16 +107,14 @@ same precision mode, every case passing the drag check. The server is priced as 
 AGPL-3.0). `bench/gpu/build_brae.sh` builds it unmodified from upstream `main` (`cef8739`, 2026-12-10; the last tag,
 v0.4.1, is from October) and every run uses its defaults: the pressure solve is an FP64 conjugate gradient on the
 GPU with an FP32 multigrid preconditioner (`BRAE_AMG_FP32`, on by default). The H100 column below ran the earlier
-`ef66d0f` on an H100 with driver 615.71.09; `cef8739` on two H100 boxes with driver 595.112.13 took 1.3x longer per
-packed case (`results/nvidia/h100-1gpu/`), so the faster `ef66d0f` run stays the H100 basis. NVIDIA's other route, PETSc4FOAM
+`ef66d0f` on an H100 with driver 615.71.09; the two builds are equal on one H100 (`results/nvidia/h100-ab-brae/`). The `ef66d0f` run used the tuned `fvSolution.spuma.mbs`, which is 1.25x faster than the shipped dictionary, so it stays the H100 basis. NVIDIA's other route, PETSc4FOAM
 with AmgX, built and started on an RTX PRO 6000 but stopped after its first iteration on this case; the cause was not
 captured, so it has no time here (`results/nvidia/rtx-pro-6000-dev/amgx/`).
 
 The `brae` k=3 column (`results/nvidia/h100-brae/`) is the fastest open GPU path measured on this case: three cases fill
 79.1 GiB of an H100's 80 GiB (`k=4` OOMs) in 559.7 s on one H100 at 1980 MHz ($0.0691/case if scaled to 8 GPUs, `Cd +3.2 counts` PASS), but 741.3 s on a full 8-GPU server
-($0.0897/case, 1.91x on the Galaxy). That server ran the newer `cef8739`, which our one-GPU control found 1.3x slower
-per packed case than `ef66d0f`, so the `ef66d0f` row ($0.0691/case, 1.47x) is the bar until an A/B on one H100 shows
-the two builds match. `brae` reads the shipped `fvSolution` but preconditions the
+($0.0897/case, 1.91x on the Galaxy). That server ran the shipped `fvSolution`; a same-box A/B shows `ef66d0f` and `cef8739` are equal and the tuned
+dictionary is 1.25x faster, so the tuned row ($0.0691/case, 1.47x) is the bar. A tuned server figure would be scaled: $0.0716/case, 1.53x. `brae` reads the shipped `fvSolution` but preconditions the
 pressure PCG with its own multigrid instead of the DIC the file asks for (its log says so, and p takes about 13
 iterations per outer step at iteration 400); U, k and omega run DILU-PBiCGStab as asked
 (`results/nvidia/rtx-pro-6000-dev/brae_solvers_excerpt.txt`). Under SPUMA, eight cases with the Richardson smoother

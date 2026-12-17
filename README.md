@@ -89,7 +89,7 @@ reproduced by `python3 bench/per_dollar.py` from raw logs in `results/`.
 
 ![Cost per case and drag coefficient vs OpenFOAM](docs/figures/headline.svg)
 
-*The figure shows the SPUMA row. The derived `brae` `ef66d0f` row is the bar to compare against. The SPUMA and derived `brae` rows come from single-H100 measurements under NVIDIA MPS scaled to 8 GPUs; the measured 8-GPU server row ran the slower `cef8739` build. The Galaxy batch loads a pre-lowered image of the case, so its batch wall excludes lowering; the GPU codes read the mesh inside their wall.*
+*The figure shows the SPUMA row. The derived `brae` `ef66d0f` row is the bar to compare against. The SPUMA and derived `brae` rows come from single-H100 measurements under NVIDIA MPS scaled to 8 GPUs; the measured 8-GPU server row ran `brae` `cef8739` with the shipped `fvSolution`, which is 1.25x slower per case than the tuned `fvSolution.spuma.mbs` behind the bar. The Galaxy batch loads a pre-lowered image of the case, so its batch wall excludes lowering; the GPU codes read the mesh inside their wall.*
 
 | system | price | cases at once | batch wall | $/case | vs Galaxy ($/case) | vs QuietBox 2 ($/case) | raw data |
 |---|---|---|---|---|---|---|---|
@@ -120,9 +120,10 @@ copies at once (Galaxy `0.32x` per dollar; see [details](docs/performance.md#a-s
   cost $0.1569 / $0.1184 / $0.0952 per case ($0.0924 with Richardson smoother). Under `brae`, 3 cases fill 79.1 GiB of
   80 GiB (`k=4` OOMs). One H100 ran them in 559.7 s at 1980 MHz, but a full rented 8x H100 SXM server took 741.3 s
   (mean of two complete batches, 1980 MHz, Cd and Cl pass; a third was cut by the session deadline), so the measured
-  server row is $0.0897/case (1.91x on Galaxy). That server ran the newer `brae` `cef8739`, which took 1.3x longer per
-  packed case than `ef66d0f` in our one-GPU control (`results/nvidia/h100-1gpu/`), so the faster `ef66d0f` row
-  ($0.0691/case, 1.47x) stays the bar until `cef8739` is shown to match it on one H100. The other packed rows scale one
+  server row is $0.0897/case (1.91x on Galaxy). That server ran `brae` `cef8739` with the shipped `fvSolution`. A same-box
+  A/B on one H100 (`results/nvidia/h100-ab-brae/`) shows `ef66d0f` and `cef8739` are equal; the 1.25x gap is the tuned
+  `fvSolution.spuma.mbs` used for the `ef66d0f` run. The tuned row ($0.0691/case, 1.47x) stays the bar because it is the GPU at its best.
+  A tuned-dictionary server figure would be scaled, not measured: 591.6 s, $0.0716/case, 1.53x. The other packed rows scale one
   measured H100 to 8 GPUs.
 
 </details>
