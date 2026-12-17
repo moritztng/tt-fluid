@@ -695,6 +695,27 @@ def _handle_run_or_check(a, extra, ap, is_json):
     resolved_profile = plan["profile"]
 
     if getattr(a, "show_plan", False):
+        from ttfluid.solver.supported import Refused, check as check_supported
+
+        try:
+            check_supported(case)
+        except Refused as exc:
+            msg = str(exc)
+            if is_json:
+                payload = envelope(
+                    a.cmd,
+                    ok=False,
+                    exit_code=EXIT_PREFLIGHT,
+                    data={"case": str(case), "plan": plan},
+                    verdict={"status": "error", "summary": msg},
+                    next_actions=[f"ttfluid validate {case} --json"],
+                    error={"code": "UNSUPPORTED_CASE", "message": msg},
+                )
+                emit_json(payload)
+            else:
+                print(msg, file=sys.stderr)
+            raise SystemExit(EXIT_PREFLIGHT)
+
         run_cmd = (
             f"ttfluid {a.cmd} {case} -n {a.iterations} --profile {resolved_profile} "
             f"--arch {resolved_arch} --chips {a.chips}"
