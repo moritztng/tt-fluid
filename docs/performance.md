@@ -107,7 +107,10 @@ same precision mode, every case passing the drag check. The server is priced as 
 
 The `brae` k=3 column (`results/nvidia/h100-brae/`) is the fastest open GPU path measured on this case: three cases fill
 79.1 GiB of an H100's 80 GiB (`k=4` OOMs) in 559.7 s at 1980 MHz ($0.0695/case, `Cd +3.2 counts` PASS), with a three-run
-mean of 571.6 s ($0.0709/case -> 1.52x on the Galaxy). Under SPUMA, eight cases with the Richardson smoother
+mean of 571.6 s ($0.0709/case -> 1.52x on the Galaxy). `brae` reads the shipped `fvSolution` but preconditions the
+pressure PCG with its own multigrid instead of the DIC the file asks for (its log says so, and p takes about 13
+iterations per outer step at iteration 400); U, k and omega run DILU-PBiCGStab as asked
+(`results/nvidia/rtx-pro-6000-dev/brae_solvers_excerpt.txt`). Under SPUMA, eight cases with the Richardson smoother
 (`bench/nvidia/fvSolution.spuma.mbs.richardson`) cost $0.0930 per case (1.99x on the Galaxy, 1.58x on the QuietBox 2's
 one measured board). These rows are derived: a whole 8-GPU server with packed GPUs has not been measured. A SPUMA cell
 of twelve cases per GPU (73 GiB of the 80) ran 300 iterations only
