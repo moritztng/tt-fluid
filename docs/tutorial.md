@@ -45,6 +45,10 @@ paraview out/pitzDaily/pitzDaily.foam                 # or: foamToVTK -case out/
 postProcess -case out/pitzDaily -func 'components(U)' -latestTime
 ```
 
+On a headless server, render with `pvbatch` from ParaView's EGL build (for example
+`ParaView-5.13.3-egl-MPI-Linux-Python3.10-x86_64`). The osmesa builds of 5.12 and 5.13 crash on Ubuntu 24.04 because
+their bundled OSMesa clashes with the system Mesa. A minimal container also needs `apt install libegl1 libopengl0`.
+
 Running OpenFOAM's own `simpleFoam` on `cases/pitzDaily` gives the reference to compare against. Expect differences at
 the level of fp32 arithmetic and solver tolerances: OpenFOAM's own GAMG and PCG runs of this case differ from each other
 by about 0.7 % in U at convergence.

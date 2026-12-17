@@ -24,6 +24,7 @@ from pathlib import Path
 
 PUE, USD_KWH, HOURS = 1.3, 0.15, 3 * 8760
 PSU, GPU_HOST_KW = 0.94, 0.15
+H100_CAPEX, H100_PRICE = 247_500, "Pro Disk Network, Supermicro SYS-821GE-TNHR (new, cheapest documented), 2026-12-17"
 
 
 def tco_h(capex, kw):
@@ -80,14 +81,15 @@ def systems(r):
     pk = r / "nvidia/h100-packed"
     br = r / "nvidia/h100-brae"
     sv = r / "nvidia/rtx-pro-6000-server"
+    hs = r / "nvidia/h100-server"
 
     def packed(k, tag, what="", root=pk, solver=""):
         kw = busy_board_kw(str(root / f"gpu_{tag}.csv"))
         prefix = f"{solver}, " if solver else ""
-        return dict(name=f"8x H100 SXM (HGX), {prefix}{k} cases per GPU{what}", capex=249_200,
+        return dict(name=f"8x H100 SXM (HGX), {prefix}{k} cases per GPU{what}", capex=H100_CAPEX,
                     kw=8 * (kw / PSU + GPU_HOST_KW), cases=8 * k, s_batch=cell(root / "cells.tsv", tag), board_kw=kw,
                     how=f"derived: {k} cases at once on one H100 under MPS measured, 8 GPUs assumed to do the same",
-                    price="cheapest documented HGX H100 listing")
+                    price=H100_PRICE)
 
     return [
         dict(name="Tenstorrent QuietBox 2 (2x p300c, 4 Blackhole chips)", capex=9_999, kw=1.30, cases=1,
@@ -102,9 +104,9 @@ def systems(r):
              s_batch=max(process_wall(qb / "vq3_A.log"), process_wall(qb / "vq3_B.log")),
              how="measured: one case per board, both boards at once, slower board's process wall",
              price="Tenstorrent store, host included"),
-        dict(name="8x H100 SXM (HGX)", capex=249_200, kw=8 * (h100_kw / PSU + GPU_HOST_KW), cases=8,
+        dict(name="8x H100 SXM (HGX)", capex=H100_CAPEX, kw=8 * (h100_kw / PSU + GPU_HOST_KW), cases=8,
              s_batch=makespan(r / "nvidia/dgx-h100/plan.out", "A SPDP"), board_kw=h100_kw,
-             how="measured: 8 cases, one per GPU, SPUMA SPDP, makespan", price="cheapest documented HGX H100 listing"),
+             how="measured: 8 cases, one per GPU, SPUMA SPDP, makespan", price=H100_PRICE),
         packed(2, "P_mps_k2"), packed(4, "P_mps_k4"), packed(8, "P_mps_k8"),
         packed(8, "P_mps_k8_richardson", ", Richardson smoother"),
         packed(3, "B_mps_k3_bin", root=br, solver="brae"),
@@ -114,6 +116,13 @@ def systems(r):
              board_kw=busy_board_kw(str(sv / "gpu_T_brae_mps_k3_cold_r*.csv")),
              how="measured: one full server, 24 cases at once (3 per GPU under MPS), first launch to last exit, mean of 3 batches",
              price="UpStation, Octoserver 4U-E10G-GENOAX2 (2x EPYC 9654, 768 GB, 8x RTX PRO 6000 SE), 2026-12-17"),
+        dict(name="8x H100 SXM (HGX), brae, 3 cases per GPU, measured server", capex=H100_CAPEX,
+             kw=8 * (busy_board_kw(str(hs / "gpu_T_brae_mps_k3_cold_r[12].csv")) / PSU + GPU_HOST_KW), cases=24,
+             s_batch=mean(cell_wall(hs / "cells.tsv", f"T_brae_mps_k3_cold_r{i}") for i in (1, 2)),
+             board_kw=busy_board_kw(str(hs / "gpu_T_brae_mps_k3_cold_r[12].csv")),
+             how="measured: one full server, 24 cases at once (3 per GPU under MPS), first launch to last exit, mean of "
+                 "the 2 complete batches (the third was cut by the session deadline at 581-654 of 800 iterations)",
+             price=H100_PRICE),
         dict(name="2x EPYC 9654 server (192 cores), OpenFOAM v2412 fp64", capex=25_799.99, kw=0.87, cases=1,
              s_batch=mean(re.findall(r"^CELL \S+ case=mbs_gamg cases=1 ranks=192 .* rc=0 .*process_makespan_s=([\d.]+)",
                                      (r / "openfoam/motorbike-small-epyc9654x2/cells.out").read_text(), re.M)),
