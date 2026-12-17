@@ -16,8 +16,9 @@ Band: 17.8 counts for Cd (`bench/cdgrade.py`, window 201-800). The 48 cases of r
 per case) until the session deadline stopped it; the deadline was set by the row's budget, not by a fault.
 
 Each GPU held 80,373 MiB of 81,559 MiB at 3 cases, so 3 per GPU fills it. GPU utilisation averaged 78 % and busy board
-power 493 W of the 700 W limit. The same 3-case batch on a one-GPU H100 box ran 424 s of solver loop
-(`../h100-brae/`, brae ef66d0f) against 550-578 s here, so this server's solver loop is about 1.35x slower per GPU. The
-host is the first suspect: 96 vCPUs for 24 solver processes, under the 64 physical cores the protocol asks for.
+power 493 W of the 700 W limit. The same 3-case batch on a one-GPU H100 box with the same driver and brae build
+(`../h100-1gpu/`, 2x EPYC 9354 host) ran 558-579 s of solver loop against 550-578 s here, so the 96-vCPU host does not
+bound this server. Both are slower than the 424 s of the earlier one-GPU run of record (`../h100-brae/`, brae ef66d0f,
+driver 615.71.09); see `../h100-1gpu/README.md`. One-GPU time to solution, measured on that box: 400.0 s (n=3, PASS).
 
 `graded.json` is `bench/gpu/grade_session.py` on the session.
