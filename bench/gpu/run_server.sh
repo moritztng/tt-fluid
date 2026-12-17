@@ -28,6 +28,8 @@ WRITE=1
 DEADLINE=5400
 SKIP_AMGX=0
 SKIP_BRAE_SWEEP=0
+SKIP_BRAE_BUILD=0
+SKIP_DECOMP=0
 BRAE_REF="cef873972b77324067e305bb3fed89b8e9cde4d7"
 
 while [ $# -gt 0 ]; do
@@ -45,6 +47,8 @@ while [ $# -gt 0 ]; do
     --deadline)           DEADLINE="$2"; shift 2 ;;
     --skip-amgx)          SKIP_AMGX="$2"; shift 2 ;;
     --skip-brae-sweep)    SKIP_BRAE_SWEEP="$2"; shift 2 ;;
+    --skip-brae-build)    SKIP_BRAE_BUILD="$2"; shift 2 ;;
+    --skip-decomp)        SKIP_DECOMP="$2"; shift 2 ;;
     --brae-ref)           BRAE_REF="$2"; shift 2 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
@@ -262,10 +266,12 @@ FVS_SPUMA_RICH="$HERE/../nvidia/fvSolution.spuma.mbs.richardson"
 
 if [ "$MODE" = "dev" ]; then
   # 1. Preserve staged ef66d0f brae under /opt/brae_ef66d0f for A/B comparison, then build newest stock brae natively
-  if [ -d /opt/brae ] && [ ! -d /opt/brae_ef66d0f ]; then
-    mv /opt/brae /opt/brae_ef66d0f
+  if [ "$SKIP_BRAE_BUILD" = "0" ]; then
+    if [ -d /opt/brae ] && [ ! -d /opt/brae_ef66d0f ]; then
+      mv /opt/brae /opt/brae_ef66d0f
+    fi
+    bash "$HERE/build_brae.sh" --work "$WORK/brae_build" --ref "$BRAE_REF" --arch "80;90;100;120" --out "$WORK/brae_latest_rt.tar.zst"
   fi
-  bash "$HERE/build_brae.sh" --work "$WORK/brae_build" --ref "$BRAE_REF" --arch "80;90;100;120" --out "$WORK/brae_latest_rt.tar.zst"
 
   # 2-4. Optional brae ref/smoother/packing sweep (skip if already completed on this GPU SKU)
   if [ "$SKIP_BRAE_SWEEP" = "0" ]; then
@@ -293,22 +299,22 @@ if [ "$MODE" = "dev" ]; then
     run_cell "DEV_brae_mps_k2_cold" brae mps 2 "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
     run_cell "DEV_brae_mps_k3_cold" brae mps 3 "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
     run_cell "DEV_brae_mps_k3_warm" brae mps 3 "$ITERS" 0 "" "$WORK/mbs_np1_bin_warm" /opt/brae ""
-  else
-    run_cell "DEV_brae_latest_k1_it100" brae off 1 100 1 "" "$WORK/mbs_np1_bin" /opt/brae "" 300
+    run_cell "DEV_brae_mps_k4_it100" brae mps 4 100 1 "" "$WORK/mbs_np1_bin" /opt/brae "" 300
   fi
-  run_cell "DEV_brae_mps_k4_it100" brae mps 4 100 1 "" "$WORK/mbs_np1_bin" /opt/brae "" 300
 
   # 5. SPUMA v2512 SPDP Richardson screen on sm_120 (k=1 100 its, k=8 MPS 100 its)
   run_cell "DEV_spumaD_rich_k1_it100" spuma off 1 100 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np1_bin" /opt/brae ""
   run_cell "DEV_spumaD_rich_k8_it100" spuma mps 8 100 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np1_bin" /opt/brae ""
 
-  # 6. Install openfoam2412 for decomposePar -> create binary np=2 (dry run) and binary np=8 (pack for 8-GPU servers!)
-  stamp "Installing openfoam2412 + openmpi-bin for binary scotch decomposition (np=2, np=8)"
-  if ! [ -f /usr/lib/openfoam/openfoam2412/etc/bashrc ]; then
-    curl -fsSL https://dl.openfoam.com/add-debian-repo.sh | bash >/dev/null 2>&1 || true
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openfoam2412 openmpi-bin >/dev/null 2>&1 || true
+  # 6. Install openfoam2412 (needed for np=2/np=8 decomp and/or PETSc4FOAM+AmgX)
+  if [ "$SKIP_DECOMP" = "0" ] || [ "$SKIP_AMGX" = "0" ]; then
+    stamp "Installing openfoam2412 + openmpi-bin"
+    if ! [ -f /usr/lib/openfoam/openfoam2412/etc/bashrc ]; then
+      curl -fsSL https://dl.openfoam.com/add-debian-repo.sh | bash >/dev/null 2>&1 || true
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openfoam2412 openmpi-bin >/dev/null 2>&1 || true
+    fi
   fi
-  if [ -f /usr/lib/openfoam/openfoam2412/etc/bashrc ]; then
+  if [ "$SKIP_DECOMP" = "0" ] && [ -f /usr/lib/openfoam/openfoam2412/etc/bashrc ]; then
     (
       set +u
       source /usr/lib/openfoam/openfoam2412/etc/bashrc >/dev/null 2>&1 || true
@@ -326,8 +332,10 @@ if [ "$MODE" = "dev" ]; then
       ls -lh "$WORK/part_np8_bin.tar.zst"
       touch "$WORK/part_np8_bin.tar.zst.done"
     )
-    # Dry-run SPUMA MPI np=2 on 1 GPU (20 its) to verify MPI + LD_PRELOAD + GPU selection!
     run_cell "DEV_spumaD_mpi_np2_it20" spuma mpi 2 20 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np2_bin" /opt/brae ""
+  elif [ -d "$WORK/mbs_np8_bin" ]; then
+    # Dry-run SPUMA MPI np=8 on 1 GPU (10 its) using staged part_np8_bin to verify MPI + LD_PRELOAD + GPU selection
+    run_cell "DEV_spumaD_mpi_np8_it10" spuma mpi 8 10 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np8_bin" /opt/brae "" 300
   fi
 
   # 7. PETSc4FOAM + AmgX screen (time-capped so it cannot burn budget)
