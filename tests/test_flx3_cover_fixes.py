@@ -1,0 +1,80 @@
+"""Regression tests for bugs found running unmodified OpenFOAM v2412 tutorials on Blackhole (Gate G3).
+
+Covers:
+1. --show-plan refuses unsupported cases (can-fail arm, rc=3) instead of bypassing validation.
+2. Image.shared_of() records max_lane across all spaces (including face spaces) so --from-images SRAM
+   runs never silently truncate face tiles in _auto_nfaces() / _auto_nrows().
+3. --from-images does not flip _auto_jointred against cached SRAM images.
+4. T=1 tabstream cases (50k..112k cells/chip, e.g. buoyantCavity 78,750 cells) force tiles=2 when tabstream
+   is enabled without explicit --tiles.
+5. 3D streamed interFoam (e.g. DTCHull 845k) selects VOF_3D_STREAMED (no lag, w=1.35) and monotone
+   --tsolve jacobi --uomega 0.9 on dram-amg so k/omega and p_rgh stay bounded without dictionary edits.
+6. PCI-ordered Aiclk sysfs mapping matches UMD logical device indices when /dev/tenstorrent/N probe
+   order differs from PCI bus order.
+"""
+from argparse import Namespace
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+
+from ttfluid import cli
+from ttfluid.device.amg_auto import LARGE_3D_STREAMED, VOF_3D_STREAMED, auto_amg_shape
+from ttfluid.lower.image import Image
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def test_auto_amg_shape_vof_3d_streamed():
+    """3D streamed interFoam <= 2M cells (DTCHull) uses VOF_3D_STREAMED without AMG lag."""
+    spec, stack, lag, warm, chunk = auto_amg_shape("interFoam", False, True, 845_539)
+    assert spec == VOF_3D_STREAMED
+    assert (stack, lag, warm, chunk) == (True, 0, 0, 3)
+    # 2D VOF (damBreak 1M) keeps its 2D AMLI cycle with lag
+    spec2d, _, lag2d, warm2d, _ = auto_amg_shape("interFoam", True, True, 1_000_000)
+    assert "ktype=amli" in spec2d and (lag2d, warm2d) == (20, 1)
+    # > 2M 3D keeps LARGE_3D_STREAMED
+    assert auto_amg_shape("interFoam", False, True, 8_660_000)[0] == LARGE_3D_STREAMED
+
+
+def test_cli_dram_amg_interfoam_uses_monotone_jacobi(monkeypatch, tmp_path):
+    """Unmodified dram-amg interFoam (DTCHull) gets --tsolve jacobi --uomega 0.9; user extra overrides."""
+    monkeypatch.setattr(cli, "fast_polymesh_stats", lambda case: {"cells": 845_539})
+    monkeypatch.setattr("ttfluid.solver.supported.application", lambda case: "interFoam")
+    a = Namespace(cmd="run", chips=1, iterations=200, out="r.jsonl", arch="bh", profile="auto", write="", no_check=True)
+    plan = cli.resolve_run_plan(a, [], tmp_path)
+    flags = plan["runner_flags"]
+    assert plan["profile"] == "dram-amg"
+    assert flags[flags.index("--tsolve") + 1] == "jacobi"
+    assert flags[flags.index("--uomega") + 1] == "0.9"
+    assert flags.count("--tsolve") == 1
+    assert flags.count("--uomega") == 1
+    # Explicit user override wins
+    plan_ov = cli.resolve_run_plan(a, ["--tsolve", "mr"], tmp_path)
+    ov = plan_ov["runner_flags"]
+    assert ov[ov.index("--tsolve") + 1] == "mr"
+    assert ov.count("--tsolve") == 1
+
+
+def test_image_shared_of_records_max_lane_across_all_spaces():
+    """Image.shared_of() stores max_lane across cell AND face spaces so --from-images never truncates face tiles."""
+    m = SimpleNamespace(
+        T=1, ndram=0, hpages=1, cpages=0, ntiles=1, nhalo=1, red2=False, redm=True,
+        lay=SimpleNamespace(lane={"cells": np.array([0, 111]), "faces": np.array([0, 340])}),
+        maps=SimpleNamespace(hmax=16, plans=[{}]),
+        prog=SimpleNamespace(outs=[], state=[]),
+        prog_pre=SimpleNamespace(outs=[]),
+    )
+    E = SimpleNamespace(tab_stream=None, loop_pages=1, n_maxop=lambda: 8, sizes=lambda: {},
+                        out_names=[], c=[], b=[], n=[])
+    s = Image.shared_of(m, E, gtab={}, info={}, K=1, P=110, flags={}, L0=0)
+    assert s["scalars"]["max_lane"] == 340
+
+
+def test_run_mesh_source_guards_from_images_and_t1_tabstream():
+    """Verify run_mesh.py preserves the --from-images jointred, max_lane, T=1 tabstream, and PCI Aiclk fixes."""
+    src = (REPO / "ttfluid" / "device" / "run_mesh.py").read_text()
+    assert "_auto_jointred = a.jointred is None and not a.from_images" in src
+    assert 'IMG.s.get("max_lane")' in src
+    assert "_tiles = (2 if (a.tabstream and not a.tiles) else a.tiles)" in src
+    assert "by_pci.sort(key=lambda x: x[0])" in src

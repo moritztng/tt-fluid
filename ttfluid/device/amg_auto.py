@@ -10,6 +10,9 @@ from ttfluid.solver.supported import TRANSIENT, VOF
 
 # 3D, DRAM-streamed, over 2 M cells (HPC_motorbike Small 8.66 M): the cycle the dram-amg profile was tuned with.
 LARGE_3D_STREAMED = "fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=20,w=1.5"
+# 3D, DRAM-streamed VOF (interFoam, e.g. DTCHull 845 k): 1000:1 density jump across the air-water interface stalls the
+# over-relaxed w=1.9 / lagged cycle at maxIter on iteration 1; additive fine smoother at w=1.35 without lag stays stable.
+VOF_3D_STREAMED = "agg=4,fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=4,ac=30,w=1.35"
 # incompressible PISO/PIMPLE: one pressure system per corrector, whose 3D streamed cycle does not depend on the size
 # (HPC cavity3D 8M on one chip: 10 PCG iterations a solve, not the steady cycle's 34, and 25 % less device time)
 PISO = ("icoFoam", "pisoFoam", "pimpleFoam")
@@ -61,6 +64,9 @@ def auto_amg_shape(app, is_2d, tabstream, n_cells, amg_lag=0, amg_lag_warm=0, am
             amg_lag, amg_lag_warm = 20, 1
     elif app in PISO and aniso > ANISO:
         spec, stack = CHIP_WIDE_3D, True
+    elif app in VOF and tabstream and n_cells <= 2_000_000:
+        spec, stack = VOF_3D_STREAMED, True
+        chunk = 3 if amg_chunk is None else None
     elif tabstream and (n_cells <= 2_000_000 or app in PISO):
         spec, stack = "agg=3,fine=sym,k=1,a=6,coarse=sym,ck=1,ca=6,kc=4,ac=30,w=1.9,g=2,gf=2", True
         chunk = 3 if amg_chunk is None else None

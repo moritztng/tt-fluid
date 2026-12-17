@@ -515,6 +515,10 @@ def resolve_run_plan(a, extra, case, sysfs_root="/sys/class/tenstorrent"):
         base_flags.append("--amg-global")
     if profile == "sram":
         base_flags += smoother_flags(case, solver)
+    elif solver == "interFoam":
+        # Non-monotone Krylov transport solves (mr/bicgstab) blow up k/omega in air cells beside the waterline
+        # on turbulent VOF cases such as DTCHull (docs/accuracy.md section 6); monotone Jacobi stays bounded.
+        base_flags = _merge_runner_flags(base_flags, ["--tsolve", "jacobi", "--uomega", "0.9"])
     if a.chips >= 2 and arch.startswith("bh"):
         # Blackhole neighbours (a p300 board, a Galaxy) share Ethernet links 0 and 1: halos on 0, the reductions on 1
         base_flags += ["--gw", "1", "--links", "0", "--rlink", "1"]
