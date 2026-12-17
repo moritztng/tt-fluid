@@ -227,7 +227,7 @@ ap.add_argument("--deadpass", type=int, default=None, help="1: bitwise-exact two
 ap.add_argument("--deadpass-broken", type=int, default=0, help="test arms of --deadpass, the result has to differ: 1 flips one live tile bit to dead on core 0; "
                 "2 drops the masked tail tile(s) of split cell_mask loops")
 ap.add_argument("--pseg", type=int, default=None, help="as run_vm.py: a split gather joins its fused run as one reader-patched page (Machine(pseg)); 3..5 need --tabstream (mesh has no trid); 5 applies inside Krylov loops only, leaving outer-body gathers open for --span 3. Default 0 keeps the built images unchanged")
-ap.add_argument("--os", type=int, default=None, help="1: BRISC built for size (#pragma GCC optimize Os), 2: NCRISC too, for a program over the kernel config buffer. Unset: a program over the buffer is rebuilt at 1, then 2, on its own")
+ap.add_argument("--os", type=int, default=None, help="1: BRISC built for size (#pragma GCC optimize Os), 2: compute TRISCs too (hot gather helpers stay -O3), 3: NCRISC too. Unset: a program over the buffer is rebuilt at 1, 2, then 3, on its own")
 ap.add_argument("--stock-sfpu", action="store_true", help="disable Blackhole fast SFPU ops (CFD_STOCK_SFPU), for A/B comparison")
 ap.add_argument("--sfpu-break", action="store_true", help=argparse.SUPPRESS)   # broken-arm test: zero fast SFPU tile fold (CFD_BREAK_SFPU)
 ap.add_argument("--prof", action="store_true", help="census build: per-op cycles of every interpreter (CFD_PROF), means over all K x 72 cores")
@@ -1739,7 +1739,7 @@ def l1_check(io):
             raise
         size, cap = map(int, over.groups())
         print("--l1-check: config buffer: over by %d B (program %d, buffer %d)%s" % (
-            size - cap, size, cap, ", use --os %d" % (a.os + 1) if a.os < 2 else ""), flush=True)
+            size - cap, size, cap, ", use --os %d" % (a.os + 1) if a.os < 3 else ""), flush=True)
         raise SystemExit(4)
     print("--l1-check: fits, %d B L1 spare, config buffer OK at --os %d" % (L1_CB - l1, a.os), flush=True)
 
@@ -1763,7 +1763,7 @@ def mesh_program():
 
 
 def enqueue(io):
-    """generic_op, and with no --os given a program over the kernel config buffer is rebuilt for size (--os 1, then 2)
+    """generic_op, and with no --os given a program over the kernel config buffer is rebuilt for size (--os 1, 2, then 3)
     instead of aborting: metal refuses it while finalizing offsets, before anything reaches the device. -Os changes
     code size only, never the arithmetic."""
     while True:
@@ -1772,7 +1772,7 @@ def enqueue(io):
             return ttnn.generic_op(io, mesh_program())
         except RuntimeError as e:
             over = re.search(r"Program size \((\d+)\) too large for kernel config buffer \((\d+)\)", str(e))
-            if not (over and OS_AUTO and a.os < 2):
+            if not (over and OS_AUTO and a.os < 3):
                 raise
             a.os += 1
             defs[:] = [d for d in defs if d[0] != "CFD_OS"] + [("CFD_OS", str(a.os))]
