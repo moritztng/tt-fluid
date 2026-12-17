@@ -364,14 +364,17 @@ if [ "$MODE" = "dev" ]; then
 
 elif [ "$MODE" = "timed" ]; then
   # Build warm cache copy once (not timed inside any run; cold runs use fresh mbs_np1_bin, warm runs use mbs_np1_bin_warm)
-  rm -rf "$WORK/mbs_np1_bin_warm"
-  clone_case "$WORK/mbs_np1_bin" "$WORK/mbs_np1_bin_warm"
-  stamp "Pre-building brae -partition cache for warm cells"
-  (
-    export PATH="/opt/brae/bin:$PATH" LD_LIBRARY_PATH="/opt/brae/lib:${LD_LIBRARY_PATH:-}"
-    for _e in /opt/spumaD /opt/spumaS; do [ -d "$_e/etc" ] && { export WM_PROJECT_DIR="$_e" BRAE_FOAM_ETC="$_e/etc"; break; }; done
-    CUDA_VISIBLE_DEVICES="${GPU_ARR[0]}" brae -case "$WORK/mbs_np1_bin_warm" -partition > "$WORK/brae_partition.log" 2>&1 || true
-  )
+  # Only when a brae warm cell will run; bounded so a brae hang cannot stall a SPUMA-only session.
+  if [ "$TPUT_SOLVER" = brae ] || [ $((TTS_1GPU_REPS * TTS_1GPU_WARM_REPS)) -gt 0 ]; then
+    rm -rf "$WORK/mbs_np1_bin_warm"
+    clone_case "$WORK/mbs_np1_bin" "$WORK/mbs_np1_bin_warm"
+    stamp "Pre-building brae -partition cache for warm cells"
+    (
+      export PATH="/opt/brae/bin:$PATH" LD_LIBRARY_PATH="/opt/brae/lib:${LD_LIBRARY_PATH:-}"
+      for _e in /opt/spumaD /opt/spumaS; do [ -d "$_e/etc" ] && { export WM_PROJECT_DIR="$_e" BRAE_FOAM_ETC="$_e/etc"; break; }; done
+      CUDA_VISIBLE_DEVICES="${GPU_ARR[0]}" timeout 900 brae -case "$WORK/mbs_np1_bin_warm" -partition > "$WORK/brae_partition.log" 2>&1 || true
+    )
+  fi
 
   # (a) Whole-server throughput: ALL NG GPUs packed at k=PACK_K under MPS with TPUT_SOLVER, n=REPS cold.
   #     Warm reps apply to brae only (its -partition cache); SPUMA has no per-case cache, so every rep is cold.
