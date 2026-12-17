@@ -23,7 +23,7 @@ import numpy as np
 from ttfluid.lower.cache import tree_digest
 
 FORMAT = 1
-RUN_ONLY = {"--out": 1, "--write": 1, "--case": 1, "--runs": 1, "--noemu": 0}   # flags of the run, not the lowering
+RUN_ONLY = {"--out": 1, "--write": 1, "--case": 1, "--runs": 1, "--noemu": 0, "--emu-rows": 1}   # flags of the run, not the lowering
 
 
 def lowering_flags(flags):

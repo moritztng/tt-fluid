@@ -50,6 +50,8 @@ ap.add_argument("--overlap", type=int, default=0, help="--cases: 0 (default) = p
                 "and transferred over CQ 1 while k+1 runs")
 ap.add_argument("--out", default="results_mesh.jsonl")
 ap.add_argument("--noemu", action="store_true")
+ap.add_argument("--emu-rows", type=int, default=0, help="emulate only the first N outer iterations as the reference "
+                "(0: the whole run); the device rows are compared over those, the final state only after a whole run")
 ap.add_argument("--write", default="", help="as run_vm.py: write the final fields (OpenFOAM format) into this case dir copy")
 ap.add_argument("--layout", default="lattice", choices=["lattice", "rcb"])
 ap.add_argument("--tiles", type=int, default=None)
@@ -1120,7 +1122,7 @@ elif not a.noemu:
     me.dp = E.dp         # --deadpass: the emulator skips dead tile-passes from the table the device gets
     me.dp_map = E.dp_map
     me.check = a.emu_check
-    me.run()
+    me.run(max_outer=a.emu_rows or None)
     ref = (me.history, me.state())
     print("emulated (%d cores) in %.1f s, %d rows" % (K * P, time.time() - t0, len(me.history)), flush=True)
     print("executed tile ops %d, load tiles %d (per core)" % (me.optiles["op"], me.optiles["ld"]), flush=True)
@@ -2026,7 +2028,8 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
         res["vs_emu"] = dict(rows=(len(eh), len(rows)), worst_rel=worst,
                              its_equal=all(x.get(kk) == y.get(kk) for x, y in zip(eh, rows) for kk in x if kk.startswith("its")),
                              state={kk: float(np.max(np.abs(np.asarray(es[kk], np.float64) - dev_state[kk])) /
-                                              max(float(np.max(np.abs(es[kk]))), 1e-30)) for kk in es if np.size(es[kk])})
+                                              max(float(np.max(np.abs(es[kk]))), 1e-30)) for kk in es if np.size(es[kk])}
+                             if len(eh) == len(rows) else None)   # a shorter reference (--emu-rows) ends at another state
     if tag:
         res["case_index"] = int(tag[2:])
     state_path = str(Path(a.out).with_suffix("")) + f"{tag}_{a.what}_{R}x{C}_state.npz"

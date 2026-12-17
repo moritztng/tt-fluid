@@ -156,8 +156,9 @@ in them is bounded: a core that gives up records where and why, raises an abort 
 the program still reaches its end, so a bad program returns a diagnosis instead of a hung chip.
 
 `ttfluid.resident.memu.MachineEmu` interprets the same streams on the CPU with the same fp32 rounding, in the same
-order. A device run without `--no-check` runs the emulator first and records the largest difference (`vs_emu` in the
-result row). The test suite runs the emulator on pitzDaily on one and two chips.
+order. A device run without `--no-check` first emulates the first 3 iterations, compares the device's rows with them and
+records the largest difference (`vs_emu` in the result row, the `check:` line of the summary). `run_mesh --emu-rows 0`
+emulates the whole run and also compares the final state. The test suite runs the emulator on pitzDaily on one and two chips.
 
 ### Time stepping
 

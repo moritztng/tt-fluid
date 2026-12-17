@@ -12,6 +12,7 @@ Covers:
 6. PCI-ordered Aiclk sysfs mapping matches UMD logical device indices when /dev/tenstorrent/N probe
    order differs from PCI bus order.
 """
+import json
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
@@ -200,3 +201,25 @@ def test_encode_tables_cache_invalidates_on_halo_dir_change():
     assert int(e2.tab[0][h2 - 1 - 1]) == (1 | (0 << 8))
 
 
+
+
+def test_run_checks_only_the_first_iterations_against_the_emulator(monkeypatch, tmp_path):
+    """A default `ttfluid run` emulates CHECK_ROWS iterations (not the whole run, 297 s on pitzDaily -n 300);
+    --no-check skips the emulator; the lowering cache key ignores --emu-rows; the summary shows the check."""
+    from ttfluid.lower.run_cache import lowering_flags
+    monkeypatch.setattr(cli, "fast_polymesh_stats", lambda case: {"cells": 12_225})
+    monkeypatch.setattr("ttfluid.solver.supported.application", lambda case: "simpleFoam")
+    a = Namespace(cmd="run", chips=1, iterations=300, out="", arch="bh", profile="auto", write="")
+    flags = cli.resolve_run_plan(a, [], tmp_path)["runner_flags"]
+    assert flags[flags.index("--emu-rows") + 1] == str(cli.CHECK_ROWS) and "--noemu" not in flags
+    a.no_check = True
+    nc = cli.resolve_run_plan(a, [], tmp_path)["runner_flags"]
+    assert "--noemu" in nc and "--emu-rows" not in nc
+    assert lowering_flags(flags) == lowering_flags(nc)
+    ve = {"rows": [3, 300], "worst_rel": 0.026, "its_equal": True, "state": None}
+    parsed = cli._parse_runner_stdout(json.dumps({"rows": 300, "last": {}, "vs_emu": ve}))
+    assert parsed["vs_emu"] == ve
+    text = cli._format_human_run_summary("run", tmp_path, 300, parsed, 1.0, cli.EXIT_OK, None, None)
+    assert "check: first 3 iterations vs the CPU emulator" in text
+    src = (REPO / "ttfluid" / "device" / "run_mesh.py").read_text()
+    assert "me.run(max_outer=a.emu_rows or None)" in src and "if len(eh) == len(rows) else None" in src
