@@ -53,15 +53,37 @@ cmake --build AMGX/build -j "$(nproc)" > "$WORK/amgx_build.log" 2>&1
 cmake --install AMGX/build > "$WORK/amgx_install.log" 2>&1
 stamp "AmgX installed under /opt/amgx"
 
-# Build OpenFOAM external-solver (petsc4Foam, v2412 tag) + AmgXWrapper or PETSc CUDA
+# Build minimal CUDA+AmgX PETSc (system libpetsc-real-dev has no CUDA/AmgX) + OpenFOAM petsc4Foam (v2412)
+if [ ! -d petsc ]; then
+  git clone -q --depth 1 --branch v3.22.2 https://gitlab.com/petsc/petsc.git petsc
+fi
+if [ ! -f /opt/petsc-amgx/lib/libpetsc.so ]; then
+  stamp "Configuring PETSc v3.22.2 with CUDA + AmgX (/opt/amgx)"
+  (
+    cd petsc
+    ./configure \
+      --prefix=/opt/petsc-amgx \
+      --with-debugging=0 \
+      --with-fortran-bindings=0 \
+      --with-x=0 \
+      --with-cuda=1 \
+      --with-cuda-arch="${GPU_ARCH}" \
+      --with-amgx=1 \
+      --with-amgx-dir=/opt/amgx \
+      --with-mpi-dir=/usr \
+      COPTFLAGS="-O3" CXXOPTFLAGS="-O3" CUDAOPTFLAGS="-O3" \
+      > "$WORK/petsc_cfg.log" 2>&1
+    make -j "$(nproc)" all > "$WORK/petsc_build.log" 2>&1
+    make install > "$WORK/petsc_inst.log" 2>&1
+  ) && stamp "PETSc+CUDA+AmgX installed under /opt/petsc-amgx" || stamp "PETSc+AmgX build failed (see $WORK/petsc_*.log)"
+fi
+
 if [ ! -d external-solver ]; then
   git clone -q --depth 1 --branch v2412 https://develop.openfoam.com/modules/external-solver.git external-solver
 fi
 
-# Check PETSc path
-PETSC_DIR=$(find /usr/lib/petscdir -maxdepth 2 -name "x86_64-linux-gnu-real" 2>/dev/null | head -1 || true)
-stamp "PETSC_DIR=${PETSC_DIR:-none}"
-if [ -n "$PETSC_DIR" ]; then
+PETSC_DIR="/opt/petsc-amgx"
+if [ -f "$PETSC_DIR/lib/libpetsc.so" ]; then
   set +u
   # shellcheck disable=SC1091
   source /usr/lib/openfoam/openfoam2412/etc/bashrc >/dev/null 2>&1 || true
@@ -72,31 +94,38 @@ if [ -n "$PETSC_DIR" ]; then
   (
     cd external-solver
     ./Allwmake -j "$(nproc)" > "$WORK/petsc4foam_build.log" 2>&1
-  ) && stamp "petsc4Foam built" || stamp "petsc4Foam build failed (see $WORK/petsc4foam_build.log)"
+  ) && stamp "petsc4Foam (CUDA+AmgX) built" || stamp "petsc4Foam build failed (see $WORK/petsc4foam_build.log)"
 fi
 
-# Also build AmgX4Foam (openfoam-amgx / AmgXWrapper) if petsc4Foam lacks direct AmgX
-if [ ! -d AmgXWrapper ]; then
-  git clone -q --depth 1 https://github.com/barbagroup/AmgXWrapper.git AmgXWrapper 2>/dev/null || true
-fi
-if [ -d AmgXWrapper ] && [ -n "$PETSC_DIR" ]; then
-  cmake -S AmgXWrapper -B AmgXWrapper/build \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX=/opt/amgxwrapper \
-    -DAMGX_DIR=/opt/amgx \
-    -DPETSC_DIR="$PETSC_DIR" \
-    -DCUDA_DIR=/usr/local/cuda \
-    > "$WORK/amgxw_cfg.log" 2>&1 && \
-  cmake --build AmgXWrapper/build -j "$(nproc)" > "$WORK/amgxw_build.log" 2>&1 && \
-  cmake --install AmgXWrapper/build > "$WORK/amgxw_inst.log" 2>&1 && \
-  stamp "AmgXWrapper installed" || stamp "AmgXWrapper build failed (see $WORK/amgxw_*.log)"
-fi
-
-# Also run standalone AmgX benchmark / petsc4Foam screen if libpetscFoam.so exists
+# Run PETSc4FOAM + AmgX GPU screen if libpetscFoam.so exists
 if [ -f /opt/petsc4foam/lib/libpetscFoam.so ]; then
-  R="$WORK/case_petsc"
+  R="$WORK/case_petsc_amgx"
   rm -rf "$R"
   cp -r "$SRC_CASE" "$R"
+  cat > "$R/system/amgx_p.json" <<'EOF'
+{
+    "config_version": 2,
+    "solver": {
+        "preconditioner": {
+            "scope": "amg_solver",
+            "solver": "AMG",
+            "algorithm": "AGGREGATION",
+            "selector": "SIZE_2",
+            "smoother": "BLOCK_JACOBI",
+            "presweeps": 1,
+            "postsweeps": 1,
+            "max_iters": 1,
+            "cycle": "V"
+        },
+        "solver": "PCG",
+        "tolerance": 1e-7,
+        "norm": "L1",
+        "max_iters": 500,
+        "monitor_residual": 1,
+        "print_solve_stats": 0
+    }
+}
+EOF
   cat > "$R/system/fvSolution" <<'EOF'
 FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
 solvers
@@ -109,7 +138,10 @@ solvers
             options
             {
                 ksp_type cg;
-                pc_type gamg;
+                pc_type amgx;
+                pc_amgx_config_file "system/amgx_p.json";
+                mat_type aijcusparse;
+                vec_type cuda;
             }
             caching { matrix { update always; } preconditioner { update always; } }
         }
@@ -131,12 +163,12 @@ relaxationFactors { equations { U 0.9; k 0.7; omega 0.7; } }
 cache { grad(U); }
 EOF
   printf '\nlibs ( "libpetscFoam.so" );\n' >> "$R/system/controlDict"
-  # Run 20-it screen on 1 GPU / NP ranks to measure CPU-assembly + external-solver overhead
   (
     set +u
     source /usr/lib/openfoam/openfoam2412/etc/bashrc >/dev/null 2>&1 || true
     set -u
-    export LD_LIBRARY_PATH="/opt/petsc4foam/lib:/opt/amgx/lib:${LD_LIBRARY_PATH:-}"
+    export CUDA_VISIBLE_DEVICES="$GPU"
+    export LD_LIBRARY_PATH="/opt/petsc4foam/lib:/opt/petsc-amgx/lib:/opt/amgx/lib:${LD_LIBRARY_PATH:-}"
     cd "$R"
     sed -i -E "s/^endTime .*/endTime $ITERS;/; s/^writeInterval .*/writeInterval 100000;/" system/controlDict
     printf 'FoamFile{version 2.0;format ascii;class dictionary;object decomposeParDict;}\nnumberOfSubdomains %d;\nmethod scotch;\n' "$NP" > system/decomposeParDict
@@ -144,7 +176,7 @@ EOF
     t0=$(date +%s.%N)
     timeout 420 mpirun -np "$NP" --allow-run-as-root --bind-to none simpleFoam -parallel -noFunctionObjects > log.simpleFoam 2>&1 || true
     t1=$(date +%s.%N)
-    echo "PETSC4FOAM_SCREEN np=$NP wall=$(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.2f", b-a}')s iters=$(grep -c '^Time = ' log.simpleFoam || echo 0)" | tee "$WORK/petsc_screen.txt"
+    echo "PETSC4FOAM_AMGX_SCREEN np=$NP wall=$(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.2f", b-a}')s iters=$(grep -c '^Time = ' log.simpleFoam || echo 0)" | tee "$WORK/petsc_screen.txt"
   )
 fi
 stamp "AMGX-PETSC-DONE"
