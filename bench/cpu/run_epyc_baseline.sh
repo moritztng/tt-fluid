@@ -25,6 +25,7 @@ mkdir -p "$OUT_DIR" "$OUT_DIR/logs"
 LOG="$OUT_DIR/epyc_baseline.log"
 CELLS="$OUT_DIR/cells.out"
 log() { echo "[$(date -u +%FT%TZ)] $*" | tee -a "$LOG"; }
+log "STARTING run_epyc_baseline.sh (reps=$REPS)"
 
 # 1. Host & CPU provenance
 ulimit -n 65536 2>/dev/null || true
@@ -37,8 +38,8 @@ uname -a > "$OUT_DIR/uname.txt" 2>&1 || true
 # Map physical core IDs (one logical CPU per unique (SOCKET, CORE))
 mapfile -t PHYS_CPUS < <(lscpu -p=CPU,CORE,SOCKET | grep -v '^#' | awk -F, '!seen[$3","$2]++ {print $1}')
 P=${#PHYS_CPUS[@]}
-SOCKETS=$(lscpu | awk -F: '/Socket\(s\):/{gsub(/ /,"",$2); print $2}')
-CPU_MODEL=$(lscpu | awk -F: '/Model name:/{sub(/^ +/,"",$2); print $2; exit}')
+SOCKETS=$(awk -F: '/Socket\(s\):/{gsub(/ /,"",$2); print $2}' "$OUT_DIR/lscpu.txt")
+CPU_MODEL=$(awk -F: '/Model name:/{sub(/^ +/,"",$2); print $2; exit}' "$OUT_DIR/lscpu.txt")
 RAM_GB=$(awk '/MemTotal/{printf "%.0f", $2/1048576}' /proc/meminfo)
 CGROUP_MEM=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo "unknown")
 CGROUP_CPU=$(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo "unknown")
@@ -112,7 +113,7 @@ fi
 set +u
 source "$OF_ROOT/etc/bashrc" || true
 set -u
-gcc --version | head -n1 | tee "$OUT_DIR/compiler.txt"
+gcc --version | awk 'NR==1{print}' | tee "$OUT_DIR/compiler.txt"
 which simpleFoam icoFoam interFoam rhoSimpleFoam decomposePar renumberMesh | tee -a "$LOG"
 
 # 3. Unpack and prepare cases
@@ -128,7 +129,7 @@ extract_case() {
   tar --zstd -xf "$tarfile" -C "$tmp"
   # Find directory containing system/controlDict
   local found
-  found=$(find "$tmp" -maxdepth 3 -path "*/system/controlDict" -printf '%h\n' | head -n1)
+  found=$(find "$tmp" -maxdepth 3 -path "*/system/controlDict" -printf '%h\n' | awk 'NR==1{print}')
   found=$(dirname "$found")
   cp -a "$found/." "$dst/"
   rm -rf "$tmp"
