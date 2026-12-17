@@ -277,7 +277,7 @@ if a.cse is None:
     a.cse = 4 if _bh_auto else 0
 if a.bscal is None and not a.from_images:   # a run from images takes the images' own (image_dev.setup)
     a.bscal = 1 if _bh_auto else 0
-_auto_jointred = a.jointred is None
+_auto_jointred = a.jointred is None and not a.from_images
 if _auto_jointred:
     a.jointred = 0 if (_bh_ts and a.amg_stack) else (1 if _bh_auto else 0)
 if a.bjoint is None and not a.from_images:
@@ -599,8 +599,9 @@ else:
                         if _want_stack and not _amg_stack:
                             _amg_stack = True
                             if _auto_jointred:
-                                a.jointred = 0
-                                ttfluid.resident.krylov.JOINT = False
+                                a.jointred = LOWER["jointred"] = 0
+                                import ttfluid.resident.krylov as _krylov
+                                _krylov.JOINT = False
                         _vshape = _parse_amg_shape(_spec)
                     if _auto_hoist and a.hoist and (_vshape or {}).get("part") == "chip":
                         # hoisted halos around chip-wide (cross-core) AMG levels never finish on the device
@@ -685,7 +686,8 @@ else:
         ST.methods(ttfluid.resident.machine.Layout, ["__init__"])
         with ST("machine"):
             _own = placed(mesh) if a.layout == "rcb" else None
-            m = Machine(prog, mesh, K * P, layout=a.layout, tiles=a.tiles, chip_cores=P, red2=None if a.red2 < 0 else bool(a.red2), chip_line=CHIP_LINE,
+            _tiles = (2 if (a.tabstream and not a.tiles) else a.tiles)
+            m = Machine(prog, mesh, K * P, layout=a.layout, tiles=_tiles, chip_cores=P, red2=None if a.red2 < 0 else bool(a.red2), chip_line=CHIP_LINE,
                         l1_vec=None if a.l1 in (None, "auto") else int(a.l1), fuse=a.fuse, redm=bool(a.redm), red2_joint=bool(a.red2_joint), sched=a.sched, hoist=bool(a.hoist),
                         joint_red=bool(a.jointred), fold1=bool(a.fold1), fusepart=bool(a.fusepart), gsplit=bool(a.gsplit), wplace=a.wplace,
                         bcast_run=bool(a.bcast), bgather=bool(a.bgather), bscal=bool(a.bscal), scratch_cap=a.cap, narrow=a.narrow,
@@ -823,6 +825,11 @@ else:
                 return cb <= limit(k) or k == 0, E, cb
 
             k, E = most_slots(at, k, m.T, limit)
+        if a.l1 == "auto" and a.tabstream and not m.ndram and m.nvec > 0:
+            k_min = max(0, sum(m.vsize0) // m.T - 1)
+            m.place(k_min, print)
+            E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin)
+            fit_page(E)
         if _auto_tabpin and E.tab_stream is not None and not ttfluid.resident.encode.WIDE:
             _cb_now = cb_bytes(E, full_gcache=True)
             _tabpin_cap = a.l1_bytes
@@ -1461,34 +1468,30 @@ defs = [("CFD_PROF", "1")] * a.prof + [("CFD_STOP", str(a.stop))] * bool(a.stop)
        ([("CFD_DUMP_TILES", str(dump_tiles))] if dump_tiles != nv else [])
 
 
+def _max_lane():
+    if IMG is not None:
+        return IMG.s.get("max_lane")
+    lanes = [int(v.max()) for v in m.lay.lane.values() if len(v)]
+    return max(lanes) if lanes else None
+
+
 def _auto_nfaces():
     if a.nfaces in (1, 4):
         return a.nfaces
     if m.T != 1 or m.ndram != 0 or P > 256 or a.narrow:
         return 4
-    if IMG is not None:
-        c0 = IMG.chip(0)
-        lanes = [int(c0[k].max()) for k in c0.keys() if k.startswith("lane/") and len(c0[k])]
-        if lanes and max(lanes) < 256:
-            return 1
-    else:
-        lanes = [int(v.max()) for v in m.lay.lane.values() if len(v)]
-        if lanes and max(lanes) < 256:
-            return 1
+    mx = _max_lane()
+    if mx is not None and mx < 256:
+        return 1
     return 4
 
 
 def _auto_nrows(nf):
     if nf != 1 or P > 192 or a.narrow or m.T != 1 or m.ndram != 0:
         return 8
-    if IMG is not None:
-        c0 = IMG.chip(0)
-        lanes = [int(c0[k].max()) for k in c0.keys() if k.startswith("lane/") and len(c0[k])]
-    else:
-        lanes = [int(v.max()) for v in m.lay.lane.values() if len(v)]
-    if not lanes:
+    mx = _max_lane()
+    if mx is None:
         return 8
-    mx = max(lanes)
     if mx < 128 and P <= 128:
         return 4
     if mx < 192 and P <= 192:
@@ -1618,8 +1621,23 @@ class Aiclk:
     is its TT_VISIBLE_DEVICES index unless --sysfs-nodes names them (the two numberings differ on some hosts)."""
 
     def __enter__(self):
-        nodes = [int(x) for x in a.sysfs_nodes.split(",")] if a.sysfs_nodes else umd
-        self.paths = [f"/sys/class/tenstorrent/tenstorrent!{n}/tt_aiclk" for n in nodes]
+        if a.sysfs_nodes:
+            nodes = [int(x) for x in a.sysfs_nodes.split(",")]
+            self.paths = [f"/sys/class/tenstorrent/tenstorrent!{n}/tt_aiclk" for n in nodes]
+        else:
+            # UMD indexes devices by PCI bus address; /dev/tenstorrent/N probe order can differ (e.g. qb1).
+            by_pci = []
+            for d in Path("/sys/class/tenstorrent").glob("tenstorrent!*"):
+                try:
+                    pci = os.path.basename(os.path.realpath(d / "device"))
+                    by_pci.append((pci, str(d / "tt_aiclk")))
+                except OSError:
+                    pass
+            by_pci.sort(key=lambda x: x[0])
+            if by_pci and all(0 <= u < len(by_pci) for u in umd):
+                self.paths = [by_pci[u][1] for u in umd]
+            else:
+                self.paths = [f"/sys/class/tenstorrent/tenstorrent!{n}/tt_aiclk" for n in umd]
         self.vals, self.stop = [], threading.Event()
 
         def loop():
