@@ -144,3 +144,59 @@ def test_smooth_jacobi_multi_early_exit_preserves_input():
     assert float(st["it"]) == 0.0
     np.testing.assert_allclose(st["x_out"], x0, rtol=0, atol=0)
 
+
+def test_auto_amg_shape_buoyant_3d_streamed():
+    """3D streamed buoyantSimpleFoam / buoyantPimpleFoam <= 2M cells uses VOF_3D_STREAMED without lag."""
+    for app in ("buoyantSimpleFoam", "buoyantPimpleFoam"):
+        spec, stack, lag, warm, chunk = auto_amg_shape(app, False, True, 1_004_500)
+        assert spec == VOF_3D_STREAMED
+        assert (stack, lag, warm, chunk) == (True, 0, 0, 3)
+        # > 2M 3D keeps LARGE_3D_STREAMED
+        assert auto_amg_shape(app, False, True, 3_000_000)[0] == LARGE_3D_STREAMED
+
+
+def test_encode_tables_cache_invalidates_on_halo_dir_change():
+    """_enc_tables_cache must miss when m.place() shrinks m.nhalo / m.halo_plan / m.hoff across L1 probes."""
+    from ttfluid.resident.encode import Encoded
+
+    plans = [
+        {"receivers": {0: [1], 1: [0]}, "senders": {0: [1], 1: [0]},
+         "send": {(0, 1): [0, 1], (1, 0): [0, 1]}, "recv_off": {(0, 1): 0, (1, 0): 0}},
+        {"receivers": {0: [1], 1: [0]}, "senders": {0: [1], 1: [0]},
+         "send": {(0, 1): [0], (1, 0): [0]}, "recv_off": {(0, 1): 0, (1, 0): 0}},
+    ]
+    maps = SimpleNamespace(tab=[], plans=plans, hmax=2, hmax_q=[2, 1])
+    m = SimpleNamespace(
+        maps=maps, mir=[], hrun=False, P=2,
+        nhalo=3, halo_plan={0: 0, 1: 0, 2: 1}, hoff=[0, 2, 0], hwords=4, _place_gen=0,
+    )
+
+    def _run_tables():
+        e = object.__new__(Encoded)
+        e.m = m
+        e.cores = np.array([0, 1], dtype=np.int64)
+        e.workers = 1
+        e._tab_stream_flag = True
+        e._tables()
+        return e
+
+    e1 = _run_tables()
+    h1 = int(e1.tab_halo[0])
+    assert int(e1.tab[0][h1 - 1 - 0]) == (0 | (0 << 8))
+    assert int(e1.tab[0][h1 - 1 - 1]) == (0 | (2 << 8))
+    assert int(e1.tab[0][h1 - 1 - 2]) == (1 | (0 << 8))
+
+    # Simulate m.place() shrinking plan-0 halo slots from 2 to 1 (hwords 4 -> 2, slot 1 moves to plan 1).
+    m.nhalo = 2
+    m.halo_plan = {0: 0, 1: 1}
+    m.hoff = [0, 0]
+    m.hwords = 2
+    m._place_gen = 1
+
+    e2 = _run_tables()
+    h2 = int(e2.tab_halo[0])
+    assert e2.tab is not e1.tab
+    assert int(e2.tab[0][h2 - 1 - 0]) == (0 | (0 << 8))
+    assert int(e2.tab[0][h2 - 1 - 1]) == (1 | (0 << 8))
+
+
