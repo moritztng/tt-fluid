@@ -39,8 +39,7 @@ $249,200. The full calculation is in [performance.md](performance.md).
 **How do I know the numbers are real?**
 The `HPC_motorbike Small` scoreboard comes out of `bench/per_dollar.py` run on files in `results/`: the raw device logs with
 clocks, the GPU runs with their per-second power and clock samples, and the OpenFOAM reference. Run them and check.
-Three things are not in `results/`: the `buoyantSimpleFoam` GPU speed (taken from the SPUMA paper), the `occDrivAer`
-65 M-cell numbers (their raw data is not in this release), and the other solvers' literature comparisons. The README marks each.
+`results/` holds GPU logs for `HPC_motorbike Small` only. The GPU times behind every other per-$ ratio in the multi-solver table (`Medium`, `cavity3D`, `kEpsilon`, `diffuser3M`, `conicalDiffuser`, `damBreak`, NACA, `SA-DDES`) are not in this release, and neither are the `occDrivAer` 65 M-cell numbers. The `buoyantCavity` GPU ratio is a literature figure and is not in the table. The README column header says so.
 
 **Can I run on a Wormhole n150/n300 or a Galaxy?**
 Use `--arch wh`. `--chips` 4 to 32 map to the 2x2 to 4x8 meshes of multi-card systems and Galaxies. This release was

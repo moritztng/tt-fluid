@@ -163,7 +163,7 @@ best of two or three ways of filling the 32 cores: one case on 32 pinned MPI ran
 serial cases. One case on 32 ranks was the cheapest per case every time. The Galaxy side is device time, except on
 HPC_motorbike Small, where it is the whole process wall including startup, which counts against the Galaxy.
 
-| case | steps | CPU s per case | Galaxy cases at once | Galaxy wall s | Galaxy per $ |
+| case | steps | CPU s per case | Galaxy cases at once | Galaxy device s (process wall on Small) | Galaxy per $ (device time) |
 |---|---|---|---|---|---|
 | icoFoam, HPC cavity3D 1M | 15 | 1.55 | 32, one chip each | 0.88 | **3.14x** |
 | icoFoam, HPC cavity3D 8M | 15 | 44.57 | 8, four chips each | 3.31 | **6.03x** |
@@ -171,6 +171,8 @@ HPC_motorbike Small, where it is the whole process wall including startup, which
 | rhoSimpleFoam, aerofoilNACA0012 at 1.0 M cells | 100 | 47.13 | 32, one chip each | 14.52 | **5.81x** |
 | buoyantSimpleFoam, buoyantCavity at 1.0 M cells | 100 | 10.79 | 32, one chip each | 6.61 | **2.92x** |
 | simpleFoam, HPC_motorbike Small (8.66 M) | 800 | 1673.86 | 16, two chips each | 333.91 | **4.49x** |
+
+Device time leaves out startup and lowering. Measured process wall for the two cases where we have both: `damBreak` 15.2 s warm and 31.5 s on a first run, NACA 12.2 s warm and 34.1 s on a first run. Warm and cold ratios for these are in the README table. `cavity3D` is only 15 steps, so its ratio is dominated by startup and should not be read as a sustained-throughput figure.
 
 The CPU times are the fastest of three runs (four on NACA). On two cases a different pressure solver is faster on the
 CPU than the case's own, so the CPU ran that one: NACA with p on DIC-PCG (47 s against 101 s on the tutorial's GAMG,
