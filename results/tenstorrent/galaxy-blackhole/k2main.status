@@ -1,0 +1,78 @@
+# k2main: 16 motorbike Small (8.66 M cells) cases, two chips each, on all 32 chips of one Blackhole Galaxy, three batches.
+# host Equinix DC16-2-BG-0102-u13-35 (BH Galaxy, 32 chips, fw 19.12.0, KMD 2.7.0), tt-fluid c305a9f, ttnn 0.68.0, 2026-12-17.
+# each case: ttfluid run small_tt --arch bh --chips 2 -n 800 --no-check --cache <k2 images lowered on this host> --json
+#   -- --forces small_fc_controlDict:forceCoeffsAll (CLI defaults, profile dram-amg); all 16 cases launched together, no stagger.
+# batch wall = first launch to last exit. AICLK and chip power sampled at 1 Hz during the batch (k2main_r<N>.aiclk);
+# 'busy' = chip power >= 50 W. Power is the chip hwmon sum; the PSU was not readable on this host.
+## batch r1
+2026-12-17T17:26:44Z start name=k2_r1_1217T1726 sha=c305a9f k=2 iters=800 groups=0,1 2,3 4,5 6,7 8,9 10,11 12,13 14,15 16,17 18,19 20,21 22,23 24,25 26,27 28,29 30,31 cache=/dev/shm/flx3/tput/k2cache_M stagger=0s host=DC16-2-BG-0102-u13-35
+2026-12-17T17:32:14Z group 6,7 rc=0 wall=329.8s
+2026-12-17T17:32:16Z group 2,3 rc=0 wall=331.4s
+2026-12-17T17:32:16Z group 8,9 rc=0 wall=332.0s
+2026-12-17T17:32:17Z group 16,17 rc=0 wall=333.1s
+2026-12-17T17:32:17Z group 26,27 rc=0 wall=333.1s
+2026-12-17T17:32:17Z group 24,25 rc=0 wall=333.1s
+2026-12-17T17:32:17Z group 14,15 rc=0 wall=333.2s
+2026-12-17T17:32:17Z group 28,29 rc=0 wall=333.2s
+2026-12-17T17:32:18Z group 18,19 rc=0 wall=333.7s
+2026-12-17T17:32:19Z group 4,5 rc=0 wall=334.9s
+2026-12-17T17:32:19Z group 0,1 rc=0 wall=335.1s
+2026-12-17T17:32:19Z group 12,13 rc=0 wall=335.2s
+2026-12-17T17:32:20Z group 30,31 rc=0 wall=335.8s
+2026-12-17T17:32:20Z group 22,23 rc=0 wall=335.8s
+2026-12-17T17:32:20Z group 20,21 rc=0 wall=336.1s
+2026-12-17T17:32:20Z group 10,11 rc=0 wall=336.1s
+2026-12-17T17:32:20Z batch wall=336.1s
+chip power sum W: median 2508 max 2610 mean 2445 over 330 s (hwmon, chips only; PSU not readable)
+2026-12-17T17:32:20Z BATCH DONE
+busy AICLK samples 10365: min 1343 max 1350, below 1300 MHz: 0
+final state digest (sha256 over all state arrays): 1 distinct over 16 cases: 38791fefcb395a34
+Cd vs OpenFOAM v2412 fp64 reference (bench/cdgrade.py, single draw): run 0.42221 ref 0.42226 diff -0.57 counts, band 17.8, PASS
+## batch r2
+2026-12-17T17:33:26Z start name=k2_r2_1217T1726 sha=c305a9f k=2 iters=800 groups=0,1 2,3 4,5 6,7 8,9 10,11 12,13 14,15 16,17 18,19 20,21 22,23 24,25 26,27 28,29 30,31 cache=/dev/shm/flx3/tput/k2cache_M stagger=0s host=DC16-2-BG-0102-u13-35
+2026-12-17T17:38:55Z group 14,15 rc=0 wall=328.9s
+2026-12-17T17:38:55Z group 16,17 rc=0 wall=329.1s
+2026-12-17T17:38:58Z group 8,9 rc=0 wall=332.0s
+2026-12-17T17:38:59Z group 26,27 rc=0 wall=332.8s
+2026-12-17T17:39:00Z group 24,25 rc=0 wall=334.3s
+2026-12-17T17:39:00Z group 6,7 rc=0 wall=334.7s
+2026-12-17T17:39:00Z group 28,29 rc=0 wall=334.7s
+2026-12-17T17:39:01Z group 10,11 rc=0 wall=335.2s
+2026-12-17T17:39:01Z group 18,19 rc=0 wall=335.3s
+2026-12-17T17:39:02Z group 20,21 rc=0 wall=336.0s
+2026-12-17T17:39:02Z group 22,23 rc=0 wall=336.0s
+2026-12-17T17:39:02Z group 4,5 rc=0 wall=336.2s
+2026-12-17T17:39:02Z group 30,31 rc=0 wall=336.2s
+2026-12-17T17:39:02Z group 0,1 rc=0 wall=336.3s
+2026-12-17T17:39:02Z group 12,13 rc=0 wall=336.3s
+2026-12-17T17:39:02Z group 2,3 rc=0 wall=336.3s
+2026-12-17T17:39:02Z batch wall=336.3s
+chip power sum W: median 2526 max 2640 mean 2474 over 329 s (hwmon, chips only; PSU not readable)
+2026-12-17T17:39:02Z BATCH DONE
+busy AICLK samples 10365: min 1343 max 1350, below 1300 MHz: 0
+final state digest (sha256 over all state arrays): 1 distinct over 16 cases: 38791fefcb395a34
+Cd vs OpenFOAM v2412 fp64 reference (bench/cdgrade.py, single draw): run 0.42221 ref 0.42226 diff -0.57 counts, band 17.8, PASS
+## batch r3
+2026-12-17T17:40:08Z start name=k2_r3_1217T1726 sha=c305a9f k=2 iters=800 groups=0,1 2,3 4,5 6,7 8,9 10,11 12,13 14,15 16,17 18,19 20,21 22,23 24,25 26,27 28,29 30,31 cache=/dev/shm/flx3/tput/k2cache_M stagger=0s host=DC16-2-BG-0102-u13-35
+2026-12-17T17:45:37Z group 26,27 rc=0 wall=329.2s
+2026-12-17T17:45:38Z group 8,9 rc=0 wall=330.6s
+2026-12-17T17:45:39Z group 14,15 rc=0 wall=331.3s
+2026-12-17T17:45:39Z group 16,17 rc=0 wall=331.6s
+2026-12-17T17:45:39Z group 6,7 rc=0 wall=331.8s
+2026-12-17T17:45:41Z group 24,25 rc=0 wall=333.1s
+2026-12-17T17:45:41Z group 28,29 rc=0 wall=333.1s
+2026-12-17T17:45:42Z group 22,23 rc=0 wall=334.6s
+2026-12-17T17:45:43Z group 2,3 rc=0 wall=335.0s
+2026-12-17T17:45:43Z group 30,31 rc=0 wall=335.5s
+2026-12-17T17:45:43Z group 20,21 rc=0 wall=335.6s
+2026-12-17T17:45:44Z group 10,11 rc=0 wall=335.9s
+2026-12-17T17:45:44Z group 18,19 rc=0 wall=335.9s
+2026-12-17T17:45:44Z group 0,1 rc=0 wall=336.0s
+2026-12-17T17:45:44Z group 4,5 rc=0 wall=336.0s
+2026-12-17T17:45:44Z group 12,13 rc=0 wall=336.0s
+2026-12-17T17:45:44Z batch wall=336.0s
+chip power sum W: median 2530 max 2601 mean 2478 over 328 s (hwmon, chips only; PSU not readable)
+2026-12-17T17:45:44Z BATCH DONE
+busy AICLK samples 10334: min 1343 max 1350, below 1300 MHz: 0
+final state digest (sha256 over all state arrays): 1 distinct over 16 cases: 38791fefcb395a34
+Cd vs OpenFOAM v2412 fp64 reference (bench/cdgrade.py, single draw): run 0.42221 ref 0.42226 diff -0.57 counts, band 17.8, PASS
