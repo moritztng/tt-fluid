@@ -14,7 +14,15 @@ run(){ # name chips k iters tmo
     --out $OUT/$name.jsonl --json -- --forces $FORCES > $OUT/$name.json 2> $OUT/$name.log
   local rc=$?; kill $ck
   local st=$(ls $OUT/${name}_case*_state.npz 2>/dev/null | head -1) dg=-
-  [ -n "$st" ] && { dg=$(b2sum -l 64 "$st" | cut -c1-16); rm -f "$st"; }
+  [ -n "$st" ] && { dg=$(b2sum -l 64 "$st" | cut -c1-16)
+    [ $it -ge 400 ] && $PY $T/bench/cdgrade.py --run "$st:0" > $OUT/$name.grade 2>&1
+    $PY - "$st" $OUT/$name.hist.json <<"PYE"
+import sys, json, numpy as np
+z = np.load(sys.argv[1], allow_pickle=True)
+keep = {k: z[k].tolist() for k in z.files if z[k].size < 100000 and any(t in k.lower() for t in ("hist", "cd", "cl", "force", "res"))}
+json.dump(keep, open(sys.argv[2], "w"))
+PYE
+    rm -f "$st"; }
   log "$name chips=$cs k=$k n=$it rc=$rc proc=$(python3 -c "import time;print(round(time.time()-$t0,1))")s state_b2=$dg"
   [ $rc -ne 0 ] && { timeout 120 tt-smi -r ${cs//,/ } > $OUT/$name.reset 2>&1; log "$name reset chips $cs rc=$?"; echo "$(date -u +%FT%TZ) reset ${cs} after $name rc=$rc" >> $D/runs/debug_reads.log; }
   return $rc
