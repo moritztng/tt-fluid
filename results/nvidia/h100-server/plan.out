@@ -1,0 +1,134 @@
+=== PROVENANCE ===
+2026-12-17T12:21:35Z
+a47d0d8067e0
+Linux a47d0d8067e0 6.8.0-155-generic #155-Ubuntu SMP PREEMPT_DYNAMIC Wed Dec  2 12:32:28 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+index, name, memory.total [MiB], clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W], driver_version, compute_cap, compute_mode
+0, NVIDIA H100 80GB HBM3, 81559 MiB, 1980 MHz, 2619 MHz, 700.00 W, 595.112.13, 9.0, Default
+1, NVIDIA H100 80GB HBM3, 81559 MiB, 1980 MHz, 2619 MHz, 700.00 W, 595.112.13, 9.0, Default
+2, NVIDIA H100 80GB HBM3, 81559 MiB, 1980 MHz, 2619 MHz, 700.00 W, 595.112.13, 9.0, Default
+3, NVIDIA H100 80GB HBM3, 81559 MiB, 1980 MHz, 2619 MHz, 700.00 W, 595.112.13, 9.0, Default
+4, NVIDIA H100 80GB HBM3, 81559 MiB, 1980 MHz, 2619 MHz, 700.00 W, 595.112.13, 9.0, Default
+5, NVIDIA H100 80GB HBM3, 81559 MiB, 1980 MHz, 2619 MHz, 700.00 W, 595.112.13, 9.0, Default
+6, NVIDIA H100 80GB HBM3, 81559 MiB, 1980 MHz, 2619 MHz, 700.00 W, 595.112.13, 9.0, Default
+7, NVIDIA H100 80GB HBM3, 81559 MiB, 1980 MHz, 2619 MHz, 700.00 W, 595.112.13, 9.0, Default
+pid, process_name, used_gpu_memory [MiB]
+	[4mGPU0	GPU1	GPU2	GPU3	GPU4	GPU5	GPU6	GPU7	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	NV18	NV18	NV18	NV18	NV18	NV18	NV18	0-95	0		N/A
+GPU1	NV18	 X 	NV18	NV18	NV18	NV18	NV18	NV18	0-95	0		N/A
+GPU2	NV18	NV18	 X 	NV18	NV18	NV18	NV18	NV18	0-95	0		N/A
+GPU3	NV18	NV18	NV18	 X 	NV18	NV18	NV18	NV18	0-95	0		N/A
+GPU4	NV18	NV18	NV18	NV18	 X 	NV18	NV18	NV18	0-95	0		N/A
+GPU5	NV18	NV18	NV18	NV18	NV18	 X 	NV18	NV18	0-95	0		N/A
+GPU6	NV18	NV18	NV18	NV18	NV18	NV18	 X 	NV18	0-95	0		N/A
+GPU7	NV18	NV18	NV18	NV18	NV18	NV18	NV18	 X 	0-95	0		N/A
+
+Legend:
+
+  X    = Self
+  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes (e.g., QPI/UPI)
+  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node
+  PHB  = Connection traversing PCIe as well as a PCIe Host Bridge (typically the CPU)
+  PXB  = Connection traversing multiple PCIe bridges (without traversing the PCIe Host Bridge)
+  PIX  = Connection traversing at most a single PCIe bridge
+  NV#  = Connection traversing a bonded set of # NVLinks
+CPU(s):                                  96
+Model name:                              Intel(R) Xeon(R) Platinum 8462Y+
+Thread(s) per core:                      1
+Core(s) per socket:                      96
+Socket(s):                               1
+Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc arch_perfmon pebs bts rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq dtes64 vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves user_shstk avx_vnni avx512_bf16 wbnoinvd arat vnmi avx512vbmi umip pku ospke waitpkg avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq la57 rdpid bus_lock_detect cldemote movdiri movdir64b fsrm md_clear serialize tsxldtrk ibt amx_bf16 avx512_fp16 amx_tile amx_int8 flush_l1d arch_capabilities
+96
+               total        used        free      shared  buff/cache   available
+Mem:            1511          30        1180           0         306        1481
+b689846f9b3575045b8423b84524802f  /root/s/mbs_np1_bin/system/fvSolution
+0c51c542d9739a60f5caf28c0ea3edb8  /root/s/mbs_np1_bin/system/fvSchemes
+9b1e685aa00211d32a642ae695ea94a2  /root/s/mbs_np1_bin/system/controlDict
+d21709ca9a06dec8af69c28e1ce505d2  /root/s/mbs_np1_bin/constant/polyMesh/owner
+549e35c6987c071cb13d42cda51a6a62  /root/s/mbs_np1_bin/0/U
+62a569c338c0b3f791c005d32e2417f8  /root/s/mbs_np1_bin/0/p
+b62891faf0ca4deec170801009279b72  /root/s/mbs_np1_bin/0/k
+71c08d2aba447085eaabf2097a31d651  /root/s/mbs_np1_bin/0/omega
+c12c574ef047e9afc1e531364be15be2  /root/s/mbs_np1_bin/0/nut
+[2026-12-17T12:21:37Z] T_brae_mps_k3_cold_r1 MPS started
+[2026-12-17T12:21:37Z] T_brae_mps_k3_cold_r1: solver=brae mode=mps k=3 ng=8 it=800 cold=1 brae=/opt/brae env=[] (2051s left)
+CELL T_brae_mps_k3_cold_r1 wall=741.12 per_case=30.88 per_gpu_case=247.04 cases_h=116.58 ok=24/24 nan=0 cold=1 gpus=8 its=800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800 loop=578,553,577,578,549,578,577,554,577,550,577,578,577,577,550,577,550,577,576,576,552,577,551,577 p_gpu_mean=408.2W p_gpu_busy=493.3W p_box_mean=2488.0W p_box_busy=3230.3W util=78.3% umem=56.8% sm_med=1980MHz gpu_mem_max=80373MiB host_rss_max=223716MiB
+/root/s/T_brae_mps_k3_cold_r1_c0 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=738.18s loop=578.0s first_it=1.30s s/iter_med=0.7300 s/iter_mean=0.7187
+/root/s/T_brae_mps_k3_cold_r1_c1 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=713.89s loop=553.0s first_it=1.72s s/iter_med=0.6900 s/iter_mean=0.6873
+/root/s/T_brae_mps_k3_cold_r1_c10 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=740.82s loop=577.0s first_it=1.50s s/iter_med=0.7200 s/iter_mean=0.7145
+/root/s/T_brae_mps_k3_cold_r1_c11 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=740.97s loop=578.0s first_it=1.48s s/iter_med=0.7300 s/iter_mean=0.7158
+/root/s/T_brae_mps_k3_cold_r1_c12 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=739.01s loop=577.0s first_it=1.36s s/iter_med=0.7300 s/iter_mean=0.7155
+/root/s/T_brae_mps_k3_cold_r1_c13 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=740.24s loop=577.0s first_it=1.61s s/iter_med=0.7300 s/iter_mean=0.7140
+/root/s/T_brae_mps_k3_cold_r1_c14 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=709.89s loop=550.0s first_it=1.44s s/iter_med=0.6900 s/iter_mean=0.6843
+/root/s/T_brae_mps_k3_cold_r1_c15 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=741.13s loop=577.0s first_it=1.64s s/iter_med=0.7200 s/iter_mean=0.7145
+/root/s/T_brae_mps_k3_cold_r1_c16 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=711.72s loop=550.0s first_it=1.61s s/iter_med=0.6900 s/iter_mean=0.6845
+/root/s/T_brae_mps_k3_cold_r1_c17 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=740.46s loop=577.0s first_it=1.39s s/iter_med=0.7300 s/iter_mean=0.7155
+/root/s/T_brae_mps_k3_cold_r1_c18 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=738.89s loop=576.0s first_it=1.43s s/iter_med=0.7200 s/iter_mean=0.7146
+/root/s/T_brae_mps_k3_cold_r1_c19 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=739.25s loop=576.0s first_it=1.55s s/iter_med=0.7200 s/iter_mean=0.7136
+/root/s/T_brae_mps_k3_cold_r1_c2 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=741.17s loop=577.0s first_it=1.67s s/iter_med=0.7300 s/iter_mean=0.7145
+/root/s/T_brae_mps_k3_cold_r1_c20 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=712.23s loop=552.0s first_it=1.39s s/iter_med=0.6900 s/iter_mean=0.6869
+/root/s/T_brae_mps_k3_cold_r1_c21 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=739.99s loop=577.0s first_it=1.59s s/iter_med=0.7200 s/iter_mean=0.7142
+/root/s/T_brae_mps_k3_cold_r1_c22 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=711.29s loop=551.0s first_it=1.41s s/iter_med=0.6900 s/iter_mean=0.6873
+/root/s/T_brae_mps_k3_cold_r1_c23 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=740.52s loop=577.0s first_it=1.57s s/iter_med=0.7200 s/iter_mean=0.7140
+/root/s/T_brae_mps_k3_cold_r1_c3 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=741.10s loop=578.0s first_it=1.58s s/iter_med=0.7300 s/iter_mean=0.7157
+/root/s/T_brae_mps_k3_cold_r1_c4 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=709.24s loop=549.0s first_it=1.62s s/iter_med=0.6900 s/iter_mean=0.6833
+/root/s/T_brae_mps_k3_cold_r1_c5 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=740.40s loop=578.0s first_it=1.58s s/iter_med=0.7300 s/iter_mean=0.7160
+/root/s/T_brae_mps_k3_cold_r1_c6 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=739.47s loop=577.0s first_it=1.55s s/iter_med=0.7200 s/iter_mean=0.7154
+/root/s/T_brae_mps_k3_cold_r1_c7 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=713.47s loop=554.0s first_it=1.36s s/iter_med=0.6900 s/iter_mean=0.6895
+/root/s/T_brae_mps_k3_cold_r1_c8 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=740.92s loop=577.0s first_it=1.47s s/iter_med=0.7200 s/iter_mean=0.7152
+/root/s/T_brae_mps_k3_cold_r1_c9 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=710.00s loop=550.0s first_it=1.52s s/iter_med=0.6900 s/iter_mean=0.6838
+[2026-12-17T12:34:03Z] T_brae_mps_k3_cold_r2 MPS started
+[2026-12-17T12:34:03Z] T_brae_mps_k3_cold_r2: solver=brae mode=mps k=3 ng=8 it=800 cold=1 brae=/opt/brae env=[] (1304s left)
+CELL T_brae_mps_k3_cold_r2 wall=741.52 per_case=30.90 per_gpu_case=247.17 cases_h=116.52 ok=24/24 nan=0 cold=1 gpus=8 its=800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800,800 loop=576,576,553,578,578,551,554,576,576,576,576,551,578,578,551,547,578,578,578,578,554,576,576,555 p_gpu_mean=407.6W p_gpu_busy=492.6W p_box_mean=2459.0W p_box_busy=3255.8W util=78.3% umem=56.8% sm_med=1980MHz gpu_mem_max=80373MiB host_rss_max=214841MiB
+/root/s/T_brae_mps_k3_cold_r2_c0 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=738.92s loop=576.0s first_it=1.41s s/iter_med=0.7200 s/iter_mean=0.7142
+/root/s/T_brae_mps_k3_cold_r2_c1 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=738.33s loop=576.0s first_it=1.27s s/iter_med=0.7200 s/iter_mean=0.7152
+/root/s/T_brae_mps_k3_cold_r2_c10 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=739.01s loop=576.0s first_it=1.35s s/iter_med=0.7200 s/iter_mean=0.7141
+/root/s/T_brae_mps_k3_cold_r2_c11 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=712.03s loop=551.0s first_it=1.29s s/iter_med=0.6900 s/iter_mean=0.6871
+/root/s/T_brae_mps_k3_cold_r2_c12 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=741.35s loop=578.0s first_it=1.47s s/iter_med=0.7300 s/iter_mean=0.7152
+/root/s/T_brae_mps_k3_cold_r2_c13 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=741.09s loop=578.0s first_it=1.33s s/iter_med=0.7300 s/iter_mean=0.7160
+/root/s/T_brae_mps_k3_cold_r2_c14 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=711.87s loop=551.0s first_it=1.44s s/iter_med=0.6900 s/iter_mean=0.6850
+/root/s/T_brae_mps_k3_cold_r2_c15 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=706.92s loop=547.0s first_it=1.52s s/iter_med=0.6900 s/iter_mean=0.6811
+/root/s/T_brae_mps_k3_cold_r2_c16 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=739.74s loop=578.0s first_it=1.49s s/iter_med=0.7300 s/iter_mean=0.7165
+/root/s/T_brae_mps_k3_cold_r2_c17 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=741.16s loop=578.0s first_it=1.68s s/iter_med=0.7300 s/iter_mean=0.7142
+/root/s/T_brae_mps_k3_cold_r2_c18 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=741.36s loop=578.0s first_it=1.59s s/iter_med=0.7300 s/iter_mean=0.7160
+/root/s/T_brae_mps_k3_cold_r2_c19 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=741.44s loop=578.0s first_it=1.58s s/iter_med=0.7300 s/iter_mean=0.7156
+/root/s/T_brae_mps_k3_cold_r2_c2 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=715.47s loop=553.0s first_it=1.79s s/iter_med=0.6900 s/iter_mean=0.6873
+/root/s/T_brae_mps_k3_cold_r2_c20 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=715.47s loop=554.0s first_it=1.35s s/iter_med=0.6900 s/iter_mean=0.6896
+/root/s/T_brae_mps_k3_cold_r2_c21 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=739.53s loop=576.0s first_it=1.40s s/iter_med=0.7200 s/iter_mean=0.7145
+/root/s/T_brae_mps_k3_cold_r2_c22 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=739.75s loop=576.0s first_it=1.51s s/iter_med=0.7200 s/iter_mean=0.7142
+/root/s/T_brae_mps_k3_cold_r2_c23 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=717.58s loop=555.0s first_it=1.33s s/iter_med=0.7000 s/iter_mean=0.6916
+/root/s/T_brae_mps_k3_cold_r2_c3 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=741.08s loop=578.0s first_it=1.31s s/iter_med=0.7300 s/iter_mean=0.7173
+/root/s/T_brae_mps_k3_cold_r2_c4 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=741.64s loop=578.0s first_it=1.55s s/iter_med=0.7300 s/iter_mean=0.7157
+/root/s/T_brae_mps_k3_cold_r2_c5 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=712.31s loop=551.0s first_it=1.47s s/iter_med=0.6900 s/iter_mean=0.6848
+/root/s/T_brae_mps_k3_cold_r2_c6 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=716.66s loop=554.0s first_it=1.59s s/iter_med=0.6900 s/iter_mean=0.6897
+/root/s/T_brae_mps_k3_cold_r2_c7 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=739.26s loop=576.0s first_it=1.79s s/iter_med=0.7200 s/iter_mean=0.7129
+/root/s/T_brae_mps_k3_cold_r2_c8 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=737.02s loop=576.0s first_it=1.27s s/iter_med=0.7200 s/iter_mean=0.7164
+/root/s/T_brae_mps_k3_cold_r2_c9 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=739.37s loop=576.0s first_it=1.77s s/iter_med=0.7200 s/iter_mean=0.7124
+[2026-12-17T12:46:30Z] T_brae_mps_k3_cold_r3 MPS started
+[2026-12-17T12:46:30Z] T_brae_mps_k3_cold_r3: solver=brae mode=mps k=3 ng=8 it=800 cold=1 brae=/opt/brae env=[] (558s left)
+CELL T_brae_mps_k3_cold_r3 wall=561.83 per_case=23.41 per_gpu_case=187.28 cases_h=153.78 ok=0/24 nan=0 cold=1 gpus=8 its=609,644,609,612,651,607,612,612,644,607,607,649,581,581,654,607,607,649,586,644,586,612,644,612 loop=446,447,447,448,449,447,448,448,448,448,448,447,446,446,449,448,448,447,448,448,448,447,448,448 p_gpu_mean=413.8W p_gpu_busy=492.4W p_box_mean=2483.7W p_box_busy=3166.2W util=80.4% umem=58.7% sm_med=1980MHz gpu_mem_max=80373MiB host_rss_max=214813MiB
+/root/s/T_brae_mps_k3_cold_r3_c0 solver=brae cold=1 rc=124 iters=609/800 nan=0 wall=558.80s loop=446.0s first_it=1.46s s/iter_med=0.7300 s/iter_mean=0.7301
+/root/s/T_brae_mps_k3_cold_r3_c1 solver=brae cold=1 rc=124 iters=644/800 nan=0 wall=559.44s loop=447.0s first_it=1.40s s/iter_med=0.6900 s/iter_mean=0.6898
+/root/s/T_brae_mps_k3_cold_r3_c10 solver=brae cold=1 rc=124 iters=607/800 nan=0 wall=561.18s loop=448.0s first_it=1.48s s/iter_med=0.7300 s/iter_mean=0.7339
+/root/s/T_brae_mps_k3_cold_r3_c11 solver=brae cold=1 rc=124 iters=649/800 nan=0 wall=561.09s loop=447.0s first_it=1.50s s/iter_med=0.6900 s/iter_mean=0.6845
+/root/s/T_brae_mps_k3_cold_r3_c12 solver=brae cold=1 rc=124 iters=581/800 nan=0 wall=561.83s loop=446.0s first_it=1.76s s/iter_med=0.7500 s/iter_mean=0.7628
+/root/s/T_brae_mps_k3_cold_r3_c13 solver=brae cold=1 rc=124 iters=581/800 nan=0 wall=561.39s loop=446.0s first_it=1.76s s/iter_med=0.7600 s/iter_mean=0.7627
+/root/s/T_brae_mps_k3_cold_r3_c14 solver=brae cold=1 rc=124 iters=653/800 nan=0 wall=560.73s loop=449.0s first_it=1.50s s/iter_med=0.7000 s/iter_mean=0.6852
+/root/s/T_brae_mps_k3_cold_r3_c15 solver=brae cold=1 rc=124 iters=607/800 nan=0 wall=561.43s loop=448.0s first_it=1.58s s/iter_med=0.7300 s/iter_mean=0.7332
+/root/s/T_brae_mps_k3_cold_r3_c16 solver=brae cold=1 rc=124 iters=607/800 nan=0 wall=561.47s loop=448.0s first_it=1.54s s/iter_med=0.7300 s/iter_mean=0.7331
+/root/s/T_brae_mps_k3_cold_r3_c17 solver=brae cold=1 rc=124 iters=649/800 nan=0 wall=561.73s loop=447.0s first_it=1.61s s/iter_med=0.6900 s/iter_mean=0.6855
+/root/s/T_brae_mps_k3_cold_r3_c18 solver=brae cold=1 rc=124 iters=586/800 nan=0 wall=561.59s loop=448.0s first_it=1.64s s/iter_med=0.7500 s/iter_mean=0.7598
+/root/s/T_brae_mps_k3_cold_r3_c19 solver=brae cold=1 rc=124 iters=644/800 nan=0 wall=561.51s loop=448.0s first_it=1.62s s/iter_med=0.7000 s/iter_mean=0.6915
+/root/s/T_brae_mps_k3_cold_r3_c2 solver=brae cold=1 rc=124 iters=609/800 nan=0 wall=560.21s loop=447.0s first_it=1.60s s/iter_med=0.7300 s/iter_mean=0.7301
+/root/s/T_brae_mps_k3_cold_r3_c20 solver=brae cold=1 rc=124 iters=586/800 nan=0 wall=561.63s loop=448.0s first_it=1.61s s/iter_med=0.7500 s/iter_mean=0.7598
+/root/s/T_brae_mps_k3_cold_r3_c21 solver=brae cold=1 rc=124 iters=611/800 nan=0 wall=560.86s loop=447.0s first_it=1.45s s/iter_med=0.7200 s/iter_mean=0.7288
+/root/s/T_brae_mps_k3_cold_r3_c22 solver=brae cold=1 rc=124 iters=644/800 nan=0 wall=560.92s loop=448.0s first_it=1.66s s/iter_med=0.7000 s/iter_mean=0.6916
+/root/s/T_brae_mps_k3_cold_r3_c23 solver=brae cold=1 rc=124 iters=611/800 nan=0 wall=561.77s loop=448.0s first_it=1.67s s/iter_med=0.7200 s/iter_mean=0.7288
+/root/s/T_brae_mps_k3_cold_r3_c3 solver=brae cold=1 rc=124 iters=611/800 nan=0 wall=560.36s loop=448.0s first_it=1.40s s/iter_med=0.7300 s/iter_mean=0.7315
+/root/s/T_brae_mps_k3_cold_r3_c4 solver=brae cold=1 rc=124 iters=651/800 nan=0 wall=560.75s loop=449.0s first_it=1.56s s/iter_med=0.6900 s/iter_mean=0.6858
+/root/s/T_brae_mps_k3_cold_r3_c5 solver=brae cold=1 rc=124 iters=607/800 nan=0 wall=560.63s loop=447.0s first_it=1.82s s/iter_med=0.7300 s/iter_mean=0.7315
+/root/s/T_brae_mps_k3_cold_r3_c6 solver=brae cold=1 rc=124 iters=611/800 nan=0 wall=559.89s loop=448.0s first_it=1.45s s/iter_med=0.7200 s/iter_mean=0.7295
+/root/s/T_brae_mps_k3_cold_r3_c7 solver=brae cold=1 rc=124 iters=611/800 nan=0 wall=561.26s loop=448.0s first_it=1.42s s/iter_med=0.7200 s/iter_mean=0.7295
+/root/s/T_brae_mps_k3_cold_r3_c8 solver=brae cold=1 rc=124 iters=644/800 nan=0 wall=561.38s loop=448.0s first_it=1.59s s/iter_med=0.7000 s/iter_mean=0.6910
+/root/s/T_brae_mps_k3_cold_r3_c9 solver=brae cold=1 rc=124 iters=607/800 nan=0 wall=561.31s loop=448.0s first_it=1.56s s/iter_med=0.7300 s/iter_mean=0.7339
+[2026-12-17T12:55:54Z] TTS_brae_1gpu_cold SKIPPED (-7s left)
+[2026-12-17T12:55:54Z] PLAN-END

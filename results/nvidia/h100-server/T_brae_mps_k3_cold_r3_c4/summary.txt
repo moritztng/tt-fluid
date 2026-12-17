@@ -1,0 +1,1 @@
+/root/s/T_brae_mps_k3_cold_r3_c4 solver=brae cold=1 rc=124 iters=651/800 nan=0 wall=560.75s loop=449.0s first_it=1.56s s/iter_med=0.6900 s/iter_mean=0.6858
