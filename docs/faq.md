@@ -34,7 +34,7 @@ fp64 result, well inside the 12.5-count band; GPU runs in OpenFOAM's mixed preci
 **Why is a single H100 faster per case but the QuietBox 2 cheaper per case?**
 Price. One H100 SXM running `brae` finishes one 8.66 M-cell case in 277 s wall (151 s in the solver) and three packed
 cases in 560 s; under SPUMA it takes about 770 s. One p300c board finishes the case in 335 s, while a QuietBox 2 with two boards costs $9,999 and an 8-GPU H100 server costs
-$249,200. The full calculation is in [performance.md](performance.md).
+$247,500. The full calculation is in [performance.md](performance.md).
 
 **How do I know the numbers are real?**
 The `HPC_motorbike Small` scoreboard comes out of `bench/per_dollar.py` run on files in `results/`: the raw device logs with
