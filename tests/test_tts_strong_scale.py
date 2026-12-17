@@ -159,3 +159,53 @@ def test_red2_joint_auto_and_final_res_emu():
         assert key in last and np.isfinite(last[key]) and last[key] >= 0.0, (key, last)
     # Verify pitzDaily pressure solve (solve index 2) met its fvSolution relTol (0.1) or tolerance (1e-6)
     assert last["rf2"] <= max(1e-6, 0.1 * last["p"] * 1.01) or last["its2"] >= 1000, last
+
+
+def test_most_slots_climbs_after_halo_shrink_all_regimes():
+    from ttfluid.lower.l1_slots import most_slots
+    limit = lambda j: 1358000 if j >= 6 else 1458000
+
+    # k=4 regime (T=20, 81920 B/slot): initial k=1 lands at 1,151,216 B -> climbs directly to 4
+    calls4 = []
+    def at4(j):
+        calls4.append(j)
+        cb = 1069296 + j * 81920
+        return cb <= limit(j) or j == 0, j, cb
+    got4, _ = most_slots(at4, 1, 20, limit, can_climb=lambda: True)
+    assert got4 == 4 and calls4 == [1, 4], (got4, calls4)
+
+    # k=8 regime (T=10, 40960 B/slot): initial k=4 crosses 6 into >=6 regime -> climbs to 7
+    calls8 = []
+    def at8(j):
+        calls8.append(j)
+        cb = 1059168 + j * 40960
+        return cb <= limit(j) or j == 0, j, cb
+    got8, _ = most_slots(at8, 4, 10, limit, can_climb=lambda: True)
+    assert got8 == 7 and calls8 == [4, 7], (got8, calls8)
+
+    # k=16 regime (T=5, 20480 B/slot): initial k=9 climbs to 15
+    calls16 = []
+    def at16(j):
+        calls16.append(j)
+        cb = 1033088 + j * 20480
+        return cb <= limit(j) or j == 0, j, cb
+    got16, _ = most_slots(at16, 9, 5, limit, can_climb=lambda: True)
+    assert got16 == 15 and calls16 == [9, 15], (got16, calls16)
+
+    # Overshoot recovery (halo grows at higher k): steps down cleanly and keeps consistent final placement
+    calls_ov = []
+    def at_ov(j):
+        calls_ov.append(j)
+        bump = 90000 if j >= 4 else 0
+        cb = 1069296 + j * 81920 + bump
+        return cb <= limit(j) or j == 0, j, cb
+    got_ov, E_ov = most_slots(at_ov, 1, 20, limit, can_climb=lambda: True)
+    assert got_ov == 3 and E_ov == 3 and calls_ov[-1] == 3, (got_ov, E_ov, calls_ov)
+
+    # Stop immediately when no DRAM vectors remain
+    calls_no = []
+    def at_no(j):
+        calls_no.append(j)
+        return True, j, 1000000
+    got_no, _ = most_slots(at_no, 1, 20, limit, can_climb=lambda: False)
+    assert got_no == 1 and calls_no == [1], (got_no, calls_no)
