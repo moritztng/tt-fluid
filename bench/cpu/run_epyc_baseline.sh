@@ -27,6 +27,8 @@ CELLS="$OUT_DIR/cells.out"
 log() { echo "[$(date -u +%FT%TZ)] $*" | tee -a "$LOG"; }
 
 # 1. Host & CPU provenance
+ulimit -n 65536 2>/dev/null || true
+export OMPI_MCA_btl_vader_single_copy_mechanism=none
 lscpu > "$OUT_DIR/lscpu.txt"
 numactl --hardware > "$OUT_DIR/numactl.txt" 2>&1 || true
 free -h > "$OUT_DIR/free.txt"
@@ -70,12 +72,16 @@ if [ "$SKIP_BUILD" = "0" ] && [ ! -x "$OF_ROOT/platforms/linux64GccDPInt32Opt/bi
 
   # Patch -march=native into wmake gcc Opt rules
   sed -i 's/-O3/-O3 -march=native/g' "$OF_ROOT/wmake/rules/linux64Gcc/c++Opt" "$OF_ROOT/wmake/rules/linux64Gcc/cOpt"
-  # Use system scotch
+  # Use system scotch (Ubuntu 24.04 libscotch-dev places headers in /usr/include/scotch)
   cat > "$OF_ROOT/etc/prefs.sh" <<'PREFS'
-export SCOTCH_TYPE=system
-export SCOTCH_ARCH_PATH=/usr
 export WM_MPLIB=SYSTEMOPENMPI
 PREFS
+  cat > "$OF_ROOT/etc/config.sh/scotch" <<'SCOTCH'
+SCOTCH_VERSION=scotch-system
+export SCOTCH_ARCH_PATH=/usr
+export SCOTCH_INC_DIR=/usr/include/scotch
+export SCOTCH_LIB_DIR=/usr/lib/x86_64-linux-gnu
+SCOTCH
   grep -n "march=native" "$OF_ROOT/wmake/rules/linux64Gcc/c++Opt" "$OF_ROOT/wmake/rules/linux64Gcc/cOpt" | tee -a "$LOG"
 
   log "Building OpenFOAM v2412 (-O3 -march=native, WM_NCOMPPROCS=$P)"
@@ -88,8 +94,11 @@ PREFS
     cd "$OF_ROOT"
     ./wmake/src/Allmake
     ./src/Allwmake -j "$P" > "$OUT_DIR/logs/build_src.log" 2>&1
+    wmake -j "$P" libso src/parallel/decompose/scotchDecomp >> "$OUT_DIR/logs/build_src.log" 2>&1
+    [ -f "$FOAM_LIBBIN/libscotchDecomp.so" ] || { echo "FATAL: libscotchDecomp.so missing"; exit 1; }
     wmake -j "$P" applications/utilities/miscellaneous/foamDictionary >> "$OUT_DIR/logs/build_apps.log" 2>&1
     wmake -j "$P" applications/utilities/mesh/manipulation/checkMesh >> "$OUT_DIR/logs/build_apps.log" 2>&1
+    wmake -j "$P" applications/utilities/mesh/manipulation/renumberMesh >> "$OUT_DIR/logs/build_apps.log" 2>&1
     wmake -j "$P" applications/utilities/parallelProcessing/decomposePar >> "$OUT_DIR/logs/build_apps.log" 2>&1
     wmake -j "$P" applications/solvers/basic/potentialFoam >> "$OUT_DIR/logs/build_apps.log" 2>&1
     wmake -j "$P" applications/solvers/incompressible/simpleFoam >> "$OUT_DIR/logs/build_apps.log" 2>&1
@@ -104,7 +113,7 @@ set +u
 source "$OF_ROOT/etc/bashrc" || true
 set -u
 gcc --version | head -n1 | tee "$OUT_DIR/compiler.txt"
-which simpleFoam icoFoam interFoam rhoSimpleFoam decomposePar | tee -a "$LOG"
+which simpleFoam icoFoam interFoam rhoSimpleFoam decomposePar renumberMesh | tee -a "$LOG"
 
 # 3. Unpack and prepare cases
 BASE="$WORK_DIR/base"
@@ -133,12 +142,15 @@ prep_mbs() {
     cd "$BASE/mbs_gamg"
     rm -rf processor* dynamicCode postProcessing
     foamDictionary -entry endTime -set 800 system/controlDict >/dev/null
+    foamDictionary -entry writeControl -set timeStep system/controlDict >/dev/null
     foamDictionary -entry writeInterval -set 800 system/controlDict >/dev/null
     foamDictionary -entry purgeWrite -set 0 system/controlDict >/dev/null
     foamDictionary -entry writeFormat -set binary system/controlDict >/dev/null
     # Ensure HPC committee GAMG pressure solver (keep forceCoeffsAll for Cd/Cl verification)
     foamDictionary -entry solvers.p -set '{solver GAMG; smoother GaussSeidel; tolerance 1e-7; relTol 0.01;}' system/fvSolution >/dev/null
     foamDictionary -entry solvers.Phi -set '{solver PCG; preconditioner DIC; tolerance 1e-7; relTol 0.01;}' system/fvSolution >/dev/null
+    cp system/fvSolution "$OUT_DIR/logs/mbs_gamg.fvSolution"
+    cp system/controlDict "$OUT_DIR/logs/mbs_gamg.controlDict"
     md5sum system/fvSolution system/fvSchemes system/controlDict constant/polyMesh/owner 0/U 0/p 0/k 0/omega 0/nut \
       > "$OUT_DIR/mbs_md5.txt" 2>/dev/null || true
   )
