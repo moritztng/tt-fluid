@@ -1,0 +1,42 @@
+Compiling enabled on 32 cores
+========================================
+2026-12-17 11:58:08 +0000
+Starting compile of external-solver (petsc) with openfoam2412
+  Gcc system compiler
+  linux64GccDPInt32Opt, with SYSTEMOPENMPI sys-openmpi
+  prefix = default (user)
+
+wmake(petsc) libso : /opt/petsc-amgx
+wmake libso (petsc4Foam)
+    ln: ./lnInclude
+Making dependencies: petscCacheManager.C
+Making dependencies: petscLinearSolverContexts.C
+Making dependencies: petscControls.C
+Making dependencies: petscUtils.C
+Making dependencies: petscErrorHandling.C
+Making dependencies: petscSolver.C
+g++ -std=c++17 -m64 -pthread -DOPENFOAM=2412 -DWM_DP -DWM_LABEL_SIZE=32 -Wall -Wextra -Wold-style-cast -Wnon-virtual-dtor -Wno-unused-parameter -Wno-invalid-offsetof -Wno-attributes -Wno-unknown-pragmas -O3  -DNoRepository -ftemplate-depth-100  -DMPICH_SKIP_MPICXX -DOMPI_SKIP_MPICXX -I/usr/lib/x86_64-linux-gnu/openmpi/include -I/usr/lib/x86_64-linux-gnu/openmpi/include/openmpi -Wno-old-style-cast -I/usr/lib/openfoam/openfoam2412/src/finiteVolume/lnInclude -I/usr/lib/openfoam/openfoam2412/src/fileFormats/lnInclude -I/usr/lib/openfoam/openfoam2412/src/surfMesh/lnInclude -I/usr/lib/openfoam/openfoam2412/src/meshTools/lnInclude -I/usr/lib/openfoam/openfoam2412/src/Pstream/mpi -I/opt/petsc-amgx/include -iquote. -IlnInclude -I/usr/lib/openfoam/openfoam2412/src/OpenFOAM/lnInclude -I/usr/lib/openfoam/openfoam2412/src/OSspecific/POSIX/lnInclude   -fPIC -c solvers/petscSolver.C -o Make/linux64GccDPInt32Opt/solvers/petscSolver.o
+g++ -std=c++17 -m64 -pthread -DOPENFOAM=2412 -DWM_DP -DWM_LABEL_SIZE=32 -Wall -Wextra -Wold-style-cast -Wnon-virtual-dtor -Wno-unused-parameter -Wno-invalid-offsetof -Wno-attributes -Wno-unknown-pragmas -O3  -DNoRepository -ftemplate-depth-100  -DMPICH_SKIP_MPICXX -DOMPI_SKIP_MPICXX -I/usr/lib/x86_64-linux-gnu/openmpi/include -I/usr/lib/x86_64-linux-gnu/openmpi/include/openmpi -Wno-old-style-cast -I/usr/lib/openfoam/openfoam2412/src/finiteVolume/lnInclude -I/usr/lib/openfoam/openfoam2412/src/fileFormats/lnInclude -I/usr/lib/openfoam/openfoam2412/src/surfMesh/lnInclude -I/usr/lib/openfoam/openfoam2412/src/meshTools/lnInclude -I/usr/lib/openfoam/openfoam2412/src/Pstream/mpi -I/opt/petsc-amgx/include -iquote. -IlnInclude -I/usr/lib/openfoam/openfoam2412/src/OpenFOAM/lnInclude -I/usr/lib/openfoam/openfoam2412/src/OSspecific/POSIX/lnInclude   -fPIC -c utils/petscErrorHandling.C -o Make/linux64GccDPInt32Opt/utils/petscErrorHandling.o
+g++ -std=c++17 -m64 -pthread -DOPENFOAM=2412 -DWM_DP -DWM_LABEL_SIZE=32 -Wall -Wextra -Wold-style-cast -Wnon-virtual-dtor -Wno-unused-parameter -Wno-invalid-offsetof -Wno-attributes -Wno-unknown-pragmas -O3  -DNoRepository -ftemplate-depth-100  -DMPICH_SKIP_MPICXX -DOMPI_SKIP_MPICXX -I/usr/lib/x86_64-linux-gnu/openmpi/include -I/usr/lib/x86_64-linux-gnu/openmpi/include/openmpi -Wno-old-style-cast -I/usr/lib/openfoam/openfoam2412/src/finiteVolume/lnInclude -I/usr/lib/openfoam/openfoam2412/src/fileFormats/lnInclude -I/usr/lib/openfoam/openfoam2412/src/surfMesh/lnInclude -I/usr/lib/openfoam/openfoam2412/src/meshTools/lnInclude -I/usr/lib/openfoam/openfoam2412/src/Pstream/mpi -I/opt/petsc-amgx/include -iquote. -IlnInclude -I/usr/lib/openfoam/openfoam2412/src/OpenFOAM/lnInclude -I/usr/lib/openfoam/openfoam2412/src/OSspecific/POSIX/lnInclude   -fPIC -c utils/petscUtils.C -o Make/linux64GccDPInt32Opt/utils/petscUtils.o
+g++ -std=c++17 -m64 -pthread -DOPENFOAM=2412 -DWM_DP -DWM_LABEL_SIZE=32 -Wall -Wextra -Wold-style-cast -Wnon-virtual-dtor -Wno-unused-parameter -Wno-invalid-offsetof -Wno-attributes -Wno-unknown-pragmas -O3  -DNoRepository -ftemplate-depth-100  -DMPICH_SKIP_MPICXX -DOMPI_SKIP_MPICXX -I/usr/lib/x86_64-linux-gnu/openmpi/include -I/usr/lib/x86_64-linux-gnu/openmpi/include/openmpi -Wno-old-style-cast -I/usr/lib/openfoam/openfoam2412/src/finiteVolume/lnInclude -I/usr/lib/openfoam/openfoam2412/src/fileFormats/lnInclude -I/usr/lib/openfoam/openfoam2412/src/surfMesh/lnInclude -I/usr/lib/openfoam/openfoam2412/src/meshTools/lnInclude -I/usr/lib/openfoam/openfoam2412/src/Pstream/mpi -I/opt/petsc-amgx/include -iquote. -IlnInclude -I/usr/lib/openfoam/openfoam2412/src/OpenFOAM/lnInclude -I/usr/lib/openfoam/openfoam2412/src/OSspecific/POSIX/lnInclude   -fPIC -c utils/petscControls.C -o Make/linux64GccDPInt32Opt/utils/petscControls.o
+g++ -std=c++17 -m64 -pthread -DOPENFOAM=2412 -DWM_DP -DWM_LABEL_SIZE=32 -Wall -Wextra -Wold-style-cast -Wnon-virtual-dtor -Wno-unused-parameter -Wno-invalid-offsetof -Wno-attributes -Wno-unknown-pragmas -O3  -DNoRepository -ftemplate-depth-100  -DMPICH_SKIP_MPICXX -DOMPI_SKIP_MPICXX -I/usr/lib/x86_64-linux-gnu/openmpi/include -I/usr/lib/x86_64-linux-gnu/openmpi/include/openmpi -Wno-old-style-cast -I/usr/lib/openfoam/openfoam2412/src/finiteVolume/lnInclude -I/usr/lib/openfoam/openfoam2412/src/fileFormats/lnInclude -I/usr/lib/openfoam/openfoam2412/src/surfMesh/lnInclude -I/usr/lib/openfoam/openfoam2412/src/meshTools/lnInclude -I/usr/lib/openfoam/openfoam2412/src/Pstream/mpi -I/opt/petsc-amgx/include -iquote. -IlnInclude -I/usr/lib/openfoam/openfoam2412/src/OpenFOAM/lnInclude -I/usr/lib/openfoam/openfoam2412/src/OSspecific/POSIX/lnInclude   -fPIC -c utils/petscLinearSolverContexts.C -o Make/linux64GccDPInt32Opt/utils/petscLinearSolverContexts.o
+g++ -std=c++17 -m64 -pthread -DOPENFOAM=2412 -DWM_DP -DWM_LABEL_SIZE=32 -Wall -Wextra -Wold-style-cast -Wnon-virtual-dtor -Wno-unused-parameter -Wno-invalid-offsetof -Wno-attributes -Wno-unknown-pragmas -O3  -DNoRepository -ftemplate-depth-100  -DMPICH_SKIP_MPICXX -DOMPI_SKIP_MPICXX -I/usr/lib/x86_64-linux-gnu/openmpi/include -I/usr/lib/x86_64-linux-gnu/openmpi/include/openmpi -Wno-old-style-cast -I/usr/lib/openfoam/openfoam2412/src/finiteVolume/lnInclude -I/usr/lib/openfoam/openfoam2412/src/fileFormats/lnInclude -I/usr/lib/openfoam/openfoam2412/src/surfMesh/lnInclude -I/usr/lib/openfoam/openfoam2412/src/meshTools/lnInclude -I/usr/lib/openfoam/openfoam2412/src/Pstream/mpi -I/opt/petsc-amgx/include -iquote. -IlnInclude -I/usr/lib/openfoam/openfoam2412/src/OpenFOAM/lnInclude -I/usr/lib/openfoam/openfoam2412/src/OSspecific/POSIX/lnInclude   -fPIC -c utils/petscCacheManager.C -o Make/linux64GccDPInt32Opt/utils/petscCacheManager.o
+g++ -std=c++17 -m64 -pthread -DOPENFOAM=2412 -DWM_DP -DWM_LABEL_SIZE=32 -Wall -Wextra -Wold-style-cast -Wnon-virtual-dtor -Wno-unused-parameter -Wno-invalid-offsetof -Wno-attributes -Wno-unknown-pragmas -O3  -DNoRepository -ftemplate-depth-100  -DMPICH_SKIP_MPICXX -DOMPI_SKIP_MPICXX -I/usr/lib/x86_64-linux-gnu/openmpi/include -I/usr/lib/x86_64-linux-gnu/openmpi/include/openmpi -Wno-old-style-cast -I/usr/lib/openfoam/openfoam2412/src/finiteVolume/lnInclude -I/usr/lib/openfoam/openfoam2412/src/fileFormats/lnInclude -I/usr/lib/openfoam/openfoam2412/src/surfMesh/lnInclude -I/usr/lib/openfoam/openfoam2412/src/meshTools/lnInclude -I/usr/lib/openfoam/openfoam2412/src/Pstream/mpi -I/opt/petsc-amgx/include -iquote. -IlnInclude -I/usr/lib/openfoam/openfoam2412/src/OpenFOAM/lnInclude -I/usr/lib/openfoam/openfoam2412/src/OSspecific/POSIX/lnInclude   -fPIC -shared -Xlinker --add-needed -Xlinker --no-as-needed  Make/linux64GccDPInt32Opt/solvers/petscSolver.o Make/linux64GccDPInt32Opt/utils/petscErrorHandling.o Make/linux64GccDPInt32Opt/utils/petscUtils.o Make/linux64GccDPInt32Opt/utils/petscControls.o Make/linux64GccDPInt32Opt/utils/petscLinearSolverContexts.o Make/linux64GccDPInt32Opt/utils/petscCacheManager.o -L/usr/lib/openfoam/openfoam2412/platforms/linux64GccDPInt32Opt/lib \
+    -lfiniteVolume -lfileFormats -lsurfMesh -lmeshTools -L/opt/petsc-amgx/lib -lpetsc  -o /opt/petsc4foam/lib/libpetscFoam.so
+==> Before running, verify that PETSc libraries can be found
+For example,
+
+    foamHasLibrary -verbose petscFoam
+
+Define manually, enable in OpenFOAM etc/bashrc, or try the following [POSIX]:
+
+    eval $(foamEtcFile -sh -config petsc -- -force)
+
+==
+
+2026-12-17 11:58:11 +0000
+========================================
+  Finished compile of external-solver (petsc) with openfoam2412
+  Gcc system compiler
+  linux64GccDPInt32Opt, with SYSTEMOPENMPI sys-openmpi
+

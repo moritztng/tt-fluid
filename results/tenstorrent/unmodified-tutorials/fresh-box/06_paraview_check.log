@@ -1,0 +1,16 @@
+ls: cannot access '/home/moritz/flx/flx3-cover/fresh_box/out_pitz/3': No such file or directory
+/home/moritz/flx/flx3-cover/fresh_box/out_pitz:
+total 24
+drwxr-x--- 5 moritz moritz 4096 Dec 17 02:47 .
+drwxr-x--- 5 moritz moritz 4096 Dec 17 02:47 ..
+drwxr-x--- 2 moritz moritz 4096 Dec 17 02:47 0
+drwxr-x--- 3 moritz moritz 4096 Dec 17 02:47 constant
+-rw-r----- 1 moritz moritz    0 Dec 17 02:47 pitzDaily.foam
+drwxr-x--- 2 moritz moritz 4096 Dec 17 02:47 system
+-rw------- 1 moritz moritz 1012 Dec 17 02:47 .ttfluid_receipt.json
+total 20
+drwxr-xr-x 3 ubuntu ubuntu 4096 Dec 17 01:47 .
+drwxr-x--- 6 ubuntu ubuntu 4096 Dec 17 01:47 ..
+-rw-r--r-- 1 ubuntu ubuntu   97 Dec 17 01:47 case.vtm.series
+drwxr-xr-x 3 ubuntu ubuntu 4096 Dec 17 01:47 case_0
+-rw-r--r-- 1 ubuntu ubuntu  705 Dec 17 01:47 case_0.vtm

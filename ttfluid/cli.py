@@ -515,6 +515,10 @@ def resolve_run_plan(a, extra, case, sysfs_root="/sys/class/tenstorrent"):
         base_flags.append("--amg-global")
     if profile == "sram":
         base_flags += smoother_flags(case, solver)
+    elif solver == "interFoam":
+        # Non-monotone Krylov transport solves (mr/bicgstab) blow up k/omega in air cells beside the waterline
+        # on turbulent VOF cases such as DTCHull (docs/accuracy.md section 6); monotone Jacobi stays bounded.
+        base_flags = _merge_runner_flags(base_flags, ["--tsolve", "jacobi", "--uomega", "0.9"])
     if a.chips >= 2 and arch.startswith("bh"):
         # Blackhole neighbours (a p300 board, a Galaxy) share Ethernet links 0 and 1: halos on 0, the reductions on 1
         base_flags += ["--gw", "1", "--links", "0", "--rlink", "1"]
@@ -522,11 +526,11 @@ def resolve_run_plan(a, extra, case, sysfs_root="/sys/class/tenstorrent"):
             base_flags += ["--block2d", "--strips"]
     if force_obj and force_obj.get("attach_flag"):
         base_flags += ["--forces", force_obj["name"]]
+    if write_dir is not None:
+        base_flags += ["--write", str(write_dir)]
     if a.cmd == "check":
         base_flags.append("--emuonly")
     else:
-        if write_dir is not None:
-            base_flags += ["--write", str(write_dir)]
         if getattr(a, "no_check", False):
             base_flags.append("--noemu")
 
@@ -695,6 +699,27 @@ def _handle_run_or_check(a, extra, ap, is_json):
     resolved_profile = plan["profile"]
 
     if getattr(a, "show_plan", False):
+        from ttfluid.solver.supported import Refused, check as check_supported
+
+        try:
+            check_supported(case)
+        except Refused as exc:
+            msg = str(exc)
+            if is_json:
+                payload = envelope(
+                    a.cmd,
+                    ok=False,
+                    exit_code=EXIT_PREFLIGHT,
+                    data={"case": str(case), "plan": plan},
+                    verdict={"status": "error", "summary": msg},
+                    next_actions=[f"ttfluid validate {case} --json"],
+                    error={"code": "UNSUPPORTED_CASE", "message": msg},
+                )
+                emit_json(payload)
+            else:
+                print(msg, file=sys.stderr)
+            raise SystemExit(EXIT_PREFLIGHT)
+
         run_cmd = (
             f"ttfluid {a.cmd} {case} -n {a.iterations} --profile {resolved_profile} "
             f"--arch {resolved_arch} --chips {a.chips}"
