@@ -906,9 +906,11 @@ void kernel_main() {
         if (dc.dz) const_cast<uint32_t*>(gs)[dc.zpos] = dc.zsav;
         return true;
     };
-    auto dense_tile = [&](const uint32_t* gs, const uint16_t* ix, uint32_t* o,
-                          uint32_t nN, uint32_t nB, uint32_t nU, uint32_t nM, uint32_t nP, uint32_t hw1, bool last) __attribute__((noinline)) -> bool {
-        const DenseCtx dc = dense_kick(gs, ix, o, nN, nB, nU, nM, nP, hw1, last);
+    auto dense_tile_kick = [&](const uint32_t* gs, const uint16_t* ix, uint32_t* o,
+                               uint32_t nN, uint32_t nB, uint32_t nU, uint32_t nM, uint32_t nP, uint32_t hw1, bool last) __attribute__((noinline)) -> DenseCtx {
+        return dense_kick(gs, ix, o, nN, nB, nU, nM, nP, hw1, last);
+    };
+    auto dense_tile_finish = [&](const uint32_t* gs, const uint16_t* ix, uint32_t* o, const DenseCtx& dc) __attribute__((noinline)) -> bool {
         return dense_finish(gs, ix, o, dc);
     };
 #endif
@@ -961,7 +963,6 @@ void kernel_main() {
         if (!WAIT_UNTIL(S[D_PDONE] == pseq, 24)) return false;
         return true;
     };
-#ifdef CFD_WIDE
     auto patch_s5 = [&](uint32_t d, const uint32_t* xs, uint32_t n, uint32_t* out) -> bool {
         if (n == 0) return true;
         if ((d >> 28) == 0) return scatter5(A + d * 1024, xs, n, out, false);
@@ -994,6 +995,7 @@ void kernel_main() {
                     e = e1;
                 }
                 if (issued) {
+                    gld = 0xffffffffu;
 #ifdef CFD_TRID
                     tbar(TID_GC);
 #else
@@ -1003,6 +1005,7 @@ void kernel_main() {
             }
             return scatter5(reinterpret_cast<const uint32_t*>(gc_base), xs, n, out, false);
         }
+#ifdef CFD_WIDE
         if constexpr (NGC != 0) {
             uint32_t e = 0, dummy;
             uint32_t pf_slot = 0xffffffffu, pf_t = 0;
@@ -1106,10 +1109,10 @@ void kernel_main() {
             return true;
         }
 #endif
+#endif
         patch(d, xs, n, out);
         return true;
     };
-#endif
 #endif
 
     // BRISC zeroes the sync region and loads the tables before it releases `go` (1 = run, 2 = its barrier failed)
@@ -1376,8 +1379,9 @@ void kernel_main() {
                             constexpr uint32_t dN = 1024 - dB - dU, dM = 0, dP = 0;
 #endif
                             if constexpr (NGC > 0) {
+                                const DenseCtx dc_ = dense_tile_kick(gs, ix, o, dN, dB, dU, dM, dP, T[q0 + 1], t + 1 == tm);
                                 if (t + 1 < tm) load_tile(q0, 2 * nparts + 1, t + 1, (t + 1) & 1, tm);
-                                if (!dense_tile(gs, ix, o, dN, dB, dU, dM, dP, T[q0 + 1], t + 1 == tm)) { run = false; break; }
+                                if (!dense_tile_finish(gs, ix, o, dc_)) { run = false; break; }
                             } else {
                                 const DenseCtx dc_ = dense_kick(gs, ix, o, dN, dB, dU, dM, dP, T[q0 + 1], t + 1 == tm);
                                 if (t + 1 < tm) load_tile(q0, 2 * nparts + 1, t + 1, (t + 1) & 1, tm);
@@ -1448,17 +1452,8 @@ void kernel_main() {
 #if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && (defined(CFD_DENSE) || defined(CFD_WIDE))
                         for (uint32_t k = 0; k < nparts && run; ++k) {
                             const uint32_t sd = parts[2 * k];
-#ifdef CFD_WIDE
                             if (!patch_s5(sd, sp[2 * k], sn[2 * k], dt)) { run = false; break; }
                             if ((sd >> 28) != 0) flush();
-#else
-                            if ((sd >> 28) == 0) {
-                                if (!scatter5(A + sd * 1024, sp[2 * k], sn[2 * k], dt)) { run = false; break; }
-                            } else {
-                                patch(sd, sp[2 * k], sn[2 * k], dt);
-                                flush();
-                            }
-#endif
                             const uint32_t* h = hbuf(parts[2 * k + 1]);
                             if (!scatter5(h, sp[2 * k + 1], sn[2 * k + 1], dt)) { run = false; break; }
                         }
@@ -1924,7 +1919,7 @@ void kernel_main() {
                                     pf_load(pp_pf, nt_pf, pbuf);
                                 }
                             };
-                            if (!dn || NGC > 0) do_sprefetch();
+                            if (!dn) do_sprefetch();
 #else
 #ifdef CFD_TABSTREAM
                             np_ = N[p + 1] & 0xf;
@@ -2050,7 +2045,11 @@ void kernel_main() {
                                     const uint32_t* const gs_ = A + sd * 1024;
                                     const uint16_t* const ix_ = reinterpret_cast<const uint16_t*>(sp[0]);
                                     if constexpr (NGC > 0) {
-                                        if (!dense_tile(gs_, ix_, pd, pN, pB, pU, pM, pP, T[qi + 1], t + 1 == tm)) {
+                                        const DenseCtx dc_ = dense_tile_kick(gs_, ix_, pd, pN, pB, pU, pM, pP, T[qi + 1], t + 1 == tm);
+#if defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_TRID) && !defined(CFD_DEFER)
+                                        do_sprefetch();
+#endif
+                                        if (!dense_tile_finish(gs_, ix_, pd, dc_)) {
                                             run = false;
                                             break;
                                         }
@@ -2067,15 +2066,7 @@ void kernel_main() {
                                 } else
 #endif
 #if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && ((defined(CFD_DENSE) && defined(CFD_PSHARE) && !defined(CFD_WIDE)) || defined(CFD_WIDE))
-#ifdef CFD_WIDE
                                 if (!patch_s5(sd, sp[2 * k], sn[2 * k], const_cast<uint32_t*>(pl))) { run = false; break; }
-#else
-                                if ((sd >> 28) == 0) {
-                                    if (!scatter5(A + sd * 1024, sp[2 * k], sn[2 * k], const_cast<uint32_t*>(pl))) { run = false; break; }
-                                } else {
-                                    patch(sd, sp[2 * k], sn[2 * k], const_cast<uint32_t*>(pl));
-                                }
-#endif
 #elif defined(CFD_BPATCH)
                                 patch(sd, sp[2 * k], nkeep[k], const_cast<uint32_t*>(pl));
 #else
