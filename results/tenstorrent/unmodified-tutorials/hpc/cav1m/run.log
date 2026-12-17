@@ -1,0 +1,132 @@
+tt-fluid 0.1.0 | icoFoam (laminar) | flx/flx3-cover/hpc/cav1m (1,000,000 cells)
+Plan: profile=dram-amg | arch=bh | chips=1 (110 cores, 9,091 cells/core) | max_iters=15, endTime=0.015
+Output: /home/ttuser/flx/flx3-cover/hpc_runs/cav1m/out | mode=run (device, --no-check)
+[t     0.0 s] python imports done
+--usolve jacobi1: auto
+amg: levels [1000000, 141467, 19800, 2842, 478], coarse slots [21, 24, 24, 24]
+cse: 3530 -> 3382 instructions (cfg + content)
+pull_gather: 0 gathers pulled through ew -> 3284 instructions
+sliced: slot tiles [9, 9, 9, 9, 9, 9] of T 9; amg1 slot tiles [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] of 2; 40 fold steps in place; cells ew 1079, op-tiles 9711 vs 9711
+IR: 3230 instructions, copies 133 -> 39
+lsched: 70 runs, peak live vectors 162 -> 149
+halo send lists (cells plan): 241054 words in 2568 runs, 96.5 % of the words in runs of 16 or more (--hpack)
+gather split: 411868 of 8029742 local cell entries of 377 maps are at their map's lane shift (5.1 %), loaded and not gathered; shifts [-24, -16, -12, 12, 16, 24]
+gbatch: 232 outer gathers grouped by source
+lsplit: 0 live ranges split around innermost loops
+dedup 2: 0 runs, 0 pages now streamed once, 0 reads fewer per tile pass, 0 extra tiles (peak 0 borrowed)
+bscal: 14 scalar blocks on BRISC, 5 broadcasts back
+MIR 2291: {'blk': 630, 'seg': 28, 'label': 7, 'fetch': 114, 'halo': 80, 'sync': 681, 'tok': 347, 'gather': 340, 'bscal': 14, 'jumpif': 7, 'range': 24, 'red': 8, 'red2': 4, 'out': 4, 'jump': 2, 'keep': 1}; uops/block 8.3; tiles 1136 (98 one-tile + 143 vectors, 1038 tiles), DRAM vectors 0 + 0 in-place consts, ldr 97, halo slots 6 x 2948 (5896 words, 7084 unaliased; plan hmax [2948, 820, 248, 84, 36]); maps 377; peak fine halos live 2 at MIR 10 (defined at [9, 10], phase index None); P 110, cells/core 9091; peak halo readers (sent at, source, gathers at, allocation-time MIR) [(9, 'cells', [11]), (10, 'cells', [14])]; held from entry 4 one-tile, 2 beside the multigrid setup
+l1 auto: --page disabled (34876 B C-code fits in L1)
+wplace 2: 204 vector registers overlaid on one-tile slots (57 offsets), 32 stay in 21 L1 colours
+span 3: 6 gathers read colour 0 (tile 98), 1 fills (0 from L1), kept on today's path: none
+dedup 2: 10 runs, 65 pages now streamed once, 137 reads fewer per tile pass, 0 extra tiles (peak 12 borrowed)
+bscal: 14 scalar blocks on BRISC, 5 broadcasts back
+MIR 2531: {'blk': 631, 'seg': 28, 'label': 7, 'halo': 80, 'sync': 986, 'tok': 387, 'fetch': 8, 'gather': 340, 'bscal': 14, 'jumpif': 7, 'range': 24, 'red': 8, 'red2': 4, 'out': 4, 'jump': 2, 'keep': 1}; uops/block 8.3; tiles 289 (98 one-tile + 21 vectors, 191 tiles), DRAM vectors 93 + 106 in-place consts, ldr 114, halo slots 6 x 2948 (5896 words, 7084 unaliased; plan hmax [2948, 820, 248, 84, 36]); maps 377; peak fine halos live 2 at MIR 11 (defined at [9, 11], phase index None); P 110, cells/core 9091; peak halo readers (sent at, source, gathers at, allocation-time MIR) [(9, 'cells', [15]), (11, 'cells', [12])]; held from entry 4 one-tile, 2 beside the multigrid setup
+l1 auto: 21 vector slots in L1, CB bytes 1421760
+wplace 2: 204 vector registers overlaid on one-tile slots (57 offsets), 30 stay in 19 L1 colours
+span 3: 19 gathers read colour 0 (tile 98), 3 fills (0 from L1), kept on today's path: none
+dedup 2: 10 runs, 68 pages now streamed once, 146 reads fewer per tile pass, 0 extra tiles (peak 12 borrowed)
+bscal: 14 scalar blocks on BRISC, 5 broadcasts back
+MIR 2537: {'blk': 633, 'seg': 28, 'label': 7, 'halo': 80, 'sync': 990, 'tok': 387, 'fetch': 8, 'gather': 340, 'bscal': 14, 'jumpif': 7, 'range': 24, 'red': 8, 'red2': 4, 'out': 4, 'jump': 2, 'keep': 1}; uops/block 8.3; tiles 271 (98 one-tile + 19 vectors, 173 tiles), DRAM vectors 95 + 106 in-place consts, ldr 116, halo slots 6 x 2948 (5896 words, 7084 unaliased; plan hmax [2948, 820, 248, 84, 36]); maps 377; peak fine halos live 2 at MIR 11 (defined at [9, 11], phase index None); P 110, cells/core 9091; peak halo readers (sent at, source, gathers at, allocation-time MIR) [(9, 'cells', [15]), (11, 'cells', [12])]; held from entry 4 one-tile, 2 beside the multigrid setup
+l1 auto: 19 vector slots in L1, CB bytes 1348160
+tabpin auto: 27444 words/core pinned in L1 (CB bytes 1457984)
+tabdense 250: 219 twin maps, 7817 of 24090 (core, twin) tables dense, L1 table 37873 words, blob 308309 words a core (staging 1346 w / 5440 B)
+gcensus top         page 1-part l1, window same l1           ops  158  local entries a core   1262157  through a dense table   1255028  halo   72079
+gcensus top         gather 1-part l1                         ops  207  local entries a core     98712  through a dense table     89987  halo   10980
+gcensus top         page 1-part l1, window none              ops  160  local entries a core     88017  through a dense table     78376  halo    4915
+gcensus top         gather 1-part l1, split                  ops    6  local entries a core     50598  through a dense table     50598  halo    2320
+gcensus top         page 6-part l1, window none              ops   17  local entries a core     16888  through a dense table         0  halo       0
+gcensus top         gather 6-part l1                         ops    5  local entries a core     15955  through a dense table         0  halo       0
+gcensus top         page 8-part l1, window none              ops   32  local entries a core     11163  through a dense table         0  halo       0
+gcensus top         gather 8-part l1                         ops   93  local entries a core      2142  through a dense table         0  halo       0
+gcensus top         page 7-part l1, window none              ops    2  local entries a core        34  through a dense table         0  halo       0
+gcensus top         page 5-part l1, window none              ops    7  local entries a core        32  through a dense table         0  halo       0
+gcensus top         gather 7-part l1                         ops    5  local entries a core        10  through a dense table         0  halo       0
+gcensus top         gather 5-part l1                         ops    4  local entries a core         3  through a dense table         0  halo       0
+gcensus top         page 4-part l1, window none              ops    4  local entries a core         3  through a dense table         0  halo       0
+gcensus top         gather 4-part l1                         ops    8  local entries a core         3  through a dense table         0  halo       0
+gcensus top         gather 3-part l1                         ops    5  local entries a core         2  through a dense table         0  halo       0
+gcensus top         gather 2-part l1                         ops    7  local entries a core         0  through a dense table         0  halo       0
+gcensus top         page 3-part l1, window none              ops    3  local entries a core         0  through a dense table         0  halo       0
+kfold: table at arena tile 269 (1 tile), 551 constant pages a core, coded per core min 153 mean 203 max 235, coded regs 65; core 0 palette 0x3f000000 0x00000000 0x3f800000
+tabdense: skipped 6 dense-overwritten split-gather lds blocks
+deadpass: table at arena tile 270 (1 tile, max 1 words, nw 1), 0 masked loops, 0/67100 dead tile-passes, 12 cell_mask splits
+plan {"K": 1, "mesh": [1, 1], "place": {"0": [0, 0]}, "T": 9, "hmax": 2948, "nhalo": 6, "shs": 4, "nsh": 2, "cross_pairs": {}, "gateways": {}, "shadow_kb": 0.03125, "gw_load": {}, "cells_per_chip": [1000000], "loc": [19849665, 68483], "ldr_psync": true}
+images /home/ttuser/flx/flx3-cover/hpc/cache/.images-b9e9256acf2c302a19a1c4d8.1826687 written in 0.8 s, digests {"0": "953194c80c2b7d97ed07609730e7d516fed82b38693be0f402d2c53a5f21f9b2"}
+lowering cache: stored /home/ttuser/flx/flx3-cover/hpc/cache/images-b9e9256acf2c302a19a1c4d8
+[t     0.0 s] python imports done
+images lowered with --page 0: code ring raised
+images /home/ttuser/flx/flx3-cover/hpc/cache/images-b9e9256acf2c302a19a1c4d8: {"K": 1, "mesh": [1, 1], "place": {"0": [0, 0]}, "T": 9, "hmax": 2948, "nhalo": 6, "shs": 4, "nsh": 2, "cross_pairs": {}, "gateways": {}, "shadow_kb": 0.03125, "gw_load": {}, "cells_per_chip": [1000000], "loc": [19849665, 68483], "ldr_psync": true}
+[t     0.0 s] images set up
+[t     0.0 s] host tables built
+[t     0.3 s] python up, opening the mesh
+2026-12-17 03:51:13.020 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-17 03:51:13.025 | info     |             UMD | Established firmware bundle version: 19.15.0 (topology_discovery.cpp:471)
+2026-12-17 03:51:13.025 | info     |             UMD | Firmware bundle version 19.15.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-17 03:51:13.032 | info     |          Device | Opening user mode device driver (tt_cluster.cpp:224)
+2026-12-17 03:51:13.033 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-17 03:51:13.036 | info     |             UMD | Established firmware bundle version: 19.15.0 (topology_discovery.cpp:471)
+2026-12-17 03:51:13.036 | info     |             UMD | Firmware bundle version 19.15.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-17 03:51:13.042 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-17 03:51:13.044 | info     |             UMD | Established firmware bundle version: 19.15.0 (topology_discovery.cpp:471)
+2026-12-17 03:51:13.044 | info     |             UMD | Firmware bundle version 19.15.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-17 03:51:13.066 | info     |             UMD | Harvesting masks for chip 0 tensix: 0xc0 dram: 0x0 eth: 0x120 pcie: 0x2 l2cpu: 0x0 (cluster.cpp:325)
+2026-12-17 03:51:13.107 | info     |             UMD | Opening local chip ids/PCIe ids: {0}/[2] and remote chip ids {} (cluster.cpp:180)
+2026-12-17 03:51:13.107 | info     |             UMD | IOMMU: disabled (cluster.cpp:155)
+2026-12-17 03:51:13.107 | info     |             UMD | KMD version: 2.11.0 (cluster.cpp:158)
+2026-12-17 03:51:13.109 | info     |             UMD | Starting devices in cluster (cluster.cpp:951)
+2026-12-17 03:51:13.110 | info     |             UMD | Mapped hugepage 0x1c0000000 to NOC address 0x1000000000000000 (silicon_sysmem_manager.cpp:215)
+2026-12-17 03:51:13.400 | info     |     Distributed | Using auto discovery to generate mesh graph. (metal_env.cpp:330)
+2026-12-17 03:51:13.400 | info     |     Distributed | Constructing control plane using auto-discovery (no mesh graph descriptor). (metal_env.cpp:392)
+2026-12-17 03:51:13.401 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-17 03:51:13.408 | info     |             UMD | Established firmware bundle version: 19.15.0 (topology_discovery.cpp:471)
+2026-12-17 03:51:13.408 | info     |             UMD | Firmware bundle version 19.15.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-17 03:51:13.411 | info     |          Fabric | TopologyMapper: Logical Multi-Mesh Adjacency Map: (topology_mapper.cpp:1474)
+2026-12-17 03:51:13.411 | info     |          Fabric | 
+=== Logical Mesh-Level Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-12-17 03:51:13.411 | info     |          Fabric | 
+=== Logical Mesh 0 Internal Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-12-17 03:51:13.411 | info     |          Fabric | TopologyMapper: Physical Multi-Mesh Adjacency Map: (topology_mapper.cpp:1485)
+2026-12-17 03:51:13.411 | info     |          Fabric | 
+=== Physical Mesh-Level Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-12-17 03:51:13.411 | info     |          Fabric | 
+=== Physical Mesh 0 Internal Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-12-17 03:51:13.411 | info     |          Fabric | Starting multi-mesh mapping: 1 logical mesh(es) to 1 physical mesh(es) (topology_mapper_utils.cpp:1117)
+2026-12-17 03:51:13.411 | info     |          Fabric | Multi-mesh mapping attempt 1/2: Trying inter-mesh mapping (topology_mapper_utils.cpp:1158)
+2026-12-17 03:51:13.412 | info     |          Fabric | Attempt 1: Inter-mesh mapping succeeded, found 1 mesh pair(s) (topology_mapper_utils.cpp:1187)
+2026-12-17 03:51:13.412 | info     |          Fabric | Multi-mesh mapping succeeded after 1 attempt(s): 1 mesh pair(s) mapped (topology_mapper_utils.cpp:1326)
+2026-12-17 03:51:13.418 | info     |    BuildKernels | Using pre-compiled firmware from: /home/ttuser/bcx_e2e_venv/lib/python3.12/site-packages/ttnn/tt_metal/pre-compiled/6745986192171285359/ (build_env_manager.cpp:259)
+[t     0.8 s] mesh + fabric up
+--bpatch auto: 289.8 local residue entries per patched map tile (min 64) -> 4
+--bgts / --tgts auto: 6 / 3
+--dshare auto: 11,12,13,14,14
+gcache 0 slots (T 9, ring 8)
+L1 bytes per core 1456704 of 1461760 (sync 10560, shadow 32)
+[t     1.1 s] images uploaded (arena, consts, home, blob, tab)
+run 0: program built, launching
+run 0: enqueued after 2.3 s (compile included), waiting for the device
+run 0 wall 3.044 s core0 ticks [1079429180] aiclk {'min': 1350, 'max': 1350, 'n': 1}
+[t     4.2 s] run 0 done, dump read
+state: 63 of 857 home pages read, ranges [(27, 36), (99, 126), (828, 855)]
+[t     4.6 s] state downloaded
+{"tabdense": 250, "jointred": 0, "cg1": 0, "fold1": 0, "fusepart": 0, "gsplit": 0, "wplace": 3, "bcast": 0, "ring": 8, "page": 0, "nwin": 2560, "sched": 3, "dedup": 2, "tsort": 1, "bpatch": 4, "bgts": 6, "tgts": 3, "tpat": 0, "dshare": "auto", "pshare": "", "sprefetch": 1, "usolve": "jacobi1", "tsolve": "mr", "ucad": 4, "uomega": 1.0, "gtile": 0, "amg": true, "amg_kind": "matched", "amg_shape": "auto", "amg_depth": null, "amg_min_core": 0, "hoist": 1, "tabstream": true, "state_in": null, "gcache": 0, "icache": 1, "red2": false, "redm": true, "red2_joint": 0, "fuse": true, "what": "case", "n": 15, "chips": [1], "mesh": [1, 1], "K": 1, "layout": "rcb", "T": 9, "l1_vec": "auto", "ndram": 95, "narrow": 0, "case": "/home/ttuser/flx/flx3-cover/hpc/cav1m", "plan": {"K": 1, "mesh": [1, 1], "place": {"0": [0, 0]}, "T": 9, "hmax": 2948, "nhalo": 6, "shs": 4, "nsh": 2, "cross_pairs": {}, "gateways": {}, "shadow_kb": 0.03125, "gw_load": {}, "cells_per_chip": [1000000], "loc": [19849665, 68483], "ldr_psync": true}, "sizes": {"page": false, "loop_pages": 1, "c_words": 9108, "b_words": 1089, "n_words": 7628, "tab_words": 37873, "arena_kb": 1084, "home_mb": 368.2421875, "const_mb": 236.7578125, "halo": [6, 2948, 5896], "consts": 61}, "l1": 1456704, "cores": 110, "pack": 1, "rows": 15, "walls": [3.04447078704834], "ticks": [[1079429180]], "ms_device": [799.5771703703704], "aiclk": [{"min": 1350, "max": 1350, "n": 1}], "aiclk_suspect": null, "same_history_all_chips": true, "all_cores_done": true, "abort": {"cores": 0, "brisc": [], "ncrisc": [], "chips": {"0": [{}, {}]}, "gw": {}}, "counts": {"red": 2619, "halo": 27216, "rows": 15}, "stage": {"root": [7], "gw": {}}, "mesh_cyc": {"barrier": [107], "xred": [0], "xred_n": [0], "halo_all_max": 0, "halo_all_med": 0.0, "gw": {}}, "last": {"p": 0.0014997135149315, "its0": 26.0, "its1": 26.0, "outer": 15.0}, "diverged": null, "written": "/home/ttuser/flx/flx3-cover/hpc_runs/cav1m/out/15"}
+[t     9.4 s] state saved
+ttfluid run [ok] cav1m (n=15, wall=54.58s)
+  residuals: p=1.500e-03
+  hardware: device=0.800s  AICLK=1350 MHz
+  paraview: paraview /home/ttuser/flx/flx3-cover/hpc_runs/cav1m/out/cav1m.foam
+  resume: ttfluid run /home/ttuser/flx/flx3-cover/hpc/cav1m -n 15 --profile dram-amg --arch bh --chips 1 --write /home/ttuser/flx/flx3-cover/hpc_runs/cav1m/out --resume
+2026-12-17 03:51:22.263 | info     |          Device | Closing user mode device drivers (tt_cluster.cpp:478)
+2026-12-17 03:51:22.263 | info     |             UMD | Closing devices in cluster (cluster.cpp:962)

@@ -1,0 +1,12 @@
+Case 'pitzDaily' is valid (simpleFoam, kOmegaSST, 12,225 cells).
+  solver: simpleFoam | turbulence: kOmegaSST | cells: 12,225 | faces: 49,180 | patches: 5
+  recommended: --arch bh --chips 1 (sram) - 12,225 cells fit comfortably in 1 Blackhole chip SRAM (<= 50,000 cells/chip).
+  WARN [W_SKIPPED_FUNCTION_OBJECT] system/controlDict -> functions.streamlines = #includeFunc
+    why: Function object 'streamlines' (#includeFunc) writes output only and is skipped during the solve.
+    fix: Run OpenFOAM postProcess on the written output directory if you need this output.
+  WARN [W_UNREAD_DIV_SCHEME] system/fvSchemes -> divSchemes.div(phi,epsilon) = bounded Gauss limitedLinear 1
+    why: Divergence term 'div(phi,epsilon)' is not transported by simpleFoam (kOmegaSST) and will not be read.
+    fix: Remove 'div(phi,epsilon)' from divSchemes if unused, or check that the field name matches your active model.
+  WARN [W_UNREAD_DIV_SCHEME] system/fvSchemes -> divSchemes.div(nonlinearStress) = Gauss linear
+    why: Divergence term 'div(nonlinearStress)' is not transported by simpleFoam (kOmegaSST) and will not be read.
+    fix: Remove 'div(nonlinearStress)' from divSchemes if unused, or check that the field name matches your active model.
