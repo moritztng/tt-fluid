@@ -1,0 +1,18 @@
+index, name, memory.total [MiB], clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W], driver_version, compute_mode
+0, NVIDIA GeForce RTX 5090, 32607 MiB, 3105 MHz, 14001 MHz, 460.00 W, 615.71.09, Default
+pid, process_name, used_gpu_memory [MiB]
+CPU(s):                                  32
+Model name:                              AMD Ryzen 9 9950X3D 16-Core Processor
+Socket(s):                               1
+CPU(s) scaling MHz:                      40%
+32
+               total        used        free      shared  buff/cache   available
+Mem:             186          84          95           0           8         101
+[2026-12-02T00:22:49Z] env BRAE=1
+[2026-12-02T00:22:49Z] B_off_k1_bin: 1 cases per GPU x 800 it on GPU 0, pool 60 GiB each, 1350s left
+CELL B_off_k1_bin 342.2 per_case=342.2 ok=1/1 gpus=1 its=800 clock=266 power_mean=332.4W power_busy=416.7W util_mean=77.0% sm_median=2760MHz sm_at_max=1% gpu_mem_max=26336MiB host_rss_max=10057MiB
+/root/s/B_off_k1_bin_c0 iters=800 wall=342.2s first_it=2.0s s/iter median=0.3300 mean=0.3294 min=0.3100 max=0.3500
+[2026-12-02T00:28:31Z] env SPUMA=spumaD
+[2026-12-02T00:28:31Z] env BFX=/root/s/libspumaBoundFix_spdpD.so
+[2026-12-02T00:28:31Z] B_mps_k4_richardson_bin skipped, 1570s left, needs 1800
+[2026-12-02T00:28:31Z] PLAN-END

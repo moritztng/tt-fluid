@@ -1,0 +1,1022 @@
+[
+  {
+    "cell": {
+      "tag": "DEV_brae_ef66_k1_it100",
+      "wall": "116.88",
+      "per_case": "116.88",
+      "cases_h": "30.80",
+      "ok": "1/1",
+      "nan": "0",
+      "cold": "1",
+      "gpus": "1",
+      "its": "100",
+      "loop": "40",
+      "p_gpu_mean": "167.6W",
+      "p_gpu_busy": "388.6W",
+      "p_box_mean": "167.6W",
+      "p_box_busy": "388.6W",
+      "util": "33.3%",
+      "umem": "21.0%",
+      "sm_med": "2610MHz",
+      "gpu_mem_max": "26620MiB",
+      "host_rss_max": "9973MiB"
+    },
+    "grade": "screen",
+    "cd_cases": [],
+    "residuals_c0": {
+      "100": {
+        "Ux": {
+          "init": 0.00082921,
+          "final": 5.91299e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0265969,
+          "final": 0.0018413,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0177818,
+          "final": 0.0011559,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.010022,
+          "final": 8.67852e-05,
+          "iters": 12
+        },
+        "omega": {
+          "init": 8.26606e-05,
+          "final": 1.83017e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00217372,
+          "final": 4.95543e-05,
+          "iters": 1
+        }
+      }
+    }
+  },
+  {
+    "cell": {
+      "tag": "DEV_brae_latest_k1_it100",
+      "wall": "114.91",
+      "per_case": "114.91",
+      "cases_h": "31.33",
+      "ok": "1/1",
+      "nan": "0",
+      "cold": "1",
+      "gpus": "1",
+      "its": "100",
+      "loop": "39",
+      "p_gpu_mean": "174.8W",
+      "p_gpu_busy": "381.5W",
+      "p_box_mean": "174.8W",
+      "p_box_busy": "381.5W",
+      "util": "34.1%",
+      "umem": "20.6%",
+      "sm_med": "2610MHz",
+      "gpu_mem_max": "26810MiB",
+      "host_rss_max": "8750MiB"
+    },
+    "grade": "screen",
+    "cd_cases": [],
+    "residuals_c0": {
+      "100": {
+        "Ux": {
+          "init": 0.00082921,
+          "final": 5.91299e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0265969,
+          "final": 0.0018413,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0177818,
+          "final": 0.0011559,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.010022,
+          "final": 8.67852e-05,
+          "iters": 12
+        },
+        "omega": {
+          "init": 8.26606e-05,
+          "final": 1.83017e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00217372,
+          "final": 4.95543e-05,
+          "iters": 1
+        }
+      }
+    }
+  },
+  {
+    "cell": {
+      "tag": "DEV_brae_latest_gs_k1_it100",
+      "wall": "122.71",
+      "per_case": "122.71",
+      "cases_h": "29.34",
+      "ok": "1/1",
+      "nan": "0",
+      "cold": "1",
+      "gpus": "1",
+      "its": "100",
+      "loop": "47",
+      "p_gpu_mean": "188.3W",
+      "p_gpu_busy": "396.9W",
+      "p_box_mean": "188.3W",
+      "p_box_busy": "396.9W",
+      "util": "37.1%",
+      "umem": "23.8%",
+      "sm_med": "2610MHz",
+      "gpu_mem_max": "27982MiB",
+      "host_rss_max": "10244MiB"
+    },
+    "grade": "screen",
+    "cd_cases": [],
+    "residuals_c0": {
+      "100": {
+        "Ux": {
+          "init": 0.000835096,
+          "final": 5.96854e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0266601,
+          "final": 0.00187781,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0178442,
+          "final": 0.00115928,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.010077,
+          "final": 8.41328e-05,
+          "iters": 10
+        },
+        "omega": {
+          "init": 8.19918e-05,
+          "final": 1.95343e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00220239,
+          "final": 5.01473e-05,
+          "iters": 1
+        }
+      }
+    }
+  },
+  {
+    "cell": {
+      "tag": "DEV_brae_latest_tsgs_k1_it100",
+      "wall": "120.24",
+      "per_case": "120.24",
+      "cases_h": "29.94",
+      "ok": "1/1",
+      "nan": "0",
+      "cold": "1",
+      "gpus": "1",
+      "its": "100",
+      "loop": "44",
+      "p_gpu_mean": "196.3W",
+      "p_gpu_busy": "422.1W",
+      "p_box_mean": "196.3W",
+      "p_box_busy": "422.1W",
+      "util": "36.7%",
+      "umem": "23.7%",
+      "sm_med": "2610MHz",
+      "gpu_mem_max": "25338MiB",
+      "host_rss_max": "10068MiB"
+    },
+    "grade": "screen",
+    "cd_cases": [],
+    "residuals_c0": {
+      "100": {
+        "Ux": {
+          "init": 0.000834272,
+          "final": 5.91581e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0264248,
+          "final": 0.0018272,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0178678,
+          "final": 0.00115373,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.0101532,
+          "final": 8.10838e-05,
+          "iters": 10
+        },
+        "omega": {
+          "init": 8.37201e-05,
+          "final": 1.82163e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00219598,
+          "final": 4.99211e-05,
+          "iters": 1
+        }
+      }
+    }
+  },
+  {
+    "cell": {
+      "tag": "DEV_brae_latest_sa_k1_it100",
+      "wall": "331.67",
+      "per_case": "331.67",
+      "cases_h": "10.85",
+      "ok": "1/1",
+      "nan": "0",
+      "cold": "1",
+      "gpus": "1",
+      "its": "100",
+      "loop": "43",
+      "p_gpu_mean": "97.7W",
+      "p_gpu_busy": "304.3W",
+      "p_box_mean": "97.7W",
+      "p_box_busy": "304.3W",
+      "util": "15.9%",
+      "umem": "8.1%",
+      "sm_med": "2610MHz",
+      "gpu_mem_max": "82968MiB",
+      "host_rss_max": "49397MiB"
+    },
+    "grade": "screen",
+    "cd_cases": [],
+    "residuals_c0": {
+      "100": {
+        "Ux": {
+          "init": 0.000827662,
+          "final": 5.87047e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0266571,
+          "final": 0.00187435,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0171761,
+          "final": 0.00110158,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.0100571,
+          "final": 5.95508e-05,
+          "iters": 7
+        },
+        "omega": {
+          "init": 8.27741e-05,
+          "final": 1.84051e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00210942,
+          "final": 4.76027e-05,
+          "iters": 1
+        }
+      }
+    }
+  },
+  {
+    "cell": {
+      "tag": "DEV_brae_latest_gsdev_k1_it100",
+      "wall": "114.53",
+      "per_case": "114.53",
+      "cases_h": "31.43",
+      "ok": "1/1",
+      "nan": "0",
+      "cold": "1",
+      "gpus": "1",
+      "its": "100",
+      "loop": "39",
+      "p_gpu_mean": "176.1W",
+      "p_gpu_busy": "399.7W",
+      "p_box_mean": "176.1W",
+      "p_box_busy": "399.7W",
+      "util": "33.7%",
+      "umem": "20.3%",
+      "sm_med": "2610MHz",
+      "gpu_mem_max": "26810MiB",
+      "host_rss_max": "8989MiB"
+    },
+    "grade": "screen",
+    "cd_cases": [],
+    "residuals_c0": {
+      "100": {
+        "Ux": {
+          "init": 0.00082921,
+          "final": 5.91299e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0265969,
+          "final": 0.0018413,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0177818,
+          "final": 0.0011559,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.010022,
+          "final": 8.67852e-05,
+          "iters": 12
+        },
+        "omega": {
+          "init": 8.26606e-05,
+          "final": 1.83017e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00217372,
+          "final": 4.95543e-05,
+          "iters": 1
+        }
+      }
+    }
+  },
+  {
+    "cell": {
+      "tag": "DEV_brae_k1_cold",
+      "wall": "376.83",
+      "per_case": "376.83",
+      "cases_h": "9.55",
+      "ok": "1/1",
+      "nan": "0",
+      "cold": "1",
+      "gpus": "1",
+      "its": "800",
+      "loop": "300",
+      "p_gpu_mean": "341.5W",
+      "p_gpu_busy": "410.2W",
+      "p_box_mean": "341.5W",
+      "p_box_busy": "410.2W",
+      "util": "80.0%",
+      "umem": "50.1%",
+      "sm_med": "2812MHz",
+      "gpu_mem_max": "26810MiB",
+      "host_rss_max": "10065MiB"
+    },
+    "grade": "PASS",
+    "cd_cases": [
+      {
+        "case": "DEV_brae_k1_cold_c0",
+        "Cd_diff": -10.97750130245878,
+        "Cl_diff": -1.6858269801632575,
+        "grade": "PASS"
+      }
+    ],
+    "residuals_c0": {
+      "100": {
+        "Ux": {
+          "init": 0.00082921,
+          "final": 5.91299e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0265969,
+          "final": 0.0018413,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0177818,
+          "final": 0.0011559,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.010022,
+          "final": 8.67852e-05,
+          "iters": 12
+        },
+        "omega": {
+          "init": 8.26606e-05,
+          "final": 1.83017e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00217372,
+          "final": 4.95543e-05,
+          "iters": 1
+        }
+      },
+      "200": {
+        "Ux": {
+          "init": 0.000844329,
+          "final": 6.73872e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0250206,
+          "final": 0.00175805,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.016142,
+          "final": 0.00107094,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.00778976,
+          "final": 7.44937e-05,
+          "iters": 12
+        },
+        "omega": {
+          "init": 6.35943e-05,
+          "final": 1.47439e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00164975,
+          "final": 3.62719e-05,
+          "iters": 1
+        }
+      },
+      "400": {
+        "Ux": {
+          "init": 0.0008585,
+          "final": 5.92035e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0243206,
+          "final": 0.00184284,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0188573,
+          "final": 0.00128727,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.00831094,
+          "final": 7.0058e-05,
+          "iters": 13
+        },
+        "omega": {
+          "init": 6.30168e-05,
+          "final": 1.4456e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00177533,
+          "final": 4.00775e-05,
+          "iters": 1
+        }
+      },
+      "800": {
+        "Ux": {
+          "init": 0.000979602,
+          "final": 7.06927e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0272616,
+          "final": 0.00210813,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.02027,
+          "final": 0.00145344,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.00911,
+          "final": 8.51248e-05,
+          "iters": 13
+        },
+        "omega": {
+          "init": 7.21999e-05,
+          "final": 1.60462e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00189793,
+          "final": 4.39559e-05,
+          "iters": 1
+        }
+      }
+    }
+  },
+  {
+    "cell": {
+      "tag": "DEV_brae_k1_warm",
+      "wall": "374.65",
+      "per_case": "374.65",
+      "cases_h": "9.61",
+      "ok": "1/1",
+      "nan": "0",
+      "cold": "0",
+      "gpus": "1",
+      "its": "800",
+      "loop": "300",
+      "p_gpu_mean": "342.8W",
+      "p_gpu_busy": "412.1W",
+      "p_box_mean": "342.8W",
+      "p_box_busy": "412.1W",
+      "util": "79.9%",
+      "umem": "49.6%",
+      "sm_med": "2812MHz",
+      "gpu_mem_max": "26810MiB",
+      "host_rss_max": "9049MiB"
+    },
+    "grade": "PASS",
+    "cd_cases": [
+      {
+        "case": "DEV_brae_k1_warm_c0",
+        "Cd_diff": -10.97750130245878,
+        "Cl_diff": -1.6858269801632575,
+        "grade": "PASS"
+      }
+    ],
+    "residuals_c0": {
+      "100": {
+        "Ux": {
+          "init": 0.00082921,
+          "final": 5.91299e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0265969,
+          "final": 0.0018413,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0177818,
+          "final": 0.0011559,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.010022,
+          "final": 8.67852e-05,
+          "iters": 12
+        },
+        "omega": {
+          "init": 8.26606e-05,
+          "final": 1.83017e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00217372,
+          "final": 4.95543e-05,
+          "iters": 1
+        }
+      },
+      "200": {
+        "Ux": {
+          "init": 0.000844329,
+          "final": 6.73872e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0250206,
+          "final": 0.00175805,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.016142,
+          "final": 0.00107094,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.00778976,
+          "final": 7.44937e-05,
+          "iters": 12
+        },
+        "omega": {
+          "init": 6.35943e-05,
+          "final": 1.47439e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00164975,
+          "final": 3.62719e-05,
+          "iters": 1
+        }
+      },
+      "400": {
+        "Ux": {
+          "init": 0.0008585,
+          "final": 5.92035e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0243206,
+          "final": 0.00184284,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0188573,
+          "final": 0.00128727,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.00831094,
+          "final": 7.0058e-05,
+          "iters": 13
+        },
+        "omega": {
+          "init": 6.30168e-05,
+          "final": 1.4456e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00177533,
+          "final": 4.00775e-05,
+          "iters": 1
+        }
+      },
+      "800": {
+        "Ux": {
+          "init": 0.000979602,
+          "final": 7.06927e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0272616,
+          "final": 0.00210813,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.02027,
+          "final": 0.00145344,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.00911,
+          "final": 8.51248e-05,
+          "iters": 13
+        },
+        "omega": {
+          "init": 7.21999e-05,
+          "final": 1.60462e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00189793,
+          "final": 4.39559e-05,
+          "iters": 1
+        }
+      }
+    }
+  },
+  {
+    "cell": {
+      "tag": "DEV_brae_mps_k2_cold",
+      "wall": "600.12",
+      "per_case": "300.06",
+      "cases_h": "12.00",
+      "ok": "2/2",
+      "nan": "0",
+      "cold": "1",
+      "gpus": "1",
+      "its": "800,800",
+      "loop": "520,520",
+      "p_gpu_mean": "414.6W",
+      "p_gpu_busy": "467.5W",
+      "p_box_mean": "414.6W",
+      "p_box_busy": "467.5W",
+      "util": "86.7%",
+      "umem": "64.5%",
+      "sm_med": "2812MHz",
+      "gpu_mem_max": "53658MiB",
+      "host_rss_max": "19356MiB"
+    },
+    "grade": "PASS",
+    "cd_cases": [
+      {
+        "case": "DEV_brae_mps_k2_cold_c0",
+        "Cd_diff": -10.97750130245878,
+        "Cl_diff": -1.6858269801632575,
+        "grade": "PASS"
+      },
+      {
+        "case": "DEV_brae_mps_k2_cold_c1",
+        "Cd_diff": -10.97750130245878,
+        "Cl_diff": -1.6858269801632575,
+        "grade": "PASS"
+      }
+    ],
+    "residuals_c0": {
+      "100": {
+        "Ux": {
+          "init": 0.00082921,
+          "final": 5.91299e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0265969,
+          "final": 0.0018413,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0177818,
+          "final": 0.0011559,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.010022,
+          "final": 8.67852e-05,
+          "iters": 12
+        },
+        "omega": {
+          "init": 8.26606e-05,
+          "final": 1.83017e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00217372,
+          "final": 4.95543e-05,
+          "iters": 1
+        }
+      },
+      "200": {
+        "Ux": {
+          "init": 0.000844329,
+          "final": 6.73872e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0250206,
+          "final": 0.00175805,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.016142,
+          "final": 0.00107094,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.00778976,
+          "final": 7.44937e-05,
+          "iters": 12
+        },
+        "omega": {
+          "init": 6.35943e-05,
+          "final": 1.47439e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00164975,
+          "final": 3.62719e-05,
+          "iters": 1
+        }
+      },
+      "400": {
+        "Ux": {
+          "init": 0.0008585,
+          "final": 5.92035e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0243206,
+          "final": 0.00184284,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0188573,
+          "final": 0.00128727,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.00831094,
+          "final": 7.0058e-05,
+          "iters": 13
+        },
+        "omega": {
+          "init": 6.30168e-05,
+          "final": 1.4456e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00177533,
+          "final": 4.00775e-05,
+          "iters": 1
+        }
+      },
+      "800": {
+        "Ux": {
+          "init": 0.000979602,
+          "final": 7.06927e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0272616,
+          "final": 0.00210813,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.02027,
+          "final": 0.00145344,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.00911,
+          "final": 8.51248e-05,
+          "iters": 13
+        },
+        "omega": {
+          "init": 7.21999e-05,
+          "final": 1.60462e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00189793,
+          "final": 4.39559e-05,
+          "iters": 1
+        }
+      }
+    }
+  },
+  {
+    "cell": {
+      "tag": "DEV_brae_mps_k3_cold",
+      "wall": "835.50",
+      "per_case": "278.50",
+      "cases_h": "12.93",
+      "ok": "3/3",
+      "nan": "0",
+      "cold": "1",
+      "gpus": "1",
+      "its": "800,800,800",
+      "loop": "752,752,752",
+      "p_gpu_mean": "446.2W",
+      "p_gpu_busy": "487.6W",
+      "p_box_mean": "446.2W",
+      "p_box_busy": "487.6W",
+      "util": "90.0%",
+      "umem": "71.7%",
+      "sm_med": "2812MHz",
+      "gpu_mem_max": "80457MiB",
+      "host_rss_max": "28712MiB"
+    },
+    "grade": "PASS",
+    "cd_cases": [
+      {
+        "case": "DEV_brae_mps_k3_cold_c0",
+        "Cd_diff": -10.97750130245878,
+        "Cl_diff": -1.6858269801632575,
+        "grade": "PASS"
+      },
+      {
+        "case": "DEV_brae_mps_k3_cold_c1",
+        "Cd_diff": -10.97750130245878,
+        "Cl_diff": -1.6858269801632575,
+        "grade": "PASS"
+      },
+      {
+        "case": "DEV_brae_mps_k3_cold_c2",
+        "Cd_diff": -10.97750130245878,
+        "Cl_diff": -1.6858269801632575,
+        "grade": "PASS"
+      }
+    ],
+    "residuals_c0": {
+      "100": {
+        "Ux": {
+          "init": 0.00082921,
+          "final": 5.91299e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0265969,
+          "final": 0.0018413,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0177818,
+          "final": 0.0011559,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.010022,
+          "final": 8.67852e-05,
+          "iters": 12
+        },
+        "omega": {
+          "init": 8.26606e-05,
+          "final": 1.83017e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00217372,
+          "final": 4.95543e-05,
+          "iters": 1
+        }
+      },
+      "200": {
+        "Ux": {
+          "init": 0.000844329,
+          "final": 6.73872e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0250206,
+          "final": 0.00175805,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.016142,
+          "final": 0.00107094,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.00778976,
+          "final": 7.44937e-05,
+          "iters": 12
+        },
+        "omega": {
+          "init": 6.35943e-05,
+          "final": 1.47439e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00164975,
+          "final": 3.62719e-05,
+          "iters": 1
+        }
+      },
+      "400": {
+        "Ux": {
+          "init": 0.0008585,
+          "final": 5.92035e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0243206,
+          "final": 0.00184284,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0188573,
+          "final": 0.00128727,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.00831094,
+          "final": 7.0058e-05,
+          "iters": 13
+        },
+        "omega": {
+          "init": 6.30168e-05,
+          "final": 1.4456e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00177533,
+          "final": 4.00775e-05,
+          "iters": 1
+        }
+      },
+      "800": {
+        "Ux": {
+          "init": 0.000979602,
+          "final": 7.06927e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0272616,
+          "final": 0.00210813,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.02027,
+          "final": 0.00145344,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.00911,
+          "final": 8.51248e-05,
+          "iters": 13
+        },
+        "omega": {
+          "init": 7.21999e-05,
+          "final": 1.60462e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00189793,
+          "final": 4.39559e-05,
+          "iters": 1
+        }
+      }
+    }
+  }
+]

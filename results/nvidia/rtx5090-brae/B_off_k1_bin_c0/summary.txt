@@ -1,0 +1,1 @@
+/root/s/B_off_k1_bin_c0 iters=800 wall=342.2s first_it=2.0s s/iter median=0.3300 mean=0.3294 min=0.3100 max=0.3500
