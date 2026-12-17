@@ -8,6 +8,7 @@ WORK=""
 REF="cef873972b77324067e305bb3fed89b8e9cde4d7"
 ARCH="80;90;100;120"
 JOBS="$(nproc)"
+[ "$JOBS" -gt 16 ] && JOBS=16
 OUT=""
 
 while [ $# -gt 0 ]; do
