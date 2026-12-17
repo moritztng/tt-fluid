@@ -109,7 +109,9 @@ same precision mode, every case passing the drag check. The server is priced as 
 AGPL-3.0). `bench/gpu/build_brae.sh` builds it unmodified from upstream `main` (`cef8739`, 2026-12-10; the last tag,
 v0.4.1, is from October) and every run uses its defaults: the pressure solve is an FP64 conjugate gradient on the
 GPU with an FP32 multigrid preconditioner (`BRAE_AMG_FP32`, on by default). The H100 column below ran the earlier
-`ef66d0f`, which ran 1.7 % slower than `cef8739` over 100 iterations on one RTX PRO 6000.
+`ef66d0f`, which ran 1.7 % slower than `cef8739` over 100 iterations on one RTX PRO 6000. NVIDIA's other route, PETSc4FOAM
+with AmgX, built and started on an RTX PRO 6000 but stopped after its first iteration on this case; the cause was not
+captured, so it has no time here (`results/nvidia/rtx-pro-6000-dev/amgx/`).
 
 The `brae` k=3 column (`results/nvidia/h100-brae/`) is the fastest open GPU path measured on this case: three cases fill
 79.1 GiB of an H100's 80 GiB (`k=4` OOMs) in 559.7 s at 1980 MHz ($0.0695/case, `Cd +3.2 counts` PASS), with a three-run
