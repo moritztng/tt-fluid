@@ -235,10 +235,10 @@ with runs whose image digests are equal, as these are. Changes that leave the fi
 (the later assembly and kernel changes were accepted on that test) carry this grade.
 
 `--usolve jacobi3 --tsolve jacobi` replaces the Krylov solves of U, k and omega with Jacobi sweeps and changes the
-trajectory again. The Galaxy batch behind the cost table (`glx7c`) ran it: sixteen cases, the same eight starts
+trajectory again. An earlier Galaxy batch (`glx7c`, no longer in the cost table) ran it: sixteen cases, the same eight starts
 twice, each start ending in the same final state on both of its chip pairs. One history per start is in the
 repository (`glx7c_*.hist.json`), and the eight pool to -4.2 +- 4.7 counts against the 12.5 bar. The two later batches
-in the cost table (`lock3`, `lock5`) ended every case in the same final state as `glx7c` (the `.sha` files), so they
+(`lock3`, `lock5`) ended every case in the same final state as `glx7c` (the `.sha` files), so they
 carry this grade. So do the two QuietBox 2 runs of the cost table: `qb2a_H1_A.hist.json` and `qb2a_H2_A.hist.json`
 are byte-equal to `glx7c_0-1.hist.json` and `glx7c_20-21.hist.json`, the Galaxy's runs from the same two starts
 (`cmp` shows it). Alone the two read +3.7 and -4.3 counts.

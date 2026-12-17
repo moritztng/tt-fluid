@@ -11,6 +11,8 @@
 #                     (--tts-mpi-reps, default REPS) plus the 1-GPU brae single case, cold + warm, n=--tts-1gpu-reps
 #                     cases run at once on separate GPUs (or one after another when the box has fewer GPUs than reps).
 #                 --tts-first 1 runs (b) before (a), so a deadline cuts throughput rather than time to solution.
+#   --mode ab     Same-box build A/B: brae at /opt/brae_ef66d0f (A) vs /opt/brae (B, cef8739), k cases/GPU under MPS,
+#                 cold, ABBA order repeated --reps/2 times (n=REPS per build), so drift and warm-up hit both builds alike.
 #
 # Usage:
 #   run_server.sh --mode dev|timed --gpus 0[,1,...] --work /root/s [--iters 800] [--reps 3] [--k 3] [--write 1]
@@ -68,7 +70,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[ -n "$MODE" ] || { echo "need --mode dev|timed" >&2; exit 2; }
+[ -n "$MODE" ] || { echo "need --mode dev|timed|ab" >&2; exit 2; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # brae runtimes packed before build_brae.sh excluded it carry the build box's libcuda.so.1; it shadows the host driver and
 # every MPS client fails (cudaErrorSystemDriverMismatch) or hangs at start-up. The host library is the only right one.
@@ -435,6 +437,17 @@ elif [ "$MODE" = "timed" ]; then
   fi
 
   if [ "$TTS_FIRST" = 1 ]; then tts_cells; tput_cells; else tput_cells; tts_cells; fi
+elif [ "$MODE" = "ab" ]; then
+  [ -x /opt/brae_ef66d0f/bin/brae ] && [ -x /opt/brae/bin/brae ] || { stamp "PLAN-FAILED: need /opt/brae_ef66d0f and /opt/brae"; exit 3; }
+  for d in /opt/brae_ef66d0f /opt/brae; do echo "$d $(cat "$d/SHA" 2>/dev/null || echo no-SHA) $(md5sum "$d/bin/brae" | cut -c1-12)"; done | tee -a "$WORK/provenance.txt"
+  n=1
+  for r in $(seq 1 $(( (REPS + 1) / 2 ))); do
+    for b in ef66d0f cef8739 cef8739 ef66d0f; do
+      d=/opt/brae; [ "$b" = ef66d0f ] && d=/opt/brae_ef66d0f
+      run_cell "AB${n}_${b}_mps_k${PACK_K}_cold" brae mps "$PACK_K" "$ITERS" 1 "" "$WORK/mbs_np1_bin" "$d" ""
+      n=$((n + 1))
+    done
+  done
 else
   echo "bad --mode $MODE" >&2
   exit 2
