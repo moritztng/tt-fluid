@@ -481,3 +481,15 @@ def test_amg_global_emu_check(part):
     r = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=180)
     assert r.returncode == 0, f"run_mesh --emuonly --emu-check failed:\n{r.stdout}\n{r.stderr}"
     assert "all agree" in r.stdout or "emu" in r.stdout.lower()
+
+
+def test_cfd_gw_multi_uses_4k_pipelined_send():
+    """CFD_GW_MULTI gateway send must match single-plan 4096-B packet size and 8-header non-blocking pipelining."""
+    brisc = (ROOT / "ttfluid" / "device" / "kernels" / "vm_brisc.cpp").read_text()
+    i0 = brisc.index("#ifdef CFD_GW_MULTI\n                if (gw)")
+    i1 = brisc.index("#else\n                if (gw && gP && hp0[s])", i0)
+    multi_blk = brisc[i0:i1]
+    assert "gconn.buffer_size_bytes >= 4096u + HDR ? 4096u : MAXPAY" in multi_blk
+    assert "pkt(pi & 7u)" in multi_blk
+    assert "send_payload_flush_non_blocking_from_address" in multi_blk
+    assert "send_payload_flush_blocking_from_address" not in multi_blk

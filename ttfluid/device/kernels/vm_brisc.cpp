@@ -1130,6 +1130,8 @@ void kernel_main() {
                         MESH_ACC(51, th1);
                         if (!WAIT_GE(&S[(E0 + 1024 + 16 * s) / 4], k, 32)) { run = false; break; }
                         MESH_ACC(52, th1);
+                        const uint32_t maxpay = gconn.buffer_size_bytes >= 4096u + HDR ? 4096u : MAXPAY;
+                        uint32_t pi = 0;
                         const uint32_t nrcv_ = T[tab_gw + gpo + 2];
                         uint32_t q = tab_gw + gpo + 3;
                         for (uint32_t r = 0; r < nrcv_ && run; ++r, q += 5) {
@@ -1137,9 +1139,11 @@ void kernel_main() {
                             const uint32_t w0 = hoff[s] + lo;
                             uint32_t src = shadow + (nh0 % CFD_NSH * SHS + sq) * 4, dst = halo + w0 * 4, left = n * 4;
                             while (left) {
-                                const uint32_t b = left > MAXPAY ? MAXPAY : left;
+                                if (pi >= 8u && (pi & 7u) == 0u) noc_async_writes_flushed(get_fabric_worker_noc());
+                                const uint32_t b = left > maxpay ? maxpay : left;
                                 left -= b;
-                                auto* ph = pkt(0);
+                                auto* ph = pkt(pi & 7u);
+                                ++pi;
                                 fabric_set_unicast_route<false>((LowLatencyPacketHeader*)ph, 1);
                                 const uint64_t na = get_noc_addr(rxy & 0xffff, rxy >> 16, dst);
                                 if (left)
@@ -1149,13 +1153,13 @@ void kernel_main() {
                                         na, get_noc_addr(rxy & 0xffff, rxy >> 16, sync + 16 * s), cnt, true}, b);
                                 if (!slot(gconn, 45)) { run = false; break; }
                                 gconn.send_payload_without_header_non_blocking_from_address(src, b);
-                                gconn.send_payload_flush_blocking_from_address((uint32_t)ph, HDR);
+                                gconn.send_payload_flush_non_blocking_from_address((uint32_t)ph, HDR);
                                 src += b;
                                 dst += b;
                             }
                         }
                         if (!run) break;
-                        noc_async_writes_flushed();
+                        noc_async_writes_flushed(get_fabric_worker_noc());
                     }
                     uint32_t mq = tab_gw + T[tab_gw + 2];
                     for (uint32_t r = 0, nm = T[mq++]; r < nm; ++r, mq += 2) {
