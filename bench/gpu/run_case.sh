@@ -142,7 +142,7 @@ ${PRE:+export LD_PRELOAD="$PRE"}
 exec $APP -parallel $NOFO $POOLOPT
 EOF
     chmod +x _rank_exec.sh
-    CMD=(mpirun -np "$NP" --allow-run-as-root --bind-to none -x PATH -x LD_LIBRARY_PATH ./_rank_exec.sh)
+    CMD=(mpirun -np "$NP" --allow-run-as-root --oversubscribe --bind-to none -x PATH -x LD_LIBRARY_PATH ./_rank_exec.sh)
     if [ "$TMO" -gt 0 ]; then
       timeout -s TERM "$TMO" "${CMD[@]}" > log.simpleFoam 2>&1 &
     else
@@ -213,7 +213,7 @@ set -e
 t1=$(date +%s.%N)
 cleanup
 
-awk '/^Time = /{t=$3} /^ExecutionTime/{print t"\t"$3"\t"$8}' log.simpleFoam > iters.tsv 2>/dev/null || true
+awk '/^Time = /{t=$3} /^ExecutionTime/{ct=0; for(i=1;i<NF;i++) if($i=="ClockTime" && $(i+1)=="=") ct=$(i+2); print t"\t"$3"\t"ct}' log.simpleFoam > iters.tsv 2>/dev/null || true
 
 python3 - "$CASE_DIR" "$SOLVER" "$t0" "$t1" "$rc" "$ITERS" "$COLD" <<'PY' | tee summary.txt
 import re, statistics as st, sys
