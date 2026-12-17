@@ -1,0 +1,58 @@
+-- Install configuration: "Release"
+-- Installing: /opt/amgx/lib/configs/AGGREGATION_DILU.json
+-- Installing: /opt/amgx/lib/configs/AGGREGATION_GS.json
+-- Installing: /opt/amgx/lib/configs/AGGREGATION_JACOBI.json
+-- Installing: /opt/amgx/lib/configs/AGGREGATION_MULTI_PAIRWISE.json
+-- Installing: /opt/amgx/lib/configs/CG_DILU.json
+-- Installing: /opt/amgx/lib/configs/CLASSICAL_CG_CYCLE.json
+-- Installing: /opt/amgx/lib/configs/CLASSICAL_CGF_CYCLE.json
+-- Installing: /opt/amgx/lib/configs/CLASSICAL_F_CYCLE.json
+-- Installing: /opt/amgx/lib/configs/CLASSICAL_V_CYCLE.json
+-- Installing: /opt/amgx/lib/configs/CLASSICAL_W_CYCLE.json
+-- Installing: /opt/amgx/lib/configs/FGMRES_AGGREGATION_DILU.json
+-- Installing: /opt/amgx/lib/configs/FGMRES_AGGREGATION_JACOBI.json
+-- Installing: /opt/amgx/lib/configs/FGMRES_CLASSICAL_AGGRESSIVE_HMIS.json
+-- Installing: /opt/amgx/lib/configs/FGMRES_CLASSICAL_AGGRESSIVE_PMIS.json
+-- Installing: /opt/amgx/lib/configs/FGMRES_NOPREC.json
+-- Installing: /opt/amgx/lib/configs/GMRES_AMG_D2.json
+-- Installing: /opt/amgx/lib/configs/IDR_DILU.json
+-- Installing: /opt/amgx/lib/configs/IDRMSYNC_DILU.json
+-- Installing: /opt/amgx/lib/configs/PBICGSTAB_AGGREGATION_W_JACOBI.json
+-- Installing: /opt/amgx/lib/configs/PBICGSTAB_CLASSICAL_JACOBI.json
+-- Installing: /opt/amgx/lib/configs/PBICGSTAB_NOPREC.json
+-- Installing: /opt/amgx/lib/configs/PCG_AGGREGATION_JACOBI.json
+-- Installing: /opt/amgx/lib/configs/PCG_CLASSICAL_F_JACOBI.json
+-- Installing: /opt/amgx/lib/configs/PCG_CLASSICAL_V_JACOBI.json
+-- Installing: /opt/amgx/lib/configs/PCG_CLASSICAL_W_JACOBI.json
+-- Installing: /opt/amgx/lib/configs/PCG_DILU.json
+-- Installing: /opt/amgx/lib/configs/PCG_NOPREC.json
+-- Installing: /opt/amgx/lib/configs/PCGF_CLASSICAL_F_JACOBI.json
+-- Installing: /opt/amgx/lib/configs/PCGF_CLASSICAL_V_JACOBI.json
+-- Installing: /opt/amgx/lib/configs/PCGF_CLASSICAL_W_JACOBI.json
+-- Installing: /opt/amgx/lib/configs/eigen_configs/ARNOLDI
+-- Installing: /opt/amgx/lib/configs/eigen_configs/INVERSE_FGMRES
+-- Installing: /opt/amgx/lib/configs/eigen_configs/JACOBI_DAVIDSON
+-- Installing: /opt/amgx/lib/configs/eigen_configs/LANCZOS
+-- Installing: /opt/amgx/lib/configs/eigen_configs/LOBPCG
+-- Installing: /opt/amgx/lib/configs/eigen_configs/PAGERANK
+-- Installing: /opt/amgx/lib/configs/eigen_configs/POWER_ITERATION
+-- Installing: /opt/amgx/lib/configs/eigen_configs/SUBSPACE_ITERATION
+-- Installing: /opt/amgx/include/amgx_config.h
+-- Installing: /opt/amgx/include/amgx_c.h
+-- Installing: /opt/amgx/lib/libamgx.a
+-- Installing: /opt/amgx/lib/libamgxsh.so
+-- Set non-toolchain portion of runtime path of "/opt/amgx/lib/libamgxsh.so" to "/opt/amgx/lib:/usr/lib/x86_64-linux-gnu/openmpi/lib"
+-- Installing: /opt/amgx/lib/examples/amgx_capi
+-- Set non-toolchain portion of runtime path of "/opt/amgx/lib/examples/amgx_capi" to "/opt/amgx/lib:/usr/local/cuda-13.1/targets/x86_64-linux/lib:/usr/lib/x86_64-linux-gnu/openmpi/lib"
+-- Installing: /opt/amgx/lib/examples/amgx_mpi_capi
+-- Set non-toolchain portion of runtime path of "/opt/amgx/lib/examples/amgx_mpi_capi" to "/opt/amgx/lib:/usr/lib/x86_64-linux-gnu/openmpi/lib:/usr/local/cuda-13.1/targets/x86_64-linux/lib"
+-- Installing: /opt/amgx/lib/examples/amgx_mpi_capi_agg
+-- Set non-toolchain portion of runtime path of "/opt/amgx/lib/examples/amgx_mpi_capi_agg" to "/opt/amgx/lib:/usr/lib/x86_64-linux-gnu/openmpi/lib:/usr/local/cuda-13.1/targets/x86_64-linux/lib"
+-- Installing: /opt/amgx/lib/examples/amgx_mpi_capi_cla
+-- Set non-toolchain portion of runtime path of "/opt/amgx/lib/examples/amgx_mpi_capi_cla" to "/opt/amgx/lib:/usr/lib/x86_64-linux-gnu/openmpi/lib:/usr/local/cuda-13.1/targets/x86_64-linux/lib"
+-- Installing: /opt/amgx/lib/examples/amgx_mpi_poisson7
+-- Set non-toolchain portion of runtime path of "/opt/amgx/lib/examples/amgx_mpi_poisson7" to "/opt/amgx/lib:/usr/lib/x86_64-linux-gnu/openmpi/lib:/usr/local/cuda-13.1/targets/x86_64-linux/lib"
+-- Installing: /opt/amgx/lib/eigen_examples/eigensolver_mpi
+-- Set non-toolchain portion of runtime path of "/opt/amgx/lib/eigen_examples/eigensolver_mpi" to "/opt/amgx/lib:/usr/lib/x86_64-linux-gnu/openmpi/lib:/usr/local/cuda-13.1/targets/x86_64-linux/lib"
+-- Installing: /opt/amgx/lib/eigen_examples/eigensolver
+-- Set non-toolchain portion of runtime path of "/opt/amgx/lib/eigen_examples/eigensolver" to "/opt/amgx/lib:/usr/local/cuda-13.1/targets/x86_64-linux/lib:/usr/lib/x86_64-linux-gnu/openmpi/lib"

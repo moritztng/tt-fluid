@@ -1,0 +1,65 @@
+=============================================================================================
+                         Configuring PETSc to compile on your system
+=============================================================================================
+Compilers:
+  C Compiler:  /usr/bin/mpicc  -fPIC -Wall -Wwrite-strings -Wno-unknown-pragmas -Wno-lto-type-mismatch -Wno-stringop-overflow -fstack-protector -fvisibility=hidden -O3 
+    Version: gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+  CUDA Compiler:  /usr/local/cuda/bin/nvcc  -ccbin /usr/bin/mpicxx -std=c++17 -Xcompiler -fPIC -Xcompiler -fvisibility=hidden -O3 -gencode arch=compute_120,code=sm_120 
+    Version: Cuda compilation tools, release 13.1, V13.1.115
+  C++ Compiler:  /usr/bin/mpicxx  -Wall -Wwrite-strings -Wno-strict-aliasing -Wno-unknown-pragmas -Wno-psabi -Wno-lto-type-mismatch -fstack-protector -fvisibility=hidden -O3  -std=gnu++17 -fPIC 
+    Version: g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Linkers:
+  Shared linker:   /usr/bin/mpicc  -shared  -fPIC -Wall -Wwrite-strings -Wno-unknown-pragmas -Wno-lto-type-mismatch -Wno-stringop-overflow -fstack-protector -fvisibility=hidden -O3
+  Dynamic linker:   /usr/bin/mpicc  -shared  -fPIC -Wall -Wwrite-strings -Wno-unknown-pragmas -Wno-lto-type-mismatch -Wno-stringop-overflow -fstack-protector -fvisibility=hidden -O3
+  Libraries linked against:   -lquadmath 
+Intel instruction sets found on CPU:
+  AVX2
+  AVX512: avx512f avx512dq avx512ifma avx512cd avx512bw avx512vl avx512_bf16 avx512vbmi avx512_vbmi2 avx512_vnni avx512_bitalg avx512_vpopcntdq avx512_vp2intersect
+Python:
+  Executable: /usr/bin/python3
+BlasLapack:
+  Libraries:  -llapack -lblas
+  Unknown if this uses OpenMP (try export OMP_NUM_THREADS=<1-4> yourprogram -log_view) 
+  uses 4 byte integers
+MPI:
+  Version:    3
+  Includes:   -I/usr/include
+  mpiexec: /usr/bin/mpiexec
+  Implementation: openmpi
+  MPI C++ include paths: -I/usr/lib/x86_64-linux-gnu/openmpi/include -I/usr/lib/x86_64-linux-gnu/openmpi/include/openmpi 
+  MPI C++ libraries: -L/usr/lib/x86_64-linux-gnu/openmpi/lib  -lmpi 
+  OMPI_VERSION: 4.1.6
+CUDA:
+  Version:    13.1
+  Includes:   -I/usr/local/cuda-13.1/include
+  Libraries:  -Wl,-rpath,/usr/local/cuda-13.1/lib64 -L/usr/local/cuda-13.1/lib64 -L/usr/local/cuda-13.1/lib64/stubs -lcudart -lnvtx3interop -lcufft -lcublas -lcusparse -lcusolver -lcurand -lcuda
+  CUDA SM 120
+  CUDA underlying compiler: CUDA_CXX="/usr/bin"/mpicxx
+  CUDA underlying compiler flags: CUDA_CXXFLAGS=
+  CUDA underlying linker libraries: CUDA_CXXLIBS=
+pthread:
+CMake:
+  Version:    3.28.3
+  Executable: /usr/bin/cmake
+AMGX:
+  Version:    2.5.0
+  Includes:   -I/opt/amgx/include
+  Libraries:  -Wl,-rpath,/opt/amgx/lib -L/opt/amgx/lib -lamgx
+PETSc:
+  Language used to compile PETSc: C
+  Language used to compile PetscDevice: Cxx
+  PETSC_ARCH: arch-linux-c-opt
+  PETSC_DIR: /root/s/amgx_work/petsc
+  Prefix: /opt/petsc-amgx
+  Scalar type: real
+  Precision: double
+  Support for __float128
+  Integer size: 4 bytes
+  Single library: yes
+  Shared libraries: yes
+  Memory alignment from malloc(): 16 bytes
+  Using GNU make: /usr/bin/make
+xxx=======================================================================================xxx
+ Configure stage complete. Now build PETSc libraries with:
+   make PETSC_DIR=/root/s/amgx_work/petsc PETSC_ARCH=arch-linux-c-opt all
+xxx=======================================================================================xxx
