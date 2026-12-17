@@ -56,7 +56,7 @@ the Galaxy batch covers them.
 |---|---|
 | capex | $160,000 |
 | price source | Tenstorrent list price ("starting at"), tenstorrent.com/hardware/galaxy, 2026-10-16 |
-| wall kW | 10.00 (top of the rated 8-10 kW average, not measured) |
+| wall kW | 10.00 (top of the rated 8-10 kW range; the supplies read 8.38 kW, see below) |
 | $/h | 8.038 |
 | cases in the batch | 16 |
 | batch wall | 333.9 s (first launch to last exit, mean of three batches: 333.3, 333.6, 334.8 s) |
@@ -70,9 +70,9 @@ wall, device wall and final state of every case). All 48 cases finished. The bat
 0.4 % apart; the slowest process of a batch took 331.0 to 332.5 s and the device walls lie between 310.9 and 313.8 s
 in every batch. AICLK was sampled every 10 s on every chip during each batch and never read below 1343 MHz
 (`<batch>_*.aiclk`); host load peaked at 17.9, 17.5 and 30.9 on 64 cores. The power supplies read 8.38 kW on average
-(`<batch>_power.log`), so the 10 kW charged is above what the box drew; at 8.38 kW the ratio would be 2.08x. A fourth
+(`<batch>_power.log`), so the 10 kW charged is above what the box drew. The rated 10 kW is the conservative choice for the Galaxy; the NVIDIA rows are charged measured board power. A fourth
 batch, `lock4`, shared the host with another tenant's 64-thread job (load 77.7) and took 344.2 s with the same device
-walls; it is not in the mean, and with it the ratio is 1.98x. The H100 side of the ratio is one run. The sixteen
+walls; it is not in the mean, and with it the ratio over SPUMA k=8 is 1.98x. The H100 side of the ratio is one run. The sixteen
 cases of a batch are eight starts run twice (the potentialFoam start and seven with the velocity scaled by
 1 +- k x 1e-7). Each start ended in the same final state on both of its chip pairs and in all three batches, so the
 drag grade of `glx7c` holds for all of them. It is in
@@ -183,8 +183,8 @@ is `bench/cpu/bench.sh`, every run is a `CELL` line in `results/openfoam/<case>-
 
 ## A fair baseline
 
-The GPU side is [SPUMA](https://arxiv.org/abs/2512.22215), the CUDA port of OpenFOAM v2412, the strongest public GPU
-OpenFOAM we know of. The rules we held ourselves to:
+The GPU side is [SPUMA](https://arxiv.org/abs/2512.22215), the CUDA port of OpenFOAM v2412, and `brae`, which was the
+faster of the two on this case (see Packed GPUs above). The rules we held ourselves to:
 
 - **Fastest measured precision mode.** SPUMA ran both in fp64 (DP) and in OpenFOAM's mixed mode (SPDP: fp32 fields
   and matrices, fp64 sums in the linear solvers). SPDP was faster on both GPUs (H100 batch 771.5 s vs 831.6 s, B200
@@ -197,7 +197,7 @@ OpenFOAM we know of. The rules we held ourselves to:
   `bound()` stops firing and the SST model turns a negative omega into NaN. We fixed it
   (`bench/nvidia/boundfix/boundFix.C`, loaded with `LD_PRELOAD`) rather than report a failed GPU run.
 - **Cheapest documented price.** NVIDIA gets the lowest server listing we could document. Tenstorrent gets its own
-  store price, which a buyer would negotiate down, and its full power rating.
+  list price and its full power rating.
 - **Cases per GPU: packed until the GPU is full.** One case per GPU leaves an H100 half idle, so the comparison also
   prices 2, 4 and 8 cases per GPU under NVIDIA MPS ("Packed GPUs" above). The packed server, not the one-case row, is
   the baseline the QuietBox 2 has to beat.
@@ -216,8 +216,8 @@ Build and run scripts: `bench/nvidia/spuma_build.sh`, `spdp_build.sh`, `spuma_pa
 
 ## What the number is not
 
-- It is not a speed record. One H100 alone finishes a case in about 750 s, a pair of Blackhole chips in about 330 s
-  on the current program, and one p300c board took about 1300 s on the v0.1.0 one. Per dollar the QuietBox 2
+- It is not a speed record. One H100 alone finishes a case in 277 s under `brae` (151 s in the solver; about 770 s
+  under SPUMA), a pair of Blackhole chips in about 330 s on the current program, and one p300c board took about 1300 s on the v0.1.0 one. Per dollar the QuietBox 2
   and the Galaxy are both ahead of the GPU server, packed or not.
 - It is one case. HPC_motorbike Small is a realistic snappyHexMesh external-aerodynamics mesh, but other meshes and models will land
   elsewhere.

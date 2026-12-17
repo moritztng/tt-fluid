@@ -22,7 +22,7 @@ The emulator runs first (it is the slow part here: just under a second per itera
 line of the output is the result row, also appended to `ttfluid_runs.jsonl`. `rows` is the number of iterations run before residualControl stopped it.
 `vs_emu` compares the device with the emulator; it is small but not 0 (see [accuracy.md](accuracy.md)).
 
-On one p300 chip the device stopped at iteration 355 (2 chips: 400) and its fields lie within 0.4 % (U) and 0.8 % (p) of OpenFOAM v2412's converged solution ([accuracy.md](accuracy.md#2a-converged-pitzdaily-against-openfoam)).
+On one p300 chip the device stopped at iteration 394 (OpenFOAM v2412: 381). Its fields differ from OpenFOAM's at its stop by at most 0.63 % (U) and 2.4 % (p) of each field's largest value, about the spread between OpenFOAM's own stop and its 2000-iteration state ([accuracy.md](accuracy.md#2a-converged-pitzdaily-against-openfoam)).
 
 Without a card, run the same thing on the emulator alone:
 
