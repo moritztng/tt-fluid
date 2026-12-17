@@ -33,8 +33,8 @@ if [ ! -f /usr/lib/openfoam/openfoam2412/etc/bashrc ]; then
   exit 0
 fi
 
-# Check if Ubuntu has libpetsc-real-dev + openfoam2412-dev
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openfoam2412-dev libpetsc-real-dev git cmake ninja-build >/dev/null 2>&1 || true
+# Check if Ubuntu has libpetsc-real-dev + openfoam2412-dev + BLAS/LAPACK
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openfoam2412-dev libopenblas-dev liblapack-dev git cmake ninja-build >/dev/null 2>&1 || true
 
 # Build NVIDIA AmgX v2.5.0 for sm_120 (or native GPU)
 GPU_ARCH=$(nvidia-smi -i "$GPU" --query-gpu=compute_cap --format=csv,noheader | head -1 | tr -d '.')
@@ -64,13 +64,16 @@ if [ ! -f /opt/petsc-amgx/lib/libpetsc.so ]; then
     ./configure \
       --prefix=/opt/petsc-amgx \
       --with-debugging=0 \
+      --with-fc=0 \
       --with-fortran-bindings=0 \
       --with-x=0 \
       --with-cuda=1 \
+      --with-cuda-dir=/usr/local/cuda \
       --with-cuda-arch="${GPU_ARCH}" \
       --with-amgx=1 \
       --with-amgx-dir=/opt/amgx \
       --with-mpi-dir=/usr \
+      --with-make-np="$(nproc)" \
       COPTFLAGS="-O3" CXXOPTFLAGS="-O3" CUDAOPTFLAGS="-O3" \
       > "$WORK/petsc_cfg.log" 2>&1
     make -j "$(nproc)" all > "$WORK/petsc_build.log" 2>&1
