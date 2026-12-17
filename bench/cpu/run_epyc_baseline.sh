@@ -2,13 +2,14 @@
 # bench/cpu/run_epyc_baseline.sh — Dual-socket AMD EPYC Genoa/Turin OpenFOAM v2412 fp64 (-march=native) baseline.
 # Measures HPC_motorbike Small (800 its, HPC committee fvSolution, n=3) plus cavity 1M, damBreak 1M, NACA 1M (n=3)
 # using scotch decomposition, all physical cores pinned (1 rank/core), recording both loop wall and process wall.
-set -euo pipefail
+set -Eeuo pipefail
 
 STAGE_DIR="/work/stage"
 OUT_DIR="/work/out"
 WORK_DIR="/dev/shm/epyc_run"
 REPS=3
 SKIP_BUILD=0
+STOP_AFTER=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -17,6 +18,7 @@ while [ $# -gt 0 ]; do
     --work) WORK_DIR="$2"; shift 2 ;;
     --reps) REPS="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD="$2"; shift 2 ;;
+    --stop-after) STOP_AFTER="$2"; shift 2 ;;  # "prep": build, prepare and decompose, then stop (validation run)
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -25,6 +27,7 @@ mkdir -p "$OUT_DIR" "$OUT_DIR/logs"
 LOG="$OUT_DIR/epyc_baseline.log"
 CELLS="$OUT_DIR/cells.out"
 log() { echo "[$(date -u +%FT%TZ)] $*" | tee -a "$LOG"; }
+trap 'log "FAILED rc=$? line=$LINENO: $BASH_COMMAND"' ERR
 log "STARTING run_epyc_baseline.sh (reps=$REPS)"
 
 # 1. Host & CPU provenance
@@ -71,11 +74,12 @@ if [ "$SKIP_BUILD" = "0" ] && [ ! -x "$OF_ROOT/platforms/linux64GccDPInt32Opt/bi
     rm -f /tmp/OpenFOAM-v2412.tgz
   fi
 
-  # Patch -march=native into wmake gcc Opt rules
-  sed -i 's/-O3/-O3 -march=native/g' "$OF_ROOT/wmake/rules/linux64Gcc/c++Opt" "$OF_ROOT/wmake/rules/linux64Gcc/cOpt"
   # Use system scotch (Ubuntu 24.04 libscotch-dev places headers in /usr/include/scotch)
   cat > "$OF_ROOT/etc/prefs.sh" <<'PREFS'
 export WM_MPLIB=SYSTEMOPENMPI
+# -march=native through the documented wmake hooks (v2412 has no linux64Gcc/cOpt rule file to patch)
+export FOAM_EXTRA_CXXFLAGS="-march=native"
+export FOAM_EXTRA_CFLAGS="-march=native"
 PREFS
   cat > "$OF_ROOT/etc/config.sh/scotch" <<'SCOTCH'
 SCOTCH_VERSION=scotch-system
@@ -83,7 +87,6 @@ export SCOTCH_ARCH_PATH=/usr
 export SCOTCH_INC_DIR=/usr/include/scotch
 export SCOTCH_LIB_DIR=/usr/lib/x86_64-linux-gnu
 SCOTCH
-  grep -n "march=native" "$OF_ROOT/wmake/rules/linux64Gcc/c++Opt" "$OF_ROOT/wmake/rules/linux64Gcc/cOpt" | tee -a "$LOG"
 
   log "Building OpenFOAM v2412 (-O3 -march=native, WM_NCOMPPROCS=$P)"
   t_b0=$(date +%s)
@@ -92,8 +95,9 @@ SCOTCH
     source "$OF_ROOT/etc/bashrc" || true
     set -u
     export WM_NCOMPPROCS="$P"
+    echo "c++FLAGS: $(wmake -show-cxxflags 2>/dev/null || echo "FOAM_EXTRA_CXXFLAGS=$FOAM_EXTRA_CXXFLAGS")" | tee -a "$LOG"
     cd "$OF_ROOT"
-    ./wmake/src/Allmake
+    ./wmake/src/Allmake > "$OUT_DIR/logs/build_wmake.log" 2>&1
     ./src/Allwmake -j "$P" > "$OUT_DIR/logs/build_src.log" 2>&1
     wmake -j "$P" libso src/parallel/decompose/scotchDecomp >> "$OUT_DIR/logs/build_src.log" 2>&1
     [ -f "$FOAM_LIBBIN/libscotchDecomp.so" ] || { echo "FATAL: libscotchDecomp.so missing"; exit 1; }
@@ -342,6 +346,12 @@ for c in cav1M db1m naca nacaP; do
   decomp "$c" "$P"
   [ "$PACK_K" -gt 1 ] && decomp "$c" "$PACK_R"
 done
+
+if [ "$STOP_AFTER" = "prep" ]; then
+  ls -d "$BASE"/*/ | tee -a "$LOG"
+  log "=== DONE === (stop-after prep)"
+  exit 0
+fi
 
 # 5. Timed runs (n=REPS each)
 log "=== TIMED CPU BASELINES (P=$P physical cores, PACK=${PACK_K}x${PACK_R}, REPS=$REPS) ==="
