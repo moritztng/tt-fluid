@@ -97,12 +97,16 @@ clone_case() {
 
 # Run a batch cell: k cases on each GPU in GPUS (or 1 MPI case across all GPUs if mode=mpi)
 run_cell() {
-  local tag="$1" solver="$2" mode="$3" k="$4" it="$5" cold="$6" fvs="${7:-}" src_case="${8:-$WORK/mbs_np1_bin}" brae_dir="${9:-/opt/brae}" extra_env="${10:-}"
+  local tag="$1" solver="$2" mode="$3" k="$4" it="$5" cold="$6" fvs="${7:-}" src_case="${8:-$WORK/mbs_np1_bin}" brae_dir="${9:-/opt/brae}" extra_env="${10:-}" cell_tmo="${11:-}"
   local L
   L=$(left)
   if [ "$L" -lt 180 ]; then
     stamp "$tag SKIPPED (${L}s left)"
     return 0
+  fi
+  local eff_tmo="$L"
+  if [ -n "$cell_tmo" ] && [ "$cell_tmo" -lt "$eff_tmo" ]; then
+    eff_tmo="$cell_tmo"
   fi
 
   local pool=$(( 84 / k ))
@@ -138,7 +142,7 @@ run_cell() {
       --solver "$solver" --case "$R" --iters "$it" --gpu "$GPUS" --np "$k" \
       --pool "$pool" --fvsolution "$fvs" --fo 1 --write "$WRITE" --cold "$cold" \
       --brae-dir "$brae_dir" --spuma-dir /opt/spumaD --bfx "$WORK/libspumaBoundFix_spdpD.so" \
-      --timeout "$L" > "$WORK/run_${tag}_c0.out" 2>&1 &
+      --timeout "$eff_tmo" > "$WORK/run_${tag}_c0.out" 2>&1 &
     pids+=($!)
   else
     local g i
@@ -150,7 +154,7 @@ run_cell() {
           --solver "$solver" --case "$R" --iters "$it" --gpu "$g" --np 1 \
           --pool "$pool" --fvsolution "$fvs" --fo 1 --write "$WRITE" --cold "$cold" \
           --brae-dir "$brae_dir" --spuma-dir /opt/spumaD --bfx "$WORK/libspumaBoundFix_spdpD.so" \
-          --timeout "$L" > "$WORK/run_${tag}_c$j.out" 2>&1 &
+          --timeout "$eff_tmo" > "$WORK/run_${tag}_c$j.out" 2>&1 &
         pids+=($!)
         j=$((j + 1))
       done
@@ -289,8 +293,10 @@ if [ "$MODE" = "dev" ]; then
     run_cell "DEV_brae_mps_k2_cold" brae mps 2 "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
     run_cell "DEV_brae_mps_k3_cold" brae mps 3 "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
     run_cell "DEV_brae_mps_k3_warm" brae mps 3 "$ITERS" 0 "" "$WORK/mbs_np1_bin_warm" /opt/brae ""
+  else
+    run_cell "DEV_brae_latest_k1_it100" brae off 1 100 1 "" "$WORK/mbs_np1_bin" /opt/brae "" 300
   fi
-  run_cell "DEV_brae_mps_k4_it100" brae mps 4 100 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
+  run_cell "DEV_brae_mps_k4_it100" brae mps 4 100 1 "" "$WORK/mbs_np1_bin" /opt/brae "" 300
 
   # 5. SPUMA v2512 SPDP Richardson screen on sm_120 (k=1 100 its, k=8 MPS 100 its)
   run_cell "DEV_spumaD_rich_k1_it100" spuma off 1 100 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np1_bin" /opt/brae ""
@@ -324,9 +330,12 @@ if [ "$MODE" = "dev" ]; then
     run_cell "DEV_spumaD_mpi_np2_it20" spuma mpi 2 20 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np2_bin" /opt/brae ""
   fi
 
-  # 7. PETSc4FOAM + AmgX screen (time-capped to 15 min so it cannot burn budget)
-  if [ "$SKIP_AMGX" = "0" ] && [ "$(left)" -gt 900 ]; then
-    timeout 900 bash "$HERE/build_amgx_petsc.sh" --work "$WORK/amgx_work" --case "$WORK/mbs_np1_bin" --gpu "${GPU_ARR[0]}" --iters 100 --np 16 > "$WORK/amgx_probe.out" 2>&1 || true
+  # 7. PETSc4FOAM + AmgX screen (time-capped so it cannot burn budget)
+  if [ "$SKIP_AMGX" = "0" ] && [ "$(left)" -gt 600 ]; then
+    amgx_tmo=$(( $(left) - 60 ))
+    [ "$amgx_tmo" -gt 1800 ] && amgx_tmo=1800
+    stamp "Running PETSc4FOAM+AmgX screen (timeout ${amgx_tmo}s)"
+    timeout "$amgx_tmo" bash "$HERE/build_amgx_petsc.sh" --work "$WORK/amgx_work" --case "$WORK/mbs_np1_bin" --gpu "${GPU_ARR[0]}" --iters 100 --np 16 > "$WORK/amgx_probe.out" 2>&1 || true
     tail -20 "$WORK/amgx_probe.out" || true
   fi
 
