@@ -85,6 +85,9 @@ if "\nfunctions" in t:
 PY
 fi
 
+# Per-cell input record: the exact dicts this run solved with (RT-24).
+md5sum system/fvSolution system/fvSchemes system/controlDict > dicts.md5
+
 nvidia-smi -i "$GPUS" \
   --query-gpu=index,timestamp,power.draw,clocks.sm,clocks.mem,utilization.gpu,memory.used \
   --format=csv,noheader -lms 1000 > gpu.csv 2>/dev/null &
