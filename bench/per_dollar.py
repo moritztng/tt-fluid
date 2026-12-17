@@ -73,6 +73,13 @@ def batch_wall(d, tags):
     return sum(w) / len(w)
 
 
+def galaxy_batches(d):
+    """Mean batch wall of the three k2main batches of the Galaxy motorbike run (`k2main.status`)."""
+    w = [float(x) for x in re.findall(r"batch wall=([\d.]+)s", (d / "k2main.status").read_text())]
+    assert len(w) == 3, w
+    return sum(w) / len(w)
+
+
 def systems(r):
     r = Path(r)
     h100_kw = busy_board_kw(str(r / "nvidia/dgx-h100/A_SPDP_g*/gpu.csv"))
@@ -97,7 +104,7 @@ def systems(r):
              how="measured: one case on one board, the other board idle, whole box charged, mean of 2 runs",
              price="Tenstorrent store, host included"),
         dict(name="Tenstorrent Blackhole Galaxy (32 Blackhole chips)", capex=160_000, kw=10.0, cases=16,
-             s_batch=batch_wall(r / "tenstorrent/galaxy-blackhole", ("glx7c", "lock3", "lock5")),
+             s_batch=galaxy_batches(r / "tenstorrent/galaxy-blackhole"),
              how="measured: 16 cases at once, one per pair of chips, first launch to last exit, mean of 3 batches",
              price="Tenstorrent list price (starting at)"),
         dict(name="Tenstorrent QuietBox 2, v0.1.0 program", capex=9_999, kw=1.30, cases=2,
@@ -200,7 +207,7 @@ def cpu_server(r):
          "measured: 32 cases at once, one per chip, slowest of 96 runs (3 batches)"),
         ("simpleFoam, HPC_motorbike Small, 800 iterations from potentialFoam", "motorbike-small-cpu",
          {"smallG": "; p on GAMG, which takes 0.72x the time of the case's PCG on 100 iterations"}, 16,
-         batch_wall(tt / "galaxy-blackhole", ("glx7c", "lock3", "lock5")),
+         galaxy_batches(tt / "galaxy-blackhole"),
          "measured: 16 cases at once, one per pair of chips, first launch to last exit, "
          "loading one pre-lowered image (lowering excluded), mean of 3 batches"),
     ]
