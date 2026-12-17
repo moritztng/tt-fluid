@@ -72,7 +72,10 @@ cd "$WORK"
   nproc
   free -g | head -2
   if [ -d "$WORK/mbs_np1_bin" ]; then
-    md5sum "$WORK/mbs_np1_bin/system/fvSolution" "$WORK/mbs_np1_bin/system/fvSchemes" "$WORK/mbs_np1_bin/system/controlDict" "$WORK/mbs_np1_bin/constant/polyMesh/owner"
+    md5sum "$WORK/mbs_np1_bin/system/fvSolution" "$WORK/mbs_np1_bin/system/fvSchemes" \
+      "$WORK/mbs_np1_bin/system/controlDict" "$WORK/mbs_np1_bin/constant/polyMesh/owner" \
+      "$WORK/mbs_np1_bin/0/U" "$WORK/mbs_np1_bin/0/p" "$WORK/mbs_np1_bin/0/k" \
+      "$WORK/mbs_np1_bin/0/omega" "$WORK/mbs_np1_bin/0/nut" 2>/dev/null || true
   fi
 } | tee "$WORK/provenance.txt"
 
@@ -197,35 +200,43 @@ for c in sorted(glob.glob(f"{W}/{tag}_c[0-9]*"), key=lambda s: int(s.rsplit("_c"
     nans.append(len(re.findall(r"residual = -?nan", log, re.I)))
 
 rows = [l.split(", ") for l in open(f"{W}/gpu_{tag}.csv") if l.count(",") == 7]
-num = lambda s: float(s.split()[0])
+def num(s):
+    try:
+        return float(s.split()[0])
+    except Exception:
+        return 0.0
 if rows:
     p = [num(r[2]) for r in rows]
     sm = [num(r[3]) for r in rows]
     u = [num(r[5]) for r in rows]
     um = [num(r[6]) for r in rows]
     mem = [num(r[7]) for r in rows]
-    # Total board power across all NG GPUs at each timestamp
+    # Total board power across all NG GPUs at each timestamp (both whole-batch mean and busy-only mean)
     by_ts = {}
     for r in rows:
         by_ts.setdefault(r[0], []).append((num(r[2]), num(r[5])))
-    tot_p = [sum(x[0] for x in v) for v in by_ts.values() if any(x[1] >= 30 for x in v)] or [0.0]
+    tot_p_all = [sum(x[0] for x in v) for v in by_ts.values()] or [0.0]
+    tot_p_busy = [sum(x[0] for x in v) for v in by_ts.values() if any(x[1] >= 30 for x in v)] or [0.0]
     busy = [x for x, y in zip(p, u) if y >= 30] or [0.0]
     srt = sorted(sm)
     sm_med = srt[len(srt)//2]
+    p_mean = st.mean(p)
     p_busy = st.mean(busy)
-    p_box = st.mean(tot_p)
+    p_box_mean = st.mean(tot_p_all)
+    p_box_busy = st.mean(tot_p_busy)
     u_mean = st.mean(u)
     um_mean = st.mean(um)
     mem_max = max(mem)
 else:
-    sm_med = p_busy = p_box = u_mean = um_mean = mem_max = 0.0
+    sm_med = p_mean = p_busy = p_box_mean = p_box_busy = u_mean = um_mean = mem_max = 0.0
 
 wall = tb - ta
 cases_per_h = (div * NG * 3600.0 / wall) if wall > 0 and tot > 1 else (3600.0 / wall if wall > 0 else 0.0)
 print(f"CELL {tag} wall={wall:.2f} per_case={wall/div:.2f} cases_h={cases_per_h:.2f} "
       f"ok={sum(i == IT for i in its)}/{tot} nan={sum(nans)} cold={cold} gpus={NG} "
       f"its={','.join(map(str, its))} loop={','.join(map(str, loops))} "
-      f"p_gpu_busy={p_busy:.1f}W p_box_busy={p_box:.1f}W util={u_mean:.1f}% umem={um_mean:.1f}% "
+      f"p_gpu_mean={p_mean:.1f}W p_gpu_busy={p_busy:.1f}W p_box_mean={p_box_mean:.1f}W p_box_busy={p_box_busy:.1f}W "
+      f"util={u_mean:.1f}% umem={um_mean:.1f}% "
       f"sm_med={sm_med:.0f}MHz gpu_mem_max={mem_max:.0f}MiB host_rss_max={open(f'{W}/rss_{tag}.txt').read().strip()}MiB")
 PY
   cat "$WORK/${tag}_c"[0-9]*/summary.txt 2>/dev/null || true
