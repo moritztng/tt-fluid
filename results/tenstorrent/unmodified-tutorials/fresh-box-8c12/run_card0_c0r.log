@@ -1,0 +1,26 @@
+=== C0R SCRIPT 2026-12-17T16:32:52Z ===
+1797525172 1797528172
+CARD 0 ours 16:32:55Z, window end 17:22:52Z
+--- CASE canary1 16:32:58 ---
+RESULT canary1 rc=124 wall=240.451s aiclk= 945 1350 
+canary1 failed: one bounded reset of /dev/tenstorrent/1 (card 0, our flock + booking)
+before aiclk=1350 hb=243496
+Resetting /dev/tenstorrent IDs: [1]
+[95m Re-initializing boards after reset.... [0m
+reset rc=0 16:37:06
+after aiclk=800 hb 105 -> 155
+--- CASE canary2 16:37:18 ---
+RESULT canary2 rc=0 wall=1.647s aiclk= 5 800 2 1350 
+ttfluid run [ok] stock_cavity (n=20, wall=0.84s)
+  residuals: U=6.061e-04  p=5.570e-04
+  hardware: device=0.034s  AICLK=1350 MHz
+FRESH_BOX_TOTAL 672.66s (sum of steps, card wait excluded) aiclk= 1890 800 19 1350 
+--- CASE buoy1m_4000 16:45:28 ---
+RESULT buoy1m_4000 rc=0 wall=339.532s aiclk= 3 800 14 1343 1325 1350 
+ttfluid run [ok] buoyantCavity_1M (n=4000, wall=338.79s)
+  residuals: p_rgh=2.600e-04  k=1.458e-04  omega=7.873e-06  h=7.458e-05
+  hardware: device=325.366s  AICLK=1350 MHz
+--- CASE occ_diag 16:51:09 ---
+RESULT occ_diag rc=3 wall=8.537s aiclk= 3 800 31 1350 
+{"cores": 110, "brisc": [[7, 3], [28, 40]], "ncrisc": [[16, 65], [22, 8], [22, 13], [22, 18]], "chips": {"0": [{"7": 105, "28": 5}, {"16": 49, "22": 61}]}, "gw": {}, "compute": {"unpack": [[58, 201]], "math": [[126, 256]], "pack": [[126, 256]]}, "cdone_timeout": 0}
+=== C0R END 2026-12-17T16:51:18Z ===
