@@ -70,7 +70,7 @@ def test_config_buffer_overflow_rebuilds_for_size_unless_os_given():
     src = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text(encoding="utf-8")
     assert src.index("OS_AUTO = a.os is None") < src.index("if a.os is None:")
     body = src[src.index("def enqueue(io):"):src.index("def next_homes():")]
-    assert "OS_AUTO and a.os < 2" in body and '("CFD_OS", str(a.os))' in body
+    assert "OS_AUTO and a.os < 3" in body and '("CFD_OS", str(a.os))' in body
     assert src.count("enqueue(io)\n") == 2
     assert src.count("ttnn.generic_op(io, mesh_program())") == 2   # enqueue itself and --l1-check
 

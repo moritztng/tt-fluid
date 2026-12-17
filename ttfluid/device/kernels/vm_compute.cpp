@@ -32,6 +32,10 @@
 #include "vm_gather.h"
 #endif
 
+#if defined(CFD_OS) && CFD_OS >= 2   // run_mesh --os 2: compute built for size (hot gather/wait helpers stay -O3); --os 3 adds NCRISC
+#pragma GCC optimize("Os")
+#endif
+
 #if defined(CFD_TMBOX) && defined(TRISC_UNPACK)
 // Out-of-line UNPACK gather helper at -O3: TWAIT only checks the sequence word inline.
 static __attribute__((noinline, optimize("O3"))) void cfd_tsvc_run(volatile uint32_t* mb, uint32_t q) {
