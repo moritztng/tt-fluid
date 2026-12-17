@@ -109,7 +109,8 @@ same precision mode, every case passing the drag check. The server is priced as 
 AGPL-3.0). `bench/gpu/build_brae.sh` builds it unmodified from upstream `main` (`cef8739`, 2026-12-10; the last tag,
 v0.4.1, is from October) and every run uses its defaults: the pressure solve is an FP64 conjugate gradient on the
 GPU with an FP32 multigrid preconditioner (`BRAE_AMG_FP32`, on by default). The H100 column below ran the earlier
-`ef66d0f`, which ran 1.7 % slower than `cef8739` over 100 iterations on one RTX PRO 6000. NVIDIA's other route, PETSc4FOAM
+`ef66d0f` on an H100 with driver 615.71.09; `cef8739` on two H100 boxes with driver 595.112.13 took 1.3x longer per
+packed case (`results/nvidia/h100-1gpu/`), so the faster `ef66d0f` run stays the H100 basis. NVIDIA's other route, PETSc4FOAM
 with AmgX, built and started on an RTX PRO 6000 but stopped after its first iteration on this case; the cause was not
 captured, so it has no time here (`results/nvidia/rtx-pro-6000-dev/amgx/`).
 
@@ -120,7 +121,9 @@ pressure PCG with its own multigrid instead of the DIC the file asks for (its lo
 iterations per outer step at iteration 400); U, k and omega run DILU-PBiCGStab as asked
 (`results/nvidia/rtx-pro-6000-dev/brae_solvers_excerpt.txt`). Under SPUMA, eight cases with the Richardson smoother
 (`bench/nvidia/fvSolution.spuma.mbs.richardson`) cost $0.0930 per case (1.99x on the Galaxy, 1.58x on the QuietBox 2's
-one measured board). These rows are derived: a whole 8-GPU server with packed GPUs has not been measured. A SPUMA cell
+one measured board). These rows are derived from one GPU. Whole 8-GPU servers with packed GPUs were measured too
+(`results/nvidia/h100-server/`, `results/nvidia/rtx-pro-6000-server/`): 24 cases at once took 741.3 s on the 8x H100
+(116.5 cases/h, n=2) and 959.0 s on the 8x RTX PRO 6000 (90.1 cases/h, n=3), all graded PASS. A SPUMA cell
 of twelve cases per GPU (73 GiB of the 80) ran 300 iterations only
 and is not priced. Two things the packed number does not show: a packed batch returns its first result later
 (2,122 s for eight cases against 681 s for one case alone on that GPU), and each packed case holds one host core, 64
