@@ -785,8 +785,18 @@ else:
         ST.methods(Encoded, ["_tables", "_arena"])
         import ttfluid.resident.tabstream
         ST.methods(ttfluid.resident.tabstream, ["stream"])
+        def _enc(probe=False, tab_pin=None):
+            return Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin if tab_pin is None else tab_pin, probe=probe)
+
+        _tab_res = 100_000 if (_auto_tabpin and a.arch in ("bh", "bh12") and m.T > 1 and not ttfluid.resident.encode.WIDE) else 0
+        _l1_tgt = a.l1_bytes - _tab_res
+        # Sizing probes skip deadpass/kfold/arena/blob-sorting (cb_bytes is a lower bound on the full encode, so any k
+        # that fails a probe cannot fit full; the chosen k is then built full once and re-checked).
+        _can_probe = (a.l1 == "auto" and not a.tscheck and not a.tabpin
+                      and (m.ntiles * 4096 > _l1_tgt
+                           or (bool(a.page) and a.l1_bytes >= 1_000_000 and not ttfluid.resident.encode.WIDE)))
         with ST("encode"):
-            E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin)
+            E = _enc(probe=_can_probe)
 
         def fit_page(E):   # --l1 auto sizes the code ring too: it must hold the longest tile loop at once
             if a.l1 == "auto" and a.page:
@@ -804,11 +814,11 @@ else:
         if a.l1 == "auto" and a.page and a.l1_bytes >= 1_000_000 and not ttfluid.resident.encode.WIDE and len(E.c) * 4 <= 128_000:
             a.page = 0
             LOWER["page"] = 0
-            E = Encoded(m, page=False, pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin)
+            if not _can_probe or cb_bytes(E, full_gcache=True) <= _l1_tgt:
+                E = _enc(probe=False)
+                _can_probe = False
             print("l1 auto: --page disabled (%d B C-code fits in L1)" % (len(E.c) * 4), flush=True)
         fit_page(E)
-        _tab_res = 100_000 if (_auto_tabpin and a.arch in ("bh", "bh12") and m.T > 1 and not ttfluid.resident.encode.WIDE) else 0
-        _l1_tgt = a.l1_bytes - _tab_res
         # --l1 auto budgets the T + 1 gather-cache slots the run resolves an auto cache to. On WIDE (T > 64) the run keeps
         # at least T (GC_DM) and shrinks the DRAM ring to make room, so budgeting 6 there let the search take an L1 vector
         # slot that hung the one-chip HPC_motorbike Small run (ring 2).
@@ -816,19 +826,51 @@ else:
             k = max(0, int((_l1_tgt - (cb_bytes(E, full_gcache=True) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
             limit = lambda k: _l1_tgt if k >= 6 else a.l1_bytes
 
-            def at(k):   # lower with k vector slots in L1: (fits, encoding, CB bytes)
+            def at_probe(k):
                 m.place(k, print)
-                E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin)
+                Ep = _enc(probe=True)
+                fit_page(Ep)
+                cb = cb_bytes(Ep, full_gcache=True)
+                return cb <= limit(k) or k == 0, Ep, cb
+
+            def at_full(k):   # lower with k vector slots in L1: (fits, encoding, CB bytes)
+                m.place(k, print)
+                Ef = _enc(probe=False)
+                fit_page(Ef)
+                cb = cb_bytes(Ef, full_gcache=True)
+                print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
+                return cb <= limit(k) or k == 0, Ef, cb
+
+            if _can_probe:
+                k, _ = most_slots(at_probe, k, m.T, limit)
+                E = _enc(probe=False)
                 fit_page(E)
                 cb = cb_bytes(E, full_gcache=True)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
-                return cb <= limit(k) or k == 0, E, cb
+                if cb > limit(k) and k > 0:
+                    k, E = most_slots(at_full, k - 1, m.T, limit)
+            else:
+                k, E = most_slots(at_full, k, m.T, limit)
+        elif _can_probe:
+            E = _enc(probe=False)
+            fit_page(E)
+            if cb_bytes(E, full_gcache=True) > _l1_tgt:
+                k = max(0, int((_l1_tgt - (cb_bytes(E, full_gcache=True) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
+                limit = lambda k: _l1_tgt if k >= 6 else a.l1_bytes
 
-            k, E = most_slots(at, k, m.T, limit)
+                def at_full(k):
+                    m.place(k, print)
+                    Ef = _enc(probe=False)
+                    fit_page(Ef)
+                    cb = cb_bytes(Ef, full_gcache=True)
+                    print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
+                    return cb <= limit(k) or k == 0, Ef, cb
+
+                k, E = most_slots(at_full, k, m.T, limit)
         if a.l1 == "auto" and a.tabstream and not m.ndram and m.nvec > 0:
             k_min = max(0, sum(m.vsize0) // m.T - 1)
             m.place(k_min, print)
-            E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin)
+            E = _enc(probe=False)
             fit_page(E)
         if _auto_tabpin and E.tab_stream is not None and not ttfluid.resident.encode.WIDE:
             _cb_now = cb_bytes(E, full_gcache=True)

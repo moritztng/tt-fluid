@@ -79,7 +79,7 @@ drag grade of `glx7c` holds for all of them. It is in
 [accuracy.md](accuracy.md): -4.2 +- 4.7 counts against the 12.5 bar.
 
 The Galaxy ran a later program than the QuietBox 2 row: the multigrid pressure solve and the assembly changes of the
-[tutorial](tutorial.md)'s Part 2 line, with `--usolve jacobi3 --tsolve jacobi`. On two chips that line takes 39.3 s
+[tutorial](tutorial.md)'s Part 2 line, with `--usolve jacobi3 --tsolve jacobi --ucad 2 --uomega 1.0`. On two chips that line takes 39.3 s
 for the first 100 iterations against 161 s for the v0.1.0 line; the QuietBox 2 has run it on one board, not on both
 at once. The multigrid pressure solve is an algorithm a GPU can use too; SPUMA's GAMG already is
 one, with the settings its authors tuned for GPUs.
@@ -163,7 +163,7 @@ best of two or three ways of filling the 32 cores: one case on 32 pinned MPI ran
 serial cases. One case on 32 ranks was the cheapest per case every time. The Galaxy side is device time, except on
 HPC_motorbike Small, where it is the whole process wall including startup, which counts against the Galaxy.
 
-| case | steps | CPU s per case | Galaxy cases at once | Galaxy wall s | Galaxy per $ |
+| case | steps | CPU s per case | Galaxy cases at once | Galaxy device s (process wall on Small) | Galaxy per $ (device time) |
 |---|---|---|---|---|---|
 | icoFoam, HPC cavity3D 1M | 15 | 1.55 | 32, one chip each | 0.88 | **3.14x** |
 | icoFoam, HPC cavity3D 8M | 15 | 44.57 | 8, four chips each | 3.31 | **6.03x** |
@@ -171,6 +171,8 @@ HPC_motorbike Small, where it is the whole process wall including startup, which
 | rhoSimpleFoam, aerofoilNACA0012 at 1.0 M cells | 100 | 47.13 | 32, one chip each | 14.52 | **5.81x** |
 | buoyantSimpleFoam, buoyantCavity at 1.0 M cells | 100 | 10.79 | 32, one chip each | 6.61 | **2.92x** |
 | simpleFoam, HPC_motorbike Small (8.66 M) | 800 | 1673.86 | 16, two chips each | 333.91 | **4.49x** |
+
+Device time leaves out startup and lowering. Measured process wall for the two cases where we have both: `damBreak` 15.2 s warm and 31.5 s on a first run, NACA 12.2 s warm and 34.1 s on a first run. Warm and cold ratios for these are in the README table. `cavity3D` is only 15 steps, so its ratio is dominated by startup and should not be read as a sustained-throughput figure.
 
 The CPU times are the fastest of three runs (four on NACA). On two cases a different pressure solver is faster on the
 CPU than the case's own, so the CPU ran that one: NACA with p on DIC-PCG (47 s against 101 s on the tutorial's GAMG,
@@ -212,7 +214,7 @@ Build and run scripts: `bench/nvidia/spuma_build.sh`, `spdp_build.sh`, `spuma_pa
 | system | QuietBox 2: 2x p300c (4 Blackhole chips), AMD Ryzen 7 9700X host, 256 GB | 8x H100 80GB HBM3 SXM (700 W limit), 2x Xeon Platinum 8480+; 1x B200 |
 | clocks | AICLK 1343 to 1350 MHz on the two chips used (`qb2a_*.clk`); v0.1.0 run: 1350 MHz on all four (`vq3_aiclk.log`) | GPU clocks as reported by nvidia-smi (`gpu.csv`, every second) |
 | software | ttnn 0.68.0, tt-fluid at this release's device program | SPUMA (OpenFOAM v2412 GPU port), NVHPC, driver 615.71.09 |
-| precision | fp32 throughout | SPDP mixed |
+| precision | fp32 throughout; omega floored at 1e-6 (`omegaMin`), OpenFOAM's single-precision `SMALL`, see [accuracy.md](accuracy.md#a-known-behaviour-of-the-case) | SPDP mixed |
 
 ## What the number is not
 
@@ -222,5 +224,5 @@ Build and run scripts: `bench/nvidia/spuma_build.sh`, `spdp_build.sh`, `spuma_pa
 - It is one case. HPC_motorbike Small is a realistic snappyHexMesh external-aerodynamics mesh, but other meshes and models will land
   elsewhere.
 - The Galaxy number is the mean of three batches, the QuietBox 2 number the mean of two runs on one board. The packed GPU rows are one run of one GPU, with eight assumed.
-- The 65 M-cell occDrivAer car case is on the roadmap. We do not quote numbers for it here because its raw data is
-  not in this release.
+- The 65 M-cell occDrivAer car case: the README quotes its `Cd` grade (details in [accuracy.md](accuracy.md)), but no
+  speed number, because its raw timing data is not in this release.
