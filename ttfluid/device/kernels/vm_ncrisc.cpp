@@ -46,7 +46,7 @@ constexpr uint32_t SS = 16, SM = 0xfff;
 #error "CFD_DENSE: streamed 16-bit tables, the plain ring (no CFD_DEFER, no CFD_TRID)"
 #endif
 
-#if defined(CFD_OS) && CFD_OS >= 2   // run_mesh --os 2: the reader built for size too (see vm_brisc.cpp)
+#if defined(CFD_OS) && CFD_OS >= 3   // run_mesh --os 3: the reader built for size too (see vm_brisc.cpp, vm_compute.cpp)
 #pragma GCC optimize("Os")
 #endif
 
