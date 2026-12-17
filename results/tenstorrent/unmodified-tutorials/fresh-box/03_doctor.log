@@ -1,0 +1,6 @@
+1 Tenstorrent card(s) visible, but ttnn/torch not installed; CPU emulator is ready.
+  python: 3.13.5 | packages: numpy=ok(2.5.5), scipy=ok(1.18.1), ttnn=missing, torch=missing, cloudpickle=missing, zstandard=missing
+  tenstorrent: card0=p150a@800MHz
+  openfoam: not found (optional at runtime)
+  warning: Card 0 (p150a) reports tt_aiclk=800 MHz (< 1300 MHz). Idle cards may clock down, but timed Blackhole runs must stay at or above 1300 MHz.
+  warning: Install ttnn and torch (`pip install 'tt-fluid[tenstorrent]'`) to run on Tenstorrent hardware.

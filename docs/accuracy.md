@@ -21,10 +21,16 @@ every linear solve converged to 1e-13, so the comparison measures the discretisa
 
 With k-omega SST, a step started from OpenFOAM's own state agrees to about 1e-9 to 1e-11 (k, omega, nut); the test
 starts from OpenFOAM's fields after iteration 1 (`tests/data/sst_t1`) and checks iterations 2 and 3.
-The first step from the initial conditions does not agree yet: U and p match to 1e-13, but k differs by up to 2.6e-3
-and nut by up to 8.9e-3 in about 150 of the 12,225 cells. Those cells form a few contiguous runs about 13 mm above the
-lower wall, near where OpenFOAM bounds a negative omega on that step ("bounding omega, min: -3614"). The difference is
-local to the first step and is not yet explained, which is why the SST test starts after it.
+The first step from the uniform initial conditions (`0/k = 0.375`, `0/omega = 440.15`) differs by up to 2.6e-3 in k
+and 8.9e-3 in nut in about 150 of the 12,225 cells, while U and p match to 1e-13. The root cause is the shipped
+`limitedLinear 1` limiter on a uniform initial field: where `grad(omega)` is zero up to ~1e-11 floating-point
+round-off, the TVD limiter flips discontinuously between 0 and 1 depending on summation order. Replacing only
+`div(phi,k)` and `div(phi,omega)` with `upwind` makes iteration 1 from `0/` match OpenFOAM v2412 fp64 across all
+five fields (`U 5.6e-13`, `p 1.0e-13`, `k 1.9e-12`, `omega 2.4e-13`, `nut 1.9e-11`), including the bounded negative
+omega cells (`bound(omega)` agrees to 12 significant digits). With the shipped `limitedLinear 1`, OpenFOAM v2412
+itself run on 2 MPI ranks vs serial differs on iteration 1 by `k 5.3e-2`, `omega 1.3e-3`, and `nut 3.2e-2`, which
+is 20x to 33x larger than the difference between `ttfluid` and serial OpenFOAM. The SST test therefore starts from
+iteration 1 so the discretisation is graded without round-off limiter noise.
 
 ## 2. The device against the emulator
 

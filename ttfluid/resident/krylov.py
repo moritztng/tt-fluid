@@ -887,6 +887,7 @@ def smooth_jacobi_multi(As, xs, bs, c, omega=None, cad=None):
     r0ns = [sa0[k] / nfs[k] for k in range(m)]
 
     END, LOOP_END, LOOP = tr.new_label(), tr.new_label(), tr.new_label()
+    OUT = [Var(x) for x in xs]
     IT = [Var(_scalar(tr, 0.0)) for _ in range(m)]
     RES = [Var(r0n) for r0n in r0ns]
 
@@ -961,11 +962,14 @@ def smooth_jacobi_multi(As, xs, bs, c, omega=None, cad=None):
 
     tr.jump(LOOP)
     tr.label(LOOP_END)
+    # Write into OUT[k] (initialized to xs[k] before jumpif(END)): on the all_done0 == 1 early exit
+    # xs[k] stays intact instead of reading an uninitialized SSA register, while X[0..m-1] remain
+    # loop-local and keep L1 colour 0 alongside --span 3.
     for k in range(m):
-        # all_done0 is 0 here; referencing xs[k] keeps X[k] from coalescing into the outer state register
-        # so X[0..m-1] stay loop-local and can take L1 colour 0 alongside --span 3.
-        xs[k][...] = np.where(all_done0 > 0.5, xs[k], X[k].t)
+        OUT[k].set(X[k].t)
     tr.label(END)
+    for k in range(m):
+        xs[k][...] = OUT[k].t
     return [Perf(r0ns[k], RES[k].t, IT[k].t) for k in range(m)]
 
 

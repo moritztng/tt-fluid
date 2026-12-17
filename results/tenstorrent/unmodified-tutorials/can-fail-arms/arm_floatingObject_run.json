@@ -1,0 +1,22 @@
+{
+  "ok": false,
+  "schema_version": "1.0",
+  "command": "run",
+  "exit_code": 3,
+  "data": {
+    "case": "/home/ttuser/flx/flx3-cover/stock/arm_floatingObject",
+    "wall_s": 0.0299
+  },
+  "verdict": {
+    "status": "error",
+    "summary": "/home/ttuser/flx/flx3-cover/stock/arm_floatingObject asks for what tt-fluid does not implement:\n  system/fvSchemes: ddtSchemes default CrankNicolson 0.5  (implemented: Euler | localEuler)\n  constant/turbulenceProperties: density uniform  (implemented: variable with kEpsilon)\n  constant/dynamicMeshDict: dynamicFvMesh dynamicMotionSolverFvMesh  (implemented: staticFvMesh, or no such file)"
+  },
+  "next_actions": [
+    "ttfluid validate /home/ttuser/flx/flx3-cover/stock/arm_floatingObject --json"
+  ],
+  "warnings": [],
+  "error": {
+    "code": "UNSUPPORTED_CASE",
+    "message": "/home/ttuser/flx/flx3-cover/stock/arm_floatingObject asks for what tt-fluid does not implement:\n  system/fvSchemes: ddtSchemes default CrankNicolson 0.5  (implemented: Euler | localEuler)\n  constant/turbulenceProperties: density uniform  (implemented: variable with kEpsilon)\n  constant/dynamicMeshDict: dynamicFvMesh dynamicMotionSolverFvMesh  (implemented: staticFvMesh, or no such file)"
+  }
+}
