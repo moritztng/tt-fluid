@@ -4,7 +4,7 @@
 # a copy of the DP source tree that built the B200 bundle (commit 1ff2d45c). No GPU needed.
 # Usage: spdp_build.sh <work-dir>      (log lines go to stdout; the last is SPDP-PACK-DONE or the failing step)
 set -u
-W=$1; B=$HOME/cfd/baseline; NV=$B/nvhpc/opt; H=$(cd $(dirname $0) && pwd)
+W=$1; B=${CFD_BASE_DIR:-$PWD/baseline}; NV=${NVROOT:-$B/nvhpc/opt}; H=$(cd $(dirname $0) && pwd)
 mkdir -p $W; cd $W
 stamp() { echo "[$(date -u +%FT%TZ)] $*"; }
 if [ ! -d spumaS ]; then

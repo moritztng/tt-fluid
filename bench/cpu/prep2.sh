@@ -5,7 +5,7 @@
 # (smallG) is made beside it: the sensitivity of the CPU side to its pressure solver, reported, see rows/cpu.md.
 # Stops itself at $1 (epoch) so nothing of it runs into a timed line. Status ~/flx/cpu/prep2.status (last: done).
 set -u
-B=$HOME/flx/cpu; F=$HOME/flx; IMG=opencfd/openfoam-default:2412; STOP=${1:?stop epoch}
+B=${FLX_CPU_DIR:-$PWD/flx-cpu}; F=${FLX_SRC_DIR:-$PWD}; IMG=opencfd/openfoam-default:2412; STOP=${1:?stop epoch}
 st() { echo "$(date -u +%FT%TZ) $*" >> $B/prep2.status; }
 st "prep2 armed pid $$ stop $(date -u -d @$STOP +%TZ)"
 cat > $B/prep2_inner.sh <<'IN'
