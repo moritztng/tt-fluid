@@ -1,0 +1,37 @@
+=== PROVENANCE ===
+2026-12-17T13:30:08Z
+cdcec32a5551
+Linux cdcec32a5551 6.8.0-155-generic #155-Ubuntu SMP PREEMPT_DYNAMIC Wed Dec  2 12:32:28 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+index, name, memory.total [MiB], clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W], driver_version, compute_cap, compute_mode
+0, NVIDIA H100 80GB HBM3, 81559 MiB, 1980 MHz, 2619 MHz, 700.00 W, 595.112.13, 9.0, Default
+pid, process_name, used_gpu_memory [MiB]
+	[4mGPU0	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	32-63,96-127	1		N/A
+
+Legend:
+
+  X    = Self
+  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes (e.g., QPI/UPI)
+  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node
+  PHB  = Connection traversing PCIe as well as a PCIe Host Bridge (typically the CPU)
+  PXB  = Connection traversing multiple PCIe bridges (without traversing the PCIe Host Bridge)
+  PIX  = Connection traversing at most a single PCIe bridge
+  NV#  = Connection traversing a bonded set of # NVLinks
+CPU(s):                                  128
+Model name:                              AMD EPYC 9354 32-Core Processor
+Thread(s) per core:                      2
+Core(s) per socket:                      32
+Socket(s):                               2
+Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good amd_lbr_v2 nopl nonstop_tsc cpuid extd_apicid aperfmperf rapl pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand lahf_lm cmp_legacy svm extapic cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw ibs skinit wdt tce topoext perfctr_core perfctr_nb bpext perfctr_llc mwaitx cpb cat_l3 cdp_l3 hw_pstate ssbd mba perfmon_v2 ibrs ibpb stibp ibrs_enhanced vmmcall fsgsbase bmi1 avx2 smep bmi2 erms invpcid cqm rdt_a avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves cqm_llc cqm_occup_llc cqm_mbm_total cqm_mbm_local user_shstk avx512_bf16 clzero irperf xsaveerptr rdpru wbnoinvd amd_ppin cppc amd_ibpb_ret arat npt lbrv svm_lock nrip_save tsc_scale vmcb_clean flushbyasid decodeassists pausefilter pfthreshold avic v_vmsave_vmload vgif x2avic v_spec_ctrl vnmi avx512vbmi umip pku ospke avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq la57 rdpid overflow_recov succor smca fsrm flush_l1d debug_swap ibpb_exit_to_user
+128
+               total        used        free      shared  buff/cache   available
+Mem:             503          32         157           0         318         471
+b689846f9b3575045b8423b84524802f  /root/s/mbs_np1_bin/system/fvSolution
+0c51c542d9739a60f5caf28c0ea3edb8  /root/s/mbs_np1_bin/system/fvSchemes
+9b1e685aa00211d32a642ae695ea94a2  /root/s/mbs_np1_bin/system/controlDict
+d21709ca9a06dec8af69c28e1ce505d2  /root/s/mbs_np1_bin/constant/polyMesh/owner
+549e35c6987c071cb13d42cda51a6a62  /root/s/mbs_np1_bin/0/U
+62a569c338c0b3f791c005d32e2417f8  /root/s/mbs_np1_bin/0/p
+b62891faf0ca4deec170801009279b72  /root/s/mbs_np1_bin/0/k
+71c08d2aba447085eaabf2097a31d651  /root/s/mbs_np1_bin/0/omega
+c12c574ef047e9afc1e531364be15be2  /root/s/mbs_np1_bin/0/nut

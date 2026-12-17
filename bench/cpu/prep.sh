@@ -3,7 +3,7 @@
 # Tenstorrent numbers were taken on, makes them lean (no function objects, one binary write at the end, the step
 # count of the board) and decomposes them with scotch for 4, 8 and 32 ranks. Status ~/flx/cpu/prep.status (last: done).
 set -u
-B=$HOME/flx/cpu; F=$HOME/flx; IMG=opencfd/openfoam-default:2412; mkdir -p $B/base $B/logs
+B=${FLX_CPU_DIR:-$PWD/flx-cpu}; F=${FLX_SRC_DIR:-$PWD}; IMG=opencfd/openfoam-default:2412; mkdir -p $B/base $B/logs
 st() { echo "$(date -u +%FT%TZ) $*" >> $B/prep.status; }
 st "prep armed pid $$"
 cat > $B/prep_inner.sh <<'IN'

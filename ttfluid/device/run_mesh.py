@@ -228,7 +228,7 @@ ap.add_argument("--deadpass", type=int, default=None, help="1: bitwise-exact two
 ap.add_argument("--deadpass-broken", type=int, default=0, help="test arms of --deadpass, the result has to differ: 1 flips one live tile bit to dead on core 0; "
                 "2 drops the masked tail tile(s) of split cell_mask loops")
 ap.add_argument("--pseg", type=int, default=None, help="as run_vm.py: a split gather joins its fused run as one reader-patched page (Machine(pseg)); 3..5 need --tabstream (mesh has no trid); 5 applies inside Krylov loops only, leaving outer-body gathers open for --span 3. Default 0 keeps the built images unchanged")
-ap.add_argument("--os", type=int, default=None, help="1: BRISC built for size (#pragma GCC optimize Os), 2: NCRISC too, for a program over the kernel config buffer. Unset: a program over the buffer is rebuilt at 1, then 2, on its own")
+ap.add_argument("--os", type=int, default=None, help="1: BRISC built for size (#pragma GCC optimize Os), 2: compute TRISCs too (hot gather helpers stay -O3), 3: NCRISC too. Unset: a program over the buffer is rebuilt at 1, 2, then 3, on its own")
 ap.add_argument("--stock-sfpu", action="store_true", help="disable Blackhole fast SFPU ops (CFD_STOCK_SFPU), for A/B comparison")
 ap.add_argument("--sfpu-break", action="store_true", help=argparse.SUPPRESS)   # broken-arm test: zero fast SFPU tile fold (CFD_BREAK_SFPU)
 ap.add_argument("--prof", action="store_true", help="census build: per-op cycles of every interpreter (CFD_PROF), means over all K x 72 cores")
@@ -764,14 +764,19 @@ else:
         _syncb = -(-(_e0 + 1600 + 16 + 256 + 256 + 64) // 64) * 64
         fixed = 16384 + 7 * _tokd * 32 + 32 + 4096 + -(-mm.hwords * 4 // 64) * 64
         _r0 = a.ring if a.ring else (8 if a.arch in ("bh", "bh12") and a.tabstream and mm.ndram and not ttfluid.resident.encode.WIDE else 4)
-        rings = (_r0 * (4096 + DA) + _r0 * 4096 + 4096 + 32 * DA) if mm.ndram else 256
-        _xr_fh = (64 + 64) if K == 1 else (512 + 2 * K * (16 if mm.red2 else 12 * PP) + 512)
-        mesh = _syncb + _xr_fh + NSH * SHS * 4
-        code = (a.page * 1024 if a.page else pad(len(E.c))) + pad(len(E.b)) + (a.nwin * 4 if a.nwin else pad(len(E.n)))
-        ts = 2 * (4096 + 2560) if E.tab_stream else 0
+        _asym_cb = (a.ring == 0 and a.arch in ("bh", "bh12") and a.tabstream and mm.ndram and mm.T > 16 and not ttfluid.resident.encode.WIDE)
+        _ro0 = 4 if _asym_cb else _r0
         _l1_hi = (a.l1 == "auto" and a.l1_bytes >= 1_000_000) or (a.l1 is not None and a.l1.isdigit() and int(a.l1) >= 12)
         _gc0 = a.arch in ("bh", "bh12") and a.tabstream and mm.T <= 16 and _l1_hi and not ttfluid.resident.encode.WIDE
-        gc = a.gcache if a.gcache >= 0 else (0 if _gc0 else (mm.T + 1 if full_gcache else min(6, mm.T + 1)))
+        gc = a.gcache if a.gcache >= 0 else (0 if _gc0 else ((mm.T if _asym_cb else mm.T + 1) if full_gcache else min(6, mm.T + 1)))
+        _rs_extra = 16 * DA if (_asym_cb and gc > 0) else 32 * DA
+        rings = (_r0 * (4096 + DA) + _ro0 * 4096 + 4096 + _rs_extra) if mm.ndram else 256
+        _xr_fh = (64 + 64) if K == 1 else (512 + 2 * K * (16 if mm.red2 else 12 * PP) + 512)
+        mesh = _syncb + _xr_fh + NSH * SHS * 4
+        _bwin_cb = 2048 if (mm.ndram and (ttfluid.resident.encode.WIDE or mm.T > 16) and len(E.b) > 2048) else 0
+        _bbytes_cb = min(pad(len(E.b)), _bwin_cb * 4) if _bwin_cb else pad(len(E.b))
+        code = (a.page * 1024 if a.page else pad(len(E.c))) + _bbytes_cb + (a.nwin * 4 if a.nwin else pad(len(E.n)))
+        ts = 2 * (4096 + 2560) if E.tab_stream else 0
         return mm.ntiles * 4096 + code + pad(E.tab.shape[1] + gw_pad) + fixed + rings + mesh + gc * 4096 + ts + (0 if mm.ndram else 2048 * min(a.narrow, 2))
 
 
@@ -825,8 +830,13 @@ else:
         # at least T (GC_DM) and shrinks the DRAM ring to make room, so budgeting 6 there let the search take an L1 vector
         # slot that hung the one-chip HPC_motorbike Small run (ring 2).
         if a.l1 == "auto" and cb_bytes(E, full_gcache=True) > _l1_tgt:   # as run_vm.py: as many vector slots in L1 as fit
-            k = max(0, int((_l1_tgt - (cb_bytes(E, full_gcache=True) - m.ntiles * 4096)) // 4096 - m.nsmall) // m.T)
+            _cb_non_arena = cb_bytes(E, full_gcache=True) - m.ntiles * 4096
+            k = max(0, int((_l1_tgt - _cb_non_arena) // 4096 - m.nsmall) // m.T)
+            if k < 6:
+                # Below 6 slots the budget is a.l1_bytes (no _tab_res deduction); also non-arena CBs (halo, bwin) can shrink on place.
+                k = min(5, max(0, int((a.l1_bytes - _cb_non_arena) // 4096 - m.nsmall) // m.T))
             limit = lambda k: _l1_tgt if k >= 6 else a.l1_bytes
+            _failed_min = [1 << 30]
 
             def at_probe(k):
                 m.place(k, print)
@@ -841,7 +851,10 @@ else:
                 fit_page(Ef)
                 cb = cb_bytes(Ef, full_gcache=True)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
-                return cb <= limit(k) or k == 0, Ef, cb
+                ok = cb <= limit(k) or k == 0
+                if not ok and k < _failed_min[0]:
+                    _failed_min[0] = k
+                return ok, Ef, cb
 
             if _can_probe:
                 k, _ = most_slots(at_probe, k, m.T, limit)
@@ -853,6 +866,14 @@ else:
                     k, E = most_slots(at_full, k - 1, m.T, limit)
             else:
                 k, E = most_slots(at_full, k, m.T, limit)
+            # most_slots stops at the first fit; below 6 slots a placement can shrink non-arena CBs, so climb while the
+            # next slot still fits and no larger k already failed (k=2 motorbike Small recovers l1_vec=2 this way).
+            while m.ndram > 0 and k + 1 < min(6, _failed_min[0]) and cb_bytes(E, full_gcache=True) + m.T * 4096 <= a.l1_bytes + 65536:
+                up = at_full(k + 1)
+                if not up[0]:
+                    _, E, _ = at_full(k)
+                    break
+                k, E = k + 1, up[1]
         elif _can_probe:
             E = _enc(probe=False)
             fit_page(E)
@@ -1304,7 +1325,7 @@ HPG = max(m.hpages, 1)
 hmax = max(mp.hmax, 1)
 H = a.hist
 code = {k: pad16(getattr(E, k)) for k in "cbn"}
-BWIN = 2048 if (m.ndram and ttfluid.resident.encode.WIDE and code["b"].shape[1] > 2048) else 0
+BWIN = 2048 if (m.ndram and (ttfluid.resident.encode.WIDE or m.T > 16) and code["b"].shape[1] > 2048) else 0
 BMAX = 256 if BWIN else 0
 if BWIN:
     code["b"] = np.concatenate([code["b"], np.zeros((1, BWIN), np.uint32)], 1)
@@ -1323,8 +1344,11 @@ CB_V, CB_CC, CB_BC_, CB_NC_, CB_TAB, CB_HALO, CB_SYNC, CB_STAGE = range(8)
 CB_TOK, CB_CB, CB_BC, CB_CN, CB_NC, CB_BN, CB_NB, CB_DONE, CB_HDR = range(8, 17)
 CB_IN, CB_OUT, CB_RS, CB_BS, CB_GC, CB_XR, CB_SH, CB_FH, CB_TS, CB_H, CB_OH = range(17, 28)
 RING = a.ring if a.ring else (8 if a.arch in ("bh", "bh12") and a.tabstream and m.ndram and not ttfluid.resident.encode.WIDE else 4)
+_asym_nw = (a.ring == 0 and a.arch in ("bh", "bh12") and a.tabstream and m.ndram and m.T > 16 and not ttfluid.resident.encode.WIDE)
 RING_IN = RING
 RING_OUT = RING
+if _asym_nw:
+    RING_OUT = 4
 XB = 16 if m.red2 else 12 * PP   # all-gather block per chip (vm_brisc.cpp): its chip sum, or P partials per sum (up to 3)
 KW = -(-K * P // 4) * 4   # partials stride, 16-B aligned (vm_brisc.cpp KW)
 BW = 4 * (3 if m.redm else 1) * (-(-max(K, P) // 4) * 4) + 16 if m.red2 else 8 * KW + 16   # broadcast region: up to 3 sums of K chip sums under red2 joint; room for a pair without red2
@@ -1407,7 +1431,8 @@ cbs = [cbd(CB_V, nv, 4096, ttnn.float32), cbd(CB_CC, a.page, 1024) if a.page els
        cbd(CB_STAGE, 1, 16384)] + [cbd(i, TOKD, 32) for i in range(CB_TOK, CB_DONE)] + \
       [cbd(CB_DONE, 1, 32), cbd(CB_HDR, 1, 4096)]
 if m.ndram:
-    cbs += [cbd(CB_IN, RING, 4096 + DA, ttnn.float32), out_cb(RING), cbd(CB_RS, 1, 4096 + 16 * DA),
+    cbs += [cbd(CB_IN, RING_IN, 4096 + DA, ttnn.float32), out_cb(RING_OUT),
+            cbd(CB_RS, 1, 4096 if (_asym_nw and a.gcache != 0) else 4096 + 16 * DA),
             cbd(CB_BS, 1, 16 * DA)] + ([cbd(CB_TS, 1, 2 * (4096 + 2560))] if a.tabstream else [])
 else:
     cbs += [cbd(CB_IN, 1, 64, ttnn.float32), cbd(CB_OUT, 1, 64, ttnn.float32), cbd(CB_RS, 1, 64), cbd(CB_BS, 1, 64)]
@@ -1419,8 +1444,12 @@ if a.gcache < 0:   # at T 39 a 6-tile cache re-read each U-solve source ~30 time
     if a.arch in ("bh", "bh12") and a.tabstream and m.T <= 16 and _l1_hi and not ttfluid.resident.encode.WIDE:
         a.gcache = 0
     else:
-        a.gcache = max(0, min(m.T + 1, (L1_CB - sum(c.total_size for c in cbs)) // 4096))
-    if a.ring == 0 and m.ndram and a.arch in ("bh", "bh12"):
+        a.gcache = max(0, min(m.T if _asym_nw else m.T + 1, (L1_CB - sum(c.total_size for c in cbs)) // 4096))
+        if _asym_nw and a.gcache == 0:
+            for _ci, _c in enumerate(cbs):
+                if _c.format_descriptors and _c.format_descriptors[0].buffer_index == CB_RS and _c.total_size == 4096:
+                    cbs[_ci] = cbd(CB_RS, 1, 4096 + 16 * DA)
+    if a.ring == 0 and m.ndram and a.arch in ("bh", "bh12") and not _asym_nw:
         # Grow RING up to 8 using spare L1 headroom (on WIDE keep full T gcache for GC_DM before growing ring).
         _min_gc = (m.T + 1 if ttfluid.resident.encode.WIDE else min(4, m.T + 1)) if a.gcache > 0 else 0
         _base = sum(c.total_size for c in cbs) - RING * (4096 + DA + 4096)
@@ -1812,7 +1841,7 @@ def l1_check(io):
             raise
         size, cap = map(int, over.groups())
         print("--l1-check: config buffer: over by %d B (program %d, buffer %d)%s" % (
-            size - cap, size, cap, ", use --os %d" % (a.os + 1) if a.os < 2 else ""), flush=True)
+            size - cap, size, cap, ", use --os %d" % (a.os + 1) if a.os < 3 else ""), flush=True)
         raise SystemExit(4)
     print("--l1-check: fits, %d B L1 spare, config buffer OK at --os %d" % (L1_CB - l1, a.os), flush=True)
 
@@ -1836,7 +1865,7 @@ def mesh_program():
 
 
 def enqueue(io):
-    """generic_op, and with no --os given a program over the kernel config buffer is rebuilt for size (--os 1, then 2)
+    """generic_op, and with no --os given a program over the kernel config buffer is rebuilt for size (--os 1, 2, then 3)
     instead of aborting: metal refuses it while finalizing offsets, before anything reaches the device. -Os changes
     code size only, never the arithmetic."""
     while True:
@@ -1845,7 +1874,7 @@ def enqueue(io):
             return ttnn.generic_op(io, mesh_program())
         except RuntimeError as e:
             over = re.search(r"Program size \((\d+)\) too large for kernel config buffer \((\d+)\)", str(e))
-            if not (over and OS_AUTO and a.os < 2):
+            if not (over and OS_AUTO and a.os < 3):
                 raise
             a.os += 1
             defs[:] = [d for d in defs if d[0] != "CFD_OS"] + [("CFD_OS", str(a.os))]
@@ -1989,7 +2018,10 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
                           # per chip: {reason: cores} for BRISC / NCRISC, and each gateway's own reason
                           chips={k: [dict(sorted(collections.Counter(int(x) for x in hdr[k * P:(k + 1) * P, c] if x).items()))
                                      for c in (30, 32)] for k in range(K)},
-                          gw={int(g): int(hdr[g, 30]) for g in gws}),
+                          gw={int(g): int(hdr[g, 30]) for g in gws},
+                          compute={k_: sorted({(int(x) >> 24, int(x) & 0xffffff) for x in hdr[:, c_] if x})
+                                   for k_, c_ in (("unpack", 35), ("math", 36), ("pack", 37))},
+                          cdone_timeout=int(np.sum(hdr[:, 38] != 0))),
                counts=dict(red=int(hdr[0, 13]), halo=int(hdr[0, 17]), rows=nrow),
                stage=dict(root=[int(h[q, 57]) for q in root], gw={int(g): int(h[g, 57]) for g in gws}),
                mesh_cyc=dict(barrier=[int(h[q, 56]) for q in root], xred=[int(h[q, 48]) for q in root],

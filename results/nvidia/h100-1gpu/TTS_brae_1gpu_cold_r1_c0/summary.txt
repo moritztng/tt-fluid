@@ -1,0 +1,1 @@
+/root/s/TTS_brae_1gpu_cold_r1_c0 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=399.94s loop=252.0s first_it=0.98s s/iter_med=0.3100 s/iter_mean=0.3137

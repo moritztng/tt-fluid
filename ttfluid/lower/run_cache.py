@@ -23,7 +23,9 @@ import numpy as np
 from ttfluid.lower.cache import tree_digest
 
 FORMAT = 1
-RUN_ONLY = {"--out": 1, "--write": 1, "--case": 1, "--runs": 1, "--noemu": 0, "--emu-rows": 1}   # flags of the run, not the lowering
+# flags of the run, not the lowering (--cases / --legs / --overlap: how many cases or legs one process runs from the images)
+RUN_ONLY = {"--out": 1, "--write": 1, "--case": 1, "--runs": 1, "--noemu": 0, "--emu-rows": 1, "--cases": 1, "--legs": 1,
+            "--overlap": 1}
 
 
 def lowering_flags(flags):
