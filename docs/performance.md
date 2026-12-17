@@ -79,7 +79,7 @@ drag grade of `glx7c` holds for all of them. It is in
 [accuracy.md](accuracy.md): -4.2 +- 4.7 counts against the 12.5 bar.
 
 The Galaxy ran a later program than the QuietBox 2 row: the multigrid pressure solve and the assembly changes of the
-[tutorial](tutorial.md)'s Part 2 line, with `--usolve jacobi3 --tsolve jacobi`. On two chips that line takes 39.3 s
+[tutorial](tutorial.md)'s Part 2 line, with `--usolve jacobi3 --tsolve jacobi --ucad 2 --uomega 1.0`. On two chips that line takes 39.3 s
 for the first 100 iterations against 161 s for the v0.1.0 line; the QuietBox 2 has run it on one board, not on both
 at once. The multigrid pressure solve is an algorithm a GPU can use too; SPUMA's GAMG already is
 one, with the settings its authors tuned for GPUs.
@@ -212,7 +212,7 @@ Build and run scripts: `bench/nvidia/spuma_build.sh`, `spdp_build.sh`, `spuma_pa
 | system | QuietBox 2: 2x p300c (4 Blackhole chips), AMD Ryzen 7 9700X host, 256 GB | 8x H100 80GB HBM3 SXM (700 W limit), 2x Xeon Platinum 8480+; 1x B200 |
 | clocks | AICLK 1343 to 1350 MHz on the two chips used (`qb2a_*.clk`); v0.1.0 run: 1350 MHz on all four (`vq3_aiclk.log`) | GPU clocks as reported by nvidia-smi (`gpu.csv`, every second) |
 | software | ttnn 0.68.0, tt-fluid at this release's device program | SPUMA (OpenFOAM v2412 GPU port), NVHPC, driver 615.71.09 |
-| precision | fp32 throughout | SPDP mixed |
+| precision | fp32 throughout; omega floored at 1e-6 (`omegaMin`), OpenFOAM's single-precision `SMALL`, see [accuracy.md](accuracy.md#a-known-behaviour-of-the-case) | SPDP mixed |
 
 ## What the number is not
 
@@ -222,5 +222,5 @@ Build and run scripts: `bench/nvidia/spuma_build.sh`, `spdp_build.sh`, `spuma_pa
 - It is one case. HPC_motorbike Small is a realistic snappyHexMesh external-aerodynamics mesh, but other meshes and models will land
   elsewhere.
 - The Galaxy number is the mean of three batches, the QuietBox 2 number the mean of two runs on one board. The packed GPU rows are one run of one GPU, with eight assumed.
-- The 65 M-cell occDrivAer car case is on the roadmap. We do not quote numbers for it here because its raw data is
-  not in this release.
+- The 65 M-cell occDrivAer car case: the README quotes its `Cd` grade (details in [accuracy.md](accuracy.md)), but no
+  speed number, because its raw timing data is not in this release.
