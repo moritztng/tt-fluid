@@ -32,17 +32,18 @@ fp64 result, well inside the 12.5-count band; GPU runs in OpenFOAM's mixed preci
 ([accuracy.md](accuracy.md)). Mixed-precision OpenFOAM (SPDP) on GPUs makes the same trade.
 
 **Why is a single H100 faster per case but the QuietBox 2 cheaper per case?**
-Price. One H100 SXM finishes the 8.66 M-cell case in about 770 s under SPUMA (or 560 s for 3 packed cases under `brae`),
-and one p300c board finishes it in 335 s, while a QuietBox 2 with two boards costs $9,999 and an 8-GPU H100 server costs
+Price. One H100 SXM running `brae` finishes one 8.66 M-cell case in 277 s wall (151 s in the solver) and three packed
+cases in 560 s; under SPUMA it takes about 770 s. One p300c board finishes the case in 335 s, while a QuietBox 2 with two boards costs $9,999 and an 8-GPU H100 server costs
 $249,200. The full calculation is in [performance.md](performance.md).
 
 **How do I know the numbers are real?**
-Every number in the README comes out of a script in `bench/` run on files in `results/`: the raw device logs with
+The `HPC_motorbike Small` scoreboard comes out of `bench/per_dollar.py` run on files in `results/`: the raw device logs with
 clocks, the GPU runs with their per-second power and clock samples, and the OpenFOAM reference. Run them and check.
+`results/` holds GPU logs for `HPC_motorbike Small` only. The GPU times behind every other per-$ ratio in the multi-solver table (`Medium`, `cavity3D`, `kEpsilon`, `diffuser3M`, `conicalDiffuser`, `damBreak`, NACA, `SA-DDES`) are not in this release, and neither are the `occDrivAer` 65 M-cell numbers. The `buoyantCavity` GPU ratio is a literature figure and is not in the table. The README column header says so.
 
 **Can I run on a Wormhole n150/n300 or a Galaxy?**
 Use `--arch wh`. `--chips` 4 to 32 map to the 2x2 to 4x8 meshes of multi-card systems and Galaxies. This release was
-verified on a Blackhole p300. The same device program ran on Wormhole Galaxy and Blackhole p150 systems during
+verified on a Blackhole p300 and a Blackhole Galaxy. The same device program ran on Wormhole Galaxy and Blackhole p150 systems during
 development, but those runs are not part of this release's results.
 
 **How big a case can I run?**

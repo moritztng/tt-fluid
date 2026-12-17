@@ -8,7 +8,7 @@
 # cores busy over the 5 s before it starts (other rows' jobs: ours are not running then). Nothing of another row is
 # killed; flx-scale's and flx-hull's reference containers are paused for the line and resumed at its end.
 set -u
-B=$HOME/flx/cpu; R=/dev/shm/flx-cpu/run; IMG=opencfd/openfoam-default:2412; ST=$B/bench${SMOKE:+_smoke}.status; OUT=$B/logs/cells${SMOKE:+_smoke}.out   # SMOKE=1: no pause, no load wait (script test, not a timing)
+B=${FLX_CPU_DIR:-$PWD/flx-cpu}; R=/dev/shm/flx-cpu/run; IMG=opencfd/openfoam-default:2412; ST=$B/bench${SMOKE:+_smoke}.status; OUT=$B/logs/cells${SMOKE:+_smoke}.out   # SMOKE=1: no pause, no load wait (script test, not a timing)
 ep() { date -u -d "$(echo "$1" | sed 's/T/ /; s/Z$//')" +%s; }
 S=$(ep $1); E=$(ep $2); PLAN=$3
 st() { echo "$(date -u +%FT%TZ) $*" >> $ST; }

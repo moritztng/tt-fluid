@@ -40,6 +40,16 @@ def cell(tsv, tag):
     return float(re.search(rf"^CELL {tag} ([\d.]+) ", Path(tsv).read_text(), re.M).group(1))
 
 
+def mean(xs):
+    xs = [float(x) for x in xs]
+    return sum(xs) / len(xs)
+
+
+def cell_wall(tsv, tag):
+    """Batch wall of one bench/gpu/run_server.sh cell: first launch to last exit of its cases."""
+    return float(re.search(rf"^CELL {tag} wall=([\d.]+) ", Path(tsv).read_text(), re.M).group(1))
+
+
 def busy_board_kw(pattern):
     """Mean nvidia-smi board power over the samples with nonzero utilisation, all files matched."""
     w = []
@@ -69,6 +79,7 @@ def systems(r):
     qb = r / "tenstorrent/quietbox2-p300x4"
     pk = r / "nvidia/h100-packed"
     br = r / "nvidia/h100-brae"
+    sv = r / "nvidia/rtx-pro-6000-server"
 
     def packed(k, tag, what="", root=pk, solver=""):
         kw = busy_board_kw(str(root / f"gpu_{tag}.csv"))
@@ -97,6 +108,18 @@ def systems(r):
         packed(2, "P_mps_k2"), packed(4, "P_mps_k4"), packed(8, "P_mps_k8"),
         packed(8, "P_mps_k8_richardson", ", Richardson smoother"),
         packed(3, "B_mps_k3_bin", root=br, solver="brae"),
+        dict(name="8x RTX PRO 6000 Server Edition, brae, 3 cases per GPU", capex=163_909.60,
+             kw=8 * (busy_board_kw(str(sv / "gpu_T_brae_mps_k3_cold_r*.csv")) / PSU + GPU_HOST_KW), cases=24,
+             s_batch=mean(cell_wall(sv / "cells.tsv", f"T_brae_mps_k3_cold_r{i}") for i in (1, 2, 3)),
+             board_kw=busy_board_kw(str(sv / "gpu_T_brae_mps_k3_cold_r*.csv")),
+             how="measured: one full server, 24 cases at once (3 per GPU under MPS), first launch to last exit, mean of 3 batches",
+             price="UpStation, Octoserver 4U-E10G-GENOAX2 (2x EPYC 9654, 768 GB, 8x RTX PRO 6000 SE), 2026-12-17"),
+        dict(name="2x EPYC 9654 server (192 cores), OpenFOAM v2412 fp64", capex=25_799.99, kw=0.87, cases=1,
+             s_batch=mean(re.findall(r"^CELL \S+ case=mbs_gamg cases=1 ranks=192 .* rc=0 .*process_makespan_s=([\d.]+)",
+                                     (r / "openfoam/motorbike-small-epyc9654x2/cells.out").read_text(), re.M)),
+             how="measured: one case on all 192 cores, scotch, pinned, p on GAMG, process wall, mean of 3 runs; "
+                 "power not measured (2x 360 W TDP plus 0.15 kW platform)",
+             price="Marigold Systems, Dell PowerEdge R7625 (2x EPYC 9654, 1 TB), 2026-12-17"),
         dict(name="8x B200 (HGX)", capex=384_228, kw=8 * (b200_kw / PSU + GPU_HOST_KW), cases=8,
              s_batch=makespan(r / "nvidia/b200/plan.out", "A SPDP"), board_kw=b200_kw,
              how="derived: one case on one B200 measured, 8 GPUs assumed to run 8 such cases in the same time",
@@ -169,8 +192,8 @@ def cpu_server(r):
         ("simpleFoam, HPC_motorbike Small, 800 iterations from potentialFoam", "motorbike-small-cpu",
          {"smallG": "; p on GAMG, which takes 0.72x the time of the case's PCG on 100 iterations"}, 16,
          batch_wall(tt / "galaxy-blackhole", ("glx7c", "lock3", "lock5")),
-         "measured: 16 cases at once, one per pair of chips, first launch to last exit (startup and lowering included), "
-         "mean of 3 batches"),
+         "measured: 16 cases at once, one per pair of chips, first launch to last exit, "
+         "loading one pre-lowered image (lowering excluded), mean of 3 batches"),
     ]
     out = []
     for case, d, names, n, s, how in cells:
@@ -198,7 +221,7 @@ def main():
     print("|---|---|---|---|---|---|---|---|---|---|---|")
     for s in rows:
         s["tt_advantage"], s["galaxy_advantage"] = s["usd_case"] / qb, s["usd_case"] / glx
-        print(f"| {s['name']} | {s['capex']:,} | {s['kw']:.2f} | {s['usd_h']:.3f} | {s['cases']} | {s['s_batch']:.1f} | "
+        print(f"| {s['name']} | {s['capex']:,.0f} | {s['kw']:.2f} | {s['usd_h']:.3f} | {s['cases']} | {s['s_batch']:.1f} | "
               f"{s['s_case']:.1f} | {s['usd_case']:.4f} | {s['tt_advantage']:.2f}x | {s['galaxy_advantage']:.2f}x | {s['how']} |")
     small = pitzdaily(a.results)
     for s in small:

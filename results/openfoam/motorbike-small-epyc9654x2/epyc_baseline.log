@@ -1,0 +1,56 @@
+[2026-12-17T08:23:09Z] STARTING run_epyc_baseline.sh (reps=3)
+[2026-12-17T08:23:09Z] HOST: cpu='AMD EPYC 9654 96-Core Processor' sockets=2 phys_cores=192 ram=346GB cgroup_mem=356533665792 cgroup_cpu=36864001 100000
+[2026-12-17T08:23:09Z] Installing build dependencies
+[2026-12-17T08:34:41Z] Downloading OpenFOAM-v2412.tgz
+[2026-12-17T08:34:47Z] Building OpenFOAM v2412 (-O3 -march=native, WM_NCOMPPROCS=192)
+c++FLAGS: -std=c++17 -m64 -pthread -DOPENFOAM=2412 -DWM_DP -DWM_LABEL_SIZE=32 -Wall -Wextra -Wold-style-cast -Wnon-virtual-dtor -Wno-unused-parameter -Wno-invalid-offsetof -Wno-attributes -Wno-unknown-pragmas -O3 -DNoRepository -ftemplate-depth-100 -march=native -fPIC
+[2026-12-17T09:01:18Z] OpenFOAM v2412 native build finished in 1591 s
+/opt/OpenFOAM-v2412/platforms/linux64GccDPInt32Opt/bin/simpleFoam
+/opt/OpenFOAM-v2412/platforms/linux64GccDPInt32Opt/bin/icoFoam
+/opt/OpenFOAM-v2412/platforms/linux64GccDPInt32Opt/bin/interFoam
+/opt/OpenFOAM-v2412/platforms/linux64GccDPInt32Opt/bin/rhoSimpleFoam
+/opt/OpenFOAM-v2412/platforms/linux64GccDPInt32Opt/bin/decomposePar
+/opt/OpenFOAM-v2412/platforms/linux64GccDPInt32Opt/bin/renumberMesh
+[2026-12-17T09:01:18Z] Preparing HPC_motorbike Small (HPC committee GAMG fvSolution, 800 its)
+[2026-12-17T09:01:22Z] Preparing cav1M from cav1M.tar.zst
+[2026-12-17T09:01:22Z] Preparing db1m from db1m.tar.zst
+[2026-12-17T09:01:23Z] Preparing naca from naca1Mb.tar.zst
+[2026-12-17T09:01:23Z] Decomposing mbs_gamg -> np=192 (scotch)
+[2026-12-17T09:02:43Z] Decomposing mbs_gamg -> np=96 (scotch)
+[2026-12-17T09:03:38Z] Decomposing cav1M -> np=192 (scotch)
+[2026-12-17T09:03:45Z] Decomposing cav1M -> np=24 (scotch)
+[2026-12-17T09:03:51Z] Decomposing db1m -> np=192 (scotch)
+[2026-12-17T09:03:58Z] Decomposing db1m -> np=24 (scotch)
+[2026-12-17T09:04:03Z] Decomposing naca -> np=192 (scotch)
+[2026-12-17T09:04:10Z] Decomposing naca -> np=24 (scotch)
+[2026-12-17T09:04:16Z] Decomposing nacaP -> np=192 (scotch)
+[2026-12-17T09:04:22Z] Decomposing nacaP -> np=24 (scotch)
+[2026-12-17T09:04:28Z] === TIMED CPU BASELINES (P=192 physical cores, PACK=8x24, REPS=3) ===
+CELL 2026-12-17T09:16:32Z case=mbs_gamg cases=1 ranks=192 rep=1 load1_before=2.32 load1_after=189.47 freq_mhz=2401 rc=0 app=simpleFoam ended=1/1 loop_makespan_s=625.96 process_makespan_s=722.33 loops_s=[625.96] steps=[800]
+CELL 2026-12-17T09:28:38Z case=mbs_gamg cases=1 ranks=192 rep=2 load1_before=174.62 load1_after=174.25 freq_mhz=1828 rc=0 app=simpleFoam ended=1/1 loop_makespan_s=626.70 process_makespan_s=723.84 loops_s=[626.70] steps=[800]
+CELL 2026-12-17T09:40:42Z case=mbs_gamg cases=1 ranks=192 rep=3 load1_before=174.25 load1_after=187.04 freq_mhz=2345 rc=0 app=simpleFoam ended=1/1 loop_makespan_s=626.13 process_makespan_s=721.26 loops_s=[626.13] steps=[800]
+[2026-12-17T09:40:45Z] swap: 1x192 n=3 done; restarting with cover cells first (old pgid 2032)
+[2026-12-17T09:40:48Z] STARTING run_epyc_baseline.sh (reps=3)
+[2026-12-17T09:40:48Z] HOST: cpu='AMD EPYC 9654 96-Core Processor' sockets=2 phys_cores=192 ram=346GB cgroup_mem=356533665792 cgroup_cpu=36864001 100000
+/opt/OpenFOAM-v2412/platforms/linux64GccDPInt32Opt/bin/simpleFoam
+/opt/OpenFOAM-v2412/platforms/linux64GccDPInt32Opt/bin/icoFoam
+/opt/OpenFOAM-v2412/platforms/linux64GccDPInt32Opt/bin/interFoam
+/opt/OpenFOAM-v2412/platforms/linux64GccDPInt32Opt/bin/rhoSimpleFoam
+/opt/OpenFOAM-v2412/platforms/linux64GccDPInt32Opt/bin/decomposePar
+/opt/OpenFOAM-v2412/platforms/linux64GccDPInt32Opt/bin/renumberMesh
+[2026-12-17T09:40:48Z] === TIMED CPU BASELINES (P=192 physical cores, PACK=8x24, REPS=3) ===
+[2026-12-17T09:40:48Z] cell list: cav1M:1:P:3 db1m:1:P:3 nacaP:1:P:3 naca:1:P:1 cav1M:8:24:3 db1m:8:24:3 nacaP:8:24:3
+CELL 2026-12-17T09:42:25Z case=cav1M cases=1 ranks=192 rep=1 load1_before=158.52 load1_after=150.60 freq_mhz=3063 rc=0 app=icoFoam ended=1/1 loop_makespan_s=0.42 process_makespan_s=96.11 loops_s=[0.42] steps=[15]
+CELL 2026-12-17T09:43:59Z case=cav1M cases=1 ranks=192 rep=2 load1_before=150.60 load1_after=145.84 freq_mhz=2549 rc=0 app=icoFoam ended=1/1 loop_makespan_s=0.43 process_makespan_s=93.77 loops_s=[0.43] steps=[15]
+CELL 2026-12-17T09:45:28Z case=cav1M cases=1 ranks=192 rep=3 load1_before=145.84 load1_after=160.02 freq_mhz=2332 rc=0 app=icoFoam ended=1/1 loop_makespan_s=0.43 process_makespan_s=88.29 loops_s=[0.43] steps=[15]
+CELL 2026-12-17T09:47:22Z case=db1m cases=1 ranks=192 rep=1 load1_before=147.85 load1_after=160.20 freq_mhz=1625 rc=0 app=interFoam ended=1/1 loop_makespan_s=25.03 process_makespan_s=113.10 loops_s=[25.03] steps=[600]
+CELL 2026-12-17T09:49:23Z case=db1m cases=1 ranks=192 rep=2 load1_before=160.20 load1_after=163.78 freq_mhz=1904 rc=0 app=interFoam ended=1/1 loop_makespan_s=25.09 process_makespan_s=120.51 loops_s=[25.09] steps=[600]
+CELL 2026-12-17T09:51:23Z case=db1m cases=1 ranks=192 rep=3 load1_before=163.78 load1_after=170.74 freq_mhz=2017 rc=0 app=interFoam ended=1/1 loop_makespan_s=25.19 process_makespan_s=119.84 loops_s=[25.19] steps=[600]
+CELL 2026-12-17T09:53:15Z case=nacaP cases=1 ranks=192 rep=1 load1_before=157.22 load1_after=152.51 freq_mhz=2011 rc=0 app=rhoSimpleFoam ended=1/1 loop_makespan_s=13.13 process_makespan_s=111.52 loops_s=[13.13] steps=[100]
+CELL 2026-12-17T09:55:06Z case=nacaP cases=1 ranks=192 rep=2 load1_before=152.51 load1_after=159.31 freq_mhz=2558 rc=0 app=rhoSimpleFoam ended=1/1 loop_makespan_s=13.06 process_makespan_s=110.21 loops_s=[13.06] steps=[100]
+CELL 2026-12-17T09:56:49Z case=nacaP cases=1 ranks=192 rep=3 load1_before=159.31 load1_after=158.21 freq_mhz=1969 rc=0 app=rhoSimpleFoam ended=1/1 loop_makespan_s=13.28 process_makespan_s=102.19 loops_s=[13.28] steps=[100]
+CELL 2026-12-17T09:59:31Z case=naca cases=1 ranks=192 rep=1 load1_before=158.21 load1_after=177.20 freq_mhz=2641 rc=0 app=rhoSimpleFoam ended=1/1 loop_makespan_s=81.19 process_makespan_s=161.18 loops_s=[81.19] steps=[100]
+CELL 2026-12-17T10:01:10Z case=cav1M cases=8 ranks=24 rep=1 load1_before=177.20 load1_after=157.55 freq_mhz=1564 rc=0 app=icoFoam ended=8/8 loop_makespan_s=4.65 process_makespan_s=97.88 loops_s=[3.73 3.69 3.49 3.56 4.01 3.90 4.09 4.04] steps=[15 15 15 15 15 15 15 15]
+CELL 2026-12-17T10:03:02Z case=cav1M cases=8 ranks=24 rep=2 load1_before=157.55 load1_after=157.63 freq_mhz=1699 rc=0 app=icoFoam ended=8/8 loop_makespan_s=4.16 process_makespan_s=109.21 loops_s=[3.78 3.60 3.62 3.61 3.80 3.85 3.99 3.96] steps=[15 15 15 15 15 15 15 15]
+CELL 2026-12-17T10:04:43Z case=cav1M cases=8 ranks=24 rep=3 load1_before=145.73 load1_after=147.88 freq_mhz=1705 rc=0 app=icoFoam ended=8/8 loop_makespan_s=4.23 process_makespan_s=98.91 loops_s=[3.70 3.76 3.59 3.66 3.85 3.82 3.94 3.94] steps=[15 15 15 15 15 15 15 15]
+CELL 2026-12-17T10:12:20Z case=db1m cases=8 ranks=24 rep=1 load1_before=136.19 load1_after=121.40 freq_mhz=1584 rc=0 app=interFoam ended=8/8 loop_makespan_s=361.66 process_makespan_s=454.22 loops_s=[316.32 313.22 307.66 308.84 338.60 337.77 361.66 358.62] steps=[600 600 600 600 600 600 600 600]

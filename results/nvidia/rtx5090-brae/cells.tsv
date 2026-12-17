@@ -1,0 +1,1 @@
+CELL B_off_k1_bin 342.2 per_case=342.2 ok=1/1 gpus=1 its=800 clock=266 power_mean=332.4W power_busy=416.7W util_mean=77.0% sm_median=2760MHz sm_at_max=1% gpu_mem_max=26336MiB host_rss_max=10057MiB
