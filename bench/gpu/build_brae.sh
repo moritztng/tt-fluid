@@ -63,6 +63,7 @@ done
 LD_LIBRARY_PATH="$CUDA_ROOT/lib64:${LD_LIBRARY_PATH:-}" \
   ldd rt/opt/brae/bin/brae* | awk '/=> \//{print $3}' | sort -u |
   grep -Ev '/(libc|libm|libdl|librt|libpthread|libgcc_s|libstdc\+\+|ld-linux[^/]*|libz)\.so' |
+  grep -Ev '/lib(cuda|nvidia-[^/]*)\.so' |  # the driver's own library must come from the host: a bundled copy breaks MPS
   xargs -r cp -L -t rt/opt/brae/lib/
 
 for b in "$CUDA_ROOT"/lib64/libnvrtc-builtins.so*; do
