@@ -102,7 +102,10 @@ run_cell() {
   fi
 
   local pool=$(( 84 / k ))
-  [ "$mode" = "mpi" ] && pool=$(( 84 * NG / k ))
+  if [ "$mode" = "mpi" ]; then
+    pool=$(( 84 * NG / k ))
+    [ "$pool" -gt 32 ] && pool=32
+  fi
   [ "$pool" -gt 60 ] && pool=60
   [ "$pool" -lt 8 ] && pool=8
 
@@ -263,6 +266,8 @@ if [ "$MODE" = "dev" ]; then
   run_cell "DEV_brae_latest_k1_it100" brae off 1 100 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
   run_cell "DEV_brae_latest_gs_k1_it100" brae off 1 100 1 "" "$WORK/mbs_np1_bin" /opt/brae "BRAE_AMG_GS=1"
   run_cell "DEV_brae_latest_tsgs_k1_it100" brae off 1 100 1 "" "$WORK/mbs_np1_bin" /opt/brae "BRAE_AMG_TSGS=1"
+  run_cell "DEV_brae_latest_sa_k1_it100" brae off 1 100 1 "" "$WORK/mbs_np1_bin" /opt/brae "BRAE_AMG_SA=1"
+  run_cell "DEV_brae_latest_gsdev_k1_it100" brae off 1 100 1 "" "$WORK/mbs_np1_bin" /opt/brae "BRAE_GS_DEVICE=1"
 
   # 3. Full 800-it brae k=1 cold AND warm (with prebuilt .brae_meshcache + .brae_amgcache)
   run_cell "DEV_brae_k1_cold" brae off 1 "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
