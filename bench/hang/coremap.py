@@ -1,6 +1,6 @@
-"""Map each parked RISC of a hung tt-fluid run to its kernel source line, using the core real kernel text address from its launch message
-address from its launch message (kernel_config_base[TENSIX] + kernel_text_offset[proc], as tt-triage does).
-Non-halting reads only. Usage: TT_VISIBLE_DEVICES=8,9 exa_venv/bin/python coremap2.py OUT.txt CACHE_KERNELS_DIR FW_BRISC_ELF"""
+"""Map each parked RISC of a hung tt-fluid run to its kernel source line. The kernel text
+address comes from the core launch message (kernel_config_base[TENSIX] + kernel_text_offset[proc], as tt-triage does).
+Non-halting reads only. Usage: TT_VISIBLE_DEVICES=8,9 exa_venv/bin/python bench/hang/coremap.py OUT.txt CACHE_KERNELS_DIR FW_BRISC_ELF"""
 import collections, glob, os, subprocess, sys
 from elftools.elf.elffile import ELFFile
 from ttexalens.tt_exalens_init import init_ttexalens
