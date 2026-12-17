@@ -20,10 +20,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from ttfluid.solver.foamio import read_field  # noqa: E402
 
-# name: (case, steps, written time, OpenFOAM reference, bar on max-norm relative error per field).
+# name: (case, steps, time directory written (the step count), OpenFOAM reference, bar on max-norm relative error per field).
 # Reference and bar are those of tests/test_transient.py::test_icofoam_cavity_end_time (fp32).
 LEGS = {
-    "device-cavity": ("cases/cavity", 100, "0.5", "tests/data/cavity_t0.5_v2412.npz", 5e-6),
+    "device-cavity": ("cases/cavity", 100, "100", "tests/data/cavity_t0.5_v2412.npz", 5e-6),
 }
 # Drops the old-time value from every time derivative (docs/accuracy.md); a correct device cannot pass with it.
 BREAK = ["--broken-arm", "ddt-old"]
@@ -48,7 +48,7 @@ def leg(name, broken):
             return False, f"exit {p.returncode}, no result ({e})"
     clk = rows[-1].get("aiclk", "unrecorded") if rows else "unrecorded"
     ok = p.returncode == 0 and max(err.values()) <= bar
-    return ok, ", ".join(f"{f} {e:.3g}" for f, e in err.items()) + f" vs OpenFOAM at t={time} (bar {bar:g}), AICLK {clk}"
+    return ok, ", ".join(f"{f} {e:.3g}" for f, e in err.items()) + f" vs OpenFOAM after {steps} steps (bar {bar:g}), AICLK {clk}"
 
 
 def main():
