@@ -1,0 +1,36 @@
+tt-fluid 0.1.0 | simpleFoam (kOmegaSST) | flx/flx3-cover/fresh_box/tt-fluid/cases/pitzDaily (12,225 cells)
+Plan: profile=sram | arch=bh | chips=1 (110 cores, 112 cells/core) | max_iters=3, endTime=2000
+Output: /home/moritz/flx/flx3-cover/fresh_box/out_pitz | mode=check (CPU emulator)
+[t     0.1 s] python imports done
+amg: levels [12225, 945, 76], coarse slots [10, 8]
+cse: 4793 -> 4455 instructions (cfg + content)
+pull_gather: 16 gathers pulled through ew -> 4315 instructions
+sliced: slot tiles [1, 1, 1, 1] of T 1; 0 fold steps in place; cells ew 2154, op-tiles 2154 vs 2154
+IR: 4244 instructions, copies 92 -> 21
+halo send lists (cells plan): 6407 words in 1595 runs, 4.2 % of the words in runs of 16 or more (--hpack)
+gather split: 30972 of 75218 local cell entries of 208 maps are at their map's lane shift (41.2 %), loaded and not gathered; shifts [0]
+bscal: 25 scalar blocks on BRISC, 18 broadcasts back
+MIR 3374: {'blk': 1243, 'label': 27, 'tok': 690, 'sync': 772, 'halo': 68, 'gather': 499, 'red': 11, 'red2': 10, 'bscal': 25, 'jumpif': 14, 'jump': 4, 'out': 10, 'keep': 1}; uops/block 6.7; tiles 227 (227 one-tile + 0 vectors, 0 tiles), DRAM vectors 0 + 0 in-place consts, ldr 0, halo slots 5 x 108 (216 words, 312 unaliased; plan hmax [108, 40, 44, 12]); maps 208; peak fine halos live 2 at MIR 427 (defined at [426, 427], phase index 1); P 110, cells/core 112; peak halo readers (sent at, source, gathers at, allocation-time MIR) [(426, 'cells', [428, 431, 434, 437]), (427, 'cells', [429, 432, 435, 438])]; held from entry 137 one-tile, 148 beside the multigrid setup
+plan {"K": 1, "mesh": [1, 1], "place": {"0": [0, 0]}, "T": 1, "hmax": 108, "nhalo": 5, "shs": 4, "nsh": 2, "cross_pairs": {}, "gateways": {}, "shadow_kb": 0.03125, "gw_load": {}, "cells_per_chip": [12225], "ldr_psync": true}
+lowered + encoded in 0.8 s {'page': False, 'loop_pages': 1, 'c_words': 11060, 'b_words': 1106, 'n_words': 3484, 'tab_words': 3878, 'arena_kb': 908, 'home_mb': 0.0, 'const_mb': 0.0, 'halo': (5, 108, 216), 'consts': 0}
+emulated (110 cores) in 4.2 s, 3 rows
+executed tile ops 32370, load tiles 35081 (per core)
+emu phase top          blk 3 ld 3 op 6 st 0
+emu phase mom          blk 894 gather 207 ghalo:L0 1015 gval 10854 gval:L0 10854 gzero:L0 0 halo 24 ld 3501 op 2220 st 0 sync 174
+emu phase U_solve      blk 850 gather 368 ghalo:L0 3892 gval 40898 gval:L0 40898 gzero:L0 0 halo 92 ld 2821 op 2814 red 6 red2 55 st 0 sync 940
+emu phase p_asm        blk 285 gather 150 ghalo:L0 1015 gval 10738 gval:L0 10738 gzero:L0 0 halo 24 ld 1332 op 768 st 0 sync 126
+emu phase p_solve      blk 3815 gather 3191 ghalo:L0 30987 gval 236901 gval:L0 236901 gzero:L0 2330 halo 1295 ld 20859 op 20438 red 3 red2 97 st 0 sync 6818
+emu phase flux         blk 75 gather 24 ghalo:L0 126 gval 1350 gval:L0 1350 gzero:L0 0 halo 3 ld 351 op 210 st 0 sync 15
+emu phase turb_asm     blk 1209 gather 303 ghalo:L0 1311 gval 14121 gval:L0 14121 gzero:L0 0 halo 31 ld 4798 op 4456 red 6 st 0 sync 334
+emu phase turb_solve1  blk 227 gather 71 ghalo:L0 719 gval 7558 gval:L0 7558 gzero:L0 0 halo 17 ld 636 op 651 red 23 red2 3 st 0 sync 348
+emu phase turb_solve2  blk 290 gather 98 ghalo:L0 973 gval 10239 gval:L0 10239 gzero:L0 0 halo 23 ld 777 op 798 red 29 red2 3 st 0 sync 453
+emu phase tail         blk 3 ld 3 op 9 st 0 sync 27
+  iter          U          p          k      omega     wall      ETA
+     1   1.00e+00   1.00e+00   1.00e+00   1.40e-01    5.20s      10s
+     2   4.90e-01   4.34e-02   3.49e-01   3.83e-02    5.20s       3s
+     3   2.41e-01   1.43e-01   1.69e-01   5.18e-02    5.20s       0s
+red2 False last {"U": 0.24124042689800262, "p": 0.14316007494926453, "omega": 0.05181966722011566, "k": 0.1692391037940979, "its0": 22.0, "its1": 20.0, "its2": 25.0, "its3": 5.0, "its4": 8.0, "outer": 3.0}
+ttfluid check [ok] pitzDaily (n=3, wall=5.20s)
+  residuals: U=2.412e-01  p=1.432e-01  k=1.692e-01  omega=5.182e-02
+  paraview: paraview /home/moritz/flx/flx3-cover/fresh_box/out_pitz/pitzDaily.foam
+  resume: ttfluid check /home/moritz/flx/flx3-cover/fresh_box/tt-fluid/cases/pitzDaily -n 3 --profile sram --arch bh --chips 1 --write /home/moritz/flx/flx3-cover/fresh_box/out_pitz --resume
