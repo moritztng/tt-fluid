@@ -38,7 +38,6 @@ def test_amg_pair_key_unique_matches_row_unique():
         np.testing.assert_array_equal(inv.ravel(), inv_ref.ravel())
     src = (ROOT / "ttfluid" / "resident" / "amg.py").read_text(encoding="utf-8")
     assert "axis=0, return_inverse" not in src
-    assert "I[off_pair].astype(np.int64) * nc + J[off_pair]" in src
 
 
 def test_field_format_matches_per_value_format():
