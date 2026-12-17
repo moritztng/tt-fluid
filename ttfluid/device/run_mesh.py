@@ -91,6 +91,7 @@ ap.add_argument("--ref", help="emulator reference file: --emuonly writes it, a d
 ap.add_argument("--fuse", action="store_true", help="segment tile-loop fusion (Machine(fuse=True))")
 ap.add_argument("--red2-joint", type=int, default=0, help="1: joint sums (--redm) on both stages of a two-stage reduction too (fewer barriers from 8 chips)")
 ap.add_argument("--redm", type=int, default=1, help="1: pair adjacent independent global sums into one reduction (same values, fewer all-gathers); 0: one per sum")
+ap.add_argument("--pweight", default=None, help="BETA[,CAP]: rcb (one chip) weighs a cell 1 + BETA * its wall faces and splits the weight, not the count; no core over CAP tiles of cells (machine.PWEIGHT)")
 ap.add_argument("--owner", help="npz with key parts: the global core of every cell (drivaer part2d), in place of rcb")
 ap.add_argument("--strips", action="store_true", help="chip blocks as strips along the longest axis on any R x C mesh (snake placement)")
 ap.add_argument("--blocks", action="store_true", help="chip blocks as the R x C grid itself: C strips along the longest axis, each cut into R (row-major placement). A chip's interface is 1 / R of the mesh's cross-section; with --strips it is all of it, whatever the chip count")
@@ -400,9 +401,14 @@ stamp("python imports done")
 
 t0 = time.time()
 # the flags that shape the lowering and the encoding: a --load must carry the ones its --save had
+if a.pweight:
+    _pw = [float(x) for x in a.pweight.split(",")]
+    ttfluid.resident.machine.PWEIGHT = (_pw[0], int(_pw[1]) if len(_pw) > 1 else None)
 LOWER = {k: getattr(a, k) for k in ("what", "n", "case", "mesh", "layout", "tiles", "l1", "red2", "strips", "fuse", "redm", "red2_joint", "sched",
                                     "hoist", "jointred", "fold1", "fusepart", "gsplit", "wplace", "bcast", "cg1", "page", "tabstream",
                                     "bgather", "bscal", "bjoint", "cap")}
+if a.pweight:
+    LOWER["pweight"] = a.pweight
 if a.phase_levels:
     a.phase = True
     LOWER["phase_levels"] = True
@@ -519,9 +525,9 @@ else:
             if not core:
                 if _stage:
                     with ST("partition"):
-                        core.append(ttfluid.resident.machine.rcb(mesh.C, K * P, chips=CHIPS, faces=ttfluid.resident.machine.mesh_faces(mesh)))
+                        core.append(ttfluid.resident.machine.rcb(mesh.C, K * P, chips=CHIPS, **ttfluid.resident.machine.rcb_args(mesh, CHIPS)))
                 else:
-                    core.append(ttfluid.resident.machine.rcb(mesh.C, K * P, chips=CHIPS, faces=ttfluid.resident.machine.mesh_faces(mesh)))
+                    core.append(ttfluid.resident.machine.rcb(mesh.C, K * P, chips=CHIPS, **ttfluid.resident.machine.rcb_args(mesh, CHIPS)))
                 if K > 1:
                     from ttfluid.resident import chipplan
                     nI = mesh.nInternalFaces
@@ -665,13 +671,16 @@ else:
                 import inspect
                 _rcb, _busy = ttfluid.resident.machine.rcb, []
 
-                def rcb(xyz, P, chips=None, faces=None):
+                def rcb(xyz, P, chips=None, faces=None, weights=None, cap=None):
                     if _busy:   # rcb's own recursion into the strips
-                        return _rcb(xyz, P, chips, faces)
+                        return _rcb(xyz, P, chips, faces, weights, cap)
                     _busy.append(1)
                     try:
                         k = dict(P=P, chips=chips, xyz=lcache.array_digest(xyz), faces=faces and [lcache.array_digest(f) for f in faces], source=inspect.getsource(_rcb))
-                        return CACHE.get("partition", k, lambda: _rcb(xyz, P, chips, faces))
+                        if weights is not None or cap:   # absent when off: an unweighted partition keeps its cache key
+                            k.update(weights=None if weights is None else lcache.array_digest(np.asarray(weights)), cap=cap,
+                                     core=inspect.getsource(ttfluid.resident.machine._rcb_core))
+                        return CACHE.get("partition", k, lambda: _rcb(xyz, P, chips, faces, weights, cap))
                     finally:
                         _busy.pop()
                 ttfluid.resident.machine.rcb = rcb
