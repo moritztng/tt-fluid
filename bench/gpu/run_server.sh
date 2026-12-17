@@ -1,0 +1,359 @@
+#!/bin/bash
+# One-command GPU server benchmark for tt-fluid G1 fair baselines (HPC_motorbike Small, 8.66M cells, 800 its).
+#
+# Modes:
+#   --mode dev    1-GPU discovery: build latest stock brae (sm_80/90/100/120), compare brae refs/smoothers,
+#                 measure cold vs warm k=1, sweep MPS k=2/3/4, test SPUMA v2512 SPDP (sm_120 + MPI np=2 dry run),
+#                 pack binary np=8 decomposition (part_np8_bin.tar.zst) for 8-GPU TTS, and screen PETSc4FOAM+AmgX.
+#   --mode timed  Full N-GPU server (8x RTX PRO 6000 or 8x H100 SXM):
+#                 (a) packed throughput on ALL GPUs (k cases/GPU under MPS, n=REPS cold + warm check, Cd/Cl)
+#                 (b) single-case time to solution on ALL GPUs (SPUMA v2512 SPDP Richardson MPI np=N on mbs_np8_bin, n=REPS)
+#                     plus 1-GPU brae single-case reference (cold + warm, n=REPS) for transparent TTS comparison.
+#
+# Usage:
+#   run_server.sh --mode dev|timed --gpus 0[,1,...] --work /root/s [--iters 800] [--reps 3] [--k 3] [--write 1]
+#                 [--deadline 5400] [--skip-amgx 0]
+set -euo pipefail
+
+MODE=""
+GPUS="0"
+WORK="/root/s"
+ITERS=800
+REPS=3
+WARM_REPS=3
+TTS_1GPU_REPS=3
+PACK_K=3
+WRITE=1
+DEADLINE=5400
+SKIP_AMGX=0
+BRAE_REF="cef873972b77324067e305bb3fed89b8e9cde4d7"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --mode)          MODE="$2"; shift 2 ;;
+    --gpus)          GPUS="$2"; shift 2 ;;
+    --work)          WORK="$2"; shift 2 ;;
+    --iters)         ITERS="$2"; shift 2 ;;
+    --reps)          REPS="$2"; shift 2 ;;
+    --warm-reps)     WARM_REPS="$2"; shift 2 ;;
+    --tts-1gpu-reps) TTS_1GPU_REPS="$2"; shift 2 ;;
+    --k)             PACK_K="$2"; shift 2 ;;
+    --write)         WRITE="$2"; shift 2 ;;
+    --deadline)      DEADLINE="$2"; shift 2 ;;
+    --skip-amgx)     SKIP_AMGX="$2"; shift 2 ;;
+    --brae-ref)      BRAE_REF="$2"; shift 2 ;;
+    *) echo "unknown arg: $1" >&2; exit 2 ;;
+  esac
+done
+
+[ -n "$MODE" ] || { echo "need --mode dev|timed" >&2; exit 2; }
+HERE="$(cd "$(dirname "$0")" && pwd)"
+T0=$(date +%s)
+IFS=, read -ra GPU_ARR <<< "$GPUS"
+NG=${#GPU_ARR[@]}
+
+stamp() { echo "[$(date -u +%FT%TZ)] $*"; }
+left()  { echo $(( DEADLINE - ($(date +%s) - T0) - 90 )); }
+
+mkdir -p "$WORK"
+cd "$WORK"
+: > "$WORK/cells.tsv"
+
+# Record full hardware & input provenance
+{
+  echo "=== PROVENANCE ==="
+  date -u +%FT%TZ
+  hostname
+  uname -a
+  nvidia-smi --query-gpu=index,name,memory.total,clocks.max.sm,clocks.max.mem,power.limit,driver_version,compute_cap,compute_mode --format=csv
+  nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv
+  nvidia-smi topo -m 2>/dev/null || true
+  lscpu | grep -E "Model name|Socket|Core\(s\) per socket|Thread\(s\) per core|^CPU\(s\)|Flags" | head -12
+  nproc
+  free -g | head -2
+  if [ -d "$WORK/mbs_np1_bin" ]; then
+    md5sum "$WORK/mbs_np1_bin/system/fvSolution" "$WORK/mbs_np1_bin/system/fvSchemes" "$WORK/mbs_np1_bin/system/controlDict" "$WORK/mbs_np1_bin/constant/polyMesh/owner"
+  fi
+} | tee "$WORK/provenance.txt"
+
+clone_case() {
+  local src="$1" dst="$2"
+  rm -rf "$dst"
+  mkdir -p "$dst"
+  cp -r "$src/system" "$dst/"
+  for f in "$src"/*; do
+    local base="${f##*/}"
+    [ "$base" = "system" ] && continue
+    cp -al "$f" "$dst/"
+  done
+}
+
+# Run a batch cell: k cases on each GPU in GPUS (or 1 MPI case across all GPUs if mode=mpi)
+run_cell() {
+  local tag="$1" solver="$2" mode="$3" k="$4" it="$5" cold="$6" fvs="${7:-}" src_case="${8:-$WORK/mbs_np1_bin}" brae_dir="${9:-/opt/brae}" extra_env="${10:-}"
+  local L
+  L=$(left)
+  if [ "$L" -lt 180 ]; then
+    stamp "$tag SKIPPED (${L}s left)"
+    return 0
+  fi
+
+  local pool=$(( 84 / k ))
+  [ "$mode" = "mpi" ] && pool=$(( 84 * NG / k ))
+  [ "$pool" -gt 60 ] && pool=60
+  [ "$pool" -lt 8 ] && pool=8
+
+  unset CUDA_MPS_PIPE_DIRECTORY CUDA_MPS_LOG_DIRECTORY
+  if [ "$mode" = "mps" ]; then
+    export CUDA_MPS_PIPE_DIRECTORY=/tmp/mps CUDA_MPS_LOG_DIRECTORY=/tmp/mps-log
+    mkdir -p "$CUDA_MPS_PIPE_DIRECTORY" "$CUDA_MPS_LOG_DIRECTORY"
+    nvidia-cuda-mps-control -d >/dev/null 2>&1 || true
+    stamp "$tag MPS started"
+  fi
+
+  local tot=$(( k * NG ))
+  local div="$k"
+  local psn="simpleFoam"
+  [ "$solver" = "brae" ] && psn="brae"
+  [ "$mode" = "mpi" ] && { tot=1; div=1; }
+
+  stamp "$tag: solver=$solver mode=$mode k=$k ng=$NG it=$it cold=$cold brae=$brae_dir env=[$extra_env] (${L}s left)"
+
+  local pids=()
+  local j=0
+  if [ "$mode" = "mpi" ]; then
+    local R="$WORK/${tag}_c0"
+    clone_case "$src_case" "$R"
+    env $extra_env bash "$HERE/run_case.sh" \
+      --solver "$solver" --case "$R" --iters "$it" --gpu "$GPUS" --np "$k" \
+      --pool "$pool" --fvsolution "$fvs" --fo 1 --write "$WRITE" --cold "$cold" \
+      --brae-dir "$brae_dir" --spuma-dir /opt/spumaD --bfx "$WORK/libspumaBoundFix_spdpD.so" \
+      --timeout "$L" > "$WORK/run_${tag}_c0.out" 2>&1 &
+    pids+=($!)
+  else
+    local g i
+    for g in "${GPU_ARR[@]}"; do
+      for i in $(seq 1 "$k"); do
+        local R="$WORK/${tag}_c$j"
+        clone_case "$src_case" "$R"
+        env $extra_env bash "$HERE/run_case.sh" \
+          --solver "$solver" --case "$R" --iters "$it" --gpu "$g" --np 1 \
+          --pool "$pool" --fvsolution "$fvs" --fo 1 --write "$WRITE" --cold "$cold" \
+          --brae-dir "$brae_dir" --spuma-dir /opt/spumaD --bfx "$WORK/libspumaBoundFix_spdpD.so" \
+          --timeout "$L" > "$WORK/run_${tag}_c$j.out" 2>&1 &
+        pids+=($!)
+        j=$((j + 1))
+      done
+    done
+  fi
+
+  local ta tb
+  ta=$(date +%s.%N)
+  echo 0 > "$WORK/rss_${tag}.txt"
+  nvidia-smi -i "$GPUS" \
+    --query-gpu=timestamp,index,power.draw,clocks.sm,clocks.mem,utilization.gpu,utilization.memory,memory.used \
+    --format=csv,noheader -lms 1000 > "$WORK/gpu_${tag}.csv" 2>/dev/null &
+  local smi=$!
+  (
+    m=0
+    while sleep 5; do
+      r=$(ps -C "$psn" -o rss= 2>/dev/null | awk '{s+=$1} END{print int(s/1024)}')
+      [ "${r:-0}" -gt "$m" ] && m="$r" && echo "$m" > "$WORK/rss_${tag}.txt"
+    done
+  ) &
+  local rss=$!
+  (
+    sleep 20
+    {
+      nvidia-smi
+      nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv
+      [ "$mode" = "mps" ] && echo get_server_list | nvidia-cuda-mps-control 2>&1 || true
+      free -g | head -2
+      uptime
+    } > "$WORK/smi_${tag}.txt" 2>&1
+  ) &
+  local look=$!
+
+  set +e
+  wait "${pids[@]}"
+  set -e
+  tb=$(date +%s.%N)
+  kill "$smi" "$rss" "$look" 2>/dev/null || true
+  if [ "$mode" = "mps" ]; then
+    echo quit | nvidia-cuda-mps-control >/dev/null 2>&1 || true
+    sleep 1
+  fi
+
+  python3 - "$WORK" "$tag" "$div" "$ta" "$tb" "$it" "$NG" "$tot" "$cold" <<'PY' | tee -a "$WORK/cells.tsv"
+import glob, re, statistics as st, sys
+W, tag, div, ta, tb, IT, NG, tot, cold = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5]), int(sys.argv[6]), int(sys.argv[7]), int(sys.argv[8]), int(sys.argv[9])
+its, loops, nans = [], [], []
+for c in sorted(glob.glob(f"{W}/{tag}_c[0-9]*"), key=lambda s: int(s.rsplit("_c", 1)[1])):
+    log = open(f"{c}/log.simpleFoam", errors="replace").read() if glob.glob(f"{c}/log.simpleFoam") else ""
+    n_it = len(re.findall(r"^Time = ", log, re.M))
+    its.append(n_it)
+    m = re.findall(r"ClockTime = (\d+) s", log)
+    loops.append(int(m[-1]) if m else 0)
+    nans.append(len(re.findall(r"residual = -?nan", log, re.I)))
+
+rows = [l.split(", ") for l in open(f"{W}/gpu_{tag}.csv") if l.count(",") == 7]
+num = lambda s: float(s.split()[0])
+if rows:
+    p = [num(r[2]) for r in rows]
+    sm = [num(r[3]) for r in rows]
+    u = [num(r[5]) for r in rows]
+    um = [num(r[6]) for r in rows]
+    mem = [num(r[7]) for r in rows]
+    # Total board power across all NG GPUs at each timestamp
+    by_ts = {}
+    for r in rows:
+        by_ts.setdefault(r[0], []).append((num(r[2]), num(r[5])))
+    tot_p = [sum(x[0] for x in v) for v in by_ts.values() if any(x[1] >= 30 for x in v)] or [0.0]
+    busy = [x for x, y in zip(p, u) if y >= 30] or [0.0]
+    srt = sorted(sm)
+    sm_med = srt[len(srt)//2]
+    p_busy = st.mean(busy)
+    p_box = st.mean(tot_p)
+    u_mean = st.mean(u)
+    um_mean = st.mean(um)
+    mem_max = max(mem)
+else:
+    sm_med = p_busy = p_box = u_mean = um_mean = mem_max = 0.0
+
+wall = tb - ta
+cases_per_h = (div * NG * 3600.0 / wall) if wall > 0 and tot > 1 else (3600.0 / wall if wall > 0 else 0.0)
+print(f"CELL {tag} wall={wall:.2f} per_case={wall/div:.2f} cases_h={cases_per_h:.2f} "
+      f"ok={sum(i == IT for i in its)}/{tot} nan={sum(nans)} cold={cold} gpus={NG} "
+      f"its={','.join(map(str, its))} loop={','.join(map(str, loops))} "
+      f"p_gpu_busy={p_busy:.1f}W p_box_busy={p_box:.1f}W util={u_mean:.1f}% umem={um_mean:.1f}% "
+      f"sm_med={sm_med:.0f}MHz gpu_mem_max={mem_max:.0f}MiB host_rss_max={open(f'{W}/rss_{tag}.txt').read().strip()}MiB")
+PY
+  cat "$WORK/${tag}_c"[0-9]*/summary.txt 2>/dev/null || true
+  # Keep logs, postProcessing, summary, dicts; drop heavy mesh/time dirs to save disk
+  for R in "$WORK/${tag}_c"[0-9]*; do
+    rm -rf "$R"/[0-9]* "$R"/constant "$R"/processor[0-9]*
+  done
+}
+
+FVS_SPUMA_RICH="$HERE/../nvidia/fvSolution.spuma.mbs.richardson"
+[ -f "$FVS_SPUMA_RICH" ] || FVS_SPUMA_RICH="$WORK/fvSolution.spuma.mbs.richardson"
+
+if [ "$MODE" = "dev" ]; then
+  # 1. Preserve staged ef66d0f brae under /opt/brae_ef66d0f for A/B comparison, then build newest stock brae natively
+  if [ -d /opt/brae ] && [ ! -d /opt/brae_ef66d0f ]; then
+    mv /opt/brae /opt/brae_ef66d0f
+  fi
+  bash "$HERE/build_brae.sh" --work "$WORK/brae_build" --ref "$BRAE_REF" --arch "80;90;100;120" --out "$WORK/brae_latest_rt.tar.zst"
+
+  # 2. Quick 100-it screens: ef66d0f vs latest stock vs smoother flags
+  if [ -x /opt/brae_ef66d0f/bin/brae ]; then
+    run_cell "DEV_brae_ef66_k1_it100" brae off 1 100 1 "" "$WORK/mbs_np1_bin" /opt/brae_ef66d0f ""
+  fi
+  run_cell "DEV_brae_latest_k1_it100" brae off 1 100 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
+  run_cell "DEV_brae_latest_gs_k1_it100" brae off 1 100 1 "" "$WORK/mbs_np1_bin" /opt/brae "BRAE_AMG_GS=1"
+  run_cell "DEV_brae_latest_tsgs_k1_it100" brae off 1 100 1 "" "$WORK/mbs_np1_bin" /opt/brae "BRAE_AMG_TSGS=1"
+
+  # 3. Full 800-it brae k=1 cold AND warm (with prebuilt .brae_meshcache + .brae_amgcache)
+  run_cell "DEV_brae_k1_cold" brae off 1 "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
+  # Build warm cache once on a warm copy of mbs_np1_bin
+  rm -rf "$WORK/mbs_np1_bin_warm"
+  clone_case "$WORK/mbs_np1_bin" "$WORK/mbs_np1_bin_warm"
+  stamp "Building brae -partition cache for warm runs"
+  (
+    export PATH="/opt/brae/bin:$PATH" LD_LIBRARY_PATH="/opt/brae/lib:${LD_LIBRARY_PATH:-}"
+    for _e in /opt/spumaD /opt/spumaS; do [ -d "$_e/etc" ] && { export WM_PROJECT_DIR="$_e" BRAE_FOAM_ETC="$_e/etc"; break; }; done
+    CUDA_VISIBLE_DEVICES="${GPU_ARR[0]}" brae -case "$WORK/mbs_np1_bin_warm" -partition > "$WORK/brae_partition.log" 2>&1 || true
+  )
+  ls -la "$WORK/mbs_np1_bin_warm/constant/polyMesh/.brae_"* 2>&1 || true
+  run_cell "DEV_brae_k1_warm" brae off 1 "$ITERS" 0 "" "$WORK/mbs_np1_bin_warm" /opt/brae ""
+
+  # 4. Packing sweep under MPS on 96 GB RTX PRO 6000: k=2, k=3 (full 800 its), k=4 (100-it OOM/fit probe)
+  run_cell "DEV_brae_mps_k2_cold" brae mps 2 "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
+  run_cell "DEV_brae_mps_k3_cold" brae mps 3 "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
+  run_cell "DEV_brae_mps_k3_warm" brae mps 3 "$ITERS" 0 "" "$WORK/mbs_np1_bin_warm" /opt/brae ""
+  run_cell "DEV_brae_mps_k4_it100" brae mps 4 100 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
+
+  # 5. SPUMA v2512 SPDP Richardson screen on sm_120 (k=1 100 its, k=8 MPS 100 its)
+  run_cell "DEV_spumaD_rich_k1_it100" spuma off 1 100 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np1_bin" /opt/brae ""
+  run_cell "DEV_spumaD_rich_k8_it100" spuma mps 8 100 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np1_bin" /opt/brae ""
+
+  # 6. Install openfoam2412 for decomposePar -> create binary np=2 (dry run) and binary np=8 (pack for 8-GPU servers!)
+  stamp "Installing openfoam2412 + openmpi-bin for binary scotch decomposition (np=2, np=8)"
+  if ! [ -f /usr/lib/openfoam/openfoam2412/etc/bashrc ]; then
+    curl -fsSL https://dl.openfoam.com/add-debian-repo.sh | bash >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openfoam2412 openmpi-bin >/dev/null 2>&1 || true
+  fi
+  if [ -f /usr/lib/openfoam/openfoam2412/etc/bashrc ]; then
+    (
+      set +u
+      source /usr/lib/openfoam/openfoam2412/etc/bashrc >/dev/null 2>&1 || true
+      set -u
+      for np in 2 8; do
+        dst="$WORK/mbs_np${np}_bin"
+        rm -rf "$dst"
+        cp -r "$WORK/mbs_np1_bin" "$dst"
+        printf 'FoamFile{version 2.0;format ascii;class dictionary;object decomposeParDict;}\nnumberOfSubdomains %d;\nmethod scotch;\n' "$np" > "$dst/system/decomposeParDict"
+        (cd "$dst" && decomposePar -force > log.decomposePar 2>&1 && rm -rf constant/polyMesh/sets 0)
+        stamp "decomposed mbs_np${np}_bin ($(ls -d "$dst"/processor* | wc -l) procs)"
+      done
+      tar cf - -C "$WORK" mbs_np8_bin | zstd -T0 -6 -q > "$WORK/part_np8_bin.tar.zst"
+      ls -lh "$WORK/part_np8_bin.tar.zst"
+    )
+    # Dry-run SPUMA MPI np=2 on 1 GPU (20 its) to verify MPI + LD_PRELOAD + GPU selection!
+    run_cell "DEV_spumaD_mpi_np2_it20" spuma mpi 2 20 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np2_bin" /opt/brae ""
+  fi
+
+  # 7. PETSc4FOAM + AmgX screen (time-capped to 15 min so it cannot burn budget)
+  if [ "$SKIP_AMGX" = "0" ] && [ "$(left)" -gt 900 ]; then
+    timeout 900 bash "$HERE/build_amgx_petsc.sh" --work "$WORK/amgx_work" --case "$WORK/mbs_np1_bin" --gpu "${GPU_ARR[0]}" --iters 100 --np 16 > "$WORK/amgx_probe.out" 2>&1 || true
+    tail -20 "$WORK/amgx_probe.out" || true
+  fi
+
+elif [ "$MODE" = "timed" ]; then
+  # Build warm cache copy once (not timed inside any run; cold runs use fresh mbs_np1_bin, warm runs use mbs_np1_bin_warm)
+  rm -rf "$WORK/mbs_np1_bin_warm"
+  clone_case "$WORK/mbs_np1_bin" "$WORK/mbs_np1_bin_warm"
+  stamp "Pre-building brae -partition cache for warm cells"
+  (
+    export PATH="/opt/brae/bin:$PATH" LD_LIBRARY_PATH="/opt/brae/lib:${LD_LIBRARY_PATH:-}"
+    for _e in /opt/spumaD /opt/spumaS; do [ -d "$_e/etc" ] && { export WM_PROJECT_DIR="$_e" BRAE_FOAM_ETC="$_e/etc"; break; }; done
+    CUDA_VISIBLE_DEVICES="${GPU_ARR[0]}" brae -case "$WORK/mbs_np1_bin_warm" -partition > "$WORK/brae_partition.log" 2>&1 || true
+  )
+
+  # (a) Whole-server throughput: ALL NG GPUs packed at k=PACK_K under MPS, n=REPS cold + n=WARM_REPS warm
+  for r in $(seq 1 "$REPS"); do
+    run_cell "T_brae_mps_k${PACK_K}_cold_r${r}" brae mps "$PACK_K" "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
+  done
+  for r in $(seq 1 "$WARM_REPS"); do
+    run_cell "T_brae_mps_k${PACK_K}_warm_r${r}" brae mps "$PACK_K" "$ITERS" 0 "" "$WORK/mbs_np1_bin_warm" /opt/brae ""
+  done
+
+  # (b) Time to solution: ONE Small case across ALL NG GPUs (SPUMA v2512 SPDP Richardson MPI np=NG on mbs_np8_bin), n=REPS
+  if [ -d "$WORK/mbs_np${NG}_bin" ]; then
+    for r in $(seq 1 "$REPS"); do
+      run_cell "TTS_spumaD_mpi_np${NG}_r${r}" spuma mpi "$NG" "$ITERS" 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np${NG}_bin" /opt/brae ""
+    done
+  else
+    stamp "WARNING: $WORK/mbs_np${NG}_bin missing, skipping 8-GPU MPI TTS"
+  fi
+
+  # Also single-case 1-GPU brae cold + warm (GPU 0 only) so TTS table has both 8-GPU SPUMA MPI and 1-GPU brae
+  if [ "$TTS_1GPU_REPS" -gt 0 ]; then
+    local_orig_gpus="$GPUS"
+    GPUS="${GPU_ARR[0]}"
+    GPU_ARR=("${GPU_ARR[0]}")
+    NG=1
+    for r in $(seq 1 "$TTS_1GPU_REPS"); do
+      run_cell "TTS_brae_1gpu_cold_r${r}" brae off 1 "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
+    done
+    for r in $(seq 1 "$TTS_1GPU_REPS"); do
+      run_cell "TTS_brae_1gpu_warm_r${r}" brae off 1 "$ITERS" 0 "" "$WORK/mbs_np1_bin_warm" /opt/brae ""
+    done
+    GPUS="$local_orig_gpus"
+  fi
+else
+  echo "bad --mode $MODE" >&2
+  exit 2
+fi
+
+stamp "PLAN-END"
