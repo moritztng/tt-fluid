@@ -4,7 +4,7 @@
 # smallG100_np16 (smallG, 100 its, scotch 16) for a two-case probe of cell 1. Stops itself at $2 (epoch).
 #   prep3.sh START_EPOCH STOP_EPOCH      status ~/flx/cpu/prep3.status (last: done)
 set -u
-B=$HOME/flx/cpu; IMG=opencfd/openfoam-default:2412; START=${1:?}; STOP=${2:?}
+B=${FLX_CPU_DIR:-$PWD/flx-cpu}; IMG=opencfd/openfoam-default:2412; START=${1:?}; STOP=${2:?}
 st() { echo "$(date -u +%FT%TZ) $*" >> $B/prep3.status; }
 st "prep3 armed pid $$ start $(date -u -d @$START +%TZ) stop $(date -u -d @$STOP +%TZ)"
 while [ $(date +%s) -lt $START ]; do [ -e $HOME/fleet/HANDBACK ] && { st "HANDBACK, stop"; exit 3; }; sleep 10; done

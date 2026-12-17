@@ -1,0 +1,70 @@
+=== PROVENANCE ===
+2026-12-17T02:31:58Z
+2ebeb581cd5d
+Linux 2ebeb581cd5d 6.8.0-147-generic #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+index, name, memory.total [MiB], clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W], driver_version, compute_cap, compute_mode
+0, NVIDIA RTX PRO 6000 Blackwell Workstation Edition, 97887 MiB, 3090 MHz, 14001 MHz, 600.00 W, 610.57.04, 12.0, Default
+pid, process_name, used_gpu_memory [MiB]
+	[4mGPU0	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	0-31	0		N/A
+
+Legend:
+
+  X    = Self
+  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes (e.g., QPI/UPI)
+  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node
+  PHB  = Connection traversing PCIe as well as a PCIe Host Bridge (typically the CPU)
+  PXB  = Connection traversing multiple PCIe bridges (without traversing the PCIe Host Bridge)
+  PIX  = Connection traversing at most a single PCIe bridge
+  NV#  = Connection traversing a bonded set of # NVLinks
+CPU(s):                                  32
+Model name:                              AMD Ryzen 9 9950X 16-Core Processor
+Thread(s) per core:                      2
+Core(s) per socket:                      16
+Socket(s):                               1
+CPU(s) scaling MHz:                      24%
+Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good amd_lbr_v2 nopl nonstop_tsc cpuid extd_apicid aperfmperf rapl pni pclmulqdq monitor ssse3 fma cx16 sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand lahf_lm cmp_legacy svm extapic cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw ibs skinit wdt tce topoext perfctr_core perfctr_nb bpext perfctr_llc mwaitx cpb cat_l3 cdp_l3 hw_pstate ssbd mba perfmon_v2 ibrs ibpb stibp ibrs_enhanced vmmcall fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid cqm rdt_a avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves cqm_llc cqm_occup_llc cqm_mbm_total cqm_mbm_local user_shstk avx_vnni avx512_bf16 clzero irperf xsaveerptr rdpru wbnoinvd cppc amd_ibpb_ret arat npt lbrv svm_lock nrip_save tsc_scale vmcb_clean flushbyasid decodeassists pausefilter pfthreshold avic v_vmsave_vmload vgif x2avic v_spec_ctrl vnmi avx512vbmi umip pku ospke avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq rdpid bus_lock_detect movdiri movdir64b overflow_recov succor smca fsrm avx512_vp2intersect flush_l1d srso_user_kernel_no
+32
+               total        used        free      shared  buff/cache   available
+Mem:             123           7         102           0          14         116
+b689846f9b3575045b8423b84524802f  /root/s/mbs_np1_bin/system/fvSolution
+0c51c542d9739a60f5caf28c0ea3edb8  /root/s/mbs_np1_bin/system/fvSchemes
+9b1e685aa00211d32a642ae695ea94a2  /root/s/mbs_np1_bin/system/controlDict
+d21709ca9a06dec8af69c28e1ce505d2  /root/s/mbs_np1_bin/constant/polyMesh/owner
+549e35c6987c071cb13d42cda51a6a62  /root/s/mbs_np1_bin/0/U
+62a569c338c0b3f791c005d32e2417f8  /root/s/mbs_np1_bin/0/p
+b62891faf0ca4deec170801009279b72  /root/s/mbs_np1_bin/0/k
+71c08d2aba447085eaabf2097a31d651  /root/s/mbs_np1_bin/0/omega
+c12c574ef047e9afc1e531364be15be2  /root/s/mbs_np1_bin/0/nut
+[2026-12-17T02:31:59Z] nvcc: /usr/local/cuda/bin/nvcc (Build cuda_13.3.r13.3/compiler.38244171_0)
+[2026-12-17T02:32:10Z] configure brae cef873972b77324067e305bb3fed89b8e9cde4d7 arch=80;90;100;120 jobs=16
+[2026-12-17T02:32:12Z] build brae -j 16
+-rw-r--r-- 1 root root 95M Dec 17 02:35 /root/s/brae_latest_rt.tar.zst
+[2026-12-17T02:35:37Z] BRAE-PACK-DONE sha=cef873972b77324067e305bb3fed89b8e9cde4d7 arch=80;90;100;120 out=/root/s/brae_latest_rt.tar.zst
+[2026-12-17T02:35:37Z] DEV_brae_ef66_k1_it100: solver=brae mode=off k=1 ng=1 it=100 cold=1 brae=/opt/brae_ef66d0f env=[] (6120s left)
+CELL DEV_brae_ef66_k1_it100 wall=116.88 per_case=116.88 cases_h=30.80 ok=1/1 nan=0 cold=1 gpus=1 its=100 loop=40 p_gpu_mean=167.6W p_gpu_busy=388.6W p_box_mean=167.6W p_box_busy=388.6W util=33.3% umem=21.0% sm_med=2610MHz gpu_mem_max=26620MiB host_rss_max=9973MiB
+[2026-12-17T02:37:34Z] DEV_brae_latest_k1_it100: solver=brae mode=off k=1 ng=1 it=100 cold=1 brae=/opt/brae env=[] (6003s left)
+CELL DEV_brae_latest_k1_it100 wall=114.91 per_case=114.91 cases_h=31.33 ok=1/1 nan=0 cold=1 gpus=1 its=100 loop=39 p_gpu_mean=174.8W p_gpu_busy=381.5W p_box_mean=174.8W p_box_busy=381.5W util=34.1% umem=20.6% sm_med=2610MHz gpu_mem_max=26810MiB host_rss_max=8750MiB
+[2026-12-17T02:39:29Z] DEV_brae_latest_gs_k1_it100: solver=brae mode=off k=1 ng=1 it=100 cold=1 brae=/opt/brae env=[BRAE_AMG_GS=1] (5888s left)
+CELL DEV_brae_latest_gs_k1_it100 wall=122.71 per_case=122.71 cases_h=29.34 ok=1/1 nan=0 cold=1 gpus=1 its=100 loop=47 p_gpu_mean=188.3W p_gpu_busy=396.9W p_box_mean=188.3W p_box_busy=396.9W util=37.1% umem=23.8% sm_med=2610MHz gpu_mem_max=27982MiB host_rss_max=10244MiB
+[2026-12-17T02:41:32Z] DEV_brae_latest_tsgs_k1_it100: solver=brae mode=off k=1 ng=1 it=100 cold=1 brae=/opt/brae env=[BRAE_AMG_TSGS=1] (5765s left)
+CELL DEV_brae_latest_tsgs_k1_it100 wall=120.24 per_case=120.24 cases_h=29.94 ok=1/1 nan=0 cold=1 gpus=1 its=100 loop=44 p_gpu_mean=196.3W p_gpu_busy=422.1W p_box_mean=196.3W p_box_busy=422.1W util=36.7% umem=23.7% sm_med=2610MHz gpu_mem_max=25338MiB host_rss_max=10068MiB
+[2026-12-17T02:43:32Z] DEV_brae_latest_sa_k1_it100: solver=brae mode=off k=1 ng=1 it=100 cold=1 brae=/opt/brae env=[BRAE_AMG_SA=1] (5645s left)
+CELL DEV_brae_latest_sa_k1_it100 wall=331.67 per_case=331.67 cases_h=10.85 ok=1/1 nan=0 cold=1 gpus=1 its=100 loop=43 p_gpu_mean=97.7W p_gpu_busy=304.3W p_box_mean=97.7W p_box_busy=304.3W util=15.9% umem=8.1% sm_med=2610MHz gpu_mem_max=82968MiB host_rss_max=49397MiB
+[2026-12-17T02:49:04Z] DEV_brae_latest_gsdev_k1_it100: solver=brae mode=off k=1 ng=1 it=100 cold=1 brae=/opt/brae env=[BRAE_GS_DEVICE=1] (5313s left)
+CELL DEV_brae_latest_gsdev_k1_it100 wall=114.53 per_case=114.53 cases_h=31.43 ok=1/1 nan=0 cold=1 gpus=1 its=100 loop=39 p_gpu_mean=176.1W p_gpu_busy=399.7W p_box_mean=176.1W p_box_busy=399.7W util=33.7% umem=20.3% sm_med=2610MHz gpu_mem_max=26810MiB host_rss_max=8989MiB
+[2026-12-17T02:50:58Z] DEV_brae_k1_cold: solver=brae mode=off k=1 ng=1 it=800 cold=1 brae=/opt/brae env=[] (5199s left)
+CELL DEV_brae_k1_cold wall=376.83 per_case=376.83 cases_h=9.55 ok=1/1 nan=0 cold=1 gpus=1 its=800 loop=300 p_gpu_mean=341.5W p_gpu_busy=410.2W p_box_mean=341.5W p_box_busy=410.2W util=80.0% umem=50.1% sm_med=2812MHz gpu_mem_max=26810MiB host_rss_max=10065MiB
+[2026-12-17T02:57:15Z] Building brae -partition cache for warm runs
+-rw-r--r-- 1 root root 1133669242 Dec 17 02:57 /root/s/mbs_np1_bin_warm/constant/polyMesh/.brae_amgcache
+-rw-r--r-- 1 root root 1008767459 Dec 17 02:57 /root/s/mbs_np1_bin_warm/constant/polyMesh/.brae_meshcache
+[2026-12-17T02:58:03Z] DEV_brae_k1_warm: solver=brae mode=off k=1 ng=1 it=800 cold=0 brae=/opt/brae env=[] (4774s left)
+CELL DEV_brae_k1_warm wall=374.65 per_case=374.65 cases_h=9.61 ok=1/1 nan=0 cold=0 gpus=1 its=800 loop=300 p_gpu_mean=342.8W p_gpu_busy=412.1W p_box_mean=342.8W p_box_busy=412.1W util=79.9% umem=49.6% sm_med=2812MHz gpu_mem_max=26810MiB host_rss_max=9049MiB
+[2026-12-17T03:04:18Z] DEV_brae_mps_k2_cold MPS started
+[2026-12-17T03:04:18Z] DEV_brae_mps_k2_cold: solver=brae mode=mps k=2 ng=1 it=800 cold=1 brae=/opt/brae env=[] (4399s left)
+CELL DEV_brae_mps_k2_cold wall=600.12 per_case=300.06 cases_h=12.00 ok=2/2 nan=0 cold=1 gpus=1 its=800,800 loop=520,520 p_gpu_mean=414.6W p_gpu_busy=467.5W p_box_mean=414.6W p_box_busy=467.5W util=86.7% umem=64.5% sm_med=2812MHz gpu_mem_max=53658MiB host_rss_max=19356MiB
+[2026-12-17T03:14:19Z] DEV_brae_mps_k3_cold MPS started
+[2026-12-17T03:14:19Z] DEV_brae_mps_k3_cold: solver=brae mode=mps k=3 ng=1 it=800 cold=1 brae=/opt/brae env=[] (3798s left)
+CELL DEV_brae_mps_k3_cold wall=835.50 per_case=278.50 cases_h=12.93 ok=3/3 nan=0 cold=1 gpus=1 its=800,800,800 loop=752,752,752 p_gpu_mean=446.2W p_gpu_busy=487.6W p_box_mean=446.2W p_box_busy=487.6W util=90.0% umem=71.7% sm_med=2812MHz gpu_mem_max=80457MiB host_rss_max=28712MiB
+[2026-12-17T03:28:16Z] DEV_brae_mps_k3_warm MPS started
+[2026-12-17T03:28:16Z] DEV_brae_mps_k3_warm: solver=brae mode=mps k=3 ng=1 it=800 cold=0 brae=/opt/brae env=[] (2961s left)

@@ -3,7 +3,7 @@
 # the priced server's memory. Reads the container cgroup (anon + shmem), no docker call in the loop.
 #   memsamp.sh START END
 set -u
-B=$HOME/flx/cpu; ep() { date -u -d "$(echo "$1" | sed 's/T/ /; s/Z$//')" +%s; }
+B=${FLX_CPU_DIR:-$PWD/flx-cpu}; ep() { date -u -d "$(echo "$1" | sed 's/T/ /; s/Z$//')" +%s; }
 S=$(ep $1); E=$(ep $2)
 while [ $(date +%s) -lt $S ]; do sleep 5; done
 while [ $(date +%s) -lt $((E + 130)) ]; do
