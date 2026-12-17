@@ -27,7 +27,7 @@ mkdir -p "$OUT_DIR" "$OUT_DIR/logs"
 LOG="$OUT_DIR/epyc_baseline.log"
 CELLS="$OUT_DIR/cells.out"
 log() { echo "[$(date -u +%FT%TZ)] $*" | tee -a "$LOG"; }
-trap 'log "FAILED rc=$? line=$LINENO: $BASH_COMMAND"' ERR
+trap 'log "FAILED rc=$? line=$LINENO: ${BASH_COMMAND:0:160}"' ERR
 log "STARTING run_epyc_baseline.sh (reps=$REPS)"
 
 # 1. Host & CPU provenance
