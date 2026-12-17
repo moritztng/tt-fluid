@@ -1,0 +1,13 @@
+SIMPLE: convergence criteria
+Time = 250  ExecutionTime = 229.29 s  ClockTime = 256 s
+Time = 500  ExecutionTime = 451.67 s  ClockTime = 513 s
+Time = 750  ExecutionTime = 691.8 s  ClockTime = 767 s
+Time = 1000  ExecutionTime = 900.51 s  ClockTime = 978 s
+Time = 1250  ExecutionTime = 1105.36 s  ClockTime = 1184 s
+Time = 1500  ExecutionTime = 1312.81 s  ClockTime = 1394 s
+Time = 1750  ExecutionTime = 1511.32 s  ClockTime = 1593 s
+Time = 2000  ExecutionTime = 1718.42 s  ClockTime = 1803 s
+Time = 2250  ExecutionTime = 1921.92 s  ClockTime = 2009 s
+Time = 2500  ExecutionTime = 2129.83 s  ClockTime = 2220 s
+SIMPLE solution converged in 2563 iterations
+End
