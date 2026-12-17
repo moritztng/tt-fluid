@@ -1,0 +1,196 @@
+Thu Dec 17 09:11:06 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 620.73.04              KMD Version: 620.73.04     CUDA UMD Version: 13.5     |
++-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  NVIDIA RTX PRO 6000 Blac...    On  |   00000000:01:00.0 Off |                    0 |
+| N/A   28C    P0             92W /  600W |    4454MiB /  97887MiB |      2%      Default |
+|                                         |                        |             Disabled |
++-----------------------------------------+------------------------+----------------------+
+|   1  NVIDIA RTX PRO 6000 Blac...    On  |   00000000:11:00.0 Off |                    0 |
+| N/A   29C    P0             89W /  600W |    4454MiB /  97887MiB |      1%      Default |
+|                                         |                        |             Disabled |
++-----------------------------------------+------------------------+----------------------+
+|   2  NVIDIA RTX PRO 6000 Blac...    On  |   00000000:61:00.0 Off |                    0 |
+| N/A   28C    P0             92W /  600W |    4454MiB /  97887MiB |      4%      Default |
+|                                         |                        |             Disabled |
++-----------------------------------------+------------------------+----------------------+
+|   3  NVIDIA RTX PRO 6000 Blac...    On  |   00000000:71:00.0 Off |                    0 |
+| N/A   28C    P0             93W /  600W |    4454MiB /  97887MiB |      2%      Default |
+|                                         |                        |             Disabled |
++-----------------------------------------+------------------------+----------------------+
+|   4  NVIDIA RTX PRO 6000 Blac...    On  |   00000000:81:00.0 Off |                    0 |
+| N/A   27C    P0             90W /  600W |    4454MiB /  97887MiB |      3%      Default |
+|                                         |                        |             Disabled |
++-----------------------------------------+------------------------+----------------------+
+|   5  NVIDIA RTX PRO 6000 Blac...    On  |   00000000:91:00.0 Off |                    0 |
+| N/A   28C    P0             93W /  600W |    4454MiB /  97887MiB |      6%      Default |
+|                                         |                        |             Disabled |
++-----------------------------------------+------------------------+----------------------+
+|   6  NVIDIA RTX PRO 6000 Blac...    On  |   00000000:E1:00.0 Off |                    0 |
+| N/A   27C    P0             93W /  600W |    4454MiB /  97887MiB |      5%      Default |
+|                                         |                        |             Disabled |
++-----------------------------------------+------------------------+----------------------+
+|   7  NVIDIA RTX PRO 6000 Blac...    On  |   00000000:F1:00.0 Off |                    0 |
+| N/A   28C    P0             90W /  600W |    4454MiB /  97887MiB |      5%      Default |
+|                                         |                        |             Disabled |
++-----------------------------------------+------------------------+----------------------+
+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|    0   N/A  N/A           20970    M+C   simpleFoam                              548MiB |
+|    0   N/A  N/A           20971    M+C   simpleFoam                              548MiB |
+|    0   N/A  N/A           20992    M+C   simpleFoam                              548MiB |
+|    0   N/A  N/A           20993      C   nvidia-cuda-mps-server                   56MiB |
+|    0   N/A  N/A           21013    M+C   simpleFoam                              548MiB |
+|    0   N/A  N/A           21034    M+C   simpleFoam                              548MiB |
+|    0   N/A  N/A           21071    M+C   simpleFoam                              548MiB |
+|    0   N/A  N/A           21073    M+C   simpleFoam                              548MiB |
+|    0   N/A  N/A           21174    M+C   simpleFoam                              548MiB |
+|    1   N/A  N/A           20993      C   nvidia-cuda-mps-server                   56MiB |
+|    1   N/A  N/A           21172    M+C   simpleFoam                              548MiB |
+|    1   N/A  N/A           21173    M+C   simpleFoam                              548MiB |
+|    1   N/A  N/A           21175    M+C   simpleFoam                              548MiB |
+|    1   N/A  N/A           21200    M+C   simpleFoam                              548MiB |
+|    1   N/A  N/A           21235    M+C   simpleFoam                              548MiB |
+|    1   N/A  N/A           21287    M+C   simpleFoam                              548MiB |
+|    1   N/A  N/A           21292    M+C   simpleFoam                              548MiB |
+|    1   N/A  N/A           21294    M+C   simpleFoam                              548MiB |
+|    2   N/A  N/A           20993      C   nvidia-cuda-mps-server                   56MiB |
+|    2   N/A  N/A           21341    M+C   simpleFoam                              548MiB |
+|    2   N/A  N/A           21432    M+C   simpleFoam                              548MiB |
+|    2   N/A  N/A           21433    M+C   simpleFoam                              548MiB |
+|    2   N/A  N/A           21434    M+C   simpleFoam                              548MiB |
+|    2   N/A  N/A           21503    M+C   simpleFoam                              548MiB |
+|    2   N/A  N/A           21508    M+C   simpleFoam                              548MiB |
+|    2   N/A  N/A           21511    M+C   simpleFoam                              548MiB |
+|    2   N/A  N/A           21633    M+C   simpleFoam                              548MiB |
+|    3   N/A  N/A           20993      C   nvidia-cuda-mps-server                   56MiB |
+|    3   N/A  N/A           21594    M+C   simpleFoam                              548MiB |
+|    3   N/A  N/A           21614    M+C   simpleFoam                              548MiB |
+|    3   N/A  N/A           21623    M+C   simpleFoam                              548MiB |
+|    3   N/A  N/A           21634    M+C   simpleFoam                              548MiB |
+|    3   N/A  N/A           21679    M+C   simpleFoam                              548MiB |
+|    3   N/A  N/A           21681    M+C   simpleFoam                              548MiB |
+|    3   N/A  N/A           21726    M+C   simpleFoam                              548MiB |
+|    3   N/A  N/A           21754    M+C   simpleFoam                              548MiB |
+|    4   N/A  N/A           20993      C   nvidia-cuda-mps-server                   56MiB |
+|    4   N/A  N/A           21789    M+C   simpleFoam                              548MiB |
+|    4   N/A  N/A           21820    M+C   simpleFoam                              548MiB |
+|    4   N/A  N/A           21922    M+C   simpleFoam                              548MiB |
+|    4   N/A  N/A           21929    M+C   simpleFoam                              548MiB |
+|    4   N/A  N/A           21969    M+C   simpleFoam                              548MiB |
+|    4   N/A  N/A           21979    M+C   simpleFoam                              548MiB |
+|    4   N/A  N/A           21986    M+C   simpleFoam                              548MiB |
+|    4   N/A  N/A           21992    M+C   simpleFoam                              548MiB |
+|    5   N/A  N/A           20993      C   nvidia-cuda-mps-server                   56MiB |
+|    5   N/A  N/A           22074    M+C   simpleFoam                              548MiB |
+|    5   N/A  N/A           22102    M+C   simpleFoam                              548MiB |
+|    5   N/A  N/A           22133    M+C   simpleFoam                              548MiB |
+|    5   N/A  N/A           22181    M+C   simpleFoam                              548MiB |
+|    5   N/A  N/A           22183    M+C   simpleFoam                              548MiB |
+|    5   N/A  N/A           22193    M+C   simpleFoam                              548MiB |
+|    5   N/A  N/A           22281    M+C   simpleFoam                              548MiB |
+|    5   N/A  N/A           22284    M+C   simpleFoam                              548MiB |
+|    6   N/A  N/A           20993      C   nvidia-cuda-mps-server                   56MiB |
+|    6   N/A  N/A           22198    M+C   simpleFoam                              548MiB |
+|    6   N/A  N/A           22279    M+C   simpleFoam                              548MiB |
+|    6   N/A  N/A           22280    M+C   simpleFoam                              548MiB |
+|    6   N/A  N/A           22335    M+C   simpleFoam                              548MiB |
+|    6   N/A  N/A           22336    M+C   simpleFoam                              548MiB |
+|    6   N/A  N/A           22441    M+C   simpleFoam                              548MiB |
+|    6   N/A  N/A           22542    M+C   simpleFoam                              548MiB |
+|    6   N/A  N/A           22543    M+C   simpleFoam                              548MiB |
+|    7   N/A  N/A           20993      C   nvidia-cuda-mps-server                   56MiB |
+|    7   N/A  N/A           22544    M+C   simpleFoam                              548MiB |
+|    7   N/A  N/A           22561    M+C   simpleFoam                              548MiB |
+|    7   N/A  N/A           22597    M+C   simpleFoam                              548MiB |
+|    7   N/A  N/A           22601    M+C   simpleFoam                              548MiB |
+|    7   N/A  N/A           22603    M+C   simpleFoam                              548MiB |
+|    7   N/A  N/A           22627    M+C   simpleFoam                              548MiB |
+|    7   N/A  N/A           22629    M+C   simpleFoam                              548MiB |
+|    7   N/A  N/A           22631    M+C   simpleFoam                              548MiB |
++-----------------------------------------------------------------------------------------+
+pid, process_name, used_gpu_memory [MiB]
+20993, nvidia-cuda-mps-server, 56 MiB
+20970, simpleFoam, 548 MiB
+21013, simpleFoam, 548 MiB
+20971, simpleFoam, 548 MiB
+20992, simpleFoam, 548 MiB
+21071, simpleFoam, 548 MiB
+21034, simpleFoam, 548 MiB
+21174, simpleFoam, 548 MiB
+21073, simpleFoam, 548 MiB
+20993, nvidia-cuda-mps-server, 56 MiB
+21173, simpleFoam, 548 MiB
+21200, simpleFoam, 548 MiB
+21292, simpleFoam, 548 MiB
+21287, simpleFoam, 548 MiB
+21172, simpleFoam, 548 MiB
+21175, simpleFoam, 548 MiB
+21235, simpleFoam, 548 MiB
+21294, simpleFoam, 548 MiB
+20993, nvidia-cuda-mps-server, 56 MiB
+21432, simpleFoam, 548 MiB
+21503, simpleFoam, 548 MiB
+21508, simpleFoam, 548 MiB
+21511, simpleFoam, 548 MiB
+21633, simpleFoam, 548 MiB
+21433, simpleFoam, 548 MiB
+21341, simpleFoam, 548 MiB
+21434, simpleFoam, 548 MiB
+20993, nvidia-cuda-mps-server, 56 MiB
+21681, simpleFoam, 548 MiB
+21623, simpleFoam, 548 MiB
+21726, simpleFoam, 548 MiB
+21679, simpleFoam, 548 MiB
+21754, simpleFoam, 548 MiB
+21594, simpleFoam, 548 MiB
+21614, simpleFoam, 548 MiB
+21634, simpleFoam, 548 MiB
+20993, nvidia-cuda-mps-server, 56 MiB
+21969, simpleFoam, 548 MiB
+21986, simpleFoam, 548 MiB
+21922, simpleFoam, 548 MiB
+21789, simpleFoam, 548 MiB
+21820, simpleFoam, 548 MiB
+21979, simpleFoam, 548 MiB
+21929, simpleFoam, 548 MiB
+21992, simpleFoam, 548 MiB
+20993, nvidia-cuda-mps-server, 56 MiB
+22284, simpleFoam, 548 MiB
+22281, simpleFoam, 548 MiB
+22133, simpleFoam, 548 MiB
+22193, simpleFoam, 548 MiB
+22183, simpleFoam, 548 MiB
+22074, simpleFoam, 548 MiB
+22102, simpleFoam, 548 MiB
+22181, simpleFoam, 548 MiB
+20993, nvidia-cuda-mps-server, 56 MiB
+22441, simpleFoam, 548 MiB
+22543, simpleFoam, 548 MiB
+22280, simpleFoam, 548 MiB
+22335, simpleFoam, 548 MiB
+22198, simpleFoam, 548 MiB
+22279, simpleFoam, 548 MiB
+22542, simpleFoam, 548 MiB
+22336, simpleFoam, 548 MiB
+20993, nvidia-cuda-mps-server, 56 MiB
+22631, simpleFoam, 548 MiB
+22627, simpleFoam, 548 MiB
+22603, simpleFoam, 548 MiB
+22544, simpleFoam, 548 MiB
+22597, simpleFoam, 548 MiB
+22629, simpleFoam, 548 MiB
+22601, simpleFoam, 548 MiB
+22561, simpleFoam, 548 MiB
+20993
+               total        used        free      shared  buff/cache   available
+Mem:            1133          51         921           0         166        1081
+ 09:11:07 up 6 days, 15:18,  0 user,  load average: 23.94, 6.34, 2.71
