@@ -112,7 +112,7 @@ copies at once (Galaxy `0.32x` per dollar; see [details](docs/performance.md#a-s
   charged from first launch to last exit. Every chip ran at AICLK >= 1343 MHz (`glx7c.status`, `lock3.status`,
   `lock5.status` record flags, chips, commits, and final states). Priced at $160,000 list and 10 kW rated average
   (power supplies read 8.4 kW during batches). Uses the multigrid configuration in
-  [docs/tutorial.md](docs/tutorial.md#part-2-hpc_motorbike-small-on-a-quietbox-2) with `--usolve jacobi3 --tsolve jacobi`.
+  [docs/tutorial.md](docs/tutorial.md#part-2-hpc_motorbike-small-on-a-quietbox-2) with `--usolve jacobi3 --tsolve jacobi --ucad 2 --uomega 1.0` (full flag line in `results/tenstorrent/galaxy-blackhole/glx7c.status`).
 - **QuietBox 2:** Mean of two runs (338.4 and 331.4 s process wall; 310.7 s device wall on both) on one p300c board
   (AICLK >= 1343 MHz), charged the full $9,999 box and full 1.3 kW rating while the second board sat idle. Running both
   boards at once on the current program has not been measured yet and would roughly halve $/case. Both runs produced
@@ -162,7 +162,7 @@ graded against OpenFOAM fp64 on the case named in that cell, which is not always
 | `simpleFoam` MRF, porosity, cyclic | 6.4 k - 191 k | torque 3e-7, cyclic 1e-4 (pass) | - | - | small cases; CPU is cheaper at this size |
 | `interFoam` VOF, `damBreak` 1M / `DTCHull` | 1.0 M / 845 k | 2,268-cell tutorial: front 0.014 %, vol 0.0002 % (pass). 1.0 M mesh after 600 steps: U differs by up to 25 % of the largest speed in about 40 air cells, no bar set | **3.88x** warm / **1.87x** cold (`brae` k=12, `damBreak` 1M) | **4.24x** | 1 chip/case, 600 steps; process wall 15.2 s with the lowering cache warm (31.5 s on a first run); CPU column is the Galaxy pack; GPU field grade pending; `DTCHull` resistance +0.71 % vs OF (pass) |
 | `rhoSimpleFoam`, `aerofoilNACA0012` | 1.0 M | U 0.0007 %, T 0.006 % over 5 tight-tolerance iterations (pass); the 100-iteration speed run is not graded | **3.45x** dev / **1.59x** proc warm, **0.57x** cold (`brae` k=12) | **5.81x** | 1 chip/case, 100 iterations; process wall 12.2 s warm (34.1 s on a first run); CPU column is the Galaxy pack; GPU accuracy grade pending |
-| `buoyantSimpleFoam`, `buoyantCavity` + `buoyantPimpleFoam` | 1.0 M / 79 k | wall heat -0.065 % on the 79 k tutorial (10,000 iterations), -0.23 % buoyantPimpleFoam (pass); 1.0 M mesh not graded | **6.93x** dev / **3.47x** proc (SPUMA DP k=12) | **2.92x** | speed rows from `results/`; accuracy from the 79 k tutorial |
+| `buoyantSimpleFoam`, `buoyantCavity` + `buoyantPimpleFoam` | 1.0 M / 79 k | wall heat -0.065 % on the 79 k tutorial (10,000 iterations), -0.23 % buoyantPimpleFoam (pass); 1.0 M mesh not graded | **6.93x** dev / **3.47x** proc (SPUMA DP k=12) | **2.92x** | GPU speed is from the SPUMA paper, no `buoyantCavity` GPU logs are in `results/`; accuracy from the 79 k tutorial |
 | `SpalartAllmaras`, `SA-DDES`, `SST-DDES` | 12 k - 49 k | worst field 1.2e-4 (pass) | - | - | small cases |
 | `pimpleFoam` 3D `SA-DDES`, extruded pitzDaily | 1.0 M | nut 8.2e-5, p 2.3e-5 (pass) | **2.31x** dev / **1.95x** proc warm, **1.09x** cold (SPUMA SPDP k=24) | - | 1 chip/case, 100 steps; process wall 67 s with the lowering cache warm (120 s on a first run, which lowers and stores) |
 
