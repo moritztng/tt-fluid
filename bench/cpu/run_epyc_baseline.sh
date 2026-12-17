@@ -10,6 +10,7 @@ WORK_DIR="/dev/shm/epyc_run"
 REPS=3
 SKIP_BUILD=0
 STOP_AFTER=""
+CELL_LIST=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -19,6 +20,7 @@ while [ $# -gt 0 ]; do
     --reps) REPS="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD="$2"; shift 2 ;;
     --stop-after) STOP_AFTER="$2"; shift 2 ;;  # "prep": build, prepare and decompose, then stop (validation run)
+    --cells) CELL_LIST="$2"; shift 2 ;;  # "case:K:R:reps ..." replaces the default timed list (R=P means all cores)
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -355,6 +357,16 @@ fi
 
 # 5. Timed runs (n=REPS each)
 log "=== TIMED CPU BASELINES (P=$P physical cores, PACK=${PACK_K}x${PACK_R}, REPS=$REPS) ==="
+if [ -n "$CELL_LIST" ]; then
+  log "cell list: $CELL_LIST"
+  for spec in $CELL_LIST; do
+    IFS=: read -r c k r n <<< "$spec"
+    [ "$r" = "P" ] && r=$P
+    run_cell "$c" "$k" "$r" "$n"
+  done
+  log "=== DONE ==="
+  exit 0
+fi
 run_cell mbs_gamg 1 "$P" "$REPS"
 [ $((P % 2)) -eq 0 ] && run_cell mbs_gamg 2 "$HALF_R" "$REPS"
 run_cell cav1M 1 "$P" "$REPS"
