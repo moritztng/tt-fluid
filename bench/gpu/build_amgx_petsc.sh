@@ -54,11 +54,16 @@ cmake --install AMGX/build > "$WORK/amgx_install.log" 2>&1
 stamp "AmgX installed under /opt/amgx"
 
 # Build minimal CUDA+AmgX PETSc (system libpetsc-real-dev has no CUDA/AmgX) + OpenFOAM petsc4Foam (v2412)
+# Newest stable PETSc (the "release" branch): 3.22 predates CUDA 13. The CUDA root comes from nvcc, because some
+# images ship only /usr/local/cuda-<ver> without the /usr/local/cuda symlink.
+NVCC=$(command -v nvcc || ls -d /usr/local/cuda*/bin/nvcc 2>/dev/null | sort -V | tail -1)
+CUDA_DIR=$(dirname "$(dirname "$(readlink -f "$NVCC")")")
 if [ ! -d petsc ]; then
-  git clone -q --depth 1 --branch v3.22.2 https://gitlab.com/petsc/petsc.git petsc
+  git clone -q --depth 1 --branch release https://gitlab.com/petsc/petsc.git petsc
 fi
+PETSC_VER=$(git -C petsc describe --tags 2>/dev/null || git -C petsc rev-parse --short HEAD)
 if [ ! -f /opt/petsc-amgx/lib/libpetsc.so ]; then
-  stamp "Configuring PETSc v3.22.2 with CUDA + AmgX (/opt/amgx)"
+  stamp "Configuring PETSc $PETSC_VER with CUDA ($CUDA_DIR) + AmgX (/opt/amgx)"
   (
     cd petsc
     ./configure \
@@ -68,7 +73,8 @@ if [ ! -f /opt/petsc-amgx/lib/libpetsc.so ]; then
       --with-fortran-bindings=0 \
       --with-x=0 \
       --with-cuda=1 \
-      --with-cuda-dir=/usr/local/cuda \
+      --with-cuda-dir="$CUDA_DIR" \
+      --with-cudac="$NVCC" \
       --with-cuda-arch="${GPU_ARCH}" \
       --with-amgx=1 \
       --with-amgx-dir=/opt/amgx \
@@ -78,7 +84,9 @@ if [ ! -f /opt/petsc-amgx/lib/libpetsc.so ]; then
       > "$WORK/petsc_cfg.log" 2>&1
     make -j "$(nproc)" all > "$WORK/petsc_build.log" 2>&1
     make install > "$WORK/petsc_inst.log" 2>&1
-  ) && stamp "PETSc+CUDA+AmgX installed under /opt/petsc-amgx" || stamp "PETSc+AmgX build failed (see $WORK/petsc_*.log)"
+  ) && stamp "PETSc+CUDA+AmgX installed under /opt/petsc-amgx" || { stamp "PETSc+AmgX build failed (see $WORK/petsc_*.log)"
+    cp petsc/configure.log "$WORK/petsc_configure.log" 2>/dev/null || true
+    grep -iE -B2 -A8 'did not work|error' "$WORK/petsc_configure.log" 2>/dev/null | tail -40 || true; }
 fi
 
 if [ ! -d external-solver ]; then
