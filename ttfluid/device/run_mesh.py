@@ -230,6 +230,7 @@ ap.add_argument("--os", type=int, default=None, help="1: BRISC built for size (#
 ap.add_argument("--stock-sfpu", action="store_true", help="disable Blackhole fast SFPU ops (CFD_STOCK_SFPU), for A/B comparison")
 ap.add_argument("--sfpu-break", action="store_true", help=argparse.SUPPRESS)   # broken-arm test: zero fast SFPU tile fold (CFD_BREAK_SFPU)
 ap.add_argument("--prof", action="store_true", help="census build: per-op cycles of every interpreter (CFD_PROF), means over all K x 72 cores")
+ap.add_argument("--hdr-out", default=None, help="save every core's result header (uint32, cores x 1024: --prof and --phase counters per core) to this .npy")
 ap.add_argument("--plan", action="store_true", help="CPU only: lower, place the chips, print the plan")
 ap.add_argument("--gruns", help="CPU only: lower and encode (--tabstream), write the gather run census (lower/gruns.py) of the "
                 "cores of --gruns-chips to this json and exit")
@@ -1973,6 +1974,8 @@ def mesh_np(h, dt):   # a multi-device HOST tensor back in block order (from_dev
 
 def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, home=None):
     hdr = o[:, :1024]
+    if a.hdr_out:
+        np.save(a.hdr_out, np.asarray(o))
     hist_all = from_dev(t_hist, np.uint32) if hist is None else hist
     hist_all = hist_all.reshape(K, H, 16)
     nrow = int(hdr[0, 14])
