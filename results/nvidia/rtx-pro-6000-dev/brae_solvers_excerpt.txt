@@ -1,0 +1,25 @@
+# Excerpt of DEV_brae_mps_k3_cold_c0/log.simpleFoam (brae cef8739, dev_pro6000d): the brae NOTICE lines and the solver lines of iteration 400
+brae NOTICE [approximated] controlDict writeFormat: 'binary' -- brae's field writer emits ascii only. OpenFOAM reads the format from each file's own header, not from controlDict, so the output is readable; it is larger, and each value carries only the digits the solver writes ascii at (rhoCentralFoam: the case's writePrecision) rather than binary's exact bits, so a restart from it is not bit-exact
+brae NOTICE [ignored] functions/forceCoeffsAll/pitchAxis: not read by OpenFOAM v2412's forceCoeffs (the axes are e1 = dragDir, e3 = liftDir, e2 = e3 ^ e1); it is the axis used
+brae NOTICE [approximated] solvers/p preconditioner: case asks 'DIC', brae preconditions with GAMG. Both reach the requested relTol but stop at DIFFERENT residuals, which can change stability, not just cost
+brae NOTICE [unread] system/fvSolution -- 3 entries brae never looked at:
+brae NOTICE [unread]   solvers/Phi/ (whole sub-dictionary never read)
+brae NOTICE [unread]   potentialFlow/ (whole sub-dictionary never read)
+brae NOTICE [unread]   cache/ (whole sub-dictionary never read)
+brae NOTICE [unread]   (an entry here is EVIDENCE of an unimplemented input, not proof --
+brae NOTICE [unread]    some belong to other tools. Set BRAE_DICT_AUDIT=0 to silence.)
+brae NOTICE [unread] constant/turbulenceProperties -- 1 entry brae never looked at:
+brae NOTICE [unread]   RAS/printCoeffs
+brae NOTICE [unread]   (an entry here is EVIDENCE of an unimplemented input, not proof --
+brae NOTICE [unread]    some belong to other tools. Set BRAE_DICT_AUDIT=0 to silence.)
+brae NOTICE [unread] system/fvSchemes -- 1 entry brae never looked at:
+brae NOTICE [unread]   divSchemes/div((nuEff*dev2(T(grad(U)))))
+brae NOTICE [unread]   (divSchemes is audited per ENTRY -- its consumption has a single choke
+brae NOTICE [unread]    point. Other blocks are audited whole: fvSchemes is text-parsed, so their
+brae NOTICE [unread]    individual entries are not tracked.)
+DILUPBiCGStab:  Solving for Ux, Initial residual = 0.0008585, Final residual = 5.92035e-05, No Iterations 2
+DILUPBiCGStab:  Solving for Uy, Initial residual = 0.0243206, Final residual = 0.00184284, No Iterations 2
+DILUPBiCGStab:  Solving for Uz, Initial residual = 0.0188573, Final residual = 0.00128727, No Iterations 2
+AMG-PCG:  Solving for p, Initial residual = 0.00831094, Final residual = 7.0058e-05, No Iterations 13
+DILUPBiCGStab:  Solving for omega, Initial residual = 6.30168e-05, Final residual = 1.4456e-06, No Iterations 1
+DILUPBiCGStab:  Solving for k, Initial residual = 0.00177533, Final residual = 4.00775e-05, No Iterations 1

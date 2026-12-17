@@ -10,6 +10,7 @@ Usage:
 """
 import argparse
 import glob
+import hashlib
 import json
 import re
 import sys
@@ -63,6 +64,25 @@ def parse_cells(tsv_path):
     return rows
 
 
+REF_MD5 = Path(__file__).with_name("dicts.ref.md5")
+
+
+def dicts_check(cell_dir, allowed):
+    """'ok' if the cell's fvSolution and fvSchemes match dicts.ref.md5, 'OFF:<file>' if not, '-' if unrecorded."""
+    rec = cell_dir / "dicts.md5"
+    if rec.exists():
+        got = {Path(f).name: h for h, f in (l.split() for l in rec.read_text().splitlines() if l.strip())}
+    else:
+        got = {}
+        for f in ("fvSolution", "fvSchemes"):
+            if (cell_dir / "system" / f).exists():
+                got[f] = hashlib.md5((cell_dir / "system" / f).read_bytes()).hexdigest()
+    bad = [f for f in ("fvSolution", "fvSchemes") if f in got and got[f] not in allowed.get(f, ())]
+    if bad:
+        return "OFF:" + ",".join(bad)
+    return "ok" if all(f in got for f in ("fvSolution", "fvSchemes")) else "-"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("session_dir")
@@ -71,12 +91,17 @@ def main():
 
     sdir = Path(args.session_dir)
     ref = cdgrade.series(cdgrade.REF)
+    allowed = {}
+    for line in REF_MD5.read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            h, f = line.split()[:2]
+            allowed.setdefault(f, set()).add(h)
     cells = parse_cells(sdir / "cells.tsv")
     results = []
 
     print(f"Session: {sdir}")
-    print("| tag | wall s | s/case | cases/h | ok | p_box_mean W | p_box_busy W | sm MHz | mem MiB | Cd diff | Cl diff | grade |")
-    print("|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---|")
+    print("| tag | wall s | s/case | cases/h | ok | p_box_mean W | p_box_busy W | sm MHz | mem MiB | Cd diff | Cl diff | dicts | grade |")
+    print("|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---|---|")
 
     for c in cells:
         tag = c["tag"]
@@ -86,9 +111,13 @@ def main():
         )
         cd_grades = []
         residuals = {}
+        dchecks = {dicts_check(Path(cd), allowed) for cd in c_dirs}
+        dicts = "ok" if dchecks == {"ok"} else ("-" if dchecks <= {"-"} else ",".join(sorted(dchecks - {"ok", "-"})) or "partial")
         for cd in c_dirs:
             cd_p = Path(cd)
             coeff = cd_p / "postProcessing/forceCoeffsAll/0/coefficient.dat"
+            if not coeff.exists():
+                coeff = cd_p / "coefficient.dat"  # committed results/ keep only the file
             if coeff.exists():
                 try:
                     s = cdgrade.series([str(coeff)])
@@ -114,14 +143,17 @@ def main():
             grade_str = "screen"
             cd_s = cl_s = "-"
 
+        if grade_str == "PASS" and dicts.startswith("OFF"):
+            grade_str = "PASS (off-reference dicts: a screen)"
         print(
             f"| {tag} | {c.get('wall','-')} | {c.get('per_case','-')} | {c.get('cases_h','-')} | "
             f"{c.get('ok','-')} | {c.get('p_box_mean','-')} | {c.get('p_box_busy','-')} | "
-            f"{c.get('sm_med','-')} | {c.get('gpu_mem_max','-')} | {cd_s} | {cl_s} | {grade_str} |"
+            f"{c.get('sm_med','-')} | {c.get('gpu_mem_max','-')} | {cd_s} | {cl_s} | {dicts} | {grade_str} |"
         )
         results.append({
             "cell": c,
             "grade": grade_str,
+            "dicts": dicts,
             "cd_cases": [
                 {"case": n, "Cd_diff": g["Cd"]["diff"], "Cl_diff": g["Cl"]["diff"], "grade": g["grade"]}
                 for n, g in cd_grades if "Cd" in g
