@@ -169,8 +169,8 @@ def cpu_server(r):
         ("simpleFoam, HPC_motorbike Small, 800 iterations from potentialFoam", "motorbike-small-cpu",
          {"smallG": "; p on GAMG, which takes 0.72x the time of the case's PCG on 100 iterations"}, 16,
          batch_wall(tt / "galaxy-blackhole", ("glx7c", "lock3", "lock5")),
-         "measured: 16 cases at once, one per pair of chips, first launch to last exit (startup and lowering included), "
-         "mean of 3 batches"),
+         "measured: 16 cases at once, one per pair of chips, first launch to last exit, "
+         "loading one pre-lowered image (lowering excluded), mean of 3 batches"),
     ]
     out = []
     for case, d, names, n, s, how in cells:
