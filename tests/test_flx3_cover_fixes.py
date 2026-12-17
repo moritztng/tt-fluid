@@ -78,3 +78,17 @@ def test_run_mesh_source_guards_from_images_and_t1_tabstream():
     assert 'IMG.s.get("max_lane")' in src
     assert "_tiles = (2 if (a.tabstream and not a.tiles) else a.tiles)" in src
     assert "by_pci.sort(key=lambda x: x[0])" in src
+
+
+def test_pyproject_packages_all_device_kernels_and_headers():
+    """Every file under ttfluid/device/kernels/ (including .h headers like vm_gather.h) is covered by package-data."""
+    import fnmatch
+    import tomllib
+
+    cfg = tomllib.loads((REPO / "pyproject.toml").read_text())
+    patterns = cfg["tool"]["setuptools"]["package-data"]["ttfluid.device"]
+    kdir = REPO / "ttfluid" / "device" / "kernels"
+    files = [f"kernels/{p.name}" for p in kdir.iterdir() if p.is_file()]
+    assert files, "expected device kernel sources"
+    missing = [f for f in files if not any(fnmatch.fnmatch(f, pat) for pat in patterns)]
+    assert not missing, f"device kernel files omitted from pyproject.toml package-data: {missing}"
