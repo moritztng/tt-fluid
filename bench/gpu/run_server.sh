@@ -12,6 +12,8 @@
 #
 # Usage:
 #   run_server.sh --mode dev|timed --gpus 0[,1,...] --work /root/s [--iters 800] [--reps 3] [--k 3] [--write 1]
+#                 [--tput-solver brae|spuma] (timed: which stock solver fills the GPUs; pick the faster one per GPU
+#                 model from the dev packing screen) [--spuma-ks 1,8] [--brae-ks 3] (dev: 100-it MPS packing screen)
 #                 [--deadline 5400] [--skip-amgx 0]
 set -euo pipefail
 
@@ -24,6 +26,9 @@ WARM_REPS=1
 TTS_1GPU_REPS=3
 TTS_1GPU_WARM_REPS=1
 PACK_K=3
+TPUT_SOLVER=brae
+SPUMA_KS="1,8"
+BRAE_KS=""
 WRITE=1
 DEADLINE=5400
 SKIP_AMGX=0
@@ -43,6 +48,9 @@ while [ $# -gt 0 ]; do
     --tts-1gpu-reps)      TTS_1GPU_REPS="$2"; shift 2 ;;
     --tts-1gpu-warm-reps) TTS_1GPU_WARM_REPS="$2"; shift 2 ;;
     --k)                  PACK_K="$2"; shift 2 ;;
+    --tput-solver)        TPUT_SOLVER="$2"; shift 2 ;;
+    --spuma-ks)           SPUMA_KS="$2"; shift 2 ;;
+    --brae-ks)            BRAE_KS="$2"; shift 2 ;;
     --write)              WRITE="$2"; shift 2 ;;
     --deadline)           DEADLINE="$2"; shift 2 ;;
     --skip-amgx)          SKIP_AMGX="$2"; shift 2 ;;
@@ -302,9 +310,16 @@ if [ "$MODE" = "dev" ]; then
     run_cell "DEV_brae_mps_k4_it100" brae mps 4 100 1 "" "$WORK/mbs_np1_bin" /opt/brae "" 300
   fi
 
-  # 5. SPUMA v2512 SPDP Richardson screen on sm_120 (k=1 100 its, k=8 MPS 100 its)
-  run_cell "DEV_spumaD_rich_k1_it100" spuma off 1 100 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np1_bin" /opt/brae ""
-  run_cell "DEV_spumaD_rich_k8_it100" spuma mps 8 100 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np1_bin" /opt/brae ""
+  # 5. Packing screen, 100 its: SPUMA v2512 SPDP Richardson at each k in --spuma-ks, brae at each k in --brae-ks.
+  #    The timed run packs whichever solver gives more cases per hour on this GPU model.
+  for k in ${SPUMA_KS//,/ }; do
+    m=mps; [ "$k" = 1 ] && m=off
+    run_cell "DEV_spumaD_rich_k${k}_it100" spuma "$m" "$k" 100 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np1_bin" /opt/brae "" 600
+  done
+  for k in ${BRAE_KS//,/ }; do
+    m=mps; [ "$k" = 1 ] && m=off
+    run_cell "DEV_brae_k${k}_it100" brae "$m" "$k" 100 1 "" "$WORK/mbs_np1_bin" /opt/brae "" 600
+  done
 
   # 6. Install openfoam2412 (needed for np=2/np=8 decomp and/or PETSc4FOAM+AmgX)
   if [ "$SKIP_DECOMP" = "0" ] || [ "$SKIP_AMGX" = "0" ]; then
@@ -358,13 +373,20 @@ elif [ "$MODE" = "timed" ]; then
     CUDA_VISIBLE_DEVICES="${GPU_ARR[0]}" brae -case "$WORK/mbs_np1_bin_warm" -partition > "$WORK/brae_partition.log" 2>&1 || true
   )
 
-  # (a) Whole-server throughput: ALL NG GPUs packed at k=PACK_K under MPS, n=REPS cold + n=WARM_REPS warm
+  # (a) Whole-server throughput: ALL NG GPUs packed at k=PACK_K under MPS with TPUT_SOLVER, n=REPS cold.
+  #     Warm reps apply to brae only (its -partition cache); SPUMA has no per-case cache, so every rep is cold.
   for r in $(seq 1 "$REPS"); do
-    run_cell "T_brae_mps_k${PACK_K}_cold_r${r}" brae mps "$PACK_K" "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
+    if [ "$TPUT_SOLVER" = spuma ]; then
+      run_cell "T_spumaD_mps_k${PACK_K}_cold_r${r}" spuma mps "$PACK_K" "$ITERS" 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np1_bin" /opt/brae ""
+    else
+      run_cell "T_brae_mps_k${PACK_K}_cold_r${r}" brae mps "$PACK_K" "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
+    fi
   done
-  for r in $(seq 1 "$WARM_REPS"); do
-    run_cell "T_brae_mps_k${PACK_K}_warm_r${r}" brae mps "$PACK_K" "$ITERS" 0 "" "$WORK/mbs_np1_bin_warm" /opt/brae ""
-  done
+  if [ "$TPUT_SOLVER" = brae ]; then
+    for r in $(seq 1 "$WARM_REPS"); do
+      run_cell "T_brae_mps_k${PACK_K}_warm_r${r}" brae mps "$PACK_K" "$ITERS" 0 "" "$WORK/mbs_np1_bin_warm" /opt/brae ""
+    done
+  fi
 
   # (b) Time to solution: ONE Small case across ALL NG GPUs (SPUMA v2512 SPDP Richardson MPI np=NG on mbs_np8_bin), n=REPS
   if [ -d "$WORK/mbs_np${NG}_bin" ]; then
