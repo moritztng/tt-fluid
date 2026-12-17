@@ -526,11 +526,11 @@ def resolve_run_plan(a, extra, case, sysfs_root="/sys/class/tenstorrent"):
             base_flags += ["--block2d", "--strips"]
     if force_obj and force_obj.get("attach_flag"):
         base_flags += ["--forces", force_obj["name"]]
+    if write_dir is not None:
+        base_flags += ["--write", str(write_dir)]
     if a.cmd == "check":
         base_flags.append("--emuonly")
     else:
-        if write_dir is not None:
-            base_flags += ["--write", str(write_dir)]
         if getattr(a, "no_check", False):
             base_flags.append("--noemu")
 

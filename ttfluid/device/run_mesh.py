@@ -1100,6 +1100,21 @@ elif not a.noemu:
             t0 = time.time()
             r_ = DevSim(E, me.branches, depth=64, ring=a.ring or 4, code_ring=a.page or 16).run(max_steps=10 ** 11)
             print("devsim ok in %.1f s" % (time.time() - t0), r_, flush=True)
+        if a.write and a.what == "case":
+            import shutil
+            from ttfluid.resident.program import apply_state
+            from ttfluid.solver.pimple import open_case as _open_case
+            out = Path(a.write)
+            if not out.exists():
+                out.mkdir(parents=True)
+                for d in ("0", "constant", "system"):
+                    shutil.copytree(Path(a.case) / d, out / d)
+            nrow = len(me.history)
+            s2 = _open_case(a.case, backend="ell", dtype=np.float64, log=lambda *x: None, ell_order=ELL_ORDER,
+                            fields_only=True, **H_REF)
+            apply_state(s2, {kk: np.asarray(v, np.float64) for kk, v in ref[1].items()}, nrow)
+            s2.write(out)
+            print("written", f"{out}/{nrow}", flush=True)
         if a.ref:
             with open(a.ref, "wb") as f:
                 pickle.dump(ref, f)

@@ -92,3 +92,55 @@ def test_pyproject_packages_all_device_kernels_and_headers():
     assert files, "expected device kernel sources"
     missing = [f for f in files if not any(fnmatch.fnmatch(f, pat) for pat in patterns)]
     assert not missing, f"device kernel files omitted from pyproject.toml package-data: {missing}"
+
+
+def test_cli_check_passes_write_flag(monkeypatch, tmp_path):
+    """`ttfluid check CASE --write DIR` passes --write through to run_mesh alongside --emuonly."""
+    monkeypatch.setattr(cli, "fast_polymesh_stats", lambda case: {"cells": 12_225})
+    monkeypatch.setattr("ttfluid.solver.supported.application", lambda case: "simpleFoam")
+    out_dir = tmp_path / "out_check"
+    a = Namespace(cmd="check", chips=1, iterations=5, out="", arch="bh", profile="auto", write=str(out_dir))
+    plan = cli.resolve_run_plan(a, [], tmp_path)
+    flags = plan["runner_flags"]
+    assert "--emuonly" in flags
+    assert "--write" in flags and flags[flags.index("--write") + 1] == str(out_dir)
+
+
+def test_smooth_jacobi_multi_early_exit_preserves_input():
+    """smooth_jacobi_multi with all_done0 == 1 (r0n <= tol) must keep xs[k] intact instead of reading uninitialized SSA."""
+    from ttfluid.resident import krylov
+    from ttfluid.resident.emu import Emulator
+    from ttfluid.resident.trace import Space, T, Tracer
+
+    tr = Tracer(np.float32)
+    n = 16
+    cells = Space("cells", n)
+    x0 = np.linspace(1.0, 4.0, n, dtype=np.float32)
+    d = np.full(n, 2.0, dtype=np.float32)
+    nbr = np.zeros((n, 1), dtype=np.int32)
+    off = np.zeros((n, 1), dtype=np.float32)
+    b0 = d * x0  # exact solution -> r0n == 0 -> all_done0 == 1 early exit
+
+    def _const(arr):
+        r = tr.reg(cells)
+        tr.code.append(("const", r, arr))
+        return T(tr, cells, np.array(r, object))
+
+    xt = _const(x0)
+    bt = _const(b0)
+    dt = _const(d)
+    offt = T(tr, cells, np.array([_const(off[:, 0]).c[()]], object))
+    A = SimpleNamespace(d=dt, off=offt, nbr=nbr, rowsum=lambda o: _const(np.zeros(n, np.float32)))
+    cfg = SimpleNamespace(tolerance=1e-6, relTol=0.1, minIter=0, maxIter=20)
+
+    perf = krylov.smooth_jacobi_multi([A], [xt], [bt], cfg, omega=0.9, cad=4)
+    prog = SimpleNamespace(
+        code=tr.code, space=tr.space, dtype=tr.dtype, outs=[],
+        state=[("x_out", xt.c), ("it", perf[0].iterations.c)],
+    )
+    emu = Emulator(prog)
+    emu.run()
+    st = emu.state()
+    assert float(st["it"]) == 0.0
+    np.testing.assert_allclose(st["x_out"], x0, rtol=0, atol=0)
+
