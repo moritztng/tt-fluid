@@ -76,8 +76,10 @@ fi
 
 printf '%s\n' "$SHA" > rt/opt/brae/SHA
 printf '%s\n' "$ARCH" > rt/opt/brae/ARCH
-tar cf - -C rt opt | zstd -T0 -9 -q > "$OUT"
+tar cf - -C rt opt | zstd -T0 -9 -q > "${OUT}.tmp"
+mv "${OUT}.tmp" "$OUT"
 rm -rf /opt/brae
 tar xf "$OUT" -I zstd -C /
 ls -lh "$OUT"
+touch "${OUT}.done"
 stamp "BRAE-PACK-DONE sha=$SHA arch=$ARCH out=$OUT"
