@@ -1,0 +1,7 @@
+*** Installing PETSc at prefix location: /opt/petsc-amgx  ***
+====================================
+To check if the libraries are working do (in current directory):
+make PETSC_DIR=/opt/petsc-amgx PETSC_ARCH="" check
+====================================
+/usr/bin/make --no-print-directory -f makefile PETSC_ARCH=arch-linux-c-opt PETSC_DIR=/root/s/amgx_work/petsc PETSC_INSTALL=install install-builtafterpetsc
+*** Install of PETSc (and any other packages) complete ***
