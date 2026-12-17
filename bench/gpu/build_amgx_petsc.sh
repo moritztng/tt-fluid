@@ -89,6 +89,11 @@ if [ ! -f /opt/petsc-amgx/lib/libpetsc.so ]; then
     grep -iE -B2 -A8 'did not work|error' "$WORK/petsc_configure.log" 2>/dev/null | tail -40 || true; }
 fi
 
+# A copy shipped beside the work dir (external-solver_v2412.tar.gz) saves the clone; develop.openfoam.com has returned 502.
+P4F_TGZ="$(dirname "$WORK")/external-solver_v2412.tar.gz"
+if [ ! -d external-solver ] && [ -f "$P4F_TGZ" ]; then
+  tar xzf "$P4F_TGZ"
+fi
 if [ ! -d external-solver ]; then
   git clone -q --depth 1 --branch v2412 https://develop.openfoam.com/modules/external-solver.git external-solver
 fi
