@@ -83,7 +83,7 @@ DRAM_AMG = [
     "--pseg", "4", "--dedup", "2", "--tdefer", "1", "--deadpass", "1", "--kfold", "1", "--gcache", "-1",
     "--page", "32", "--nwin", "2560",
     "--order", "boxu", "--usolve", "auto", "--ucad", "4", "--uomega", "1.0", "--tsolve", "mr",
-    "--reuse-gu", "1",
+    "--reuse-gu", "1", "--ptiles",
     "--amg", "--amg-kind", "matched", "--amg-stack", "--amg-shape", "auto",
 ]
 # Threads for the parallel parts of the lowering (Maps.finish, encode, kfold/deadpass, per-chip images): the images are
