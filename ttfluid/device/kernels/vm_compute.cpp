@@ -1455,6 +1455,9 @@ void kernel_main() {
                     if (b) { if (b == 1u) goto do_tok; if (b == 3u) goto do_swn; goto do_sign; }
                 }
                 break;
+            case C_ALDR:
+                tile_regs_acquire();
+                goto do_ldr;
 #ifdef CFD_KFOLD
             case C_LDK: {   // C_LDR (phase 0) of constant page (w >> 12) + tile, unless the table codes it: then MATH fills
                 const uint32_t i = (w >> 12) + tl, k = KF[4 + (i >> 4)] >> (2 * (i & 15)) & 3;
@@ -1472,10 +1475,8 @@ void kernel_main() {
             }
             [[fallthrough]];
 #endif
-            case C_ALDR:
-                tile_regs_acquire();
-                [[fallthrough]];
-            case C_LDR: {   // next reader page; the tile starts ph 16-B units in (the DRAM source's 32-B phase)
+            case C_LDR:
+            do_ldr: {   // next reader page; the tile starts ph 16-B units in (the DRAM source's 32-B phase)
                 const uint32_t ph =
 #ifdef CFD_KFOLD
                     op == C_LDK ? 0 :
@@ -1483,11 +1484,7 @@ void kernel_main() {
                     b;
                 TWAIT(cb_in);
                 cb_wait_front(cb_in, 1);
-#ifdef CFD_KFOLD
-                if (op != C_LDK) { U_LDR_SYNC(); }
-#else
                 U_LDR_SYNC();
-#endif
                 LDI(cb_in);
 #if defined(CFD_FAST_COPY) && defined(CFD_ICACHE)
                 CFD_COPY_TILE(get_local_cb_interface(cb_in).fifo_rd_ptr + ph - 1u, a);
@@ -1503,6 +1500,7 @@ void kernel_main() {
             case C_LDRH:   // C_LDR of a bf16 page: CB CFD_NARROW (bfloat16) views cb_in's front page, srcA widens it to fp32
                 TWAIT(cb_in);
                 cb_wait_front(cb_in, 1);
+                U_LDR_SYNC();
                 LDX();
                 copy_tile_to_dst_init_short_with_dt(cb_in, CFD_NARROW);
                 UNPACK((get_local_cb_interface(CFD_NARROW).fifo_rd_ptr = get_local_cb_interface(cb_in).fifo_rd_ptr + b));
