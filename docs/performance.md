@@ -131,6 +131,29 @@ Both ratios are real; which one applies depends on whether a run pays for mesh r
 
 Writing results. The GPU walls include the final field write (`writeInterval 800`), the headline Galaxy batch ran with `write=none`. Measured on the Galaxy with real-disk `--write` (`k2main_write.status`): one k=2 case 359.1 s, sixteen at once 460.5 s (+122.1 s, +36.1 %, 28.2 GB of ASCII fields, 125.1 cases/h), $0.0643 per case at 10 kW, 1.07x vs `brae`.
 
+### Time to solution for one case
+
+One `HPC_motorbike Small` case, 800 iterations, from the `potentialFoam` start, each system at its best single-case setting.
+
+| system | wall | Cd vs OpenFOAM fp64 (counts) | basis | raw data |
+|---|---|---|---|---|
+| Galaxy, 16 chips (`k16pf`) | 64.8 s (64.6 to 64.9, n=3) | -5.5 +- 6.1, 3-draw screen, pass | pre-lowered image, `write=none`, 1343-1350 MHz | `results/tenstorrent/galaxy-blackhole/k16pf.status` |
+| Galaxy, 32 chips (`k32pf`) | 70.4 s (70.1 to 72.5, n=4) | -1.6 +- 5.6, 4-draw pooled, pass | same; 6.11 kW mean, 122.2 Wh | `k32pf.status`, `k32pf_pool.grade` |
+| Galaxy, 2 chips (`k2main`) | 338.4 s | -7.7 +- 4.6, 9-draw pooled, pass | one case of the 16-at-once batch | `k2main.status` |
+| 1x H100 SXM, `brae` | 276.9 s tuned / 400.0 s shipped | -1.3 (shipped run), pass | cold wall incl. mesh read; loop 151 s tuned | `results/nvidia/h100-brae/cells.tsv`, `results/nvidia/h100-1gpu/` |
+| 1x RTX PRO 6000, `brae` | 364.5 s tuned / 436.8 s shipped | -14.6 (tuned), pass | same | `results/nvidia/rtx-pro-6000-tuned/`, `rtx-pro-6000-server/` |
+| 2x EPYC 9654, OpenFOAM v2412 fp64 | 722.5 s (n=3) | reference | scotch, 192 ranks pinned, p on GAMG | `results/openfoam/motorbike-small-epyc9654x2/` |
+| 8x RTX PRO 6000, SPUMA MPI np=8 | 1507.0 s | -1.0, pass | one case across 8 GPUs | `results/nvidia/rtx-pro-6000-server/` |
+
+Differences in what each wall contains: the Galaxy walls start from a pre-lowered image and write nothing, the GPU and CPU walls
+read the mesh and include the final write. The Galaxy `k=16` and `k=32` programs were lowered once per chip count; their
+cold lowering time is not in these walls. `k=32` is slightly slower than `k=16` on this 8.66 M mesh. The 4th `k16pf` draw and
+`k=4`/`k=8` single-case runs have not been logged yet.
+
+### CPU baseline on HPC_motorbike Small
+
+The headline CPU row is a two-socket EPYC 9654 server (192 cores, $25,800, 0.87 kW estimated as 2x 360 W TDP plus a 0.15 kW platform, power not measured), running OpenFOAM v2412 fp64 on all cores for one case: 722.5 s, `$0.2311` per case, `4.89x` the Galaxy's cost (`3.92x` the QuietBox 2's). The 32-core 9354P/9355P figures elsewhere in this document are the cheaper one-case-per-32-cores setting used for the 1 M to 8 M cell solver comparisons and the `pitzDaily` tutorial, not the best CPU for one large case. Run log: `results/openfoam/motorbike-small-epyc9654x2/`.
+
 ## A small case: the pitzDaily tutorial
 
 HPC_motorbike Small is a size people rent GPUs for. Most OpenFOAM runs are far smaller, and the usual machine for
