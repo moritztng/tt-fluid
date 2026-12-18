@@ -150,9 +150,9 @@ def case_fields(case):
     return ("U", "p") + (M.names() if M else ())
 
 
-def case_mesh(case, merge_patches=True):
+def case_mesh(case, merge_patches=True, boundary_only=False):
     """The case's mesh as SimpleFoam holds it: runs of patches with the same boundary entries merged."""
-    m = Mesh(case)
+    m = Mesh(case, boundary_only=boundary_only)
     if merge_patches:
         from . import foamio
         from .fields import group_runs
@@ -181,29 +181,33 @@ class SimpleFoam:
         skipped = supported.function_objects(self.case.control, self.case.path)[1]
         if skipped:      # they only write output; the ones that change the solve were refused above
             log("system/controlDict function objects not run: " + ", ".join(f"{n} ({t})" for n, t in skipped))
-        self.mesh = m = case_mesh(self.case.path, merge_patches)
+        self.mesh = m = case_mesh(self.case.path, merge_patches, boundary_only=fields_only)
         for q in m.patches:     # coupled patches whose faces do not match one to one need interpolation weights
             if q.type in ("cyclicAMI", "cyclicACMI", "cyclicSlip", "mixingPlane", "wedge"):
                 raise supported.Refused(self.case.path, [("constant/polyMesh/boundary", f"{q.name} type", q.type,
                                                           "patch | wall | empty | symmetry | symmetryPlane | cyclic")])
         self.log = log
         self.matrix_hook = None
-        self.ops = EllOps(m, dtype, ell_order, chunk=chunk) if backend == "ell" else FaceOps(m, dtype)
-        if host_solver is not None:      # opt-in fast host linear solves (pyamg CG for p, CSR BiCGStab otherwise)
-            assert host_solver == "amg" and backend == "ell", (host_solver, backend)
-            self.ops.krylov = linsolve.host_krylov
-        for name in ("U", "p") + supported.TRANSPORTED.get(model, ()):
-            self.ops.lap_limit[name], self.ops.sn_limit[name] = supported.correction(self.case.schemes, name)
-            v = supported.lookup(self.case.schemes.get("gradSchemes", {}), f"grad({name})") or ["Gauss"]
-            if v[0] == "cellLimited":       # named or as the default: every gradient of the field is limited
-                self.ops.grad_limit[name] = float(v[-1])
+        if fields_only:
+            self.ops = None
+        else:
+            self.ops = EllOps(m, dtype, ell_order, chunk=chunk) if backend == "ell" else FaceOps(m, dtype)
+            if host_solver is not None:      # opt-in fast host linear solves (pyamg CG for p, CSR BiCGStab otherwise)
+                assert host_solver == "amg" and backend == "ell", (host_solver, backend)
+                self.ops.krylov = linsolve.host_krylov
+            for name in ("U", "p") + supported.TRANSPORTED.get(model, ()):
+                self.ops.lap_limit[name], self.ops.sn_limit[name] = supported.correction(self.case.schemes, name)
+                v = supported.lookup(self.case.schemes.get("gradSchemes", {}), f"grad({name})") or ["Gauss"]
+                if v[0] == "cellLimited":       # named or as the default: every gradient of the field is limited
+                    self.ops.grad_limit[name] = float(v[-1])
         self.U = VolField.read(m, self.case.path / "0/U")
         self.p = VolField.read(m, self.case.path / f"0/{self.pressure}")
         self.U.name, self.p.name = "U", self.pressure
-        for name in transported if backend == "ell" else ():
-            limited = supported.lu_limited(self.case.schemes, name)
-            if limited is not None:
-                self.ops.lu_limit[name] = limited
+        if not fields_only:
+            for name in transported if backend == "ell" else ():
+                limited = supported.lu_limited(self.case.schemes, name)
+                if limited is not None:
+                    self.ops.lu_limit[name] = limited
         self._properties(dtype)
         self.turb = None
         if turbulence:
@@ -643,8 +647,19 @@ class SimpleFoam:
         return history, wall
 
     def write(self, case):
-        for f in self.fields():
-            f.write(case, self.time, f.name)
+        """The fields at self.time in the case's controlDict writeFormat (binary or ascii, OpenFOAM's default);
+        binary fields are written on threads (raw bytes, no formatting)."""
+        fmt = self.case.control.get("writeFormat", "ascii")
+        binary = str(fmt[0] if isinstance(fmt, (list, tuple)) else fmt) == "binary"
+        if not binary:
+            for f in self.fields():
+                f.write(case, self.time, f.name)
+            return
+        from concurrent.futures import ThreadPoolExecutor
+        fields = self.fields()
+        with ThreadPoolExecutor(len(fields)) as ex:
+            for r in [ex.submit(f.write, case, self.time, f.name, True) for f in fields]:
+                r.result()
 
 
 

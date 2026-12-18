@@ -80,7 +80,7 @@ class OmegaWallFunction(FixedValue):
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
         self.check_blending(patch, entry)
-        self.value = field.internal[patch.faceCells].copy()
+        self.value = np.zeros(patch.size, float) if patch.faceCells is None else field.internal[patch.faceCells].copy()
 
     def check_blending(self, patch, entry):
         blend, n = entry.get("blending"), entry.get("n")
