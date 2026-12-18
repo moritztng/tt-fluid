@@ -251,17 +251,29 @@ class FoamDict(dict):
             self.patterns.remove(key)
 
 
-_ETC_BUNDLED = Path(__file__).parent / "etc"
+# Constraint patch types that `#includeEtc "caseDicts/setConstraintTypes"` adds to every boundaryField. Written here
+# from the patch-type names so no OpenFOAM file ships in the wheel; an installed OpenFOAM's own copy still wins.
+_CONSTRAINT_TYPES = {
+    "cyclic": "", "cyclicAMI": "value $internalField;", "cyclicACMI": "value $internalField;", "cyclicSlip": "",
+    "empty": "", "nonuniformTransformCyclic": "", "processor": "", "processorCyclic": "", "symmetryPlane": "",
+    "symmetry": "", "wedge": "", "overset": "",
+}
+_CONSTRAINT_INCLUDE = "caseDicts/setConstraintTypes"
 _VAR = re.compile(r"\$(\{[^}]*\}|:?[\w.:]*\w)")
 
 
 def _etc_file(name):
-    """#includeEtc: $WM_PROJECT_DIR/etc first, then the copy bundled with the solver (ttfluid/solver/etc)."""
-    roots = [Path(os.environ["WM_PROJECT_DIR"]) / "etc"] if os.environ.get("WM_PROJECT_DIR") else []
-    for root in roots + [_ETC_BUNDLED]:
-        if (root / name).is_file():
-            return root / name
-    raise FileNotFoundError(f"#includeEtc {name}: not under $WM_PROJECT_DIR/etc or {_ETC_BUNDLED}")
+    """#includeEtc: the file under $WM_PROJECT_DIR/etc, else None for the built-in constraint types."""
+    if os.environ.get("WM_PROJECT_DIR") and (Path(os.environ["WM_PROJECT_DIR"]) / "etc" / name).is_file():
+        return Path(os.environ["WM_PROJECT_DIR"]) / "etc" / name
+    if name == _CONSTRAINT_INCLUDE:
+        return None
+    raise FileNotFoundError(f"#includeEtc {name}: not under $WM_PROJECT_DIR/etc")
+
+
+def _constraint_tokens():
+    text = "".join(f"{k} {{ type {k}; {v} }}\n" for k, v in _CONSTRAINT_TYPES.items())
+    return [("#file", Path(_CONSTRAINT_INCLUDE))] + _tokens(text) + [("#endfile", None)]
 
 
 class Undefined(KeyError):
@@ -418,7 +430,7 @@ def _parse_dict(tokens, i, scope=None, ctx=None):
                         continue
                     _tolerate(ctx, out, FileNotFoundError(f"#include {name} (resolved {p})"))
                     continue
-            tokens[i:i] = _include_tokens(p)
+            tokens[i:i] = _constraint_tokens() if p is None else _include_tokens(p)
             continue
         if t == "#inputMode":
             i += 2

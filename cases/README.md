@@ -12,3 +12,5 @@ because they are CC BY-SA 4.0. See [occDrivAer/README.md](occDrivAer/README.md).
 `damBreak/` is OpenFOAM's `multiphase/interFoam/laminar/damBreak/damBreak` tutorial from OpenFOAM v2412 (GPL-3.0-or-later,
 copyright OpenCFD Ltd), unchanged, with the mesh `blockMesh` writes in `constant/polyMesh` (2,268 cells) and the water
 column `setFields` writes in `0/alpha.water`. A column of water collapses in a tank with an obstacle on the floor.
+
+`cavity/` is OpenFOAM's `incompressible/icoFoam/cavity/cavity` tutorial from OpenFOAM v2412 (GPL-3.0-or-later, copyright OpenCFD Ltd), unchanged. A lid-driven square cavity, laminar.
