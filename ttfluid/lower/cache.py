@@ -31,12 +31,59 @@ FORMAT = 1   # bump when the entry layout changes: older entries are then never 
 SKIP = ("postProcessing", "dynamicCode")   # case sub-directories no solver input lives in
 
 
-def _file_digest(p):
+_STAT_MIN_BYTES = 1 << 20   # only cache digests of files >= 1 MB (polyMesh files, not tiny dicts)
+_STAT_AGE_NS = 2_000_000_000   # require mtime >= 2 s in the past so rapid edits never hit stale metadata
+_STAT_CACHE_LOCK = None
+
+
+def _stat_cache_path():
+    root = Path(os.environ.get("TTFLUID_CACHE", "~/.cache/tt-fluid")).expanduser()
+    return root / ".file_digests.json"
+
+
+def _load_stat_cache():
+    p = _stat_cache_path()
+    try:
+        return json.loads(p.read_text()) if p.is_file() else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_stat_cache(data):
+    p = _stat_cache_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if len(data) > 4096:
+            data = dict(list(data.items())[-2048:])
+        tmp = p.with_name(f".file_digests.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data))
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def _file_digest(p, stat_cache=None, dirty=None):
+    st = None
+    key = None
+    if stat_cache is not None:
+        try:
+            rp = os.path.realpath(p)
+            st = os.stat(rp)
+            if st.st_size >= _STAT_MIN_BYTES and time.time_ns() - st.st_mtime_ns >= _STAT_AGE_NS:
+                key = f"{rp}|{st.st_dev}|{st.st_ino}|{st.st_size}|{st.st_mtime_ns}|{st.st_ctime_ns}"
+                hit = stat_cache.get(key)
+                if hit is not None:
+                    return hit
+        except OSError:
+            pass
     h = hashlib.blake2b(digest_size=16)
     with open(p, "rb") as f:
         while b := f.read(1 << 24):
             h.update(b)
-    return h.hexdigest()
+    d = h.hexdigest()
+    if key is not None and dirty is not None:
+        dirty[key] = d
+    return d
 
 
 def array_digest(a):
@@ -51,8 +98,13 @@ def tree_digest(path):
         return _file_digest(path)
     files = sorted(p for p in path.rglob("*") if p.is_file() and not any(
         q in SKIP or q.startswith(("processor", "log")) for q in p.relative_to(path).parts))
+    sc = _load_stat_cache()
+    dirty = {}
     with ThreadPoolExecutor(8) as ex:
-        dig = list(ex.map(_file_digest, files))
+        dig = list(ex.map(lambda p: _file_digest(p, sc, dirty), files))
+    if dirty:
+        sc.update(dirty)
+        _save_stat_cache(sc)
     return hashlib.blake2b(json.dumps([[str(p.relative_to(path)), d] for p, d in zip(files, dig)]).encode(), digest_size=16).hexdigest()
 
 

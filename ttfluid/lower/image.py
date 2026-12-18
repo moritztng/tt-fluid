@@ -27,6 +27,7 @@ import shutil
 import struct
 import threading
 import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -76,6 +77,105 @@ def load_state(path):
                 mm.close()
     with np.load(path) as z:
         return {k: z[k] for k in z.files if k != "hist"}
+
+
+def _npy_header_bytes(arr):
+    hdr = np.lib.format.header_data_from_array_1_0(arr)
+    bio = io.BytesIO()
+    try:
+        np.lib.format.write_array_header_1_0(bio, hdr)
+    except ValueError:
+        bio = io.BytesIO()
+        np.lib.format.write_array_header_2_0(bio, hdr)
+    return bio.getvalue()
+
+
+def _pwrite_all(fd, mv, off):
+    n = len(mv)
+    pos = 0
+    step = 1 << 26   # 64 MB chunks for smooth kernel I/O concurrency
+    while pos < n:
+        end = min(pos + step, n)
+        w = os.pwrite(fd, mv[pos:end], off + pos)
+        assert w > 0
+        pos += w
+
+
+def save_state(path, state_dict, hist_json=None, ell_order=None):
+    """Write an uncompressed .npz (ZIP_STORED) in parallel across _READERS: parallel CRC32 and parallel pwrite,
+    100% standard ZIP readable by np.load and load_state's zero-copy mmap path. Falls back to np.savez if >= 4 GB."""
+    items = [(k, np.ascontiguousarray(v) if isinstance(v, np.ndarray) else np.asarray(v))
+             for k, v in state_dict.items()]
+    if hist_json is not None:
+        items.append(("hist", np.asarray(hist_json)))
+    if ell_order is not None:
+        items.append(("ell_order", np.asarray(ell_order)))
+    entries = []
+    est = 0
+    for k, arr in items:
+        if arr.dtype.hasobject:
+            kw = dict(state_dict)
+            if hist_json is not None:
+                kw["hist"] = hist_json
+            if ell_order is not None:
+                kw["ell_order"] = ell_order
+            np.savez(path, **kw)
+            return
+        fname = (k + ".npy").encode("utf-8")
+        nhdr = _npy_header_bytes(arr)
+        mv = memoryview(arr).cast("B")
+        sz = len(nhdr) + len(mv)
+        est += 30 + len(fname) + sz + 46 + len(fname)
+        entries.append([fname, nhdr, mv, sz, 0, 0])
+    if est + 256 >= 0xFFFFFFFF or any(e[3] >= 0xFFFFFFFF for e in entries):
+        kw = dict(state_dict)
+        if hist_json is not None:
+            kw["hist"] = hist_json
+        if ell_order is not None:
+            kw["ell_order"] = ell_order
+        np.savez(path, **kw)
+        return
+
+    def _crc(e):
+        e[4] = zlib.crc32(e[2], zlib.crc32(e[1])) & 0xFFFFFFFF
+
+    list(_READERS.map(_crc, entries))
+
+    off = 0
+    for e in entries:
+        e[5] = off
+        off += 30 + len(e[0]) + e[3]
+    cd_off = off
+    cd_parts = []
+    for fname, nhdr, mv, sz, crc, loff in entries:
+        cd_parts.append(struct.pack(
+            "<IHHHHHHIIIHHHHHII",
+            0x02014B50, 20, 20, 0, 0, 0, 0, crc, sz, sz, len(fname), 0, 0, 0, 0, 0, loff,
+        ) + fname)
+    cd = b"".join(cd_parts)
+    eocd = struct.pack(
+        "<IHHHHIIH",
+        0x06054B50, 0, 0, len(entries), len(entries), len(cd), cd_off, 0,
+    )
+    tail = cd + eocd
+    total = cd_off + len(tail)
+
+    with open(path, "wb", buffering=0) as fp:
+        fd = fp.fileno()
+        os.ftruncate(fd, total)
+
+        def _write_entry(e):
+            fname, nhdr, mv, sz, crc, loff = e
+            lfh = struct.pack(
+                "<IHHHHHIIIHH",
+                0x04034B50, 20, 0, 0, 0, 0, crc, sz, sz, len(fname), 0,
+            ) + fname + nhdr
+            _pwrite_all(fd, memoryview(lfh), loff)
+            if len(mv):
+                _pwrite_all(fd, mv, loff + len(lfh))
+
+        list(_READERS.map(_write_entry, entries))
+        _pwrite_all(fd, memoryview(tail), cd_off)
 
 
 class Pages:
@@ -589,13 +689,12 @@ class _ChipFiles(dict):
         np.add.at(step, -(-r[:, 1] // PAGE), -1)
         return np.cumsum(step[:-1]) > 0
 
-    def read_into(self, name, out, row=None):
+    def read_into(self, name, out, row=None, masked=False):
         """Array `name` read into out, a zeroed C-contiguous buffer, from the byte ranges the file stores. A hole is
         not read, so its pages of out stay untouched: they take no time and no RAM (Small k2: 5.3 of 27.3 GB is
         stored). row: out holds a run of the pages pages() marks, page p in row row[p] and -1 for a page outside it
-        (a staged upload, whole or in parts); without it out is the whole array. The zero rows of the constants sit between data every ~60 KB and one read per stored range
-        is slow, so ranges closer than GAP share one vectored read whose zeros between them land in a scratch buffer,
-        not in out."""
+        (a staged upload, whole or in parts); without it out is the whole array. masked=True: row has -1 on stored
+        pages that the caller will overwrite (e.g. home state pages under --state-in), so those pages are skipped."""
         buf = memoryview(out).cast("B")
         off, end, ranges, ends = _stored_indexed(str(dict.__getitem__(self, name)))
         with open(dict.__getitem__(self, name), "rb") as f:
@@ -614,26 +713,45 @@ class _ChipFiles(dict):
                 row_l = row[p0:p1].tolist()
                 i0 = bisect.bisect_right(ends, lo_b)
             reads, last = [], None      # a read: [file offset, bytes, [memoryview, ...]], contiguous in the file
-            for a, p in ranges[i0:]:
-                if a >= hi_b:
-                    break
-                if a < lo_b:
-                    a = lo_b
-                if p > hi_b:
-                    p = hi_b
-                for lo in range(a, p, CHUNK):
-                    hi = lo + CHUNK if lo + CHUNK < p else p
-                    d = lo - off
-                    pos = d if row_l is None else row_l[(d >> 12) - p0] * PAGE + (d & 4095)
-                    piece = buf[pos:pos + hi - lo]
+            if masked and row is not None:
+                stored_mask = self.pages(name)
+                todo = np.flatnonzero((row >= 0) & stored_mask)
+                if not len(todo):
+                    return
+                for pg in todo.tolist():
+                    lo = off + pg * PAGE
+                    hi = lo + PAGE
+                    pos = int(row[pg]) * PAGE
+                    piece = buf[pos:pos + PAGE]
                     if reads and lo - last <= GAP and len(reads[-1][2]) + 2 <= IOV and reads[-1][1] + hi - last <= CHUNK:
                         if lo > last:
                             reads[-1][2].append(_SCRATCH[:lo - last])
                         reads[-1][2].append(piece)
                         reads[-1][1] += hi - last
                     else:
-                        reads.append([lo, hi - lo, [piece]])
+                        reads.append([lo, PAGE, [piece]])
                     last = hi
+            else:
+                for a, p in ranges[i0:]:
+                    if a >= hi_b:
+                        break
+                    if a < lo_b:
+                        a = lo_b
+                    if p > hi_b:
+                        p = hi_b
+                    for lo in range(a, p, CHUNK):
+                        hi = lo + CHUNK if lo + CHUNK < p else p
+                        d = lo - off
+                        pos = d if row_l is None else row_l[(d >> 12) - p0] * PAGE + (d & 4095)
+                        piece = buf[pos:pos + hi - lo]
+                        if reads and lo - last <= GAP and len(reads[-1][2]) + 2 <= IOV and reads[-1][1] + hi - last <= CHUNK:
+                            if lo > last:
+                                reads[-1][2].append(_SCRATCH[:lo - last])
+                            reads[-1][2].append(piece)
+                            reads[-1][1] += hi - last
+                        else:
+                            reads.append([lo, hi - lo, [piece]])
+                        last = hi
 
             def read(lo, size, views):
                 n = os.preadv(fd, views, lo)

@@ -9,7 +9,7 @@ included. Two Blackhole chips of a p300 board have two links between them: --arc
 Options as run_vm.py, plus --mesh R,C (the chips' mesh; K = R * C partition blocks are placed on it so that
 neighbouring blocks are neighbouring chips).
 """
-import argparse, collections, json, os, pickle, re, sys, threading, time
+import argparse, collections, hashlib, json, os, pickle, re, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -1201,19 +1201,29 @@ if IMG is not None and not a.l1_check:
                                      int(os.environ.get("CFD_IMG_STAGE_MB", 1536)) << 20)
               for name in ("consts", "home")}
 
-    def with_state():   # read start state and build arena; defer Ahead(home) until after torch/ttnn import to avoid GIL/page-fault contention
+    state_ready = threading.Event()
+
+    def with_state():   # read start state and build arena; home starts once state_ready and consts part 1 are built
         global STATE
-        if a.state_in:
-            STATE = image_dev.load_state(a.state_in)
-            so = str(STATE.pop("ell_order", "face"))
-            assert so == ELL_ORDER, (f"--state-in: phi is in ELL slot order {so!r}, these images are in {ELL_ORDER!r}: "
-                                     f"convert it with ttfluid/lower/state_order.py --to {ELL_ORDER}")
-            print("state from %s" % a.state_in, flush=True)
-            stamp("state read")
+        try:
+            if a.state_in:
+                STATE = image_dev.load_state(a.state_in)
+                so = str(STATE.pop("ell_order", "face"))
+                assert so == ELL_ORDER, (f"--state-in: phi is in ELL slot order {so!r}, these images are in {ELL_ORDER!r}: "
+                                         f"convert it with ttfluid/lower/state_order.py --to {ELL_ORDER}")
+                print("state from %s" % a.state_in, flush=True)
+                stamp("state read")
+        finally:
+            state_ready.set()
         ar = image_dev.host_buffer(K, DEVBLK, *filled("arena"))
         return dict(arena=ar)
     early = ThreadPoolExecutor(1)
-    ahead = dict(consts=image_dev.Ahead(staged["consts"]), state=early.submit(with_state))
+    ah_consts = image_dev.Ahead(staged["consts"], map_W=2 * P)
+    ahead = dict(
+        consts=ah_consts,
+        state=early.submit(with_state),
+        home=image_dev.Ahead(staged["home"], after=(state_ready, ah_consts.first_built), map_W=2 * P),
+    )
     early.shutdown(wait=False)
 stamp("host tables built")
 
@@ -1225,8 +1235,9 @@ def _open_writer():   # the host solver --write fills with the device's state; o
                      **H_REF)
 
 
-# the writer reads and sets up the case on a thread of its own, behind the upload, the kernel build and the run
-_WRITER = ThreadPoolExecutor(1).submit(_open_writer) if a.write and a.what == "case" else None
+# Deferred until after image upload so writer case setup never contends with host-to-device staging.
+_WRITER_EX = None
+_WRITER = None
 from ttfluid.device import fast_ttnn  # noqa: E402
 ttnn = fast_ttnn.load()
 from ttfluid.device.fast_ttnn import forget_programs, program_cache_for  # noqa: E402
@@ -1237,8 +1248,6 @@ FAB = K > 1   # one chip: no fabric at all (a single BH card never starts its Et
 if FAB:
     ttnn.set_fabric_config(ttnn.FabricConfig.FABRIC_1D)
 stamp("python up, opening the mesh")
-if IMG is not None and not a.l1_check:
-    ahead["home"] = image_dev.Ahead(staged["home"], after=ahead["consts"].all_built)
 OVL = bool(a.cases > 1 and a.overlap)
 md = ttnn.open_mesh_device(ttnn.MeshShape(R, C), num_command_queues=2 if OVL else 1)
 stamp("mesh + fabric up")
@@ -1547,6 +1556,10 @@ else:
         t.update(arena=to_dev(arena), hist=to_dev(np.zeros((K * H, 16), np.uint32)), home=to_dev(home),
                  out=to_dev(np.zeros((K * P, 1024 + nv * 1024), np.uint32)))
 TILES[0].update(arena=t_arena, hist=t_hist, home=t_home, out=t_out)
+if a.write and a.what == "case" and not a.l1_check:
+    # Start lightweight boundary-only writer setup behind enqueue + device execution (zero upload contention).
+    _WRITER_EX = ThreadPoolExecutor(1)
+    _WRITER = _WRITER_EX.submit(_open_writer)
 defs = [("CFD_PROF", "1")] * a.prof + [("CFD_STOP", str(a.stop))] * bool(a.stop) + [("CFD_CP", str(m.cpages)), ("CFD_MESH", str(K)), ("CFD_NSH", str(NSH)), ("CFD_SYNCB", str(SYNCB)), ("CFD_GB", str(GB)), ("CFD_RB", str(RB)), ("CFD_CONS", str(E0 + 512))] + ([("CFD_RED2", "1")] if m.red2 else []) + ([("CFD_RED2J", "1")] if m.red2 and m.redm else []) + \
        ([("CFD_GW_MULTI", str(GW_PLANS)), ("CFD_MGW", str(MGW))] if GW_PLANS > 1 else []) + \
        ([("CFD_TABSTREAM", str(CB_TS))] if a.tabstream else []) + ([("CFD_WIDE", "1")] if ttfluid.resident.encode.WIDE else []) + ([("CFD_BSCAL", "1")] if a.bscal else []) + ([("CFD_OS", str(a.os))] if a.os else []) + \
@@ -1864,19 +1877,79 @@ def mesh_program():
     return mpd
 
 
+def _os_hint_path():
+    root = os.environ.get("TT_METAL_CACHE") or os.path.expanduser("~/.cache/tt-metal")
+    return Path(root) / "cfd_os_hints.json"
+
+
+def _os_hint_key():
+    h = hashlib.blake2b(digest_size=16)
+    for fn in ("vm_brisc.cpp", "vm_ncrisc.cpp", "vm_compute.cpp", "vm_common.h"):
+        p = DEV / fn
+        if p.exists():
+            h.update(fn.encode())
+            h.update(p.read_bytes())
+    d = sorted(kv for kv in defs if kv[0] != "CFD_OS")
+    payload = json.dumps([a.arch, K, P, d, a.bpatch, a.bgts, a.tgts, a.tpat, a.tabdense,
+                          a.tsort, a.sprefetch, a.icache, a.phase, a.gtile, a.gcache,
+                          a.narrow, nfaces_eff, nrows_eff, a.stock_sfpu, a.sfpu_break,
+                          dshare, pshare, has_dmp, has_dm, has_dp, wide_s5,
+                          h.hexdigest()], separators=(",", ":"))
+    return hashlib.blake2b(payload.encode(), digest_size=16).hexdigest()
+
+
+def _os_hint_load(key):
+    try:
+        data = json.loads(_os_hint_path().read_text())
+        val = data.get(key)
+        return int(val) if isinstance(val, int) and 0 <= val <= 3 else None
+    except Exception:
+        return None
+
+
+def _os_hint_save(key, val):
+    try:
+        p = _os_hint_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            data = json.loads(p.read_text())
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        data[key] = int(val)
+        tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data, sort_keys=True))
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
 def enqueue(io):
     """generic_op, and with no --os given a program over the kernel config buffer is rebuilt for size (--os 1, 2, then 3)
     instead of aborting: metal refuses it while finalizing offsets, before anything reaches the device. -Os changes
     code size only, never the arithmetic."""
+    hkey = None
+    bumped = False
+    if OS_AUTO and a.os < 3:
+        hkey = _os_hint_key()
+        hint = _os_hint_load(hkey)
+        if hint is not None and hint > a.os:
+            a.os = hint
+            defs[:] = [d for d in defs if d[0] != "CFD_OS"] + [("CFD_OS", str(a.os))]
     while True:
         try:
             vm_program()
-            return ttnn.generic_op(io, mesh_program())
+            out = ttnn.generic_op(io, mesh_program())
+            if bumped and hkey is not None:
+                _os_hint_save(hkey, a.os)
+            return out
         except RuntimeError as e:
             over = re.search(r"Program size \((\d+)\) too large for kernel config buffer \((\d+)\)", str(e))
             if not (over and OS_AUTO and a.os < 3):
                 raise
             a.os += 1
+            bumped = True
             defs[:] = [d for d in defs if d[0] != "CFD_OS"] + [("CFD_OS", str(a.os))]
             print("config buffer: program %s B over %s B, rebuilding at --os %d" % (*over.groups(), a.os), flush=True)
 
@@ -1983,6 +2056,7 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
     if rows_legs is not None:
         rows, nrow = rows_legs, len(rows_legs)
     state_fn = None
+    state_fut = None
     if IMG is not None:   # chip k's DRAM homes come back from the device that ran block k
         dev_of = {DEVBLK[d]: d for d in range(K)}
         pr = image_dev.state_pages(IMG)
@@ -1990,8 +2064,12 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
         state_fn = lambda _o=o, _hp=home_pages, _do=dev_of: IMG.state(
             lambda k: _o[k * P:(k + 1) * P, 1024:].reshape(P, -1, 1024).view(np.float32),
             lambda k: _hp(_do[k]).view(np.float32))
-        # Overlap IMG.state unpack + np.savez with close_mesh_device when dev_state is not needed synchronously.
-        dev_state = None if (ref is None and not a.write) else state_fn()
+        if ref is None:
+            # Overlap IMG.state unpack + field write + state save with close_mesh_device.
+            dev_state = None
+            state_fut = _UNPACK_POOL.submit(state_fn)
+        else:
+            dev_state = state_fn()
         print("state: %d of %d home pages read, ranges %s" % (sum(h - l for l, h in pr), HPG, pr), flush=True)
         stamp("state downloaded")
     else:
@@ -2069,18 +2147,26 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
         import shutil
         from ttfluid.resident.program import apply_state
         out = Path(a.write + (tag if a.pack > 1 else ""))
-        if not out.exists():
-            out.mkdir(parents=True)
-            for d in ("0", "constant", "system"):
-                shutil.copytree(Path(a.case) / d, out / d)
-        s2 = _WRITER.result()   # apply_state replaces all it writes, so every --pack copy shares it
-        apply_state(s2, {kk: np.asarray(v, np.float64) for kk, v in dev_state.items()}, nrow)
-        s2.write(out)
+        st_src = state_fut if state_fut is not None else dev_state
+
+        def _write(out=out, st_src=st_src, nrow=nrow):   # one writer thread: apply_state + write of a --pack copy in turn
+            if not out.exists():
+                out.mkdir(parents=True)
+                for d in ("0", "constant", "system"):
+                    shutil.copytree(Path(a.case) / d, out / d)
+            st = st_src.result() if hasattr(st_src, "result") else st_src
+            s2 = _WRITER.result()   # apply_state replaces all it writes, so every --pack copy shares it
+            apply_state(s2, st, nrow)
+            s2.write(out)
+            stamp("fields written")
+
+        # Host only: finishes in parallel with close_mesh_device and state save.
+        _WRITES.append(_WRITE_POOL.submit(_write))
         res["written"] = f"{out}/{nrow}"
     print(json.dumps(res), flush=True)
     with open(a.out, "a") as f:
         f.write(json.dumps(res) + "\n")
-    _submit_save(state_path, state_fn if dev_state is None else {kk: np.asarray(v) for kk, v in dev_state.items()}, json.dumps(rows))
+    _submit_save(state_path, state_fut if state_fut is not None else (state_fn if dev_state is None else {kk: np.asarray(v) for kk, v in dev_state.items()}), json.dumps(rows))
     if res["abort"]["cores"] or not nrow:   # a run that aborted on its bounded waits is a failure, not a row
         raise SystemExit(3)
     if res["diverged"]:   # the state is saved and the row is in the result; the answer is not one
@@ -2091,12 +2177,18 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
 
 _SAVER = ThreadPoolExecutor(1)
 _SAVES = []
+_WRITE_POOL = ThreadPoolExecutor(1)   # --write's final fields, waited for after the mesh is closed
+_WRITES = []
+_UNPACK_POOL = ThreadPoolExecutor(1)  # IMG.state unpack shared by _WRITE_POOL and _SAVER
 
 
 def _save_state(path, state_dict, hist_json):
-    if callable(state_dict):
+    from ttfluid.lower.image import save_state
+    if hasattr(state_dict, "result"):
+        state_dict = {kk: np.asarray(v) for kk, v in state_dict.result().items()}
+    elif callable(state_dict):
         state_dict = {kk: np.asarray(v) for kk, v in state_dict().items()}
-    np.savez(path, **state_dict, hist=hist_json, ell_order=ELL_ORDER)
+    save_state(path, state_dict, hist_json=hist_json, ell_order=ELL_ORDER)
     stamp("state saved")
 
 
@@ -2118,11 +2210,18 @@ finally:   # a failed build or run must still release the mesh, or the interpret
     ttnn.close_mesh_device(md)
     if FAB:
         ttnn.set_fabric_config(ttnn.FabricConfig.DISABLED)
+    stamp("mesh closed")
     try:
         while _SAVES:
             _SAVES.pop(0).result()
+        while _WRITES:
+            _WRITES.pop(0).result()
     finally:
         _SAVER.shutdown(wait=True)
+        _WRITE_POOL.shutdown(wait=True)
+        _UNPACK_POOL.shutdown(wait=True)
+        if _WRITER_EX is not None:
+            _WRITER_EX.shutdown(wait=True)
 if _exit_ok:
     sys.stdout.flush()
     sys.stderr.flush()
