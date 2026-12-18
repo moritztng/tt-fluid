@@ -1,0 +1,10 @@
+window 201-799 (599 its), reference OpenFOAM its 501-3372
+Cd 0.42255 +- 8.2 counts (own batch error 8.1) | OpenFOAM 0.42226 +- 3.5 | diff +2.9 counts, same its +9.0 | band 17.8 inside
+Cl 0.07786 +- 7.4 counts (own batch error 9.5) | OpenFOAM 0.07714 +- 3.5 | diff +7.2 counts, same its +12.8 | band 16.3 inside
+GRADE: PASS  Cd +2.9 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9 times in 10
+pooled with /home/ttuser/flx4/referee/draws_a5m/a5m_d1/h.json:0: window 201-799, Cd -1.0 counts, tracks to 0.16
+pooled with /home/ttuser/flx4/referee/draws_a5m/a5m_d2/h.json:0: window 201-799, Cd -5.1 counts, tracks to 0.14
+pooled with /home/ttuser/flx4/referee/draws_a5m/a5m_d3/h.json:0: window 201-799, Cd +6.7 counts, tracks to 0.09
+pooled with /home/ttuser/flx4/referee/draws_a5m/a5m_d4/h.json:0: window 201-799, Cd +1.1 counts, tracks to 0.30
+pooled with /home/ttuser/flx4/referee/draws_a5m/a5m_d5/h.json:0: window 201-799, Cd +1.8 counts, tracks to 0.10
+POOLED GRADE: PASS  Cd +1.1 +- 5.0 counts (Cl +2.4) against a band of 12.5 on 3594 iterations of 6 runs; a bias of 19 counts fails 9 times in 10 | sigma from the run means 1.6, from the model 3.6

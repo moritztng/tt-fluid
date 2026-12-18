@@ -1,0 +1,29 @@
+2026-12-18T22:01:22Z START tag=a5mA sha=b41786d reps=3 iters=800 relower=1 cache=/home/ttuser/flx/referee/a5mA/cache host=tt-quietbox2
+2026-12-18T22:01:22Z LOWER start cache=/home/ttuser/flx/referee/a5mA/cache load=8.20 5.69 6.46
+2026-12-18T22:03:31Z LOWER done rc=0 wall=2:09.07 maxrss_kb=68653288
+2026-12-18T22:03:32Z BOOK acquired window=[warning: card 0 blocked: cardblock-qb2-0
+warning: card 1 blocked: cardblock-qb2-1
+1797631412 1797634112] load=16.89 10.56 8.20
+2026-12-18T22:03:32Z RUN_START load=16.89 10.56 8.20
+2026-12-18T22:03:32Z WAIT_QUIET load1=16.89 max=4.0
+2026-12-18T22:03:52Z WAIT_QUIET load1=14.64 max=4.0
+2026-12-18T22:04:12Z WAIT_QUIET load1=13.25 max=4.0
+2026-12-18T22:04:32Z WAIT_QUIET load1=11.81 max=4.0
+2026-12-18T22:04:52Z WAIT_QUIET load1=13.11 max=4.0
+2026-12-18T22:05:12Z WAIT_QUIET load1=13.16 max=4.0
+2026-12-18T22:05:32Z WAIT_QUIET load1=14.12 max=4.0
+2026-12-18T22:05:52Z WAIT_QUIET load1=11.69 max=4.0
+2026-12-18T22:06:12Z WAIT_QUIET load1=11.22 max=4.0
+2026-12-18T22:06:32Z WAIT_QUIET load1=10.70 max=4.0
+2026-12-18T22:06:52Z WAIT_QUIET load1=11.19 max=4.0
+2026-12-18T22:07:12Z WAIT_QUIET load1=8.85 max=4.0
+2026-12-18T22:07:32Z WAIT_QUIET load1=6.76 max=4.0
+2026-12-18T22:07:52Z WAIT_QUIET load1=5.48 max=4.0
+2026-12-18T22:08:12Z WAIT_QUIET load1=4.36 max=4.0
+2026-12-18T22:12:54Z REP r1 rc=0 wall=259.81s ms_device=250.47s digest=a9ff9f5d1f4f37a0 write_mb=509 U=[ format binary;] AICLK OK busy_n=475 med=1350MHz lt1300=0 (c0:n=225,med=1350,min=1343,lt1300=0 c1:n=250,med=1350,min=1343,lt1300=0) load1_med=2.48 pwr_sum_med=121W clk_rc=0
+2026-12-18T22:17:12Z REP r2 rc=0 wall=256.18s ms_device=250.46s digest=a9ff9f5d1f4f37a0 write_mb=509 U=[ format binary;] AICLK OK busy_n=480 med=1350MHz lt1300=0 (c0:n=231,med=1350,min=1343,lt1300=0 c1:n=249,med=1350,min=1337,lt1300=0) load1_med=2.21 pwr_sum_med=123W clk_rc=0
+2026-12-18T22:21:29Z REP r3 rc=0 wall=255.96s ms_device=250.46s digest=a9ff9f5d1f4f37a0 write_mb=509 U=[ format binary;] AICLK OK busy_n=479 med=1350MHz lt1300=0 (c0:n=229,med=1350,min=1337,lt1300=0 c1:n=250,med=1350,min=1343,lt1300=0) load1_med=2.18 pwr_sum_med=125W clk_rc=0
+2026-12-18T22:21:30Z CDGRADE rc=0 GRADE: PASS  Cd +2.9 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9 times in 10
+SUMMARY sha=b41786d wall_mean=257.32s walls=[259.81, 256.18, 255.96] ms_device_mean=250.46s overhead=6.85s cases_per_h_2b=27.98 ratio_vs_cpu626=4.868x digests={'a9ff9f5d1f4f37a0'} cdgrade_rc=0
+2026-12-18T22:21:30Z DONE
+2026-12-18T22:21:30Z CLEANUP released book.py + qb2 cardblocks
