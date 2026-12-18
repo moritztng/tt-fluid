@@ -74,3 +74,17 @@ def test_readme_local_links_resolve():
         if not (ROOT / rel_path).exists():
             missing.append(target)
     assert not missing, f"Broken local links in README.md: {missing}"
+
+
+def test_per_dollar_json_in_sync(tmp_path):
+    import subprocess
+    import sys
+
+    out = tmp_path / "per_dollar.json"
+    subprocess.run(
+        [sys.executable, str(ROOT / "bench" / "per_dollar.py"), "--results", str(ROOT / "results"), "--json", str(out)],
+        check=True, capture_output=True, cwd=ROOT,
+    )
+    assert out.read_text() == (ROOT / "results" / "per_dollar.json").read_text(), (
+        "results/per_dollar.json is stale: run python3 bench/per_dollar.py --json results/per_dollar.json"
+    )

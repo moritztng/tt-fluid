@@ -18,7 +18,7 @@ omega 1e-3). The device evaluates the same test after every iteration, so give i
 ttfluid run cases/pitzDaily -n 1000 --chips 1 --write out/pitzDaily
 ```
 
-The emulator runs first (it is the slow part here: just under a second per iteration on one CPU core), then the device. The last
+The emulator checks the first 3 iterations (about 5 s on one CPU core), then the device runs. The last
 line of the output is the result row, also appended to `ttfluid_runs.jsonl`. `rows` is the number of iterations run before residualControl stopped it.
 `vs_emu` compares the device with the emulator; it is small but not 0 (see [accuracy.md](accuracy.md)).
 
@@ -81,9 +81,10 @@ single run. The copies are the same case for now, and a core has to hold about 2
 ## Part 2: HPC_motorbike Small on a QuietBox 2
 
 This is the largest case in the README's cost table. It needs a host with about 60 GB of free RAM for the one-time lowering
-and a QuietBox 2, or any machine with p300 boards, for the run. The README's table was made with the
-line below plus `--usolve jacobi3 --tsolve jacobi --ucad 2 --uomega 1.0`, and `results/tenstorrent/quietbox2-p300x4/qb2a_runs.jsonl` holds
-the exact flags of those runs.
+and a QuietBox 2, or any machine with p300 boards, for the run. The manual `run_mesh` recipe below is the earlier
+QuietBox 2 run (`glx7c`); its exact flags are in `results/tenstorrent/quietbox2-p300x4/qb2a_runs.jsonl`. The current Galaxy
+numbers in the README come from `ttfluid run --chips 2 -n 800 --no-check` (see `bench/galaxy/run_galaxy_k2.sh`; the resolved flags
+are in `results/tenstorrent/galaxy-blackhole/k2main.status`).
 Part 2 was not re-run from a clean clone: it needs the big-memory host and about an hour. If a step does not work as
 written, please open an issue.
 
