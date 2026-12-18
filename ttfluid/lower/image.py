@@ -16,7 +16,6 @@ space the global ids of the elements it owns with their (core, lane), so results
 """
 import array
 import bisect
-import fcntl
 import functools
 import hashlib
 import io
@@ -831,42 +830,6 @@ class _ChipFiles(dict):
             list(_READERS.map(lambda r: read(*r), reads))
 
 
-_FS_IOC_FIEMAP = 0xC020660B
-_FIEMAP_FLAG_SYNC = 0x0001
-_FIEMAP_EXTENT_LAST = 0x0001
-_FIEMAP_MAX = 4096
-
-
-def _fiemap_ranges(fd, off, end):
-    """Stored byte ranges [lo, hi) clipped to [off, end) via FS_IOC_FIEMAP (10s of ioctls vs 40k lseeks on ext4/xfs).
-    Raises OSError on filesystems that do not support FIEMAP (e.g. tmpfs) so the caller falls back to SEEK_DATA."""
-    buf = bytearray(32 + _FIEMAP_MAX * 56)
-    ranges = []
-    pos = off
-    while pos < end:
-        struct.pack_into("<QQIIII", buf, 0, pos, end - pos, _FIEMAP_FLAG_SYNC, 0, _FIEMAP_MAX, 0)
-        fcntl.ioctl(fd, _FS_IOC_FIEMAP, buf, True)
-        _, _, _, mapped, _, _ = struct.unpack_from("<QQIIII", buf, 0)
-        if mapped == 0:
-            break
-        last = False
-        for i in range(mapped):
-            logical, _, length, _, _, flags = struct.unpack_from("<QQQQQI", buf, 32 + i * 56)
-            lo = max(logical, off)
-            hi = min(logical + length, end)
-            if hi > lo:
-                if ranges and ranges[-1][1] >= lo:
-                    ranges[-1] = (ranges[-1][0], max(ranges[-1][1], hi))
-                else:
-                    ranges.append((lo, hi))
-            pos = logical + length
-            if flags & _FIEMAP_EXTENT_LAST:
-                last = True
-        if last:
-            break
-    return ranges
-
-
 @functools.lru_cache(None)
 def _stored_indexed(path):
     """_ChipFiles.stored with precomputed range-end array for O(log N) bisect slicing per staged part."""
@@ -876,23 +839,24 @@ def _stored_indexed(path):
 
 @functools.lru_cache(None)
 def _stored(path):
-    """_ChipFiles.stored for one file, walked once: a Small k2 constants file has ~30,000 stored ranges."""
+    """_ChipFiles.stored for one file, walked once via SEEK_DATA/SEEK_HOLE (~20 ms for 30k extents on Small k2).
+    Never uses FS_IOC_FIEMAP with FIEMAP_FLAG_SYNC: on freshly lowered sparse images that forced synchronous writeback
+    of ~19 GB of dirty pages to disk (180-367 s stalls in sweeps), while SEEK_DATA reads the page cache directly."""
     with open(path, "rb") as f:
         major, _ = np.lib.format.read_magic(f)
         (np.lib.format.read_array_header_1_0 if major == 1 else np.lib.format.read_array_header_2_0)(f)
         off, fd = f.tell(), f.fileno()
         end = os.fstat(fd).st_size
-        try:
-            ranges = _fiemap_ranges(fd, off, end)
-        except OSError:
-            ranges, p = [], off
-            while p < end:
-                try:
-                    a = os.lseek(fd, p, os.SEEK_DATA)
-                except OSError:      # ENXIO: a hole to the end of the file
-                    break
-                p = os.lseek(fd, a, os.SEEK_HOLE)
-                ranges.append((a, p))
+        ranges, p = [], off
+        while p < end:
+            try:
+                a = os.lseek(fd, p, os.SEEK_DATA)
+            except OSError:      # ENXIO: a hole to the end of the file
+                break
+            if a >= end:
+                break
+            p = min(os.lseek(fd, a, os.SEEK_HOLE), end)
+            ranges.append((a, p))
     return off, end, ranges
 
 

@@ -175,11 +175,12 @@ def main():
 
 
 def save(out, st, layout, n_of):
+    from ttfluid.lower.image import save_state
     miss = sorted(set(layout) - set(st))
     assert not miss, ("state names the solver did not produce", miss)
     for name, (shape, regs) in layout.items():
         assert st[name].shape == (n_of[regs[0][0]],) + tuple(shape), (name, st[name].shape, shape, n_of[regs[0][0]])
-    np.savez(out, **{k: st[k] for k in layout}, ell_order=G["ell_order"])
+    save_state(out, {k: st[k] for k in layout}, ell_order=G["ell_order"])
     log("wrote", out, len(layout), "state arrays")
 
 
