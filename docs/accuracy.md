@@ -234,6 +234,15 @@ without that check and prints the distance. It is the caller's statement that th
 with runs whose image digests are equal, as these are. Changes that leave the final state bitwise equal to these runs
 (the later assembly and kernel changes were accepted on that test) carry this grade.
 
+The Galaxy row in the cost table is a later build, `c305a9f`, started from the same `potentialFoam` field as the GPU
+runs (`k2main_draws_pool.grade`). Nine draws pool to -7.7 +- 4.6 counts (Cl +1.9) against the 12.5 bar, on 5391
+iterations, with all eight cross-tray pairs bit-identical. The grade is a pass.
+
+```bash
+G=results/tenstorrent/galaxy-blackhole
+python3 bench/cdgrade.py --draws --run $G/k2main_0-1.hist.json:0 $(for f in $G/k2main_d[1-8].hist.json; do echo --pool $f:0; done)
+```
+
 `--usolve jacobi3 --tsolve jacobi` replaces the Krylov solves of U, k and omega with Jacobi sweeps and changes the
 trajectory again. An earlier Galaxy batch (`glx7c`, no longer in the cost table) ran it: sixteen cases, the same eight starts
 twice, each start ending in the same final state on both of its chip pairs. One history per start is in the
