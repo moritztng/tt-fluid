@@ -219,6 +219,9 @@ def get_lib():
                     return None
                 os.replace(tmp_so, so_path)
     try:
+        # Avoid libgomp active spin-wait starving serial Python phases or co-tenant host jobs.
+        os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+        os.environ.setdefault("GOMP_SPINCOUNT", "0")
         _LIB = _configure(ctypes.CDLL(str(so_path)))
     except OSError:
         _LIB = None

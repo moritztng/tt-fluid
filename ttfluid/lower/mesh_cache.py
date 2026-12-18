@@ -34,7 +34,9 @@ def cached(cache):
     amg_src = lcache.source_digest(["ttfluid.resident.amg", "ttfluid.resident.program"])
     src = lcache.source_digest(SOURCE)
 
-    def mesh(case):
+    def mesh(case, boundary_only=False):
+        if boundary_only:
+            return Mesh(case, boundary_only=True)
         key = dict(polyMesh=polymesh_digest(case), source=src)
         m = cache.get("mesh", key, lambda: Mesh(case))
         m.case = str(case)
