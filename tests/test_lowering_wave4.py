@@ -4,7 +4,6 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
-import pytest
 
 from ttfluid.lower.image import Image
 from ttfluid.resident import deadpass, encode, machine, tabstream

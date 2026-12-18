@@ -2,12 +2,11 @@
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from ttfluid.resident import program
 from ttfluid.resident.machine import Machine
 from ttfluid.resident.memu import MachineEmu
-from ttfluid.solver import rho_simple, simple, turbulence
+from ttfluid.solver import simple, turbulence
 from ttfluid.solver.pimple import open_case
 
 ROOT = Path(__file__).resolve().parents[1]

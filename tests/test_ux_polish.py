@@ -11,7 +11,6 @@ Covers:
 - Schema reflection of --profile and --show-plan
 - Zero em dashes across all UX/AX code, docs, and tests
 """
-import io
 import json
 import runpy
 import shutil
