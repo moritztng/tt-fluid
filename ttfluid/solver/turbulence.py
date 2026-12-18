@@ -16,6 +16,7 @@ quantity is a dict {patch name: values} over the non-empty patches, evaluated po
 values exactly as GeometricField algebra does.
 """
 import math
+import os
 from pathlib import Path
 
 import numpy as np
@@ -416,7 +417,8 @@ class WallDistance:
     floating-point operations lane by lane, and the min-reductions are order-independent (NaN skipped, as `<`).
     """
 
-    CHUNK = 1 << 20
+    CHUNK = 1 << 18
+    THREADS = min(8, os.cpu_count() or 1)
 
     def __init__(self, mesh, tol=0.01):
         self.mesh = mesh
@@ -513,29 +515,40 @@ class WallDistance:
                 self.near[p.name] = np.zeros(p.size)
 
     def _face_dist(self, c, g):
-        """_face_nearest_dist(wall face g, cell centre of c) for pair arrays."""
+        """_face_nearest_dist(wall face g, cell centre of c) for pair arrays. Blocks of pairs are independent and every
+        pair's distance is the same expressions lane by lane, so the blocks run on threads (numpy drops the GIL)."""
+        from concurrent.futures import ThreadPoolExecutor
         C = self.mesh.C
         pts = self.mesh.points
         out = np.empty(len(c))
         n_of = self._wn[g]
+        col = lambda X: (X[:, 0], X[:, 1], X[:, 2])
+
+        def block(n, s):
+            gg = g[s]
+            P = pts[self._wpt[self._woff[gg][:, None] + np.arange(n)]]
+            pc = C[c[s]]
+            pt = (pc[:, 0], pc[:, 1], pc[:, 2])
+            if n == 3:
+                out[s] = _vtri_nearest_dist(col(P[:, 0]), col(P[:, 1]), col(P[:, 2]), pt)
+                return
+            ctr = col(self._wctr[gg])
+            best = np.full(len(s), GREAT)
+            for i in range(n):
+                d = _vtri_nearest_dist(col(P[:, i]), col(P[:, (i + 1) % n]), ctr, pt)
+                best = np.where(np.abs(d) < np.abs(best), d, best)
+            out[s] = best
+
+        jobs = []
         for n in np.unique(n_of):
             sel = np.nonzero(n_of == n)[0]
-            for s0 in range(0, len(sel), self.CHUNK):
-                s = sel[s0:s0 + self.CHUNK]
-                gg = g[s]
-                P = pts[self._wpt[self._woff[gg][:, None] + np.arange(n)]]
-                pc = C[c[s]]
-                pt = (pc[:, 0], pc[:, 1], pc[:, 2])
-                col = lambda X: (X[:, 0], X[:, 1], X[:, 2])
-                if n == 3:
-                    out[s] = _vtri_nearest_dist(col(P[:, 0]), col(P[:, 1]), col(P[:, 2]), pt)
-                    continue
-                ctr = col(self._wctr[gg])
-                best = np.full(len(s), GREAT)
-                for i in range(n):
-                    d = _vtri_nearest_dist(col(P[:, i]), col(P[:, (i + 1) % n]), ctr, pt)
-                    best = np.where(np.abs(d) < np.abs(best), d, best)
-                out[s] = best
+            jobs += [(n, sel[s0:s0 + self.CHUNK]) for s0 in range(0, len(sel), self.CHUNK)]
+        if len(jobs) > 1:
+            with ThreadPoolExecutor(min(len(jobs), self.THREADS)) as pool:
+                list(pool.map(lambda j: block(*j), jobs))
+        else:
+            for j in jobs:
+                block(*j)
         return out
 
     def _smallest(self, c, g, grp, ngrp):
