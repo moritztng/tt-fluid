@@ -68,8 +68,10 @@ def test_wave6_kernel_fastpaths():
     """Wave-6 device kernels include SFPU div/min/max, unified dense mailbox, batched N_CODE, and xy_tab."""
     comp_src = (ROOT / "ttfluid" / "device" / "kernels" / "vm_compute.cpp").read_text()
     assert "cfd_sfpu_div(" in comp_src
-    assert "cfd_sfpu_max(" in comp_src
-    assert "cfd_sfpu_min(" in comp_src
+    # min and max share one SFPSWAP replay that stores the max or the min lane
+    assert "SFPSWAP_MOD1_VEC_MIN_MAX" in comp_src
+    assert "cfd_sfpu_minmax_fast(b, c, a, true)" in comp_src
+    assert "cfd_sfpu_minmax_fast(b, c, a, false)" in comp_src
 
     nc_src = (ROOT / "ttfluid" / "device" / "kernels" / "vm_ncrisc.cpp").read_text()
     assert "D_SRC = DMB" in nc_src
