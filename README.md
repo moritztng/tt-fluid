@@ -163,8 +163,8 @@ If you use tt-fluid, please cite it using the metadata in [CITATION.cff](CITATIO
 ## Acknowledgements
 
 TT-Fluid builds on OpenFOAM and its community: the solvers it reimplements, the tutorial cases and the reference
-results it is tested against. Thanks to the OpenFOAM HPC Technical Committee for the `HPC_motorbike` and `occDrivAer`
-benchmark cases, to the SPUMA (CINECA) and brae teams for the open GPU solvers we compare against, and to Tenstorrent
+results it is tested against. Thanks to the OpenFOAM HPC Technical Committee for its benchmark suite: Roberto Da Vià
+(ENEA) and Raffaele Ponzini (CINECA) for `HPC_motorbike`, and Upstream CFD, Huawei and Wikki for `occDrivAer`. Thanks to the SPUMA (CINECA) and brae teams for the open GPU solvers we compare against, and to Tenstorrent
 for tt-metal and ttnn.
 
 ## License

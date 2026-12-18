@@ -28,6 +28,9 @@ how far the two OpenFOAM runs are apart ([accuracy](../../docs/accuracy.md#4-dra
 
 ## Licence
 
-The case dicts and geometry come from the HPC committee repository, which publishes them under CC BY-SA 4.0 (Upstream
-CFD GmbH, exaFOAM project). `setup.sh` downloads them; nothing from that repository is stored here. `setup.sh` and
+The case dicts and geometry come from the HPC committee repository, which publishes them under CC BY-SA 4.0: the
+`occDrivAerRotMesh` and `occDrivAerStaticMesh` cases by Charles Mockett, Hendrik Hetmann and Felix Kramer (Upstream CFD
+GmbH, copyright 2022-2023), with the static-mesh setup by Mark Wasserman (Huawei) and Sergey Lesnik (Wikki GmbH,
+copyright 2024-2025). The geometry derives from Ford's Open Cooling DrivAer, itself based on the DrivAer model of the
+Technical University of Munich. `setup.sh` downloads them; nothing from that repository is stored here. `setup.sh` and
 `coarsen.py` are part of tt-fluid (MIT).

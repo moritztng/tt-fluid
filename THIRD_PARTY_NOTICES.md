@@ -19,9 +19,16 @@ OpenFOAM Foundation.
 
 ## Benchmark cases
 
-- `HPC_motorbike` and `occDrivAer`: from the OpenFOAM HPC Technical Committee
-  (https://develop.openfoam.com/committees/hpc). They are downloaded by the scripts, not stored here; `occDrivAer`
-  is CC BY-SA 4.0.
+Both come from the OpenFOAM HPC Technical Committee repository (https://develop.openfoam.com/committees/hpc). The
+scripts download them; they are not stored here.
+
+- `HPC_motorbike`: by Roberto Da Vià (ENEA) and Raffaele Ponzini (CINECA), built on OpenFOAM's `motorBike` tutorial
+  (GPL-3.0-or-later).
+- `occDrivAer`: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). By Charles Mockett, Hendrik Hetmann
+  and Felix Kramer (Upstream CFD GmbH, copyright 2022-2023); static-mesh setup by Mark Wasserman (Huawei Technologies,
+  copyright 2024-2025) and Sergey Lesnik (Wikki GmbH, copyright 2024-2025). The geometry derives from Ford's Open
+  Cooling DrivAer, based on the DrivAer model of the Technical University of Munich. `cases/occDrivAer/setup.sh`
+  coarsens the downloaded mesh; the result stays CC BY-SA 4.0.
 
 ## Logs from other programs
 
