@@ -1,0 +1,44 @@
+{
+  "ok": true,
+  "schema_version": "1.0",
+  "command": "run",
+  "exit_code": 0,
+  "data": {
+    "schema_version": "1.0",
+    "timestamp_utc": "2026-12-18T22:42:40.476280+00:00",
+    "command": "run",
+    "case": "/home/ttuser/flx/referee/sweepA5/cases/nu18",
+    "solver": "simpleFoam",
+    "profile": "dram-amg",
+    "iterations": 800,
+    "arch": "bh",
+    "chips": 2,
+    "ok": true,
+    "status": "completed",
+    "exit_code": 0,
+    "wall_s": 90.5898,
+    "rows_completed": null,
+    "residuals": {},
+    "forces": {},
+    "diverged": false,
+    "triage": null,
+    "aiclk": null,
+    "ms_device": null,
+    "vs_emu": null,
+    "write_dir": "/home/ttuser/flx/referee/sweepA5/write/nu18",
+    "foam_file": "/home/ttuser/flx/referee/sweepA5/write/nu18/nu18.foam",
+    "resume_command": "ttfluid run /home/ttuser/flx/referee/sweepA5/cases/nu18 -n 800 --profile dram-amg --arch bh --chips 2 --write /home/ttuser/flx/referee/sweepA5/write/nu18 --resume",
+    "resumed": false,
+    "skipped_compute": false
+  },
+  "verdict": {
+    "status": "completed",
+    "summary": "run completed on nu18 (800 iters, 90.59s)."
+  },
+  "next_actions": [
+    "paraview /home/ttuser/flx/referee/sweepA5/write/nu18/nu18.foam",
+    "ttfluid status /home/ttuser/flx/referee/sweepA5/write/nu18 --json"
+  ],
+  "warnings": [],
+  "error": null
+}

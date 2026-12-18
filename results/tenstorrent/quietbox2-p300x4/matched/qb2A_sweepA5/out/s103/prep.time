@@ -1,0 +1,23 @@
+	Command being timed: "/home/ttuser/flx/sol/venv/bin/python -u /home/ttuser/flx/referee/sweepA5/prep_only.py run /home/ttuser/flx/referee/sweepA5/cases/s103 --arch bh --chips 2 -n 800 --no-check --cache /home/ttuser/flx/referee/sweepA5/cache --write /home/ttuser/flx/referee/sweepA5/write/s103 --out /home/ttuser/flx/referee/sweepA5/out/s103/run.jsonl --json -- --forces /home/ttuser/flx/sol/case/small_fc_controlDict:forceCoeffsAll --ptiles --dshare 13,13,13,13,12 --usolve jacobi1 --ucad 9 --uomega 1.6,0.65,1.0 --tsolve mr --amg-global --amg-shape agg=3,fine=add,k=1,a=8,coarse=sym,ck=1,ca=8,kc=8,ac=30,w=1.9,g=2,gf=3"
+	User time (seconds): 332.48
+	System time (seconds): 154.66
+	Percent of CPU this job got: 468%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 1:44.08
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 68638848
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 1777
+	Minor (reclaiming a frame) page faults: 20856747
+	Voluntary context switches: 358077
+	Involuntary context switches: 662585
+	Swaps: 0
+	File system inputs: 48
+	File system outputs: 50308824
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

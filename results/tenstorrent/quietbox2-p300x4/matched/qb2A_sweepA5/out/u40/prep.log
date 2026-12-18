@@ -1,0 +1,45 @@
+    4.8 s wrote /home/ttuser/flx/referee/sweepA5/cache/.state-55618c9e5e92945b4c90004d-e21f1ace.284553.npz 37 state arrays
+{
+  "ok": true,
+  "schema_version": "1.0",
+  "command": "run",
+  "exit_code": 0,
+  "data": {
+    "schema_version": "1.0",
+    "timestamp_utc": "2026-12-18T22:28:19.483945+00:00",
+    "command": "run",
+    "case": "/home/ttuser/flx/referee/sweepA5/cases/u40",
+    "solver": "simpleFoam",
+    "profile": "dram-amg",
+    "iterations": 800,
+    "arch": "bh",
+    "chips": 2,
+    "ok": true,
+    "status": "completed",
+    "exit_code": 0,
+    "wall_s": 0.2411,
+    "rows_completed": null,
+    "residuals": {},
+    "forces": {},
+    "diverged": false,
+    "triage": null,
+    "aiclk": null,
+    "ms_device": null,
+    "vs_emu": null,
+    "write_dir": "/home/ttuser/flx/referee/sweepA5/write/u40",
+    "foam_file": "/home/ttuser/flx/referee/sweepA5/write/u40/u40.foam",
+    "resume_command": "ttfluid run /home/ttuser/flx/referee/sweepA5/cases/u40 -n 800 --profile dram-amg --arch bh --chips 2 --write /home/ttuser/flx/referee/sweepA5/write/u40 --resume",
+    "resumed": false,
+    "skipped_compute": false
+  },
+  "verdict": {
+    "status": "completed",
+    "summary": "run completed on u40 (800 iters, 0.24s)."
+  },
+  "next_actions": [
+    "paraview /home/ttuser/flx/referee/sweepA5/write/u40/u40.foam",
+    "ttfluid status /home/ttuser/flx/referee/sweepA5/write/u40 --json"
+  ],
+  "warnings": [],
+  "error": null
+}

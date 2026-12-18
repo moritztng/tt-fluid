@@ -1,0 +1,22 @@
+2026-12-18T22:21:38Z START sweep sha=b41786d cases=[base u30 u40 s097 s103 nu18] iters=800 flags=[--ptiles --dshare 13,13,13,13,12 --usolve jacobi1 --ucad 9 --uomega 1.6,0.65,1.0 --tsolve mr --amg-global --amg-shape agg=3,fine=add,k=1,a=8,coarse=sym,ck=1,ca=8,kc=8,ac=30,w=1.9,g=2,gf=3]
+2026-12-18T22:21:38Z BOOK 1797632498 1797639698 
+2026-12-18T22:22:20Z RESET tt-smi -r 0,1 rc=0 (a 2-chip mesh after single-chip legs needs it)
+2026-12-18T22:22:30Z SWEEP_START load=1.68 2.38 4.50
+2026-12-18T22:23:54Z PREP base rc=0 wall=83.9s maxrss_kb=68639648 load1=8.16
+2026-12-18T22:24:00Z PREP u30 rc=0 wall=5.6s maxrss_kb=9580500 load1=8.55
+2026-12-18T22:28:19Z PREP u40 rc=0 wall=5.4s maxrss_kb=9584808 load1=4.12
+2026-12-18T22:34:05Z PREP s097 rc=0 wall=95.1s maxrss_kb=68669296 load1=5.96
+2026-12-18T22:38:30Z PREP s103 rc=0 wall=104.1s maxrss_kb=68638848 load1=8.65
+2026-12-18T22:42:40Z PREP nu18 rc=0 wall=91.4s maxrss_kb=68176780 load1=7.68
+2026-12-18T22:49:43Z SWEEP_END wall=1633.5s
+2026-12-18T22:49:45Z CASE base rc=0 proc_wall=259.2s ms_device=250.20s digest=197a88d5eeb8613e write_mb=509 U=[ format binary;] lockwait_lines=0 {"tabdense": 250, "jointred": 0, "cg1": 0, "fold1": 0, "fusepart": 0, "gsplit": 0, "wplace": 3, "bca [t     1.0 s] python up [t   258.0 s] mesh closed [t   258.6 s] fields written 
+2026-12-18T22:49:45Z CDGRADE base vs OpenFOAM v2412 fp64 rc=0 GRADE: PASS  Cd -11.4 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9 times in 10
+2026-12-18T22:49:46Z CASE u30 rc=0 proc_wall=256.3s ms_device=250.07s digest=03c5281d74783895 write_mb=509 U=[ format binary;] lockwait_lines=0 {"tabdense": 250, "jointred": 0, "cg1": 0, "fold1": 0, "fusepart": 0, "gsplit": 0, "wplace": 3, "bca [t     1.0 s] python up [t   255.1 s] mesh closed [t   255.7 s] fields written 
+2026-12-18T22:49:47Z CASE u40 rc=0 proc_wall=256.1s ms_device=249.69s digest=bd711907846974d1 write_mb=509 U=[ format binary;] lockwait_lines=0 {"tabdense": 250, "jointred": 0, "cg1": 0, "fold1": 0, "fusepart": 0, "gsplit": 0, "wplace": 3, "bca [t     0.9 s] python up [t   254.7 s] mesh closed [t   255.3 s] fields written 
+2026-12-18T22:49:49Z CASE s097 rc=0 proc_wall=263.3s ms_device=252.52s digest=67179686f447bf45 write_mb=509 U=[ format binary;] lockwait_lines=0 {"tabdense": 250, "jointred": 0, "cg1": 0, "fold1": 0, "fusepart": 0, "gsplit": 0, "wplace": 3, "bca [t     1.1 s] python up [t   262.0 s] mesh closed [t   262.6 s] fields written 
+2026-12-18T22:49:50Z CASE s103 rc=0 proc_wall=258.5s ms_device=250.14s digest=141bef8697fe2d09 write_mb=509 U=[ format binary;] lockwait_lines=0 {"tabdense": 250, "jointred": 0, "cg1": 0, "fold1": 0, "fusepart": 0, "gsplit": 0, "wplace": 3, "bca [t     1.1 s] python up [t   257.2 s] mesh closed [t   257.9 s] fields written 
+2026-12-18T22:49:51Z CASE nu18 rc=0 proc_wall=255.9s ms_device=250.15s digest=2f176e919a053342 write_mb=509 U=[ format binary;] lockwait_lines=0 {"tabdense": 250, "jointred": 0, "cg1": 0, "fold1": 0, "fusepart": 0, "gsplit": 0, "wplace": 3, "bca [t     1.1 s] python up [t   254.7 s] mesh closed [t   255.3 s] fields written 
+2026-12-18T22:49:51Z AICLK sweep AICLK OK busy_n=3084 med=1350MHz lt1300=0 (c0:n=1542,med=1350,min=1337,lt1300=0 c1:n=1542,med=1350,min=1337,lt1300=0) load1_med=3.66 pwr_sum_med=159W
+SWEEP_SUMMARY sha=b41786d ok=6/6 wall=1633.5s per_case=272.2s boardA_cases_per_h=13.22 qb2_2board_cases_per_h_projected=26.45 cpu_floor_cases_per_h=5.748 (626.3 s solve per case, CPU prep counted as 0) ratio_2board_vs_cpu=4.60x ratio_boardA_vs_cpu=2.30x
+2026-12-18T22:49:51Z DONE
+2026-12-18T22:49:55Z CLEANUP released book.py + qb2 cardblocks, image cache removed, free= 108G
