@@ -28,13 +28,12 @@ TT-Fluid runs your OpenFOAM case on Tenstorrent hardware, with the whole solve o
 
 | OpenFOAM `HPC_motorbike Small` (8.7 M cells), against a $26k 192-core CPU server | Speed | Cost per case |
 |---|---|---|
-| $10k QuietBox 2, case already prepared, both boards busy | about 3x the cases per hour | about 6x lower |
-| $10k QuietBox 2, new case including its one-time preparation | 0.84x | 1.5x lower |
+| $10k QuietBox 2, case already prepared, both boards busy (projected) | 4.3x the cases per hour | 7.9x lower |
+| $10k QuietBox 2, new case including one-time preparation (one board) | 1.7x faster | 3.1x lower |
 | $186k Galaxy, 16 prepared cases at once | 1.4x faster each | 2.8x lower |
 
-Same case and accuracy (drag within 0.13 % of OpenFOAM fp64), timed to the final fields on disk, with the CPU timed
-from its first iteration, in OpenFOAM's default fp64 (TT-Fluid runs fp32). Measured on one QuietBox 2 board, the second assumed equal. Preparation (about 8 minutes,
-repeated after any change to the mesh or dictionaries) is being made faster. Method and all results:
+Same case and accuracy (drag within 0.28 % of OpenFOAM fp64), timed to the final fields on disk, with the CPU timed
+from its first iteration, in OpenFOAM's default fp64 (TT-Fluid runs fp32). Measured on one QuietBox 2 board (2.2x faster, 3.9x lower cost prepared); the second board is assumed equal. QuietBox 2 preparation takes about 128 s once per new mesh or solver setup (about 3.2 s when only boundary values change). Method and all results:
 [docs/performance.md](docs/performance.md).
 
 ## Quickstart
@@ -103,11 +102,13 @@ directly from those images. See [docs/architecture.md](docs/architecture.md).
 
 ## Accuracy and coverage
 
-Graded results are compared against OpenFOAM v2412 in fp64. TT-Fluid computes in fp32; on `HPC_motorbike Small` its mean drag over nine
-runs is 7.7 counts (0.00077) below OpenFOAM's, inside the 12.5-count pass band ([method](docs/accuracy.md)). The stock
+Graded results are compared against OpenFOAM v2412 in fp64. TT-Fluid computes in fp32; on `HPC_motorbike Small` its
+nine-run pooled mean drag on the Galaxy build is 7.7 counts (0.00077) below OpenFOAM's, inside the 12.5-count pass band,
+and the QuietBox 2 headline build has a single-draw grade of 11.6 counts below OpenFOAM's, inside the 17.8-count band
+([method](docs/accuracy.md)). The stock
 tutorials, the 1 M to 8 M cell cases and per-solver results are in [docs/coverage.md](docs/coverage.md), and the
 65 M-cell `occDrivAer` drag grade is in [docs/accuracy.md](docs/accuracy.md). For small cases a CPU server is cheaper: on the 12,225-cell `pitzDaily` tutorial a 32-core EPYC
-server costs less than a third as much per case as a Galaxy with its host ([details](docs/performance.md#a-small-case-the-pitzdaily-tutorial)).
+server costs less than a third as much per case as a Galaxy ([details](docs/performance.md#a-small-case-the-pitzdaily-tutorial)).
 
 Any unsupported dictionary entry stops the run immediately with the exact file, key, and value, so no key is silently
 ignored. See [docs/capabilities.md](docs/capabilities.md) for the supported solvers,
@@ -142,7 +143,7 @@ device emulator on one and two chips. CI runs on Python 3.10 and 3.12 with `ruff
 
 - Raise Galaxy throughput past the fastest 8x H100 setup we measured, and take the final field write off the critical
   path.
-- Make the one-time preparation of a new case faster and reusable across runs.
+- Cut cold case preparation further and time both QuietBox 2 boards concurrently.
 - Close the first-iteration `kOmegaSST` gap on `pitzDaily`.
 - Broaden device coverage for remaining OpenFOAM boundary conditions.
 

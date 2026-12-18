@@ -1,0 +1,60 @@
+2026-12-18 17:45:49.636 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-18 17:45:49.641 | info     |             UMD | Established firmware bundle version: 19.11.0 (topology_discovery.cpp:471)
+2026-12-18 17:45:49.641 | info     |             UMD | Firmware bundle version 19.11.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-18 17:45:49.651 | info     |          Device | Opening user mode device driver (tt_cluster.cpp:224)
+2026-12-18 17:45:49.651 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-18 17:45:49.656 | info     |             UMD | Established firmware bundle version: 19.11.0 (topology_discovery.cpp:471)
+2026-12-18 17:45:49.656 | info     |             UMD | Firmware bundle version 19.11.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-18 17:45:49.666 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-18 17:45:49.670 | info     |             UMD | Established firmware bundle version: 19.11.0 (topology_discovery.cpp:471)
+2026-12-18 17:45:49.670 | info     |             UMD | Firmware bundle version 19.11.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-18 17:45:49.689 | info     |             UMD | Harvesting masks for chip 0 tensix: 0x12 dram: 0x0 eth: 0x120 pcie: 0x1 l2cpu: 0x0 (cluster.cpp:325)
+2026-12-18 17:45:49.699 | info     |             UMD | Initializing iommu for sysmem (size: 0x40000000). (silicon_sysmem_manager.cpp:275)
+2026-12-18 17:45:49.699 | info     |             UMD | Allocating sysmem without hugepages (size: 0x40000000). (silicon_sysmem_manager.cpp:281)
+2026-12-18 17:45:49.871 | info     |             UMD | Harvesting masks for chip 1 tensix: 0x140 dram: 0x0 eth: 0x120 pcie: 0x2 l2cpu: 0x0 (cluster.cpp:325)
+2026-12-18 17:45:49.880 | info     |             UMD | Initializing iommu for sysmem (size: 0x40000000). (silicon_sysmem_manager.cpp:275)
+2026-12-18 17:45:49.880 | info     |             UMD | Allocating sysmem without hugepages (size: 0x40000000). (silicon_sysmem_manager.cpp:281)
+2026-12-18 17:45:50.077 | info     |             UMD | Opening local chip ids/PCIe ids: {0, 1}/[0, 1] and remote chip ids {} (cluster.cpp:180)
+2026-12-18 17:45:50.077 | info     |             UMD | IOMMU: enabled (cluster.cpp:155)
+2026-12-18 17:45:50.077 | info     |             UMD | KMD version: 2.11.0 (cluster.cpp:158)
+2026-12-18 17:45:50.078 | info     |             UMD | Starting devices in cluster (cluster.cpp:951)
+2026-12-18 17:45:50.170 | info     |             UMD | Mapped sysmem without hugepages to IOVA 0x3ffffff80000000; NOC address 0x1000000000000000 (silicon_sysmem_manager.cpp:329)
+2026-12-18 17:45:50.264 | info     |             UMD | Mapped sysmem without hugepages to IOVA 0x40000000; NOC address 0x1000000000000000 (silicon_sysmem_manager.cpp:329)
+2026-12-18 17:45:50.346 | info     |     Distributed | Using custom mesh graph descriptor: /home/ttuser/flx/sol/venv/lib/python3.10/site-packages/ttnn/tt_metal/fabric/mesh_graph_descriptors/p300_mesh_graph_descriptor.textproto (metal_env.cpp:326)
+2026-12-18 17:45:50.347 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-18 17:45:50.355 | info     |             UMD | Established firmware bundle version: 19.11.0 (topology_discovery.cpp:471)
+2026-12-18 17:45:50.355 | info     |             UMD | Firmware bundle version 19.11.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-18 17:45:50.369 | info     |          Fabric | TopologyMapper: Logical Multi-Mesh Adjacency Map: (topology_mapper.cpp:1474)
+2026-12-18 17:45:50.370 | info     |          Fabric | 
+=== Logical Mesh-Level Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-12-18 17:45:50.370 | info     |          Fabric | 
+=== Logical Mesh 0 Internal Graph Adjacency Map ===
+Total nodes: 2
+Degree histogram: {1:2}
+ (topology_solver.tpp:91)
+2026-12-18 17:45:50.370 | info     |          Fabric | TopologyMapper: Physical Multi-Mesh Adjacency Map: (topology_mapper.cpp:1485)
+2026-12-18 17:45:50.370 | info     |          Fabric | 
+=== Physical Mesh-Level Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-12-18 17:45:50.370 | info     |          Fabric | 
+=== Physical Mesh 0 Internal Graph Adjacency Map ===
+Total nodes: 2
+Degree histogram: {1:2}
+ (topology_solver.tpp:91)
+2026-12-18 17:45:50.370 | info     |          Fabric | Starting multi-mesh mapping: 1 logical mesh(es) to 1 physical mesh(es) (topology_mapper_utils.cpp:1117)
+2026-12-18 17:45:50.370 | info     |          Fabric | Multi-mesh mapping attempt 1/2: Trying inter-mesh mapping (topology_mapper_utils.cpp:1158)
+2026-12-18 17:45:50.370 | info     |          Fabric | Attempt 1: Inter-mesh mapping succeeded, found 1 mesh pair(s) (topology_mapper_utils.cpp:1187)
+2026-12-18 17:45:50.370 | info     |          Fabric | Multi-mesh mapping succeeded after 1 attempt(s): 1 mesh pair(s) mapped (topology_mapper_utils.cpp:1326)
+2026-12-18 17:45:50.378 | info     |    BuildKernels | Using pre-compiled firmware from: /home/ttuser/flx/sol/venv/lib/python3.10/site-packages/ttnn/tt_metal/pre-compiled/6745986192171285359/ (build_env_manager.cpp:259)
+2026-12-18 17:45:50.379 | info     |    BuildKernels | Using pre-compiled firmware from: /home/ttuser/flx/sol/venv/lib/python3.10/site-packages/ttnn/tt_metal/pre-compiled/6745986192171285359/ (build_env_manager.cpp:259)
+2026-12-18 17:45:50.418 | info     |           Metal | Initializing Fabric (fabric_firmware_initializer.cpp:45)
+2026-12-18 17:45:50.435 | info     |           Metal | Fabric initialized on Device 0 (device.cpp:400)
+2026-12-18 17:45:50.436 | info     |           Metal | Fabric initialized on Device 1 (device.cpp:400)
+2026-12-18 17:45:50.436 | info     |           Metal | Fabric initialized on 2 devices (fabric_firmware_initializer.cpp:173)
+2026-12-18 17:45:50.436 | info     |           Metal | Fabric Initialized with config FabricConfig::FABRIC_1D (fabric_firmware_initializer.cpp:48)
+2026-12-18 17:45:55.691 | info     |           Metal | Clearing program cache on MeshDevice 0 (mesh_device.cpp:972)

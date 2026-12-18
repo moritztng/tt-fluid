@@ -1,0 +1,60 @@
+{
+  "ok": true,
+  "schema_version": "1.0",
+  "command": "run",
+  "exit_code": 0,
+  "data": {
+    "schema_version": "1.0",
+    "timestamp_utc": "2026-12-18T17:50:35.397574+00:00",
+    "command": "run",
+    "case": "/home/ttuser/cfd3/qb2/small_tt",
+    "solver": "simpleFoam",
+    "profile": "dram-amg",
+    "iterations": 800,
+    "arch": "bh",
+    "chips": 2,
+    "ok": true,
+    "status": "completed",
+    "exit_code": 0,
+    "wall_s": 285.8718,
+    "rows_completed": 800,
+    "residuals": {
+      "U": 0.02395148016512394,
+      "p": 0.006308264099061489,
+      "k": 0.0017712664557620883,
+      "omega": 7.303660822799429e-05
+    },
+    "forces": {
+      "Cd_in": 0.43193361163139343,
+      "Cl_in": 0.0800337865948677
+    },
+    "diverged": false,
+    "triage": null,
+    "aiclk": [
+      {
+        "min": 1350,
+        "max": 1350,
+        "n": 4
+      }
+    ],
+    "ms_device": [
+      278240.32876666664
+    ],
+    "vs_emu": null,
+    "write_dir": "/home/ttuser/flx/referee/stkA560b/write/r3/g0,1",
+    "foam_file": "/home/ttuser/flx/referee/stkA560b/write/r3/g0,1/small_tt.foam",
+    "resume_command": "ttfluid run /home/ttuser/cfd3/qb2/small_tt -n 800 --profile dram-amg --arch bh --chips 2 --write /home/ttuser/flx/referee/stkA560b/write/r3/g0,1 --resume",
+    "resumed": false,
+    "skipped_compute": false
+  },
+  "verdict": {
+    "status": "completed",
+    "summary": "run completed on small_tt (800 iters, 285.87s)."
+  },
+  "next_actions": [
+    "paraview /home/ttuser/flx/referee/stkA560b/write/r3/g0,1/small_tt.foam",
+    "ttfluid status /home/ttuser/flx/referee/stkA560b/write/r3/g0,1 --json"
+  ],
+  "warnings": [],
+  "error": null
+}

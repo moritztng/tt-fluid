@@ -1,0 +1,22 @@
+2026-12-18T17:30:54Z START tag=stkA560b sha=560606a reps=3 iters=800 relower=0 cache=/home/ttuser/flx/referee/stkA560/cache host=tt-quietbox2
+2026-12-18T17:30:54Z BOOK acquired window=[1797615054 1797618654] load=2.00 3.14 6.38
+2026-12-18T17:30:54Z RUN_START load=2.00 3.14 6.38
+2026-12-18T17:35:48Z REP r1 rc=0 wall=291.35s ms_device=278.23s digest=d34b9ca65e8e4d62 write_mb=509 U=[ format binary;] AICLK OK busy_n=581 med=1350MHz lt1300=0 (c0:n=290,med=1350,min=1343,lt1300=0 c1:n=291,med=1350,min=1343,lt1300=0) load1_med=3.61 pwr_sum_med=159W clk_rc=0
+2026-12-18T17:40:38Z REP r2 rc=0 wall=288.14s ms_device=278.23s digest=d34b9ca65e8e4d62 write_mb=509 U=[ format binary;] AICLK OK busy_n=336 med=1350MHz lt1300=0 (c0:n=168,med=1350,min=1343,lt1300=0 c1:n=168,med=1350,min=1343,lt1300=0) load1_med=4.70 pwr_sum_med=161W clk_rc=0
+2026-12-18T17:40:38Z WAIT_QUIET load1=9.50 max=4.0
+2026-12-18T17:40:58Z WAIT_QUIET load1=9.16 max=4.0
+2026-12-18T17:41:56Z WAIT_QUIET load1=11.09 max=4.0
+2026-12-18T17:42:16Z WAIT_QUIET load1=9.62 max=4.0
+2026-12-18T17:42:42Z WAIT_QUIET load1=9.20 max=4.0
+2026-12-18T17:43:09Z WAIT_QUIET load1=9.30 max=4.0
+2026-12-18T17:43:30Z WAIT_QUIET load1=8.50 max=4.0
+2026-12-18T17:44:08Z WAIT_QUIET load1=10.81 max=4.0
+2026-12-18T17:44:29Z WAIT_QUIET load1=8.79 max=4.0
+2026-12-18T17:44:49Z WAIT_QUIET load1=6.64 max=4.0
+2026-12-18T17:45:09Z WAIT_QUIET load1=5.23 max=4.0
+2026-12-18T17:45:29Z WAIT_QUIET load1=4.24 max=4.0
+2026-12-18T17:50:37Z REP r3 rc=0 wall=286.49s ms_device=278.24s digest=d34b9ca65e8e4d62 write_mb=509 U=[ format binary;] AICLK OK busy_n=570 med=1350MHz lt1300=0 (c0:n=285,med=1350,min=1343,lt1300=0 c1:n=285,med=1350,min=1343,lt1300=0) load1_med=3.03 pwr_sum_med=159W clk_rc=0
+2026-12-18T17:50:37Z CDGRADE rc=0 GRADE: PASS  Cd -11.6 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9 times in 10
+SUMMARY sha=560606a wall_mean=288.66s walls=[291.35, 288.14, 286.49] ms_device_mean=278.23s overhead=10.43s cases_per_h_2b=24.94 ratio_vs_cpu626=4.339x digests={'d34b9ca65e8e4d62'} cdgrade_rc=0
+2026-12-18T17:50:37Z DONE
+2026-12-18T17:50:37Z CLEANUP released book.py + qb2 cardblocks
