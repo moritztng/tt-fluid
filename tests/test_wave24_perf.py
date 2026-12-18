@@ -56,11 +56,13 @@ def test_field_format_matches_per_value_format():
 
 
 def test_writer_opens_behind_the_run():
-    """--write builds its host solver on a thread once the tables are built, and the report waits on it."""
+    """--write builds its host solver on a thread after the image upload and before the run is enqueued, so it
+    overlaps the device run without contending with host-to-device staging, and the report waits on it."""
     src = (ROOT / "ttfluid" / "device" / "run_mesh.py").read_text(encoding="utf-8")
-    assert src.index('stamp("host tables built")') < src.index("_WRITER = ThreadPoolExecutor(1).submit(_open_writer)")
-    assert src.index("_WRITER = ThreadPoolExecutor(1)") < src.index("ttnn = fast_ttnn.load()")
-    assert "s2 = _WRITER.result()" in src and "_WRITER.append" not in src
+    submit = src.index("_WRITER = _WRITER_EX.submit(_open_writer)")
+    assert src.index('stamp("host tables built")') < src.index("ttnn = fast_ttnn.load()") < submit
+    assert submit < src.index("def enqueue(io):") < src.index("s2 = _WRITER.result()")
+    assert "_WRITER_EX.shutdown(wait=True)" in src and "_WRITER.append" not in src
 
 
 def test_config_buffer_overflow_rebuilds_for_size_unless_os_given():
