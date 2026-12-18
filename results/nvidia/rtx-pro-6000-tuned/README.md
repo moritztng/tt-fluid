@@ -1,4 +1,4 @@
-# One RTX PRO 6000 Blackwell Server Edition, brae tuned vs shipped fvSolution (RT-35)
+# One RTX PRO 6000 Blackwell Server Edition, brae tuned vs shipped fvSolution
 
 Whether `bench/nvidia/fvSolution.spuma.mbs` speeds up stock `brae` (`cef8739`) on an RTX PRO 6000 Server Edition the way
 it sped up an H100 SXM (`1.253x` in `../h100-ab-brae/`). Answer: not when packed. Under `k=3` MPS, the tuned and shipped

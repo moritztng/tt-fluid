@@ -161,7 +161,7 @@ One `HPC_motorbike Small` case, 800 iterations, from the `potentialFoam` start, 
 | Galaxy, 16 chips (`k16pf`) | 65.0 s (64.6 to 65.5, n=4) | -7.3 +- 5.6, 4-draw pooled, pass | pre-lowered image, `write=none`, 1343-1350 MHz | `results/tenstorrent/galaxy-blackhole/k16pf.status` |
 | Galaxy, 32 chips (`k32pf`) | 70.9 s (70.1 to 72.5, n=4) | -1.6 +- 5.6, 4-draw pooled, pass | same; 6.11 kW mean, 122.2 Wh | `k32pf.status`, `k32pf_pool.grade` |
 | Galaxy, 2 chips (`k2main`) | 338.4 s | -7.7 +- 4.6, 9-draw pooled, pass | one case of the 16-at-once batch | `k2main.status` |
-| 1x H100 SXM, `brae` | 276.9 s tuned / 400.0 s shipped | -1.3 (shipped run), pass | cold wall incl. mesh read; loop 151 s tuned | `results/nvidia/h100-brae/cells.tsv`, `results/nvidia/h100-1gpu/` |
+| 1x H100 SXM, `brae` | 276.9 s tuned / 400.0 s shipped (1830 MHz) | -1.3 (shipped run), pass | cold wall incl. mesh read; loop 151 s tuned | `results/nvidia/h100-brae/cells.tsv`, `results/nvidia/h100-1gpu/` |
 | 1x RTX PRO 6000, `brae` | 364.5 s tuned / 436.8 s shipped | -14.6 (tuned), pass | same | `results/nvidia/rtx-pro-6000-tuned/`, `rtx-pro-6000-server/` |
 | 2x EPYC 9654, OpenFOAM v2412 fp64 | 722.5 s (n=3) | reference | scotch, 192 ranks pinned, p on GAMG | `results/openfoam/motorbike-small-epyc9654x2/` |
 | 8x RTX PRO 6000, SPUMA MPI np=8 | 1507.0 s | -1.0, pass | one case across 8 GPUs | `results/nvidia/rtx-pro-6000-server/` |
