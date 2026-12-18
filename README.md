@@ -29,7 +29,7 @@ with local SRAM, linked by an on-chip network and chip-to-chip Ethernet. tt-flui
 that grid: each core owns a block of cells, exchanges halos directly with its neighbours, and never returns to the host
 inside a run. On `HPC_motorbike Small` (8.66 M cells, 800 SIMPLE iterations), a 32-chip Blackhole Galaxy delivers
 **$0.0472 per case**: **1.46x** cheaper than `brae` on an H100 (tuned `fvSolution.spuma.mbs` on the `ef66d0f` build, scaled to 8 GPUs) **1.90x** cheaper than a measured 8x H100 server (`brae`, shipped dictionary) and **1.66x** cheaper than a measured 8x RTX PRO 6000 server,
-with mean drag 8 counts (0.2 %) from OpenFOAM fp64. The Galaxy wall starts from a pre-lowered image (no lowering time), while the GPU walls include mesh read. Counting only the solver loop it is about 1.19x per dollar and 0.90x raw throughput against `brae` ([performance](docs/performance.md)). With real-disk `--write` of the final fields the Galaxy batch takes 460.5 s ($0.0643 per case, 1.07x vs `brae`).
+with mean drag 8 counts (0.2 %) from OpenFOAM fp64. The Galaxy wall starts from a pre-lowered image (no lowering time), while the GPU walls include mesh read. Counting only the solver loop it is about 1.17x per dollar and 0.88x raw throughput against `brae` ([performance](docs/performance.md)). With real-disk `--write` of the final fields the Galaxy batch takes 460.5 s ($0.0643 per case, 1.07x vs `brae`).
 
 ## Quickstart
 
@@ -110,7 +110,7 @@ copies at once (Galaxy `0.32x` per dollar; see [details](docs/performance.md#a-s
 
 | system | wall | Cd vs OpenFOAM fp64 | notes |
 |---|---|---|---|
-| Blackhole Galaxy, 16 chips (`k16pf`) | **64.8 s** | -5.5 +- 6.1 counts, 3-draw screen, pass | pre-lowered image, `write=none`, 1343-1350 MHz |
+| Blackhole Galaxy, 16 chips (`k16pf`) | **65.0 s** | -7.3 +- 5.6 counts, 4-draw pooled, pass | pre-lowered image, `write=none`, 1343-1350 MHz |
 | Blackhole Galaxy, 32 chips (`k32pf`) | **70.4 s** | -1.6 +- 5.6 counts, 4-draw pooled, pass | same; 32 chips is slightly slower than 16 on this mesh |
 | Blackhole Galaxy, 2 chips (`k2main`) | 338.4 s | -7.7 +- 4.6 counts, 9-draw pooled, pass | one case of the 16-at-once batch |
 | 1x H100 SXM, `brae` | 276.9 s tuned dicts ([cell](results/nvidia/h100-brae)) / 400.0 s shipped ([logs](results/nvidia/h100-1gpu)) | -1.3 counts on the shipped run, pass | wall incl. mesh read |
@@ -119,8 +119,7 @@ copies at once (Galaxy `0.32x` per dollar; see [details](docs/performance.md#a-s
 | 8x RTX PRO 6000, SPUMA MPI np=8 | 1507.0 s | -1.0 counts, pass | one case across 8 GPUs, [logs](results/nvidia/rtx-pro-6000-server) |
 
 The Galaxy walls start from a pre-lowered image and do not write the final fields, the GPU and CPU walls read the mesh
-and include the final write (the write adds about 36 % on the Galaxy, see [performance.md](docs/performance.md)). The 4th `k16pf`
-draw is still running.
+and include the final write (the write adds about 36 % on the Galaxy, see [performance.md](docs/performance.md)).
 
 <details>
 <summary>Benchmark methodology, hardware power/pricing rules, and QuietBox 2 notes</summary>
