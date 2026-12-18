@@ -223,3 +223,16 @@ def test_run_checks_only_the_first_iterations_against_the_emulator(monkeypatch, 
     assert "check: first 3 iterations vs the CPU emulator" in text
     src = (REPO / "ttfluid" / "device" / "run_mesh.py").read_text()
     assert "me.run(max_outer=a.emu_rows or None)" in src and "if len(eh) == len(rows) else None" in src
+
+
+def test_vm_compute_services_gather_mailboxes_under_dest_backpressure():
+    """UNPACK and MATH must service TMB/DMB when PACK stalls on cb_out behind B_HALO -> N_GATHER -> N_HALO."""
+    src = (REPO / "ttfluid" / "device" / "kernels" / "vm_compute.cpp").read_text()
+    assert "void cfd_uwait_ctx(" in src and "semaphore::UNPACK_SYNC" in src
+    assert "void cfd_uwait_tok(" in src and "semaphore_read(semaphore::UNPACK_MATH_DONE) == 0" in src
+    assert "void cfd_mwait_dest(" in src and "semaphore::MATH_PACK" in src
+    assert "UWAIT_CTX();" in src
+    assert "UWAIT_TOK(op, pc);" in src
+    body = src.split("void kernel_main()", 1)[1].split("switch (op)", 1)[1]
+    assert "tile_regs_acquire()" not in body, "use CFD_ACQ() in kernel_main so MATH services DMB when dest is full"
+
