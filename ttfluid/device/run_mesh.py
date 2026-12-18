@@ -255,6 +255,8 @@ ap.add_argument("--min-free-gb", type=int, default=200, help="refuse an --images
                 "under this many GB free (checked before lowering, and again with the image's exact size before writing it)")
 ap.add_argument("--cache", help="CPU lowering: directory of the staged cache (ttfluid/lower/cache.py). A stage whose flags, input files and "
                 "source did not change is read from it instead of rebuilt; the images are byte-equal to an uncached lowering's")
+ap.add_argument("--mesh-cache", help="CPU lowering: directory where the parsed polyMesh and its wall distance are kept "
+                "(ttfluid/lower/mesh_cache.py): a case on a mesh lowered before skips reading and sweeping it. --cache keeps them too")
 ap.add_argument("--cache-keep-gb", type=float, default=0, help="with --cache: after a stage is stored, drop the least recently used "
                 "entries no process has mapped until the cache holds at most this many GB (0: never drop)")
 ap.add_argument("--cache-omit", default="", help=argparse.SUPPRESS)   # tests only: key inputs left out, to show the digest gate fails
@@ -319,6 +321,7 @@ if a.tabpin is None:
     a.tabpin = 0
 from ttfluid.lower.image import check_free  # noqa: E402
 from ttfluid.lower.l1_slots import most_slots  # noqa: E402
+from contextlib import nullcontext as _nullcontext  # noqa: E402
 for out in (a.images, a.save, a.mcache and not Path(a.mcache).exists() and a.mcache):
     if out:   # fail before a lowering that can take an hour, not after it
         check_free(out, 0, a.min_free_gb)
@@ -553,7 +556,10 @@ else:
                 SpalartAllmarasDDES.ddes_fd_scale = 0.0
                 KOmegaSSTDDES.ddes_fd_scale = 0.0
                 print("BROKEN ARM no-ddes: this run is a control and must fail its accuracy gate", flush=True)
-            with ST("case"):
+            from ttfluid.lower import mesh_cache
+            from ttfluid.lower.cache import Cache as _MeshCache
+            meshes = CACHE if CACHE is not None else a.mesh_cache and _MeshCache(a.mesh_cache, a.min_free_gb, omit=("hashseed",), keep_gb=a.cache_keep_gb)
+            with ST("case"), (mesh_cache.cached(meshes) if meshes else _nullcontext()):
                 s = SimpleFoam(a.case, backend="ell", dtype=np.float32, log=lambda *x: None,
                                ell_order=ELL_ORDER, **H_REF)
             if a.layout == "rcb" and K > 1:
@@ -793,8 +799,9 @@ else:
         ST.methods(Encoded, ["_tables", "_arena"])
         import ttfluid.resident.tabstream
         ST.methods(ttfluid.resident.tabstream, ["stream"])
+        _defer_ts = bool(_auto_tabpin and a.tabstream and not ttfluid.resident.encode.WIDE)
         def _enc(probe=False, tab_pin=None):
-            return Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin if tab_pin is None else tab_pin, probe=probe)
+            return Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin if tab_pin is None else tab_pin, probe=probe, defer_stream=(_defer_ts and not probe and tab_pin is None))
 
         _tab_res = 100_000 if (_auto_tabpin and a.arch in ("bh", "bh12") and m.T > 1 and not ttfluid.resident.encode.WIDE) else 0
         _l1_tgt = a.l1_bytes - _tab_res
@@ -838,6 +845,7 @@ else:
                 k = min(5, max(0, int((a.l1_bytes - _cb_non_arena) // 4096 - m.nsmall) // m.T))
             limit = lambda k: _l1_tgt if k >= 6 else a.l1_bytes
             _failed_min = [1 << 30]
+            _said = [None]   # the slot count of the last "vector slots in L1" line: the search ends on its answer
 
             def at_probe(k):
                 m.place(k, print)
@@ -852,10 +860,15 @@ else:
                 fit_page(Ef)
                 cb = cb_bytes(Ef, full_gcache=True)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
+                _said[0] = k
                 ok = cb <= limit(k) or k == 0
                 if not ok and k < _failed_min[0]:
                     _failed_min[0] = k
                 return ok, Ef, cb
+
+            def _keep():
+                kept = m.keep()
+                return lambda: m.back(kept)
 
             if _can_probe:
                 k, _ = most_slots(at_probe, k, m.T, limit)
@@ -863,18 +876,25 @@ else:
                 fit_page(E)
                 cb = cb_bytes(E, full_gcache=True)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
+                _said[0] = k
                 if cb > limit(k) and k > 0:
-                    k, E = most_slots(at_full, k - 1, m.T, limit)
+                    k, E = most_slots(at_full, k - 1, m.T, limit, keep=_keep)
             else:
-                k, E = most_slots(at_full, k, m.T, limit)
+                k, E = most_slots(at_full, k, m.T, limit, keep=_keep)
             # most_slots stops at the first fit; below 6 slots a placement can shrink non-arena CBs, so climb while the
             # next slot still fits and no larger k already failed (k=2 motorbike Small recovers l1_vec=2 this way).
             while m.ndram > 0 and k + 1 < min(6, _failed_min[0]) and cb_bytes(E, full_gcache=True) + m.T * 4096 <= a.l1_bytes + 65536:
-                up = at_full(k + 1)
+                # one more slot, tried and put back if it does not fit: the probe's CB bytes are a lower bound on the
+                # full encoding's, so a failed probe needs no full encoding, and the kept machine needs no second one
+                kept = m.keep()
+                up = (False,) if _can_probe and not at_probe(k + 1)[0] else at_full(k + 1)
                 if not up[0]:
-                    _, E, _ = at_full(k)
+                    m.back(kept)
+                    print("l1 auto: %d vector slots do not fit, %d kept" % (k + 1, k), flush=True)
                     break
                 k, E = k + 1, up[1]
+            if _said[0] != k:   # a step up that did not fit was put back (keep/back): name the kept count last
+                print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb_bytes(E, full_gcache=True)), flush=True)
         elif _can_probe:
             E = _enc(probe=False)
             fit_page(E)
@@ -904,17 +924,15 @@ else:
             if _pin_w >= 256:
                 a.tabpin = _pin_w
                 from ttfluid.resident import tabstream as _ts_pin
-                from ttfluid.resident.encode import _pad as _enc_pad
-                if _ts_pin.RUNSTATS is None and hasattr(E, "tab_cursor") and hasattr(E, "_stream_tables"):
-                    E.tab = E.tab_cursor
-                    S_pin = E._stream_tables(sort=bool(a.tsort), dense=E.tab_stream["dense"], brk=a.tabdense_break, pin_words=_pin_w)
-                    E.tab_stream = S_pin
-                    E.tab = _enc_pad(S_pin["l1"])
-                    E.tab_blob = _enc_pad(S_pin["blob"])
-                    E.tab_halo = np.array(S_pin["halo_off"], np.uint32)
+                if _ts_pin.RUNSTATS is None and hasattr(E, "tab_cursor") and hasattr(E, "finalize_stream"):
+                    E.finalize_stream(pin_words=_pin_w)
                 else:
                     E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=_pin_w)
                 print("tabpin auto: %d words/core pinned in L1 (CB bytes %d)" % (_pin_w, cb_bytes(E, full_gcache=True)), flush=True)
+            elif E.tab_stream.get("deferred"):
+                E.finalize_stream(pin_words=0)
+        if E.tab_stream is not None and E.tab_stream.get("deferred"):
+            E.finalize_stream(pin_words=a.tabpin)
         if a.tabdense:
             S_ = E.tab_stream
             print("tabdense %d: %d twin maps, %d of %d (core, twin) tables dense, L1 table %d words, blob %d words a core (staging %d w / %d B)" % (

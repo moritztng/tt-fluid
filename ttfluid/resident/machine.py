@@ -56,6 +56,10 @@ def bf16_rne(x):
 
 def bf16_bits(x):
     """bf16_rne(x) as its upper 16 bits (uint16): half the bytes, widen_bf16 gives the fp32 values back exactly."""
+    from .. import _native
+    res = _native.bf16_bits_finite(x)
+    if res is not None:
+        return res[0]
     return (bf16_rne(x).view(np.uint32) >> 16).astype(np.uint16)
 
 
@@ -357,29 +361,37 @@ class Layout:
         self.P = P
         self.owner, self.lane, self.count = {}, {}, {}
         spaces = [prog.cells] + list(prog.pspace.values())
+        from .. import _native
         for sp in spaces:
-            own = cell_owner if sp is prog.cells else cell_owner[sp.cells]
-            # lane = rank of the element among its core's elements, in element order
-            order = np.argsort(own, kind="stable")
-            cnt = np.bincount(own, minlength=P).astype(np.int64)
-            lane = np.zeros(sp.n, np.int64)
-            lane[order] = np.arange(sp.n) - (np.cumsum(cnt) - cnt)[own[order]]
-            if sp is prog.cells and cell_lane is not None:
-                lane = np.asarray(cell_lane, np.int64)
-                cnt = np.array([lane[own == i].max(initial=-1) + 1 for i in range(P)])
-            elif follow and sp.cells is not None and getattr(sp, "stack", None) is None:
-                # --order rcm/box/boxu: a patch's entries in the lane order of their owning cells, not face order,
-                # so a boundary gather walks the core's tiles once. A degree-sorted coarse AMG level keeps its widest
-                # rows first (the --sliced lane prefix) and follows its leaders' lanes inside a width.
-                sc = getattr(sp, "slot_counts", None)
-                keys = (np.arange(sp.n), self.lane[prog.cells.name][sp.cells])
-                order = np.lexsort(keys + (own,) if sc is None else keys + (-np.asarray(sc, np.int64), own))
-                lane[order] = np.arange(sp.n) - (np.cumsum(cnt) - cnt)[own[order]]
             if getattr(sp, "stack", None) is not None:   # block k at lanes k w + (lane in base), sa._stack
                 base, S, w = sp.stack
-                own = self.owner[base.name][np.arange(sp.n) % base.n]
-                lane = (np.arange(sp.n) // base.n) * w + self.lane[base.name][np.arange(sp.n) % base.n]
+                idx_sp = np.arange(sp.n)
+                own = self.owner[base.name][idx_sp % base.n]
+                lane = (idx_sp // base.n) * w + self.lane[base.name][idx_sp % base.n]
                 cnt = np.full(P, S * w, np.int64)
+            elif sp is prog.cells and cell_lane is not None:
+                own = cell_owner
+                lane = np.asarray(cell_lane, np.int64)
+                cnt = _native.layout_cell_cnt(own, lane, P)
+                if cnt is None:
+                    cnt = np.array([lane[own == i].max(initial=-1) + 1 for i in range(P)])
+            else:
+                own = cell_owner if sp is prog.cells else cell_owner[sp.cells]
+                cl_sp = (self.lane[prog.cells.name][sp.cells]
+                         if (follow and sp.cells is not None) else None)
+                sc = getattr(sp, "slot_counts", None) if (follow and sp.cells is not None) else None
+                nat = _native.layout_space_lanes(own, P, cl_sp, sc)
+                if nat is not None:
+                    lane, cnt = nat
+                else:
+                    cnt = np.bincount(own, minlength=P).astype(np.int64)
+                    lane = np.zeros(sp.n, np.int64)
+                    if follow and sp.cells is not None:
+                        keys = (np.arange(sp.n), cl_sp)
+                        order = np.lexsort(keys + (own,) if sc is None else keys + (-np.asarray(sc, np.int64), own))
+                    else:
+                        order = np.argsort(own, kind="stable")
+                    lane[order] = np.arange(sp.n) - (np.cumsum(cnt) - cnt)[own[order]]
             self.owner[sp.name], self.lane[sp.name], self.count[sp.name] = own, lane, cnt
         # vector spaces: the cells, and any patch space with more than a tile's elements on one core (motorBike's
         # surface); each takes T tiles per core, T from the widest
@@ -682,8 +694,9 @@ def _acid(a):
     """An index array's identity by its content (dtype, shape, digest of the bytes): --cse 2. The tracer builds equal
     index arrays again per caller (interp and grad of one field from two schemes), and by memory identity those
     gathers never match, so everything computed from them is computed and gathered once per caller."""
+    from .. import _native
     a = np.ascontiguousarray(a)
-    return (a.dtype.str, a.shape, hashlib.blake2b(a.reshape(-1).view(np.uint8), digest_size=16).digest())
+    return (a.dtype.str, a.shape, _native.hash128(a))
 
 
 def _cfg_dom(code):
@@ -1372,6 +1385,7 @@ class Maps:
             parts = sliced
 
         dig_cache = self._dig_cache
+        from .. import _native
         def _dig(a):
             if isinstance(a, np.ndarray):
                 ak = _aid(a)
@@ -1379,12 +1393,12 @@ class Maps:
                 if v is not None:
                     return v
                 ac = np.ascontiguousarray(a)
-                v = (ac.shape, ac.dtype.str, hashlib.blake2b(ac.reshape(-1).view(np.uint8), digest_size=16).digest())
+                v = (ac.shape, ac.dtype.str, _native.hash128(ac))
                 dig_cache[ak] = v
                 self._aid_refs.append(a)
                 return v
             a = np.ascontiguousarray(a)
-            return (a.shape, a.dtype.str, hashlib.blake2b(a.reshape(-1).view(np.uint8), digest_size=16).digest())
+            return (a.shape, a.dtype.str, _native.hash128(a))
 
         key = (dst_space.name, lanes) + tuple((self.space[s].name, _dig(d), _dig(p)) for s, d, p in parts)
         mid = self.key2id.get(key)
@@ -1406,16 +1420,32 @@ class Maps:
         cells = self.prog.cells.name
         rem_pairs = defaultdict(list)
 
+        from .. import _native
+        has_native = _native.get_lib() is not None
+
         def _prep_map(mid):
             dsp, parts = self.maps[mid]
+            for ssp, _, _ in parts:
+                assert ssp is not SCALAR, "scalar gather source"
+            own_d = lay.owner[dsp.name]
+            if has_native:
+                nat = _native.maps_prep_one(
+                    dsp.n, [(d, p) for _, d, p in parts], own_d,
+                    [lay.owner[ssp.name] for ssp, _, _ in parts],
+                )
+                if nat is not None:
+                    rows, rems = nat
+                    lrem = defaultdict(list)
+                    for k, rem in enumerate(rems):
+                        if rem is not None:
+                            lrem[parts[k][0].name].append(rem)
+                    return (dsp, rows), lrem
             n = dsp.n
             which = np.full(n, -1, np.int16 if len(parts) < 32767 else np.int32)
             src = np.zeros(n, np.int32)
             for k, (ssp, d, p) in enumerate(parts):
-                assert ssp is not SCALAR, "scalar gather source"
                 which[d] = k
                 src[d] = p
-            own_d = lay.owner[dsp.name]
             rows, lrem = [], defaultdict(list)
             for k, (ssp, _, _) in enumerate(parts):
                 e = np.nonzero(which == k)[0]
@@ -1430,7 +1460,7 @@ class Maps:
 
         nm = len(self.maps)
         pool = _rcb_pool(min(workers, nm)) if (workers > 1 and nm > 1) else None
-        if pool is not None:
+        if pool is not None and not has_native:
             prep_res = list(pool.map(_prep_map, range(nm)))
         else:
             prep_res = [_prep_map(mid) for mid in range(nm)]
@@ -1486,12 +1516,33 @@ class Maps:
         assert P < 1 << 15
         cat = lambda xs, t: (xs[0].astype(t, copy=False) if len(xs) == 1 else np.concatenate(xs).astype(t, copy=False)) if xs else np.zeros(0, t)
 
+        _empty_lk = np.empty(0, np.int64)
+        _empty_lv = np.empty(0, np.int32)
+
         def _build_tab(m):
             (dsp, rows), self.flat[m] = self.flat[m], None     # freed as the tables grow
             own_d, lane_d = lay.owner[dsp.name], lay.lane[dsp.name]
+            parts_m = self.maps[m][1]
+            if has_native:
+                ssp_lanes, lks, lvs = [], [], []
+                for k in range(len(parts_m)):
+                    ssp = parts_m[k][0]
+                    ssp_lanes.append(lay.lane[ssp.name])
+                    q_pl = self.plan_of.get(ssp.name)
+                    if q_pl is not None:
+                        pl_s = self.plans[q_pl]
+                        lks.append(pl_s["lookup_k"])
+                        lvs.append(pl_s["lookup_v"])
+                    else:
+                        lks.append(_empty_lk)
+                        lvs.append(_empty_lv)
+                nat = _native.maps_build_tab_one(
+                    dsp.n, own_d, lane_d, self.cores, self.lanes[m], rows, ssp_lanes, lks, lvs,
+                )
+                if nat is not None:
+                    return nat
             unw = np.ones(dsp.n, bool)
             C, L, K, Pt, I = [], [], [], [], []
-            parts_m = self.maps[m][1]
             for k, e, loc, se in rows:
                 unw[e] = False
                 if self.cores:
@@ -1520,7 +1571,7 @@ class Maps:
                         part=cat(Pt, np.int16), idx=cat(I, np.int32), zc=own_d[z].astype(np.int16),
                         zl=lane_d[z].astype(zt), nparts=len(parts_m))
 
-        if pool is not None:
+        if pool is not None and not has_native:
             self.tab = list(pool.map(_build_tab, range(nm)))
         else:
             self.tab = [_build_tab(m) for m in range(nm)]
@@ -2004,7 +2055,30 @@ def rcm_rank(owner, faces, P):
     children of a refined cell anywhere on the core."""
     from scipy.sparse import csr_matrix
     from scipy.sparse.csgraph import reverse_cuthill_mckee
+    from .. import _native
     fo, fn = (np.asarray(f, np.int64) for f in faces)
+    nat = _native.rcm_group_edges(owner, fo, fn, P)
+    rank = np.empty(len(owner), np.int64)
+    if nat is not None:
+        cell_start, cells, edge_start, ea, eb = nat
+
+        def _one_nat(i):
+            c0, c1 = int(cell_start[i]), int(cell_start[i + 1])
+            ni = c1 - c0
+            if ni == 0:
+                return
+            e0, e1 = int(edge_start[i]), int(edge_start[i + 1])
+            a, b = ea[e0:e1], eb[e0:e1]
+            A = csr_matrix((np.ones(2 * len(a), np.int8), (np.r_[a, b], np.r_[b, a])), shape=(ni, ni))
+            rank[cells[c0:c1][reverse_cuthill_mckee(A, symmetric_mode=True)]] = np.arange(ni)
+
+        nw = min(_rcb_workers(), P)
+        if nw > 1 and P > 1 and len(owner) >= 16384:
+            list(_rcb_pool(nw).map(_one_nat, range(P)))
+        else:
+            for i in range(P):
+                _one_nat(i)
+        return rank
     inner = owner[fo] == owner[fn]
     fo, fn = fo[inner], fn[inner]
     by = np.argsort(owner[fo], kind="stable")
@@ -2015,7 +2089,6 @@ def rcm_rank(owner, faces, P):
     start = np.cumsum(cnt) - cnt
     loc = np.empty(len(owner), np.int64)
     loc[cells] = np.arange(len(owner)) - np.repeat(start, cnt)
-    rank = np.empty(len(owner), np.int64)
     for i in range(P):
         a, b = loc[fo[fstart[i]:fstart[i + 1]]], loc[fn[fstart[i]:fstart[i + 1]]]
         A = csr_matrix((np.ones(2 * len(a), np.int8), (np.r_[a, b], np.r_[b, a])), shape=(cnt[i], cnt[i]))
@@ -2029,16 +2102,21 @@ def box_rank(owner, mesh, P, per_piece=False):
     per_piece=True (--order boxu, unquartered, for --tabrun run-copy) each piece picks its own fastest axis.
     The cells on no lattice (refinement interfaces, the snapped layer) follow in rcm_rank's order."""
     from .lattice import box_order, pieces, rows8
+    from .. import _native
     nI = mesh.nInternalFaces
     fo, fn = mesh_faces(mesh)
     bc = [p.faceCells for p in mesh.patches]
+    tie = rcm_rank(owner, (fo, fn), P)
+    nat = _native.box_rank(owner, fo, fn, bc, mesh.Sf[:nI], [p.Sf for p in mesh.patches], P, per_piece, tie)
+    if nat is not None:
+        return nat
     row = np.concatenate([fo, fn] + bc).astype(np.int64)
     oth = np.concatenate([fn, fo] + [np.full(len(b), -1) for b in bc]).astype(np.int64)
     out = np.concatenate([mesh.Sf[:nI], -mesh.Sf[:nI]] + [p.Sf for p in mesh.patches])
     ax = np.argmax(np.abs(out), axis=1)
     dc = 2 * ax + (out[np.arange(len(ax)), ax] > 0)
     del out
-    fc, tie = np.bincount(row, minlength=len(owner)), rcm_rank(owner, (fo, fn), P)
+    fc = np.bincount(row, minlength=len(owner))
     by = np.argsort(owner[row], kind="stable")
     row, oth, dc = row[by], oth[by], dc[by]
     estart = np.searchsorted(owner[row], np.arange(P + 1))
@@ -2047,17 +2125,36 @@ def box_rank(owner, mesh, P, per_piece=False):
     start = np.cumsum(cnt) - cnt
     loc = np.empty(len(owner), np.int64)
     loc[cells] = np.arange(len(owner)) - np.repeat(start, cnt)
-    rank, lat, rows = np.empty(len(owner), np.int64), [], np.zeros(3, np.int64)
-    for i in range(P):
+    rank = np.empty(len(owner), np.int64)
+
+    def _lat_one(i):
         e, c = slice(estart[i], estart[i + 1]), cells[start[i]:start[i] + cnt[i]]
         inside = (oth[e] >= 0) & (owner[oth[e]] == i)
         _, comp, xyz, size, _, _ = pieces(cnt[i], loc[row[e]], np.where(inside, loc[oth[e]], 0), inside, dc[e], fc[c])
-        lat.append((c, comp, xyz, size))
-        if not per_piece:
-            rows += rows8(comp, xyz, len(size)).sum(0)
+        r8 = None if per_piece else rows8(comp, xyz, len(size)).sum(0)
+        return (c, comp, xyz, size), r8
+
+    nw = min(_rcb_workers(), P)
+    if nw > 1 and P > 1 and len(owner) >= 16384:
+        res = list(_rcb_pool(nw).map(_lat_one, range(P)))
+    else:
+        res = [_lat_one(i) for i in range(P)]
+    lat = [x[0] for x in res]
+    rows = np.zeros(3, np.int64)
+    if not per_piece:
+        for _, r8 in res:
+            rows += r8
     fast = None if per_piece else "xyz"[int(rows.argmax())]
-    for c, comp, xyz, size in lat:
+
+    def _ord_one(item):
+        c, comp, xyz, size = item
         rank[c] = box_order(comp, xyz, size, tie[c], fast)
+
+    if nw > 1 and P > 1 and len(owner) >= 16384:
+        list(_rcb_pool(nw).map(_ord_one, lat))
+    else:
+        for item in lat:
+            _ord_one(item)
     return rank
 
 
@@ -2104,6 +2201,15 @@ def sliced_lanes(owner, counts, P, Q=0, banded=None, hkey=None):
     4-lane shift and the [0, n_k) sets do not change.
     banded = (L, rank), --order rcm/box/boxu: cells by slot class instead (L[count - 1], fewest first), then by rank.
     hkey (export_key): inside a class cells sort by hkey before their index."""
+    if Q == 0:
+        from .. import _native
+        if banded is not None:
+            kc = np.asarray(banded[0])[counts - 1]
+            nat = _native.sliced_lanes(owner, kc, P, hkey=hkey, tie=banded[1])
+        else:
+            nat = _native.sliced_lanes(owner, -np.asarray(counts, np.int64), P, hkey=hkey, tie=None)
+        if nat is not None:
+            return nat
     lane = np.zeros(len(owner), np.int64)
     if banded is not None:
         counts = np.asarray(banded[0])[counts - 1]
@@ -2388,6 +2494,23 @@ class Machine:
                 list(self.vsize0), list(self.vslots),
                 dict(self.hphys), dict(self.halo_plan), list(self.hoff), self.hwords, self.hwords_plan,
                 self.nhalo, set(self.live_entry), self.halo_peak, self.halo_peak_readers)
+
+    def keep(self):
+        """The whole machine as placed and encoded now, for back(): an --l1 auto search that tries one more slot and
+        drops it puts this back instead of placing and encoding the kept slot count again (a minute on motorbike Small).
+        Containers are copied one level deep because place() and encoding refill some of them in place."""
+        return {k: (v, (v.copy() if isinstance(v, (list, dict, set)) else None)) for k, v in self.__dict__.items()}
+
+    def back(self, kept):
+        self.__dict__.clear()
+        for k, (v, c) in kept.items():
+            if c is not None:
+                if isinstance(v, list):
+                    v[:] = c
+                else:
+                    v.clear()
+                    v.update(c)
+            self.__dict__[k] = v
 
     def _restore(self, snap):
         (mir, phys, self.ntiles, self.nvec, self.nsmall, nsp, ext,
@@ -3180,25 +3303,33 @@ class Machine:
         self.base = {}
         thresh = min_per_core * self.P
 
+        from .. import _native
+
         def _one(mid):
             t = self.maps.tab[mid]
             dsp, parts = self.maps.maps[mid]
             best, ncov, nloc_m = None, len(t["zc"]), 0
             if dsp.name == cells:
-                loc = t["kind"] == 0
-                for k, (ssp, _, _) in enumerate(parts):
-                    if ssp.name != cells:
-                        continue
-                    sel = loc & (t["part"] == k) if len(parts) > 1 else loc
-                    nloc_m += int(sel.sum())
-                    if not sel.any():
-                        continue
-                    d = t["idx"][sel] - t["lane"][sel]
-                    vals, cnt = np.unique(d[(d & 3) == 0], return_counts=True)
-                    if len(cnt):
-                        j = int(np.argmax(cnt))
-                        if int(cnt[j]) > ncov:
-                            best, ncov = (k, int(vals[j])), int(cnt[j])
+                pic = [ssp.name == cells for ssp, _, _ in parts]
+                if any(pic):
+                    nat = _native.split_gather_mode(t, pic, ncov)
+                    if nat is not None:
+                        best, ncov, nloc_m = nat
+                    else:
+                        loc = t["kind"] == 0
+                        for k, is_c in enumerate(pic):
+                            if not is_c:
+                                continue
+                            sel = loc & (t["part"] == k) if len(parts) > 1 else loc
+                            nloc_m += int(sel.sum())
+                            if not sel.any():
+                                continue
+                            d = t["idx"][sel] - t["lane"][sel]
+                            vals, cnt = np.unique(d[(d & 3) == 0], return_counts=True)
+                            if len(cnt):
+                                j = int(np.argmax(cnt))
+                                if int(cnt[j]) > ncov:
+                                    best, ncov = (k, int(vals[j])), int(cnt[j])
             if ncov < thresh:
                 return mid, None, None, nloc_m, 0
             # gsmin: the 24 values a core date from a 32-cycle scalar copy. With dense tables and three gather threads
@@ -5281,10 +5412,16 @@ class Machine:
         for r in sorted(self.narrow):
             self.narrow_slot[r], self.cpages = self.cpages, self.cpages + self.size(r)
         self.cpages = _dram_stride(self.cpages)
+        from .. import _native
         self.pre_h = {}
         for r in self.narrow:
-            self.pre_h[r] = bf16_bits(self.pre[r])   # uint16 bits, not an fp32 copy of every narrowed constant
-            assert not np.any((self.pre_h[r] & 0x7F80) == 0x7F80)   # finite
+            res = _native.bf16_bits_finite(self.pre[r])
+            if res is not None:
+                self.pre_h[r], nonfin = res
+                assert not nonfin   # finite
+            else:
+                self.pre_h[r] = bf16_bits(self.pre[r])   # uint16 bits, not an fp32 copy of every narrowed constant
+                assert not np.any((self.pre_h[r] & 0x7F80) == 0x7F80)   # finite
         cnt = Counter(k for r in set(why) & set(src.values()) for k in why[r])
         self._log(f"narrow: {len(self.narrow)} of {len(set(src.values()))} in-place constants bf16 in DRAM, excluded by "
                   + (", ".join(f"{k} {n}" for k, n in sorted(cnt.items())) or "nothing"))

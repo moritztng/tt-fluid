@@ -74,7 +74,7 @@ import shutil
 import subprocess
 import sys
 
-from ttfluid.lower import run_cache
+from ttfluid.lower import run_cache, start
 
 RUNNER = ["case", "100", "--case", "CASE", "--arch", "bh", "--mesh", "1,1", "--out", "a.jsonl", "--runs", "1", "--layout", "rcb",
           "--tabstream", "--noemu", "--write", "/tmp/out"]
@@ -92,6 +92,7 @@ def test_key_is_the_lowering_not_the_run(tmp_path):
     other_run = [x.replace("100", "300").replace("a.jsonl", "b.jsonl").replace("/tmp/out", "/tmp/o2") for x in RUNNER]
     assert run_cache.key(c, other_run) == k   # iterations, result file and write directory are the run's own
     assert run_cache.key(c, RUNNER + ["--cases", "3", "--overlap", "1", "--legs", "2"]) == k   # sweep and chain flags too
+    assert run_cache.key(c, RUNNER + ["--state-in", "pf.npz"]) == k   # a start state: the lowering never reads it
     assert run_cache.key(c, RUNNER + ["--pseg", "3"]) != k   # a lowering flag
     fvs = c / "system" / "fvSolution"
     fvs.write_text(fvs.read_text().replace("1e-06", "1e-07", 1))
@@ -112,7 +113,8 @@ def test_store_hit_and_prune(tmp_path):
     e.tmp.mkdir()
     (e.tmp / "digests.json").write_text("{}")
     (e.tmp / "x").write_bytes(b"0" * 4000)
-    assert e.store() and rc.entry(c, RUNNER).hit
+    assert e.store() and e.record(c, tmp_path / "mesh") == dict(values=start.split_digest(c)[1], state_ok=False)  # no real images
+    assert rc.entry(c, RUNNER).hit
     e2 = rc.entry(c, RUNNER + ["--pseg", "3"])
     e2.tmp.mkdir()
     (e2.tmp / "digests.json").write_text("{}")

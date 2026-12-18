@@ -329,15 +329,27 @@ class EllOps:
 
     @property
     def _wself(self):
-        return self._const_prop("_wself_arr", lambda: np.where(self._side_pos, self.e.wown, 1.0 - self.e.wown))
+        def _build():
+            from .. import _native
+            r = _native.ops_wself_wnbr(self._side_pos, self.e.wown, self.dtype, mode=0)
+            return r if r is not None else np.where(self._side_pos, self.e.wown, 1.0 - self.e.wown)
+        return self._const_prop("_wself_arr", _build)
 
     @property
     def _wnbr(self):
-        return self._const_prop("_wnbr_arr", lambda: np.where(self._side_pos, 1.0 - self.e.wown, self.e.wown))
+        def _build():
+            from .. import _native
+            r = _native.ops_wself_wnbr(self._side_pos, self.e.wown, self.dtype, mode=1)
+            return r if r is not None else np.where(self._side_pos, 1.0 - self.e.wown, self.e.wown)
+        return self._const_prop("_wnbr_arr", _build)
 
     @property
     def _neg_wself(self):
-        return self._const_prop("_neg_wself_arr", lambda: -self._wself)
+        def _build():
+            from .. import _native
+            r = _native.ops_wself_wnbr(self._side_pos, self.e.wown, self.dtype, mode=2)
+            return r if r is not None else -self._wself
+        return self._const_prop("_neg_wself_arr", _build)
 
     @property
     def _invV(self):
@@ -346,72 +358,126 @@ class EllOps:
     @property
     def _sf_nb(self):
         e = self.e
-        return self._const_prop("_sf_nb_arr", lambda: np.where(
-            e.internal[..., None],
-            np.asarray(e.Sf, dtype=np.float64) * np.where(self._side_pos, 1.0 - np.asarray(e.wown, dtype=np.float64), np.asarray(e.wown, dtype=np.float64))[..., None],
-            np.where(e.boundary[..., None], np.asarray(e.Sf, dtype=np.float64), 0.0),
-        ))
+        def _build():
+            from .. import _native
+            r = _native.ops_sf_nb(e.internal, e.boundary, self._side_pos, e.wown, e.Sf, self.dtype)
+            if r is not None:
+                return r
+            return np.where(
+                e.internal[..., None],
+                np.asarray(e.Sf, dtype=np.float64) * np.where(self._side_pos, 1.0 - np.asarray(e.wown, dtype=np.float64), np.asarray(e.wown, dtype=np.float64))[..., None],
+                np.where(e.boundary[..., None], np.asarray(e.Sf, dtype=np.float64), 0.0),
+            )
+        return self._const_prop("_sf_nb_arr", _build)
+
+    def _ensure_sf_sum(self):
+        v = self.__dict__.get("_sf_sum_arr")
+        if v is None:
+            e = self.e
+            from .. import _native
+            res = _native.ops_sf_sum(e.mask, e.Sf, self.dtype)
+            if res is not None:
+                v, max_abs = res
+            else:
+                s = np.sum(np.where(e.mask[..., None], np.asarray(e.Sf, dtype=np.float64), 0.0), axis=1)
+                max_abs = float(np.max(np.abs(s))) if s.size else 0.0
+                v = s.astype(self.dtype, copy=False)
+            v.flags.writeable = False
+            self.__dict__["_sf_sum_arr"] = v
+            self.__dict__["_sf_sum_max_abs"] = max_abs
+        return v
 
     @property
     def _sf_sum(self):
-        e = self.e
-        return self._const_prop("_sf_sum_arr", lambda: np.sum(np.where(e.mask[..., None], np.asarray(e.Sf, dtype=np.float64), 0.0), axis=1))
+        return self._ensure_sf_sum()
 
     @property
     def _closed(self):
         v = self.__dict__.get("_closed_flag")
         if v is None:
-            e = self.e
-            s = np.sum(np.where(e.mask[..., None], np.asarray(e.Sf, dtype=np.float64), 0.0), axis=1)
-            v = bool(np.max(np.abs(s)) <= 1e-5 * max(float(np.mean(e.magSf)), 1e-30))
+            self._ensure_sf_sum()
+            max_abs = self.__dict__["_sf_sum_max_abs"]
+            v = bool(max_abs <= 1e-5 * max(float(np.mean(self.e.magSf)), 1e-30))
             self.__dict__["_closed_flag"] = v
         return v
 
     @property
     def _dc_magSf_int(self):
         e = self.e
-        return self._const_prop("_dc_magSf_int_arr", lambda: np.where(e.internal, np.asarray(e.dc, dtype=np.float64) * np.asarray(e.magSf, dtype=np.float64), 0.0))
+        def _build():
+            from .. import _native
+            r = _native.ops_mask_scale(e.internal, e.dc, e.magSf, self.dtype)
+            return r if r is not None else np.where(e.internal, np.asarray(e.dc, dtype=np.float64) * np.asarray(e.magSf, dtype=np.float64), 0.0)
+        return self._const_prop("_dc_magSf_int_arr", _build)
 
     @property
     def _magSf_bnd(self):
         e = self.e
-        return self._const_prop("_magSf_bnd_arr", lambda: np.where(e.boundary, np.asarray(e.magSf, dtype=np.float64), 0.0))
+        def _build():
+            from .. import _native
+            r = _native.ops_mask_scale(e.boundary, e.magSf, None, self.dtype)
+            return r if r is not None else np.where(e.boundary, np.asarray(e.magSf, dtype=np.float64), 0.0)
+        return self._const_prop("_magSf_bnd_arr", _build)
 
     @property
     def _corr_self(self):
         e = self.e
-        return self._const_prop("_corr_self_arr", lambda: np.where(
-            e.internal[..., None],
-            np.where(self._side_pos, np.asarray(e.wown, dtype=np.float64), 1.0 - np.asarray(e.wown, dtype=np.float64))[..., None] * np.asarray(e.corr, dtype=np.float64),
-            0.0,
-        ))
+        def _build():
+            from .. import _native
+            r = _native.ops_corr_weighted(e.internal, self._side_pos, e.wown, None, e.corr, self.dtype, use_nb=False, scale_m=False)
+            if r is not None:
+                return r
+            return np.where(
+                e.internal[..., None],
+                np.where(self._side_pos, np.asarray(e.wown, dtype=np.float64), 1.0 - np.asarray(e.wown, dtype=np.float64))[..., None] * np.asarray(e.corr, dtype=np.float64),
+                0.0,
+            )
+        return self._const_prop("_corr_self_arr", _build)
 
     @property
     def _corr_nb(self):
         e = self.e
-        return self._const_prop("_corr_nb_arr", lambda: np.where(
-            e.internal[..., None],
-            np.where(self._side_pos, 1.0 - np.asarray(e.wown, dtype=np.float64), np.asarray(e.wown, dtype=np.float64))[..., None] * np.asarray(e.corr, dtype=np.float64),
-            0.0,
-        ))
+        def _build():
+            from .. import _native
+            r = _native.ops_corr_weighted(e.internal, self._side_pos, e.wown, None, e.corr, self.dtype, use_nb=True, scale_m=False)
+            if r is not None:
+                return r
+            return np.where(
+                e.internal[..., None],
+                np.where(self._side_pos, 1.0 - np.asarray(e.wown, dtype=np.float64), np.asarray(e.wown, dtype=np.float64))[..., None] * np.asarray(e.corr, dtype=np.float64),
+                0.0,
+            )
+        return self._const_prop("_corr_nb_arr", _build)
 
     @property
     def _corr_self_m(self):
         e = self.e
-        return self._const_prop("_corr_self_m_arr", lambda: np.where(
-            e.internal[..., None],
-            (np.asarray(e.magSf, dtype=np.float64) * np.where(self._side_pos, np.asarray(e.wown, dtype=np.float64), 1.0 - np.asarray(e.wown, dtype=np.float64)))[..., None] * np.asarray(e.corr, dtype=np.float64),
-            0.0,
-        ))
+        def _build():
+            from .. import _native
+            r = _native.ops_corr_weighted(e.internal, self._side_pos, e.wown, e.magSf, e.corr, self.dtype, use_nb=False, scale_m=True)
+            if r is not None:
+                return r
+            return np.where(
+                e.internal[..., None],
+                (np.asarray(e.magSf, dtype=np.float64) * np.where(self._side_pos, np.asarray(e.wown, dtype=np.float64), 1.0 - np.asarray(e.wown, dtype=np.float64)))[..., None] * np.asarray(e.corr, dtype=np.float64),
+                0.0,
+            )
+        return self._const_prop("_corr_self_m_arr", _build)
 
     @property
     def _corr_nb_m(self):
         e = self.e
-        return self._const_prop("_corr_nb_m_arr", lambda: np.where(
-            e.internal[..., None],
-            (np.asarray(e.magSf, dtype=np.float64) * np.where(self._side_pos, 1.0 - np.asarray(e.wown, dtype=np.float64), np.asarray(e.wown, dtype=np.float64)))[..., None] * np.asarray(e.corr, dtype=np.float64),
-            0.0,
-        ))
+        def _build():
+            from .. import _native
+            r = _native.ops_corr_weighted(e.internal, self._side_pos, e.wown, e.magSf, e.corr, self.dtype, use_nb=True, scale_m=True)
+            if r is not None:
+                return r
+            return np.where(
+                e.internal[..., None],
+                (np.asarray(e.magSf, dtype=np.float64) * np.where(self._side_pos, 1.0 - np.asarray(e.wown, dtype=np.float64), np.asarray(e.wown, dtype=np.float64)))[..., None] * np.asarray(e.corr, dtype=np.float64),
+                0.0,
+            )
+        return self._const_prop("_corr_nb_m_arr", _build)
 
     @property
     def _orth(self):
@@ -612,6 +678,7 @@ class EllOps:
         if not hasattr(self, "_fdw"):
             w = np.where(e.boundary, 1.0, np.where(self._side_pos, 1.0 - e.wown, e.wown)) * np.where(e.mask, e.magSf, 0)
             self._fdw = (w / self.rowsum(np.where(e.mask, e.magSf, 0))[:, None]).astype(self.dtype)
+            self._fdw.flags.writeable = False
         xo = self.nb(x)
         xs = np.broadcast_to(x[:, None], xo.shape) if not hasattr(x, "space") else x[:, None]
         bv = self.bslots(self.cells_on(x) if xb is None else xb, x)
@@ -678,6 +745,11 @@ class EllOps:
         """Fused host interp + dot(Sf, .) in parallel chunks, avoiding the (N, S, 3) intermediate."""
         e = self.e
         g = self.ghosts(self.cells_on(v) if vb is None else vb, v)
+        if e.cyclic is None and v.ndim == 2 and v.shape[1] == 3 and v.dtype == self.dtype:
+            from .. import _native
+            nat = _native.ell_flux_host(self, v, g)
+            if nat is not None:
+                return nat
         n_rows = e.nCells
         dt = np.result_type(e.Sf, v)
         out = np.empty((n_rows, e.S), dt)
@@ -954,14 +1026,19 @@ class EllOps:
         else:
             x = np.asarray(x, self.dtype)
             gh = self._host_ghosts(x, xb)
-            g = np.empty((e.nCells, 3) + x.shape[1:], self.dtype)
-            for r in self._rows():
-                xf = self._interp_host(x, xb, r, gh)
-                if x.ndim == 1:
-                    g[r] = self.rowsum(e.Sf[r] * xf[..., None]) / e.V[r, None]
-                else:
-                    g[r] = self.rowsum(e.Sf[r][..., :, None] * xf[..., None, :]) / e.V[r, None, None]
-            del xf
+            g = None
+            if e.cyclic is None and (x.ndim == 1 or (x.ndim == 2 and x.shape[1] == 3)):
+                from .. import _native
+                g = _native.ell_grad_host(self, x, gh)
+            if g is None:
+                g = np.empty((e.nCells, 3) + x.shape[1:], self.dtype)
+                for r in self._rows():
+                    xf = self._interp_host(x, xb, r, gh)
+                    if x.ndim == 1:
+                        g[r] = self.rowsum(e.Sf[r] * xf[..., None]) / e.V[r, None]
+                    else:
+                        g[r] = self.rowsum(e.Sf[r][..., :, None] * xf[..., None, :]) / e.V[r, None, None]
+                del xf
         k = self.grad_limit.get(getattr(field, "name", None)) if limited is None else limited
         if k:
             g = self._cell_limited(field, g, float(k))
@@ -992,9 +1069,23 @@ class EllOps:
         if hasattr(x, "space") or hasattr(g, "space"):
             return self._cell_limited_traced(x, g, bvd, k, comps=getattr(field, "_active_comps", None))
         gh = self.ghosts(bvd, x)
+        if self.e.cyclic is None and (x.ndim == 1 or (x.ndim == 2 and x.shape[1] == 3)):
+            from .. import _native
+            nat = _native.ell_cell_limited(self, np.asarray(x, self.dtype), np.asarray(g, self.dtype), gh, k)
+            if nat is not None:
+                return nat
         out = np.empty(g.shape, g.dtype)
-        for r in self._rows():
+        rows = self._rows()
+        pool = _ops_pool() if len(rows) > 1 else None
+
+        def block(r):   # rows are independent: a block on a thread computes exactly what it computes in the loop
             out[r] = self._cell_limited_rows(x, g, self._bslots_rows(gh, r), r, k)
+        if pool is None:
+            for r in rows:
+                block(r)
+        else:
+            for f in [pool.submit(block, r) for r in rows]:
+                f.result()
         return out
 
     def _cell_limited_traced(self, x, g, bvd, k, comps=None):
