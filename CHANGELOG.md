@@ -117,8 +117,8 @@ All notable changes to this project are documented here. The format follows
   OpenFOAM v2412 to 1e-12 in every field in fp64 (docs/accuracy.md section 6). Still refused with interFoam: other
   turbulence models, `nAlphaSpreadIter` and `nAlphaSweepIter` above 0, moving meshes.
 - HPC_motorbike Small measured on a QuietBox 2 with the current program: one case on one board in 334.9 s (mean of
-  two runs, AICLK 1343 MHz or more), $0.0590 per case with the whole box charged, 1.58x cheaper than the packed
-  H100 server. Both drag histories are byte-equal to the Galaxy's from the same starts. The second board was idle
+  two runs, AICLK 1343 MHz or more), without the final write; the matched run with the write is in
+  `docs/performance.md`. Both drag histories are byte-equal to the Galaxy's from the same starts. The second board was idle
   (one chip held at 800 MHz), so both boards at once are not measured. Raw files `qb2a_*` in
   `results/tenstorrent/quietbox2-p300x4/`; `bench/per_dollar.py` prices the row.
 - buoyantSimpleFoam runs on the device. The tutorial buoyantCavity (78,750 cells) run to 10000 iterations on one
@@ -140,17 +140,15 @@ All notable changes to this project are documented here. The format follows
   (7.6 s).
 
 ### Changed
-- README per-$ rows for `damBreak` 1M (`interFoam`) and `aerofoilNACA0012` 1M (`rhoSimpleFoam`) now quote one chip per
-  case on the `ttfluid run` user path (AICLK 1343 to 1350 MHz, n=3): `damBreak` 3.88x warm / 1.87x cold per $ vs H100
-  `brae` k=12 (15.20 s process wall for 600 steps), NACA 1.59x warm / 0.57x cold process, 3.45x device (12.18 s for
-  100 iterations). The earlier 1.53x and 0.96x were 32-chip Galaxy packs.
+- `damBreak` 1M (`interFoam`) and `aerofoilNACA0012` 1M (`rhoSimpleFoam`) timed on one chip per case on the
+  `ttfluid run` user path (AICLK 1343 to 1350 MHz, n=3): `damBreak` 15.20 s process wall for 600 steps, NACA 12.18 s
+  device time for 100 iterations.
 - HPC `pimpleFoam/LES/conicalDiffuser/3M` on one Blackhole chip now runs through the default `ttfluid run` profile:
   `--usolve auto` picks BiCGStab for the momentum solve on wall-resolved 3D PISO/PIMPLE meshes (Jacobi everywhere
   else, so other cases keep their programs), and `part=chip` AMG gets the chip-wide cycle with `--hoist` and
   `--tabdense` off. 100 steps take 3.064 s/step at AICLK 1343 to 1350 MHz, 11.4 % faster than the commit behind the
   earlier one-chip number on the same card (interleaved A/B), with dp 0.98 %, U L2 0.021 %, p L2 1.07 % against
-  OpenFOAM v2412 fp64 (pass). Restated per dollar against H100 SXM SPUMA v2512 DP: 2.54x mixed, 2.65x both rated
-  (was 2.25x / 2.35x).
+  OpenFOAM v2412 fp64 (pass).
 - icoFoam, pisoFoam and pimpleFoam keep the 1M pressure cycle above 2M cells. HPC cavity3D 8M on one Blackhole
   chip needs 10 PCG iterations a solve instead of 34 and 24.7 % less device time (7.79 s to 5.87 s for 15 steps),
   inside the OpenFOAM fp64 bar. The cavity3D per-dollar ratios against H100 SPUMA are restated from one chip.
@@ -400,8 +398,8 @@ All notable changes to this project are documented here. The format follows
   v2412 to 1e-9 over single iterations; converged pitzDaily on a Blackhole chip against OpenFOAM is in
   `docs/accuracy.md` section 2b.
 - A measured whole-Galaxy cost row: 16 HPC_motorbike Small cases at once on the 32 chips of a Blackhole Galaxy in
-  333.9 s (mean of three batches, 333.3 to 334.8 s), $0.0466 per case, 1.99x cheaper than an H100 server with eight
-  cases per GPU ($0.0930). Raw logs, clocks, power and eight graded histories (Cd -4.2 +- 4.7 counts against the 12.5
+  333.9 s (mean of three batches, 333.3 to 334.8 s), without the final write; matched results are in
+  `docs/performance.md`. Raw logs, clocks, power and eight graded histories (Cd -4.2 +- 4.7 counts against the 12.5
   bar) are in `results/tenstorrent/galaxy-blackhole/` (`glx7c*`, `lock3*`, `lock5*`); `bench/per_dollar.py` prices it.
 - `run_mesh --amg-global`: the coarse levels of the multigrid are coupled across all chips of a case instead of
   staying inside each chip. Their halos cross the chip gateways, and the pressure solve stops needing more iterations as the chip
