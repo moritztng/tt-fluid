@@ -229,7 +229,7 @@ class Encoded:
 
     def __init__(self, m, page=False, pdev=None, tab_stream=False, look=False, cores=None, tab_sort=False, phase=None,
                  gtile=False, tab_dense=0, tab_break=0, arena=True, kfold_broken=0, evict=None, workers=1, tab_pin=0,
-                 probe=False):
+                 probe=False, defer_stream=False):
         """page: the compute stream is paged from DRAM through a ring NCRISC fills (vm_ncrisc N_CODE): every basic
         block starts on a PW-word page, the padding is C_JMP (in paged mode JMP and BRT end a block and compute moves
         on to the next delivered page), and NCRISC pushes the pages of a MIR instruction before any of its own ops
@@ -455,21 +455,24 @@ class Encoded:
                     if need_kf:
                         n_kf = m.cpages + m.T
                         kf_local = np.zeros((len(sub_cores), m.kfold_tiles * LANES), np.uint32)
-
-                        def _kf_core(r):
-                            c_u32 = C_k[r, :m.cpages].view(np.uint32)
-                            pal, code = kfold_table(c_u32, n_kf)
-                            if self.kfold_broken and int(sub_cores[r]) == 0:
-                                self._kfold_break(c_u32, pal, code)
-                            w = kfold_words(pal, code)
-                            kf_local[r, :len(w)] = w
-
-                        if self.workers > 1 and len(sub_cores) > 1 and not self.kfold_broken:
-                            with ThreadPoolExecutor(min(self.workers, len(sub_cores))) as ex:
-                                list(ex.map(_kf_core, range(len(sub_cores))))
+                        from .. import _native
+                        if not self.kfold_broken and _native.kfold_batch(C_k, m.cpages, n_kf, kf_local):
+                            pass
                         else:
-                            for r in range(len(sub_cores)):
-                                _kf_core(r)
+                            def _kf_core(r):
+                                c_u32 = C_k[r, :m.cpages].view(np.uint32)
+                                pal, code = kfold_table(c_u32, n_kf)
+                                if self.kfold_broken and int(sub_cores[r]) == 0:
+                                    self._kfold_break(c_u32, pal, code)
+                                w = kfold_words(pal, code)
+                                kf_local[r, :len(w)] = w
+
+                            if self.workers > 1 and len(sub_cores) > 1 and not self.kfold_broken:
+                                with ThreadPoolExecutor(min(self.workers, len(sub_cores))) as ex:
+                                    list(ex.map(_kf_core, range(len(sub_cores))))
+                            else:
+                                for r in range(len(sub_cores)):
+                                    _kf_core(r)
                         if m.cpages > 0:
                             n_cw = (m.cpages + 15) >> 4
                             or_w = np.bitwise_or.reduce(kf_local[:, 4:4 + n_cw], axis=0)
@@ -493,9 +496,15 @@ class Encoded:
                 else:
                     slices = [slice(k0, min(k0 + P, n_cores)) for k0 in range(0, n_cores, P)]
                     _chip_bytes = n_cores * (m.ntiles + max(m.hpages, 1) + max(m.cpages, 1)) * LANES * 4
+                    _reuse_cap = 1536 << 20
+                    try:
+                        from ..lower.cache import mem_available_gb
+                        _reuse_cap = max(_reuse_cap, int(mem_available_gb() * 0.45 * (1 << 30)))
+                    except Exception:
+                        pass
                     _can_reuse = (type(self) is Encoded and evict is None
                                   and len(slices) <= max(self.workers, 1)
-                                  and _chip_bytes <= (1536 << 20))
+                                  and _chip_bytes <= _reuse_cap)
                     if _can_reuse:
                         _reuse_store = {}
                         m._enc_arena_once = ((id(m.phys), m.ntiles, m.hpages, m.cpages), _reuse_store)
@@ -513,7 +522,8 @@ class Encoded:
                         finally:
                             del A_k, H_k, C_k
 
-                    if self.workers > 1 and len(slices) > 1:
+                    from .. import _native as _nat_cw
+                    if self.workers > 1 and len(slices) > 1 and _nat_cw.get_lib() is None:
                         with ThreadPoolExecutor(min(self.workers, len(slices))) as ex:
                             chunk_res = list(ex.map(_chip_work, slices))
                     else:
@@ -1212,9 +1222,10 @@ class Encoded:
             from . import tabstream as _ts
             self.tab_cursor, self.tab_halo_cursor = self.tab, self.tab_halo
             dense_spec = [(o, sh, tab_dense, dense_ftm.get((o, sh), 0), zw) for o, sh, zw in twin]
-            if probe and not tab_pin and _ts.RUNSTATS is None:
+            self._tab_stream_args = (tab_sort, dense_spec, tab_break)
+            if (probe or defer_stream) and not tab_pin and _ts.RUNSTATS is None:
                 l1_w = self._stream_tables_l1_words(dense=dense_spec)
-                self.tab_stream = {"l1_words": l1_w, "dense": list(dense_spec), "probe": True}
+                self.tab_stream = {"l1_words": l1_w, "dense": list(dense_spec), "probe": bool(probe), "deferred": bool(defer_stream and not probe)}
                 self.tab = np.empty((0, l1_w), np.uint32)
                 self.tab_blob = None
                 self.tab_halo = None
@@ -1230,6 +1241,20 @@ class Encoded:
                 self.tab_halo = np.array(S["halo_off"], np.uint32)
         else:
             self.tab_stream = None
+
+    def finalize_stream(self, pin_words=0):
+        if self.tab_stream is None:
+            return
+        if not self.tab_stream.get("deferred") and pin_words == 0:
+            return
+        tab_sort, dense_spec, tab_break = self._tab_stream_args
+        self.tab = self.tab_cursor
+        self.tab_halo = self.tab_halo_cursor
+        S = self._stream_tables(sort=tab_sort, dense=dense_spec, brk=tab_break, pin_words=pin_words)
+        self.tab_stream = S
+        self.tab = _pad(S["l1"])
+        self.tab_blob = _pad(S["blob"])
+        self.tab_halo = np.array(S["halo_off"], np.uint32)
 
     def _stream_tables_l1_words(self, dense=()):
         """Exact max per-core L1 word count of _stream_tables(pin_words=0) without sorting or packing blobs."""
@@ -1354,6 +1379,34 @@ class Encoded:
             tab_len_all = self.tab_len
             cores_all = self.cores
             dense_meta = [(de[0], de[1], de[2], de[3] if len(de) > 3 else 0, de[4] if len(de) > 4 else T) for de in dense]
+
+            nat_stream = None
+            if not brk:
+                from .. import _native
+                if _native.get_lib() is not None:
+                    if dense_meta:
+                        d_dsp_cnt = np.empty((len(dense_meta), P), np.int64)
+                        d_ssp_cnt = np.empty((len(dense_meta), P), np.int64)
+                        for dj, (orig_, _, _, _, _) in enumerate(dense_meta):
+                            d_dsp_cnt[dj] = _sp_cnt[_map_dsp[orig_]][cores_all]
+                            d_ssp_cnt[dj] = _sp_cnt[_map_ssp[orig_]][cores_all]
+                    else:
+                        d_dsp_cnt = d_ssp_cnt = None
+                    nat_stream = _native.encode_stream_tables(
+                        tab_all, tab_halo_all, halo_dir_all, tab_len_all, nparts, nm, dense_meta,
+                        d_dsp_cnt, d_ssp_cnt, T, nplans, NH, TSB_BYTES, sort, wide,
+                    )
+            if nat_stream is not None:
+                l1, blob, halo_off, (staging, staging_bytes, loc_sum, loc_cnt, ndense) = nat_stream
+                base_S = dict(
+                    sort=sort, dense=dense, ndense=ndense, loc=(loc_sum, loc_cnt),
+                    l1=l1, blob=blob, halo_off=halo_off,
+                    staging_words=staging, staging_bytes=staging_bytes, nparts=nparts,
+                    l1_words=max(len(x) for x in l1), blob_words=max(len(x) for x in blob),
+                    today_words=self.tab.shape[1],
+                )
+                if _skey is not None:
+                    m._enc_tabstream_cache = (_skey, base_S)
 
             def _half_u32(arr):
                 a = np.asarray(arr, np.uint32)
@@ -1695,27 +1748,28 @@ class Encoded:
                 B_arr = np.concatenate(B_chunks) if B_chunks else np.zeros(0, np.uint32)
                 return L_arr, B_arr, h_off, stg, stg_b, loc_sum, loc_cnt, nd_i
 
-            if self.workers > 1 and P > 1:
-                res = list(_enc_pool(min(self.workers, P)).map(_core, range(P)))
-            else:
-                res = [_core(i) for i in range(P)]
-            l1 = [r[0] for r in res]
-            blob = [r[1] for r in res]
-            halo_off = [r[2] for r in res]
-            staging = max((r[3] for r in res), default=0)
-            staging_bytes = max((r[4] for r in res), default=0)
-            loc_sum = sum(r[5] for r in res)
-            loc_cnt = sum(r[6] for r in res)
-            ndense = sum(r[7] for r in res)
-            base_S = dict(
-                sort=sort, dense=dense, ndense=ndense, loc=(loc_sum, loc_cnt),
-                l1=l1, blob=blob, halo_off=halo_off,
-                staging_words=staging, staging_bytes=staging_bytes, nparts=nparts,
-                l1_words=max(len(x) for x in l1), blob_words=max(len(x) for x in blob),
-                today_words=self.tab.shape[1],
-            )
-            if _skey is not None:
-                m._enc_tabstream_cache = (_skey, base_S)
+            if nat_stream is None:
+                if self.workers > 1 and P > 1:
+                    res = list(_enc_pool(min(self.workers, P)).map(_core, range(P)))
+                else:
+                    res = [_core(i) for i in range(P)]
+                l1 = [r[0] for r in res]
+                blob = [r[1] for r in res]
+                halo_off = [r[2] for r in res]
+                staging = max((r[3] for r in res), default=0)
+                staging_bytes = max((r[4] for r in res), default=0)
+                loc_sum = sum(r[5] for r in res)
+                loc_cnt = sum(r[6] for r in res)
+                ndense = sum(r[7] for r in res)
+                base_S = dict(
+                    sort=sort, dense=dense, ndense=ndense, loc=(loc_sum, loc_cnt),
+                    l1=l1, blob=blob, halo_off=halo_off,
+                    staging_words=staging, staging_bytes=staging_bytes, nparts=nparts,
+                    l1_words=max(len(x) for x in l1), blob_words=max(len(x) for x in blob),
+                    today_words=self.tab.shape[1],
+                )
+                if _skey is not None:
+                    m._enc_tabstream_cache = (_skey, base_S)
 
         if pin_words <= 0:
             return base_S
@@ -1798,6 +1852,74 @@ class Encoded:
         XS = 22 if WIDE else 16   # full-lane words; tabstream keeps their low 32 bits (WIDE: the lane within its tile)
         dt = np.int64 if WIDE else np.uint32
         empty_1p = np.zeros(3, dt)
+
+        from .. import _native
+        if not hrun and _native.get_lib() is not None:
+            _mb_key = (cores.tobytes(), XS, bool(WIDE), nm)
+            _mb_hit = getattr(m, "_enc_map_bufs_cache", None)
+            if _mb_hit is not None and _mb_hit[0] == _mb_key:
+                map_bufs, map_offs = _mb_hit[1], _mb_hit[2]
+            else:
+                map_bufs, map_offs = [], []
+                for mid in range(nm):
+                    buf_m, off_m = _native.encode_tables_map(maps.tab[mid], cores, XS, WIDE)
+                    map_bufs.append(buf_m)
+                    map_offs.append(off_m)
+                m._enc_map_bufs_cache = (_mb_key, map_bufs, map_offs)
+            nq = len(maps.plans)
+            cores_list = cores.tolist()
+            hw_arrs = []
+            self.halo_off = []
+            self.halo_dir = []
+            self.tab_len = []
+            for r in range(P):
+                i = cores_list[r]
+                pos = 1 + nm + sum(int(map_offs[mid][r + 1] - map_offs[mid][r]) for mid in range(nm))
+                hw = []
+                hdir_r = 0
+                if nq > 1:
+                    hw += [0] * (NH - 1 + nq)
+                    hdir_r = 1
+                h_loc = len(hw)
+                hoff_r = pos + h_loc
+                for q, pl in enumerate(maps.plans):
+                    if q:
+                        hw[h_loc - NH - q] = len(hw) - h_loc
+                    recv = sorted(pl["receivers"].get(i, []))
+                    hw.append(len(recv))
+                    for x in recv:
+                        lanes = pl["send"][(i, x)]
+                        hw += [x, pl["recv_off"][(i, x)], len(lanes)] + runs(np.asarray(lanes))
+                    snd = sorted(pl["senders"].get(i, []))
+                    hw.append(len(snd))
+                    hw += snd
+                if nq > 1:
+                    assert nq < 256 and m.hwords < 1 << 24
+                    for s in range(NH):
+                        hw[h_loc - 1 - s] = m.halo_plan.get(s, 0) | (m.hoff[s] if s < m.nhalo else 0) << 8
+                hw_arr = np.asarray(hw, dt)
+                hw_arrs.append(hw_arr)
+                self.halo_off.append(hoff_r)
+                self.halo_dir.append(hdir_r)
+                self.tab_len.append(pos + len(hw_arr))
+            for mt in maps.tab:
+                if WIDE:
+                    assert len(mt["idx"]) == 0 or mt["idx"].max() < 1 << 22
+                else:
+                    assert len(mt["lane"]) == 0 or max(mt["lane"].max(), mt["idx"].max()) < 1 << 16
+            L = max(self.tab_len) if self.tab_len else 0
+            self.tab = _native.encode_tables_assemble(P, nm, L, map_bufs, map_offs, hw_arrs, WIDE)
+            self.tab_halo = np.array(self.halo_off, np.uint32)
+            if len(maps.plans) > 1 and P > 0:
+                for s in range(m.nhalo):
+                    q = m.halo_plan.get(s, 0)
+                    assert m.hoff[s] + maps.hmax_q[q] <= m.hwords, (
+                        f"halo slot {s} (plan {q}) [{m.hoff[s]}..{m.hoff[s] + maps.hmax_q[q]}) exceeds hwords={m.hwords}"
+                    )
+                    assert int(self.tab[0][int(self.tab_halo[0]) - 1 - s]) == (q | (m.hoff[s] << 8))
+            if _tkey is not None:
+                m._enc_tables_cache = (_tkey, self.tab, self.tab_halo, self.halo_off, self.halo_dir, self.tab_len, list(self.hrun_stat))
+            return
 
         def _build_map(mid):
             t = maps.tab[mid]
@@ -2097,11 +2219,22 @@ class Encoded:
             n = m.size(r)
             tasks.append((1, C[:, o:o + n], m.space[r], m.pre_h[r], n))
 
+        from .. import _native
+        has_native = _native.get_lib() is not None
+
         def _run_task(item):
             kind, dst, sp, vals, n = item
             if kind == 0:
+                if has_native:
+                    idx, oc, ln, _ = _sp(sp)
+                    if _native.chip_arena_scatter_f32(dst, idx, oc, ln, vals, n):
+                        return
                 _write_into(dst, sp, vals, n)
             else:
+                if has_native:
+                    idx, oc, ln, _ = _sp(sp)
+                    if _native.chip_arena_scatter_bf16(dst, idx, oc, ln, vals, n):
+                        return
                 tmp = np.zeros((nP, n, LANES), np.float32)
                 _write_into(tmp, sp, widen_bf16(vals), n)
                 packed = np.ascontiguousarray((tmp.view(np.uint32) >> 16).astype(np.uint16)).view(np.uint32)
@@ -2110,7 +2243,11 @@ class Encoded:
                 if nz.any():
                     dst_u[nz] = packed[nz]
 
-        if self.workers > 1 and evict is None and len(tasks) >= 4:
+        if has_native:
+            for item in tasks:
+                _run_task(item)
+                _tick()
+        elif self.workers > 1 and evict is None and len(tasks) >= 4:
             # Precompute space index maps once before fanning out disjoint register slices across threads.
             for _, _, sp, _, _ in tasks:
                 _sp(sp)

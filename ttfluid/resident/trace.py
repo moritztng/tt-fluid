@@ -116,12 +116,13 @@ class Tracer:
         return self._imm[key]
 
     def _const_prehashed(self, v, space, crc):
+        from .. import _native
         raw = v.view(np.uint8)
         key = (space.name, crc)
         bucket = self._const_crc.get(key)
         if bucket is not None:
             for r, existing in bucket:
-                if np.array_equal(raw, existing.view(np.uint8)):
+                if _native.array_bytes_equal(raw, existing.view(np.uint8)):
                     return r
         if v.base is not None:
             v = v.copy()
@@ -134,11 +135,22 @@ class Tracer:
         return r
 
     def const(self, values, space):
-        v = np.ascontiguousarray(values, self.dtype).ravel()
+        from .. import _native
+        v = np.ascontiguousarray(values, self.dtype)
+        if v.ndim != 1:
+            v = v.reshape(-1)
         assert v.size == space.n, (v.size, space)
+        if v.dtype == np.float32 and v.size >= 65536:
+            res = _native.trace_const_scan(v)
+            if res is not None:
+                uni, h = res
+                if uni:
+                    return self.imm(v[0])
+                return self._const_prehashed(v, space, h)
         if v.size and not np.signbit(v[0]) and (v.size == 1 or (v[0] == v[1] and v[0] == v[-1] and bool(np.all(v == v[0])))):
             return self.imm(v[0])
-        return self._const_prehashed(v, space, zlib.crc32(v.view(np.uint8)))
+        h = _native.hash128(v)
+        return self._const_prehashed(v, space, h if h is not None else zlib.crc32(v.view(np.uint8)))
 
     def ew(self, op, *args):
         sp = [self.space[a] for a in args]
@@ -281,9 +293,11 @@ class T:
                     hit = lcache.get(lkey)
                     if hit is not None:
                         return sp, hit[0]
-                    # Also match same-buffer reshaped views (e.g. (N, 6, 1) vs (N, 6))
-                    if x.ndim >= 2 and x.shape[-1] == 1:
-                        alt_key = (x.__array_interface__["data"][0], x.shape[:-1], x.strides[:-1], x.dtype, sp.name)
+                    # Also match same-buffer reshaped views with trailing size-1 axes (e.g. (N, 6, 1) or (N, 6, 1, 1) vs (N, 6))
+                    sh, st = x.shape, x.strides
+                    while len(sh) >= 2 and sh[-1] == 1:
+                        sh, st = sh[:-1], st[:-1]
+                        alt_key = (x.__array_interface__["data"][0], sh, st, x.dtype, sp.name)
                         hit = lcache.get(alt_key)
                         if hit is not None:
                             c_r = hit[0].reshape(x.shape[1:])
@@ -302,21 +316,36 @@ class T:
                             lcache[lkey] = (c, x.base if x.base is not None else x)
                         return sp, c
                 # one transposing pass, then a contiguous column per constant (const() copies only on a miss)
-                if x.ndim == 2 and x.shape[1] == 1:
-                    c[0] = tr.const(x[:, 0], sp)
-                elif x.ndim == 1:
-                    c[()] = tr.const(x, sp)
+                sq = tuple(slice(None) if (ax == 0 or d != 1) else 0 for ax, d in enumerate(x.shape))
+                xs = x[sq] if any(d == 1 for d in x.shape[1:]) else x
+                if xs.ndim == 1:
+                    c.ravel()[0] = tr.const(xs, sp)
                 else:
-                    n0 = x.shape[0]
-                    tail = x.shape[1:]
+                    n0 = xs.shape[0]
+                    tail = xs.shape[1:]
                     m = int(np.prod(tail))
-                    if x.ndim == 2:
-                        x2 = x
-                    elif x.flags.c_contiguous:
-                        x2 = x.reshape(n0, m)
+                    if xs.ndim == 2:
+                        x2 = xs
+                    elif xs.flags.c_contiguous:
+                        x2 = xs.reshape(n0, m)
                     else:
-                        x2 = np.moveaxis(x, 0, -1).reshape(m, n0).T
-                    # Fast uniform check on 2D+ arrays (e.g. all-True ell.mask or (N, 6, 1)) avoids transposing uniform columns
+                        x2 = np.moveaxis(xs, 0, -1).reshape(m, n0).T
+                    from .. import _native
+                    if (type(tr) is Tracer and tr.dtype == np.float32 and n0 * m >= 4096
+                            and x2.ndim == 2 and x2.dtype in (np.float32, np.float64, np.bool_)):
+                        res = _native.trace_extract_cols(x2)
+                        if res is not None:
+                            cols, is_uni, uni_val, hashes = res
+                            c_flat = c.ravel()
+                            for k in range(m):
+                                if is_uni[k]:
+                                    c_flat[k] = tr.imm(uni_val[k])
+                                else:
+                                    c_flat[k] = tr._const_prehashed(cols[k], sp, hashes[k].tobytes())
+                            if lkey is not None:
+                                lcache[lkey] = (c, x.base if x.base is not None else x)
+                            return sp, c
+                    # Fast uniform check on 2D+ arrays (non-native fallback)
                     if n0 >= 4096 and bool((x2[0] == x2[1]).all()) and bool((x2[0] == x2[-1]).all()) and bool((x2 == x2[0]).all()):
                         v0 = x2[0].astype(tr.dtype, copy=False)
                         if not np.signbit(v0).any():
@@ -346,7 +375,7 @@ class T:
                             v = xt[k]
                             if v.size and not np.signbit(v[0]) and (v.size == 1 or (v[0] == v[1] and v[0] == v[-1] and bool(np.all(v == v[0])))):
                                 return True, v[0], 0
-                            return False, None, zlib.crc32(v.view(np.uint8))
+                            return False, None, _native.hash128(v)
 
                         scanned = list(pool.map(_scan_col, range(m)))
                         c_flat = c.ravel()

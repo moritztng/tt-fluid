@@ -38,6 +38,7 @@ Issues = "https://github.com/moritztng/tt-fluid/issues"
 include = ["ttfluid*"]
 
 [tool.setuptools.package-data]
+"ttfluid" = ["_prep_native.cpp"]
 "ttfluid.device" = ["kernels/*.cpp", "kernels/*.h", "kernels/*.hpp"]
 "ttfluid.solver" = ["etc/caseDicts/*"]
 

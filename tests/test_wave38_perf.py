@@ -114,3 +114,24 @@ def test_cli_runs_run_mesh_with_in_cli_set(tmp_path, monkeypatch):
     assert ttfluid.device.IN_CLI is False
     src = (Path(cli.__file__).parent / "device" / "run_mesh.py").read_text()
     assert "if not ttfluid.device.IN_CLI:" in src
+
+
+def test_most_slots_puts_back_a_step_up_that_does_not_fit():
+    # with keep(), the climb below 6 that overshoots restores the kept lowering instead of lowering it again
+    cb_of = lambda j: 1000000 + j * 40960
+    limit = lambda j: 1100000 if j >= 6 else 1180000
+    calls, state = [], {"placed": None}
+
+    def at(j):
+        calls.append(j)
+        state["placed"] = j
+        cb = cb_of(j)
+        return cb <= limit(j) or j == 0, ("E", j), cb
+
+    def keep():
+        held = state["placed"]
+        return lambda: state.update(placed=held)
+
+    k, E = most_slots(at, 12, 10, limit, keep=keep)
+    assert (k, E, state["placed"]) == (4, ("E", 4), 4)
+    assert calls.count(4) == 1 and calls[-1] == 5   # 4 lowered once, 5 tried and put back
