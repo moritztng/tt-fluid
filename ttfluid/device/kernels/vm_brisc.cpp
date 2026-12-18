@@ -1361,6 +1361,7 @@ void kernel_main() {
                 }
                 break;
             }
+#ifndef CFD_NO_BGATHER
             case B_GATHER: {
                 // bgather: a gather with no halo entries (local L1 sources), off NCRISC; per part n_loc, n_halo = 0,
                 // (lane << 16 | idx) entries, then the zero lanes (ttres/encode.py table layout)
@@ -1380,6 +1381,7 @@ void kernel_main() {
                 asm volatile("" ::: "memory");   // compute reads the tile after the next signal
                 break;
             }
+#endif
             case B_OUT: {
                 const uint32_t tile = B[pc], idx = B[pc + 1];
                 pc += 2;

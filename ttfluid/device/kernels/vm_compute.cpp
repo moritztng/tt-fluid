@@ -248,7 +248,7 @@ constexpr uint32_t TILE = 0x80;   // op bit: the tile operand is offset by the t
 #if defined(ARCH_BLACKHOLE) && !defined(CFD_STOCK_SFPU)
 #define CFD_FAST_COPY 1
 #if defined(TRISC_UNPACK)
-static inline void cfd_u_copy_enter() {
+static __attribute__((noinline, optimize("Os"))) void cfd_u_copy_enter() {
     TTI_SETC16(SRCA_SET_Base_ADDR32, 0x0);
     TTI_RDCFG(p_gpr_unpack::UNPACK_STRIDE, UNP0_ADDR_CTRL_ZW_REG_1_Zstride_ADDR32);
     TT_SETDMAREG(
@@ -261,7 +261,7 @@ static inline void cfd_u_copy_enter() {
     cfg_reg_rmw_tensix<THCON_SEC0_REG2_Unpack_if_sel_cntx1_RMW>(1);
 }
 
-static inline void cfd_u_copy_exit() {
+static __attribute__((noinline, optimize("Os"))) void cfd_u_copy_exit() {
     TTI_STALLWAIT(p_stall::STALL_CFG, p_stall::UNPACK);
     TTI_WRCFG(p_gpr_unpack::UNPACK_STRIDE, p_cfg::WRCFG_32b, UNP0_ADDR_CTRL_ZW_REG_1_Zstride_ADDR32);
     cfg_reg_rmw_tensix<THCON_SEC0_REG2_Unpack_if_sel_cntx0_RMW>(0);
@@ -790,7 +790,7 @@ static __attribute__((noinline)) void cfd_sfpu_div(uint32_t b, uint32_t c, uint3
 #endif
 }
 
-static __attribute__((noinline)) void cfd_sfpu_fold(uint32_t a, bool nf1) {
+static __attribute__((noinline, optimize("Os"))) void cfd_sfpu_fold(uint32_t a, bool nf1) {
     constexpr uint32_t FP32 = InstrModLoadStore::FP32;
     _llk_math_eltwise_binary_sfpu_start_<DST_SYNC_MODE>(a);
     ckernel::instrn_buffer[0] = TT_OP_REPLAY(0, 6, 0, 1);
@@ -883,10 +883,18 @@ static __attribute__((noinline, optimize("Os"))) void cfd_sfpu_cold(
         case C_MAD: SFI_C(C_MAD, addcmul_tile_init()); addcmul_tile<DataFormat::Float32>(d, b, c, a, 0x3f800000u); break;
         case C_MSB: SFI_C(C_MAD, addcmul_tile_init()); addcmul_tile<DataFormat::Float32>(d, b, c, a, 0xbf800000u); break;
 #endif
+#ifndef CFD_NO_SQRT
         case C_SQRT: SFI_C(C_SQRT, sqrt_tile_init()); sqrt_tile<false>(a); break;
+#endif
+#ifndef CFD_NO_TANH
         case C_TANH: SFI_C(C_TANH, tanh_tile_init<false>()); tanh_tile<false>(a); break;
+#endif
+#ifndef CFD_NO_LOG
         case C_LOG: SFI_C(C_LOG, log_tile_init<false>()); log_tile<false>(a); break;
+#endif
+#ifndef CFD_NO_EXP
         case C_EXP: SFI_C(C_EXP, (exp_tile_init<false, false>())); exp_tile<false, false>(a); break;
+#endif
 #ifdef CFD_FAST_SFPU
         case C_GTZ:
         case C_GEZ:
@@ -914,6 +922,23 @@ static __attribute__((noinline, optimize("Os"))) void cfd_sfpu_cold(
         default: break;
     }
 #undef SFI_C
+}
+#endif
+
+#if defined(CFD_NARROW) && defined(CFD_ICACHE)
+static __attribute__((noinline, optimize("Os"))) void cfd_enter_ldrh(uint32_t cb_in) {
+    copy_tile_to_dst_init_short_with_dt(cb_in, CFD_NARROW);
+}
+static __attribute__((noinline, optimize("Os"))) void cfd_exit_ldrh(uint32_t cb_v) {
+    copy_tile_to_dst_init_short_with_dt(CFD_NARROW, cb_v);
+}
+#endif
+#ifdef CFD_NARROW_OUT
+static __attribute__((noinline, optimize("Os"))) void cfd_stwh(uint32_t cb_out, uint32_t a) {
+    PACK((get_local_cb_interface(CFD_NARROW_OUT).fifo_wr_ptr = get_local_cb_interface(cb_out).fifo_wr_ptr));
+    pack_reconfig_data_format(cb_out, CFD_NARROW_OUT);
+    pack_tile<true>(a, CFD_NARROW_OUT, 0);
+    pack_reconfig_data_format(CFD_NARROW_OUT, cb_out);
 }
 #endif
 
@@ -1133,8 +1158,13 @@ void kernel_main() {
     UNPACK(const uint32_t v_rd_base = get_local_cb_interface(cb_v).fifo_rd_ptr - 1u;)
     PACK(const uint32_t v_wr_base = get_local_cb_interface(cb_v).fifo_wr_ptr - 1u;)
     PACK(TTI_SEMINIT(15, 0, p_stall::SEMAPHORE_6);)
+#ifdef CFD_NARROW
+#define LDI(cb) do { if (ci != 1u) { if (ci == 2u) { cfd_exit_ldrh(cb_v); MATH((si = 0xffffffffu)); } else { copy_tile_to_dst_init_short(cb_v); } UNPACK((cfd_u_copy_enter())); ci = 1u; } } while (0)
+#define LDX() do { if (ci == 1u) { UNPACK((cfd_u_copy_exit())); } else if (ci == 2u) { cfd_exit_ldrh(cb_v); MATH((si = 0xffffffffu)); } ci = 0xffffffffu; } while (0)
+#else
 #define LDI(cb) do { if (ci != 1u) { copy_tile_to_dst_init_short(cb_v); UNPACK((cfd_u_copy_enter())); ci = 1u; } } while (0)
 #define LDX() do { if (ci == 1u) { UNPACK((cfd_u_copy_exit())); } ci = 0xffffffffu; } while (0)
+#endif
 #define CFD_COPY_TILE(addr_expr, dst_idx) do { \
     UWAIT_CTX(); \
     MATH((t6_semaphore_post<p_stall::MATH | p_stall::WAIT_SFPU>(semaphore::MATH_DONE))); \
@@ -1146,8 +1176,13 @@ void kernel_main() {
     MATH((math::math_unpack_to_dest_tile_ready())); \
 } while (0)
 #else
+#ifdef CFD_NARROW
+#define LDI(cb) do { if (ci != 1u) { if (ci == 2u) { cfd_exit_ldrh(cb_v); MATH((si = 0xffffffffu)); } else { copy_tile_to_dst_init_short(cb_v); } ci = 1u; } } while (0)
+#define LDX() do { if (ci == 2u) { cfd_exit_ldrh(cb_v); MATH((si = 0xffffffffu)); } ci = 0xffffffffu; } while (0)
+#else
 #define LDI(cb) do { if (ci != 1u) { copy_tile_to_dst_init_short(cb_v); ci = 1u; } } while (0)
 #define LDX() (ci = 0xffffffffu)
+#endif
 #endif
 #define SFI(k, init) MATH(({ if (si != (k)) { init; si = (k); } }))
 #else
@@ -1508,6 +1543,19 @@ void kernel_main() {
                 TWAIT(cb_in);
                 cb_wait_front(cb_in, 1);
                 U_LDR_SYNC();
+#ifdef CFD_ICACHE
+                if (ci != 2u) {
+#ifdef CFD_FAST_COPY
+                    if (ci == 1u) { UNPACK((cfd_u_copy_exit())); }
+#endif
+                    cfd_enter_ldrh(cb_in);
+                    MATH((si = 0xffffffffu));
+                    ci = 2u;
+                }
+                UNPACK((get_local_cb_interface(CFD_NARROW).fifo_rd_ptr = get_local_cb_interface(cb_in).fifo_rd_ptr + b));
+                UWAIT_CTX();
+                copy_tile(CFD_NARROW, 0, a);
+#else
                 LDX();
                 copy_tile_to_dst_init_short_with_dt(cb_in, CFD_NARROW);
                 UNPACK((get_local_cb_interface(CFD_NARROW).fifo_rd_ptr = get_local_cb_interface(cb_in).fifo_rd_ptr + b));
@@ -1515,8 +1563,6 @@ void kernel_main() {
                 copy_tile(CFD_NARROW, 0, a);
                 copy_tile_to_dst_init_short_with_dt(CFD_NARROW, cb_in);
                 LDX();
-#ifdef CFD_ICACHE
-                MATH((si = 0xffffffffu));
 #endif
                 cb_pop_front(cb_in, 1);
                 break;
@@ -1525,10 +1571,7 @@ void kernel_main() {
             case C_STWH:   // C_STW packed to bf16: CB CFD_NARROW_OUT (bfloat16) views cb_out's back page
                 PWAIT(cb_out);
                 cb_reserve_back(cb_out, 1);
-                PACK((get_local_cb_interface(CFD_NARROW_OUT).fifo_wr_ptr = get_local_cb_interface(cb_out).fifo_wr_ptr));
-                pack_reconfig_data_format(cb_out, CFD_NARROW_OUT);
-                pack_tile<true>(a, CFD_NARROW_OUT, 0);
-                pack_reconfig_data_format(CFD_NARROW_OUT, cb_out);
+                cfd_stwh(cb_out, a);
                 cb_push_back(cb_out, 1);
                 break;
 #endif
