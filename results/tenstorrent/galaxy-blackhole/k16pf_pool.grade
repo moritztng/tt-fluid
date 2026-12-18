@@ -1,0 +1,8 @@
+window 201-799 (599 its), reference OpenFOAM its 501-3372
+Cd 0.42101 +- 8.2 counts (own batch error 9.4) | OpenFOAM 0.42226 +- 3.5 | diff -12.6 counts, same its -6.4 | band 17.8 inside
+Cl 0.07580 +- 7.4 counts (own batch error 5.0) | OpenFOAM 0.07714 +- 3.5 | diff -13.5 counts, same its -7.9 | band 16.3 inside
+GRADE: PASS  Cd -12.6 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9 times in 10
+pooled with /home/ttuser/flx3/galaxy/runs/k16pf_d1_1218T0152/g16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31.hist.json:0: window 201-799, Cd -0.5 counts, tracks to 0.98
+pooled with /home/ttuser/flx3/galaxy/runs/k16pf_d2_1218T0152/g16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31.hist.json:0: window 201-799, Cd -1.9 counts, tracks to 0.97
+pooled with /home/ttuser/flx3/galaxy/runs/k16pf_d3_1218T0152/g16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31.hist.json:0: window 201-799, Cd -14.2 counts, tracks to 0.71
+POOLED GRADE: PASS  Cd -7.3 +- 5.6 counts (Cl +2.5) against a band of 12.5 on 2396 iterations of 4 runs; a bias of 20 counts fails 9 times in 10 | sigma from the run means 3.6, from the model 4.4

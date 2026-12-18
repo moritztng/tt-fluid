@@ -1,0 +1,45 @@
+# RT-29 forensic audit and hardware isolation diagnostics on Equinix DC16-2-BG-0102-u13-35 (BH Galaxy, 32 chips, fw 19.12.0, KMD 2.7.0, 2026-12-17..18).
+# Suspect slot: UMD chip 16, PCI BDF 0000:81:00.0 (first chip on Tray 2), ASIC ID 29FBFCC7FD50FF4E, ENABLED_TENSIX_COL=0x3fef.
+
+## 1. Complete 65-run audit across all k=1, k=2, k=16, k=32 runs on .35
+# k=1 runs including chip 16 (n=16 runs):
+#   chip 16 drifted: 5/16 (half_k1_r2, halfQ, nsfull_r1, nsfull_r2, c16B)
+#   all 31 other chips combined drifted: 0/394
+#   Fisher exact test (5/16 vs 0/394): p = 1.6e-9
+#   chip 28 (identical harvesting mask 0x3fef): 0/16
+#   chip 17 (same Tray 2): 0/16
+# k=2 full-box batches (n=7 batches = 112 pair runs: k2_r1..3, k2pf_r1..3, k2pf_write16; plus k2pf_draws 8/8 cross-tray pairs):
+#   drifts: 0/112 (0/7 on pair 16,17)
+# k=16 runs (n=7): 0 drifts
+# k=32 runs (n=7): 0 drifts
+
+## 2. Software-independence forensic audit of the 5 chip-16 k=1 drifts
+# Drifts occurred across 3 distinct lowered images (k1_A on .35, k1_Q on qb2, k1_M on .35) and 2 distinct commits (4599061, c305a9f):
+#   half_k1_r2_1217T1343 (4599061, k1_A, 16-31): first divergence row 757 (mom/U, all fields perturbed), digest 4dc1c0d0
+#   halfQ_1217T1410      (4599061, k1_Q, 16-31): first divergence row 226 (turb_asm/omega, U/p identical), digest a108a5f6
+#   nsfull_r1_1217T1726  (4599061, k1_Q, 0-31):  first divergence row 98  (turb_asm/omega, U/p identical), digest 49ad9e85
+#   nsfull_r2_1217T1726  (4599061, k1_Q, 0-31):  first divergence row 167 (turb_asm/omega, U/p identical), digest 90bf7fa8
+#   c16B_1217T2115       (c305a9f, k1_M, 16-31): first divergence row 221 (turb_asm/omega, coinciding with mid-run tt-smi -r 0-7 at +200 s), digest 8ab08bd7
+# Concurrent reset context: halfQ coincided with tray 0/1 resets (tput L1 reset 14:18:29Z + tts k2_map tt-smi -r 8 9 at 14:20-14:22Z); c16B coincided with controlled tt-smi -r 0-7 at +200 s.
+# Every drift produced a distinct digest and started at a different iteration and phase, ruling out a deterministic code, lowering, or harvesting defect.
+
+## 3. Controlled diagnostic runs (rt29_diag_1218T0302, c305a9f)
+# a) c16hammer (2026-12-18T02:34Z): 16x k=1 on chips 16-31 under 76 pod-monitor/ipmitool visits + 1 Hz hwmon -> 16/16 identical digest ba32c1dddec8462f (rules out host polling/ipmitool/sampler).
+# b) ttsmi_snap_1218T0302.json: 0 GDDR correctable/uncorrectable errors and 0 thermal trips across all 32 chips; chip 16 (0000:81:00.0, Gen5x1, 0x3fef) shows no static telemetry anomaly.
+# c) dram_stress (60 s pure-ttnn, zero tt-fluid code: 6 GB fp32 DRAM + ~3000 iters 2048x2048 HiFi4 fp32 matmul on chips 0, 16, 17, 24):
+#    chip  0: iters=2917 mm_ref=9cf704135ba30871 mm_mismatches=0 dram_mismatches=0/12
+#    chip 16: iters=2972 mm_ref=9cf704135ba30871 mm_mismatches=0 dram_mismatches=0/12
+#    chip 17: iters=3038 mm_ref=9cf704135ba30871 mm_mismatches=0 dram_mismatches=0/12
+#    chip 24: iters=2914 mm_ref=9cf704135ba30871 mm_mismatches=0 dram_mismatches=0/12
+# d) sym_0_15_1218T0302 (symmetric cross-tray reset mirror of c16B): 16x k=1 on chips 0-15 with TWO mid-run tt-smi -r 16-23 resets (+200 s and +400 s, both rc=0):
+#    batch wall=680.6 s, busy AICLK 1343-1350 MHz (10613 samples, 0 below 1300), 16/16 identical digest ba32c1dddec8462f, Cd +4.7 counts PASS, aer_diff=[ -> ].
+#    Proves cross-tray reset crosstalk does NOT affect chips 0-15; asymmetry points specifically to slot/chip 16.
+# e) nsdiag_32_1218T0302 (quiet 32x k=1 zero-stagger after clean tt-smi -r 0-31, with 1 Hz per-chip VCORE/temp/current + PSU + AER/dmesg):
+#    batch wall=689.1 s, busy AICLK 21532 samples (1 sample 800 MHz on chip 4 at t=+3 s ramp-up, all other 21531 at 1343-1350 MHz), PSU median 8680 W mean 8624 W (51.6 Wh/case).
+#    digests: 32/32 identical ba32c1dddec8462f, Cd +4.7 counts PASS, aer=[], dmesg=[].
+#    1 Hz busy telemetry (curr >= 50 A, 609 rows): chip 16 (0000:81:00.0) VCORE min 709 mV (rank 2/32), med 806 mV (rank 9/32), max temp 60.6 C (rank 22/32), max curr 109 A (rank 17/32).
+
+## 4. Follow-up running on .35 (rt29_c16_stress.sh, pid 376074, launched 2026-12-18T03:46Z, ETA 04:08Z)
+# Phase A: 16-chip pure-ttnn (zero tt-fluid code) 4 GB DRAM + HiFi4 fp32 matmul stress on chips 16-31 WITH 2x mid-run tt-smi -r 0-7.
+# Phase B: c16B repeat (16x k=1 tt-fluid on chips 16-31, 350 iters) WITH 2x mid-run tt-smi -r 0-7 + 1 Hz VCORE/temp/curr + AER.
+# Phase C: second quiet 32x k=1 zero-stagger (nsdiag2_32, 800 iters) with 1 Hz VCORE/temp/curr + AER.
