@@ -1,0 +1,29 @@
+# Galaxy c305a9f solver-loop (ms_device) and cold lowering breakdown on Equinix DC16-2-BG-0102-u13-35 (BH Galaxy, 32 chips, fw 19.12.0, KMD 2.7.0, ttnn 0.68.0).
+# Extracted directly from raw ttfluid --json run logs (k2pf_r{1,2,3}_1218T0152, k16pf_psu4/d{1..3}, k32pf_psu/d{1..3}) and /usr/bin/time -v cold lowering logs (lower_k{1,2,16,32}.log).
+
+## 1. k2main (16x k=2 Small 8.66 M, potentialFoam start, n=3 batches = 48 runs, c305a9f)
+# Replaces the older glx7c device-wall proxy (311-314 s) for loop-vs-loop comparisons (RT-01).
+k2pf_r1_1218T0152: n=16 ms_device min=317.98s med=321.18s mean=319.88s max=321.41s (batch_wall=338.2s)
+k2pf_r2_1218T0152: n=16 ms_device min=317.98s med=321.18s mean=319.88s max=321.41s (batch_wall=338.4s)
+k2pf_r3_1218T0152: n=16 ms_device min=317.98s med=321.18s mean=319.88s max=321.42s (batch_wall=338.7s)
+k2main_all48:      n=48 ms_device min=317.98s med=321.18s mean=319.88s max=321.42s batch_max_loop_rate=179.21 cases/h
+
+## 2. Single-case strong scaling ms_device vs process wall (Small 8.66 M, potentialFoam start, c305a9f)
+# Device loop speeds up from k=16 (46.12 s) to k=32 (39.86 s); host open/image-load overhead makes k=32 process wall slower (70.9 s vs 65.0 s).
+k16pf_d0 (psu4): batch_wall=65.5s cli_wall_s=60.52s ms_device=46.12s
+k16pf_d1:        batch_wall=65.0s cli_wall_s=59.81s ms_device=46.17s
+k16pf_d2:        batch_wall=64.6s cli_wall_s=59.42s ms_device=46.07s
+k16pf_d3:        batch_wall=64.8s cli_wall_s=59.65s ms_device=46.10s
+k16pf_summary:   n=4 batch_wall_mean=64.98s (d1-d3=64.8s) ms_device_mean=46.12s (range 46.07-46.17s)
+k32pf_d0 (psu):  batch_wall=72.5s cli_wall_s=63.43s ms_device=39.88s
+k32pf_d1:        batch_wall=70.7s cli_wall_s=61.69s ms_device=39.81s
+k32pf_d2:        batch_wall=70.4s cli_wall_s=61.32s ms_device=39.93s
+k32pf_d3:        batch_wall=70.1s cli_wall_s=61.08s ms_device=39.82s
+k32pf_summary:   n=4 batch_wall_mean=70.93s (d1-d3=70.4s) ms_device_mean=39.86s (range 39.81-39.93s)
+
+## 3. One-time cold lowering wall times and host peak RSS on .35 (Small 8.66 M, c305a9f, lower_only.py)
+# Amortized across any number of runs of the same mesh, dictionaries, and chip count (cached under --cache).
+lower_k1:  cli_wall_s=420.48s (log lower_k1.log; no /usr/bin/time wrapper)
+lower_k2:  cli_wall_s=592.56s elapsed=9:54.09 user=1148.08s sys=264.42s max_rss_kb=43408112 (43.4 GB)
+lower_k16: cli_wall_s=576.18s elapsed=9:37.73 user=805.15s  sys=302.40s max_rss_kb=42699972 (42.7 GB)
+lower_k32: cli_wall_s=787.21s elapsed=13:08.74 user=1059.27s sys=478.41s max_rss_kb=42698668 (42.7 GB)
