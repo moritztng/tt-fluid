@@ -453,7 +453,8 @@ def mcache_open(mode):   # a --mcache path ending in .zst is read and written as
     return zstandard.ZstdCompressor(level=3, threads=6).stream_writer(f, closefd=True)
 
 if a.from_images:   # the device run from per-chip images (lower/image_dev.py): no lowering, chip-by-chip upload
-    from ttfluid.lower import image_dev  # noqa: E402
+    from ttfluid.lower import image_dev, run_cache  # noqa: E402
+    _IMAGES_PIN = run_cache.pin(a.from_images)   # a lowering cache's prune leaves these images alone while this run reads them
     assert a.noemu or a.ref, "--from-images: no lowering to emulate (--noemu, or --ref a saved reference)"
     IMG, m, E, gtab, info, cells, place, SHS, NSH = image_dev.setup(a.from_images, LOWER, K, P, R, C)
     if a.state_in and "deltaT" in E.out_names:

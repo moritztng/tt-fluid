@@ -113,13 +113,24 @@ def test_store_hit_and_prune(tmp_path):
     e.tmp.mkdir()
     (e.tmp / "digests.json").write_text("{}")
     (e.tmp / "x").write_bytes(b"0" * 4000)
+    path = e.path
     assert e.store() and e.record(c, tmp_path / "mesh") == dict(values=start.split_digest(c)[1], state_ok=False)  # no real images
     assert rc.entry(c, RUNNER).hit
     e2 = rc.entry(c, RUNNER + ["--pseg", "3"])
     e2.tmp.mkdir()
     (e2.tmp / "digests.json").write_text("{}")
     assert e2.store()
-    assert not e.path.exists() and e2.path.exists()   # over keep_gb the older entry goes, never the one just stored
+    assert e.path.exists() and e2.path.exists()   # over keep_gb, but `e` still pins its entry
+    pinned = subprocess.Popen([sys.executable, "-c", "import sys; from ttfluid.lower import run_cache; "
+                               "p = run_cache.pin(sys.argv[1]); print(p is not None, flush=True); sys.stdin.read()", str(e.path)],
+                              cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert pinned.stdout.readline().strip() == "True"
+    del e
+    run_cache.prune(rc.root, rc.keep_gb, keep=e2.path)
+    assert path.exists()   # a run in another process still reads it
+    pinned.communicate("")
+    run_cache.prune(rc.root, rc.keep_gb, keep=e2.path)
+    assert not path.exists() and e2.path.exists()   # unpinned, the older entry goes, never the one just stored
 
 
 def _images(d, seed):
