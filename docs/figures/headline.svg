@@ -52,8 +52,10 @@
 <text class="l" x="220" y="611" text-anchor="end">8x B200 (derived)</text>
 <path d="M230.0,596.0 H428.3 Q432.3,596.0 432.3,600.0 V614.0 Q432.3,618.0 428.3,618.0 H230.0 Z" fill="var(--c2)"/>
 <text class="v" x="440.3" y="611">$0.368  (7.79x the cost)</text>
-<text class="ax" x="24" y="682">bench/per_dollar.py on results/: batch wall x $/h / cases per batch.</text>
-<text class="ax" x="24" y="698">Blue: Tenstorrent, fp32. Orange: NVIDIA GPUs and the EPYC CPU server. GPU walls include the final write.</text>
+<text class="ax" x="24" y="656">bench/per_dollar.py on results/: batch wall x $/h / cases per batch.</text>
+<text class="ax" x="24" y="672">Blue: Tenstorrent, fp32. Orange: NVIDIA GPUs and the EPYC CPU server.</text>
+<text class="ax" x="24" y="688">GPU walls include the final write; the top bar is compute only (write=none).</text>
+<text class="ax" x="24" y="704">Each ratio is the cost relative to that top bar.</text>
 <text class="h" x="540" y="34">Drag coefficient vs OpenFOAM fp64</text>
 <text class="sub" x="540" y="54">mean over iterations 201-800, drag counts (0.0001)</text>
 <rect x="755.5" y="80" width="88.9" height="160" fill="var(--band)"/>

@@ -122,7 +122,7 @@ iterations per outer step at iteration 400); with the shipped dictionary U, k an
 (`bench/nvidia/fvSolution.spuma.mbs.richardson`) cost $0.0924 per case (1.96x on the Galaxy, 1.57x on the QuietBox 2's
 one measured board). These rows are derived from one GPU. Whole 8-GPU servers with packed GPUs were measured too
 (`results/nvidia/h100-server/`, `results/nvidia/rtx-pro-6000-server/`): 24 cases at once took 741.3 s on the 8x H100
-(116.5 cases/h, n=2) and 959.0 s on the 8x RTX PRO 6000 (90.1 cases/h, n=3), all graded PASS. The tuned dictionary does not help the PRO 6000: three cases per GPU took 915.2 s tuned against 919.3 s shipped (loops tied at 835 s), so its scaled 8-GPU price is $0.0750 per case and the H100 stays the bar (`results/nvidia/rtx-pro-6000-tuned/`). One PRO 6000 alone solves a single case in 364.5 s tuned (436.8 s shipped), still slower than one H100's 276.9 s. SPUMA is not at its best on the PRO 6000 server: every MPI rank sat blocked in the NVIDIA driver (GPU utilisation 22 %), so one case across 8 GPUs took 1507.0 s and 8 cases per GPU under MPS was aborted after about 105 of 800 iterations (the cause was not diagnosed, so SPUMA has no PRO 6000 per-dollar row). A consumer RTX 5090 screen of `brae` reached 800 iterations in 342.2 s (Cd -0.1 counts, pass) but its driver license excludes datacenter use and it is not priced here (`results/nvidia/rtx5090-brae/`). A SPUMA cell
+(116.5 cases/h, n=2) and 959.0 s on the 8x RTX PRO 6000 (90.1 cases/h, n=3), all graded PASS. The tuned dictionary does not help the PRO 6000: three cases per GPU took 915.2 s tuned against 919.3 s shipped (loops tied at 835 s), so its scaled 8-GPU price is $0.0750 per case and the H100 stays the bar (`results/nvidia/rtx-pro-6000-tuned/`). One PRO 6000 alone solves a single case in 364.5 s tuned (436.8 s shipped), still slower than one H100's 276.9 s. SPUMA is not at its best on the PRO 6000 server: every MPI rank sat blocked in the NVIDIA driver (GPU utilisation 22 %), so one case across 8 GPUs took 1507.0 s and 8 cases per GPU under MPS was aborted after about 105 of 800 iterations (the cause was not diagnosed, so SPUMA has no PRO 6000 per-dollar row). A SPUMA cell
 of twelve cases per GPU (73 GiB of the 80) ran 300 iterations only
 and is not priced. Consumer reference point. One RTX 5090 reached 800 iterations in 342.2 s wall (`results/nvidia/rtx5090-brae/`, Cd -0.1 counts, pass). At the $1,999 consumer card price plus an assumed $3,000 workstation host and 0.8 kW at the wall, the same formula gives roughly $0.03 to $0.04 per case, comparable to or below the Galaxy. This is an estimate from assumed prices, not a measurement. The card is kept out of the datacenter table because the GeForce license excludes datacenter use, the run used a GAMG `p` dictionary that is a screen rather than a timed cell, and there is no server price for it.
 
@@ -138,16 +138,16 @@ Writing results. The GPU walls include the final field write (`writeInterval 800
 
 ### Power and energy per case
 
-Energy per case is wall power times batch wall divided by cases. Galaxy power is the BMC supply reading, the NVIDIA rows are measured busy board power plus host share, and the CPU row is a rating, not a measurement.
+Energy per case is wall power times batch wall divided by cases. Galaxy power is the BMC supply reading, the NVIDIA rows are the mean board power over all samples of the batch (idle mesh-read seconds included) divided by 0.94 PSU efficiency plus 0.15 kW host per GPU, and the CPU row is a rating, not a measurement. `bench/per_dollar.py` prices TCO with the higher busy-only board power, which is conservative for the GPU rows.
 
 | system | wall power | energy per case |
 |---|---|---|
 | Galaxy, 16 at once, compute only | 8.38 kW (BMC) | 49.2 Wh |
 | Galaxy, 16 at once, with final write | 8.01 kW (BMC) | 64.1 Wh |
 | Galaxy, 32 chips as 1 case (`k32pf`) | 6.11 kW | 122.2 Wh |
-| 8x H100, `brae` tuned (derived from one H100) | 6.40 kW | 41.5 Wh |
-| 8x H100 server, `brae` shipped (measured) | 5.34 kW | 45.8 Wh |
-| 8x RTX PRO 6000 server, `brae` (measured) | 4.13 kW | 45.8 Wh |
+| 8x H100, `brae` tuned (derived from one H100) | 5.40 kW | 35.0 Wh |
+| 8x H100 server, `brae` shipped (measured) | 4.67 kW | 40.1 Wh |
+| 8x RTX PRO 6000 server, `brae` (measured) | 3.86 kW | 42.8 Wh |
 | 2x EPYC 9654 (rated, not measured) | 0.87 kW | 174.6 Wh |
 
 Prices behind the GPU and CPU rows (list or quote, 2026-12-17, also in `bench/per_dollar.py`): 8x RTX PRO 6000 Server Edition, UpStation Octoserver 4U-E10G-GENOAX2 (2x EPYC 9654, 768 GB), $163,910; 2x EPYC 9654 server, Marigold Systems Dell PowerEdge R7625 (1 TB), $25,800. The Galaxy price excludes its host (see the host sensitivity above: with a $25,947 host the compute-only ratio against `brae` is 1.30x and the with-write ratio 0.96x).
