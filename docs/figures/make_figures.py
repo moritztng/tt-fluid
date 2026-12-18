@@ -54,10 +54,14 @@ def bar_path(x0, y, w, h, r=4):
 
 def svg(rows, cd):
     # left: $/case, one bar per system named here (per_dollar.py prices more rows than the figure shows)
-    names = {"Tenstorrent Blackhole Galaxy (32 Blackhole chips)": "Blackhole Galaxy (32 chips)",
+    names = {"Tenstorrent Blackhole Galaxy (32 Blackhole chips)": "Blackhole Galaxy (write=none)",
              "Tenstorrent QuietBox 2 (2x p300c, 4 Blackhole chips)": "QuietBox 2 (1 of 2 boards used)",
-             "8x H100 SXM (HGX)": "8x H100 SXM, 1 case per GPU",
-             "8x H100 SXM (HGX), 8 cases per GPU, Richardson smoother": "8x H100, 8 cases/GPU (derived)",
+             "8x H100 SXM (HGX), brae, 3 cases per GPU": "8x H100 brae, tuned (derived)",
+             "8x H100 SXM (HGX), brae, 3 cases per GPU, measured server": "8x H100 brae, shipped (measured)",
+             "8x RTX PRO 6000 Server Edition, brae, 3 cases per GPU": "8x RTX PRO 6000 brae (measured)",
+             "8x H100 SXM (HGX), 8 cases per GPU, Richardson smoother": "8x H100 SPUMA (derived)",
+             "2x EPYC 9654 server (192 cores), OpenFOAM v2412 fp64": "2x EPYC 9654, OpenFOAM (CPU)",
+             "8x H100 SXM (HGX)": "8x H100 SPUMA, 1 case per GPU",
              "8x B200 (HGX)": "8x B200 (derived)"}
     by = {s["name"]: s for s in rows}
     bars = [(by[k], n) for k, n in names.items()]
@@ -65,7 +69,7 @@ def svg(rows, cd):
     o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" '
          'aria-label="Cost per case and drag coefficient versus OpenFOAM">', STYLE, '<g class="s">',
          f'<rect width="{W}" height="{H}" rx="8" fill="var(--bg)"/>']
-    x0, x1, top = 210, 450, 92
+    x0, x1, top = 230, 450, 92
     vmax = 0.40
     o.append('<text class="h" x="24" y="34">Cost per case, HPC_motorbike Small (8.66 M cells)</text>')
     o.append('<text class="sub" x="24" y="54">US$ per 800-iteration case, 3-year TCO; lower is better</text>')
@@ -81,7 +85,7 @@ def svg(rows, cd):
         lab = f'${s["usd_case"]:.3f}' + ("" if i == 0 else f'  ({s["usd_case"] / bars[0][0]["usd_case"]:.2f}x the cost)')
         o.append(f'<text class="v" x="{x0 + w + 8:.1f}" y="{y + 15}">{lab}</text>')
     o.append(f'<text class="ax" x="24" y="{H - 40}">bench/per_dollar.py on results/: batch wall x $/h / cases per batch.</text>')
-    o.append(f'<text class="ax" x="24" y="{H - 24}">Blue: Tenstorrent, fp32. Orange: NVIDIA, SPUMA mixed precision.</text>')
+    o.append(f'<text class="ax" x="24" y="{H - 24}">Blue: Tenstorrent, fp32. Orange: NVIDIA GPUs and the EPYC CPU server. GPU walls include the final write.</text>')
     # right: Cd vs OpenFOAM
     X0, X1, lo, hi = 700, 900, -40, 40
     sx = lambda v: X0 + (X1 - X0) * (v - lo) / (hi - lo)
