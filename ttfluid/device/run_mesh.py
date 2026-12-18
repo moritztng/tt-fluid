@@ -1190,9 +1190,11 @@ elif not a.noemu:
 # and back on the way out (a 2x4 --strips run gave row 1's chips other blocks' tables and aborted on every core)
 DEVBLK = [pid_at[cells[d]] for d in range(K)]
 STATE = None
+_PRELOADER = None
 if IMG is not None and not a.l1_check:
     # A launch from images reads its start state and builds the host side of the large arrays while torch and ttnn
-    # load and the mesh opens: numpy and file reads on threads of their own.
+    # load and the mesh opens: either in a forked process (zero GIL contention with open_mesh_device and H2D copies)
+    # or on threads when fork is unavailable / disabled.
     filled = lambda name: (image_dev.chip_shape(IMG, P, name),
                            lambda k, out, row=None: image_dev.chip_fill(IMG, k, P, name, out, STATE, row))
     # constants and homes are mostly zero pages: the host writes the pages that hold a value, the chips lay the array.
@@ -1201,30 +1203,43 @@ if IMG is not None and not a.l1_check:
                                      int(os.environ.get("CFD_IMG_STAGE_MB", 1536)) << 20)
               for name in ("consts", "home")}
 
-    state_ready = threading.Event()
+    use_fork = (sys.platform == "linux" and threading.active_count() == 1
+                and not os.environ.get("CFD_NO_FORK_PRELOAD"))
+    if use_fork:
+        if a.state_in:
+            STATE = image_dev.load_state(a.state_in)
+            so = str(STATE.pop("ell_order", "face"))
+            assert so == ELL_ORDER, (f"--state-in: phi is in ELL slot order {so!r}, these images are in {ELL_ORDER!r}: "
+                                     f"convert it with ttfluid/lower/state_order.py --to {ELL_ORDER}")
+            print("state from %s" % a.state_in, flush=True)
+            stamp("state read")
+        _PRELOADER = image_dev.ForkPreloader(K, DEVBLK, filled, staged, 2 * P)
+        ahead = None
+    else:
+        state_ready = threading.Event()
 
-    def with_state():   # read start state and build arena; home starts once state_ready and consts part 1 are built
-        global STATE
-        try:
-            if a.state_in:
-                STATE = image_dev.load_state(a.state_in)
-                so = str(STATE.pop("ell_order", "face"))
-                assert so == ELL_ORDER, (f"--state-in: phi is in ELL slot order {so!r}, these images are in {ELL_ORDER!r}: "
-                                         f"convert it with ttfluid/lower/state_order.py --to {ELL_ORDER}")
-                print("state from %s" % a.state_in, flush=True)
-                stamp("state read")
-        finally:
-            state_ready.set()
-        ar = image_dev.host_buffer(K, DEVBLK, *filled("arena"))
-        return dict(arena=ar)
-    early = ThreadPoolExecutor(1)
-    ah_consts = image_dev.Ahead(staged["consts"], map_W=2 * P)
-    ahead = dict(
-        consts=ah_consts,
-        state=early.submit(with_state),
-        home=image_dev.Ahead(staged["home"], after=(state_ready, ah_consts.first_built), map_W=2 * P),
-    )
-    early.shutdown(wait=False)
+        def with_state():   # read start state and build arena; home starts once state_ready and consts part 1 are built
+            global STATE
+            try:
+                if a.state_in:
+                    STATE = image_dev.load_state(a.state_in)
+                    so = str(STATE.pop("ell_order", "face"))
+                    assert so == ELL_ORDER, (f"--state-in: phi is in ELL slot order {so!r}, these images are in {ELL_ORDER!r}: "
+                                             f"convert it with ttfluid/lower/state_order.py --to {ELL_ORDER}")
+                    print("state from %s" % a.state_in, flush=True)
+                    stamp("state read")
+            finally:
+                state_ready.set()
+            ar = image_dev.host_buffer(K, DEVBLK, *filled("arena"))
+            return dict(arena=ar)
+        early = ThreadPoolExecutor(1)
+        ah_consts = image_dev.Ahead(staged["consts"], map_W=2 * P)
+        ahead = dict(
+            consts=ah_consts,
+            state=early.submit(with_state),
+            home=image_dev.Ahead(staged["home"], after=(state_ready, ah_consts.first_built), map_W=2 * P),
+        )
+        early.shutdown(wait=False)
 stamp("host tables built")
 
 
@@ -1510,22 +1525,43 @@ if a.l1_check:   # no upload: one-row DRAM tensors (an interleaved accessor's co
     TBP, a.limit = 1, 0
 elif IMG is not None:   # chip by chip: chip k's arrays are built from its image files only while it is uploaded
     TBP = IMG.s["TBP"]
-    # the host tensors borrow the buffers built since the start; the blob's is built while the constants are written
-    ahead.update(ahead.pop("state").result())
     host = lambda name, buf=None: image_dev.host_shards(md, K, DEVBLK, *filled(name), buf)
-    t_arena = image_dev.upload(md, K, DEVBLK, *filled("arena"), "arena", lambda: host("arena", ahead.pop("arena")))
-    ah_consts = ahead.pop("consts", None)
     # a later run of --runs / --cases updates t_home in place
     up = lambda name, out=None, ah=None: image_dev.upload_placed(
         md, cells, grid, cores, DEVBLK, staged[name], name, ah, out=out)
-    t_const = up("consts", ah=ah_consts)
-    bg_up = ThreadPoolExecutor(2)
-    ahead["blob"] = bg_up.submit(host, "blob")
-    ahead["tab"] = bg_up.submit(image_dev.host_shards, md, K, DEVBLK, (P, L), lambda k, out: np.copyto(out, chip_tab(k)))
-    bg_up.shutdown(wait=False)
-    t_home = up("home", ah=ahead.pop("home", None))
-    t_blob = image_dev.upload(md, K, DEVBLK, *filled("blob"), "blob", ahead.pop("blob").result)
-    t_tab = image_dev.upload(md, K, DEVBLK, (P, L), lambda k, out: np.copyto(out, chip_tab(k)), "tab", ahead.pop("tab").result)
+    if _PRELOADER is not None:
+        try:
+            ar_buf = _PRELOADER.get_array("arena")
+            t_arena = image_dev.upload(md, K, DEVBLK, *filled("arena"), "arena",
+                                       lambda: host("arena", ar_buf), bg_free=False)
+            del ar_buf
+            _PRELOADER._close_shm("arena")
+            t_const = up("consts", ah=_PRELOADER.ahead("consts"))
+            bg_tab = ThreadPoolExecutor(1)
+            tab_fut = bg_tab.submit(image_dev.host_shards, md, K, DEVBLK, (P, L), lambda k, out: np.copyto(out, chip_tab(k)))
+            bg_tab.shutdown(wait=False)
+            t_home = up("home", ah=_PRELOADER.ahead("home"))
+            bl_buf = _PRELOADER.get_array("blob")
+            t_blob = image_dev.upload(md, K, DEVBLK, *filled("blob"), "blob",
+                                      lambda: host("blob", bl_buf), bg_free=False)
+            del bl_buf
+            _PRELOADER._close_shm("blob")
+            t_tab = image_dev.upload(md, K, DEVBLK, (P, L), lambda k, out: np.copyto(out, chip_tab(k)), "tab", tab_fut.result)
+        finally:
+            _PRELOADER.detach_stop()
+    else:
+        # the host tensors borrow the buffers built since the start; the blob's is built while the constants are written
+        ahead.update(ahead.pop("state").result())
+        t_arena = image_dev.upload(md, K, DEVBLK, *filled("arena"), "arena", lambda: host("arena", ahead.pop("arena")))
+        ah_consts = ahead.pop("consts", None)
+        t_const = up("consts", ah=ah_consts)
+        bg_up = ThreadPoolExecutor(2)
+        ahead["blob"] = bg_up.submit(host, "blob")
+        ahead["tab"] = bg_up.submit(image_dev.host_shards, md, K, DEVBLK, (P, L), lambda k, out: np.copyto(out, chip_tab(k)))
+        bg_up.shutdown(wait=False)
+        t_home = up("home", ah=ahead.pop("home", None))
+        t_blob = image_dev.upload(md, K, DEVBLK, *filled("blob"), "blob", ahead.pop("blob").result)
+        t_tab = image_dev.upload(md, K, DEVBLK, (P, L), lambda k, out: np.copyto(out, chip_tab(k)), "tab", ahead.pop("tab").result)
     stamp("images uploaded (arena, consts, home, blob, tab)")
     t_c, t_b, t_n = (to_dev(np.tile(code[k], (K, 1))) for k in "cbn")
     t_hist = to_dev(np.zeros((K * H, 16), np.uint32))
@@ -2206,6 +2242,8 @@ try:
         raise SystemExit(4)
     _exit_ok = True
 finally:   # a failed build or run must still release the mesh, or the interpreter hangs at exit
+    if _PRELOADER is not None:
+        _PRELOADER.close()
     forget_programs(md)
     ttnn.close_mesh_device(md)
     if FAB:
