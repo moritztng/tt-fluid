@@ -1,0 +1,5 @@
+2026-12-18T12:31:51Z START sha=66b9ed8 load=3.12 2.89 3.02 mem_avail_gb=202
+2026-12-18T12:31:52Z case_dict_md5s fvSchemes=0c51c542d9739a60f5caf28c0ea3edb8 fvSolution=249f2c38b16e234515a8f7dbee179ece controlDict=87718bf8d5c6a08e0510640c1c69f667  pf_src_md5=42e925b1ddac914dfe3a4cd055feaff5
+2026-12-18T12:32:22Z STEP0 pf_dir_md5=a400d1462ccbcdd92c00269ec625e905
+2026-12-18T12:32:22Z STEP1 cold lowering start load=5.02
+2026-12-18T12:40:10Z STEP1 cold lowering done wall=7:47.39 maxrss_kb=43791932 load=12.90
