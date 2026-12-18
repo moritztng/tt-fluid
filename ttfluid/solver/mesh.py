@@ -297,8 +297,23 @@ def _vec(v):
 
 
 class Mesh:
-    def __init__(self, case):
+    def __init__(self, case, boundary_only=False):
         pm = Path(case) / "constant" / "polyMesh"
+        if boundary_only:
+            self.case = str(case)
+            boundary_entries = foamio.read_boundary(pm / "boundary")
+            self.nCells = self._read_n_cells(pm)
+            self.patches = []
+            for name, d in boundary_entries:
+                p = Patch(name, d["type"], d["startFace"], d["nFaces"], dict=d)
+                if p.type in ("empty", "cyclic"):
+                    p.size = 0
+                self.patches.append(p)
+            self.patch = {p.name: p for p in self.patches}
+            self.cyclic = []
+            self.merged = {}
+            self.solutionD = np.ones(3, bool)
+            return
         nw = max(1, min(4, int(os.environ.get("OMP_NUM_THREADS", 4))))
         if nw > 1:
             ex = _mesh_pool(nw)
@@ -421,6 +436,25 @@ class Mesh:
                 emptyDirs += np.abs(Sf[s]).sum(0)
         self.solutionD = ~(emptyDirs > 0.5 * np.abs(emptyDirs).max()) if emptyDirs.any() else np.ones(3, bool)
 
+    @staticmethod
+    def _read_n_cells(pm):
+        """Read nCells from owner's OpenFOAM FoamFile note header in O(1), falling back to full owner parse."""
+        import re
+        raw = foamio.raw_bytes(pm / "owner") if (pm / "owner.gz").exists() and not (pm / "owner").exists() else None
+        if raw is None:
+            with open(pm / "owner", "rb") as f:
+                raw = f.read(4096)
+        m = re.search(rb"nCells:(\d+)", raw[:4096])
+        if m:
+            return int(m.group(1))
+        owners = foamio.read_labels(pm / "owner")
+        n_cells = int(owners.max()) + 1 if len(owners) else 0
+        if foamio.exists(pm / "neighbour"):
+            nb = foamio.read_labels(pm / "neighbour")
+            if len(nb):
+                n_cells = max(n_cells, int(nb.max()) + 1)
+        return n_cells
+
     def merge_patches(self, runs):
         """Replace each run of consecutive patches (names, new name) by one patch over their faces. The face order
         is unchanged, so every face sum is the same; a device program then carries one boundary vector for the run
@@ -431,7 +465,8 @@ class Mesh:
             cat = lambda k: np.concatenate([getattr(q, k) for q in ps])
             q = Patch(new, ps[0].type, ps[0].start, sum(x.size for x in ps), dict=ps[0].dict, parts=ps)
             for k in ("faceCells", "Sf", "magSf", "nf", "Cf", "delta", "deltaCoeffs"):
-                setattr(q, k, cat(k))
+                if getattr(ps[0], k) is not None:
+                    setattr(q, k, cat(k))
             i = self.patches.index(ps[0])
             self.patches[i:i + len(ps)] = [q]
             self.merged[new] = [(x.name, x.size) for x in ps]

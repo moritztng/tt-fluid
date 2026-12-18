@@ -658,8 +658,24 @@ def _fmt_value(v, width):
     return "\n".join([f"nonuniform List<{tname}> ", str(len(v)), "("] + ([body] if body is not None else []) + [")"])
 
 
-def write_field(path, name, cls, dims, internal, boundary, location="0"):
-    """Write an ASCII vol*Field that OpenFOAM tools (foamToVTK, postProcess, paraFoam) read."""
+def _write_binary_value(fp, v, width):
+    """Stream 'nonuniform List<T> N (raw bytes)' (scalar=64, little-endian) or ASCII 'uniform' directly to fp."""
+    a = np.asarray(v, dtype=np.float64)
+    if a.ndim == 0 or (width > 1 and a.ndim == 1):
+        fp.write(_fmt_value(a, width).encode())
+        return
+    tname = {1: "scalar", 3: "vector"}[width]
+    fp.write(b"nonuniform List<%s> \n%d\n(" % (tname.encode(), len(a)))
+    if len(a):
+        fp.write(memoryview(np.ascontiguousarray(a, "<f8")).cast("B"))
+    fp.write(b")")
+
+
+def write_field(path, name, cls, dims, internal, boundary, location="0", binary=False):
+    """Write a vol*Field that OpenFOAM tools (foamToVTK, postProcess, paraFoam) read: ASCII, or with binary=True as
+    writeFormat binary writes it (label 32, scalar 64 little-endian lists; the bits of the doubles, no formatting)."""
+    if binary:
+        return _write_field_binary(path, name, cls, dims, internal, boundary, location)
     width = _FIELD_WIDTH[cls]
     out = [
         "FoamFile\n{\n    version     2.0;\n    format      ascii;\n"
@@ -683,3 +699,34 @@ def write_field(path, name, cls, dims, internal, boundary, location="0"):
     out.append("}\n")
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text("\n".join(out))
+
+
+def _write_field_binary(path, name, cls, dims, internal, boundary, location):
+    width = _FIELD_WIDTH[cls]
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "wb", buffering=1 << 20) as fp:
+        fp.write((
+            "FoamFile\n{\n    version     2.0;\n    format      binary;\n"
+            "    arch        \"LSB;label=32;scalar=64\";\n"
+            f"    class       {cls};\n    location    \"{location}\";\n    object      {name};\n}}\n\n"
+            "dimensions      [" + " ".join(f"{d:g}" for d in dims) + "];\n\n"
+            "internalField   "
+        ).encode())
+        _write_binary_value(fp, internal, width)
+        fp.write(b";\n\nboundaryField\n{\n")
+        for pname, e in boundary.items():
+            fp.write(f"    {pname}\n    {{\n".encode())
+            for k, v in e.items():
+                if isinstance(v, str):
+                    fp.write(f"        {k} {v};\n".encode())
+                elif isinstance(v, (list, tuple)):
+                    fp.write((f"        {k} {' '.join(map(str, v))};\n").encode())
+                elif isinstance(v, dict):
+                    continue
+                else:
+                    fp.write(f"        {k} ".encode())
+                    _write_binary_value(fp, v, width)
+                    fp.write(b";\n")
+            fp.write(b"    }\n")
+        fp.write(b"}\n")

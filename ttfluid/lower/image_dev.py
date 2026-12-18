@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from ttfluid.lower.image import Image, LANES, Pages, _READERS, par_zero
-from ttfluid.lower.image import load_state as load_state
+from ttfluid.lower.image import load_state as load_state, save_state as save_state
 
 KERNELS = Path(__file__).resolve().parent.parent / "device" / "kernels"
 
@@ -179,6 +179,18 @@ def chip_fill(img, k, P, name, out, state=None, row=None):
     if name == "arena":
         a = np.asarray(ch["arena"]).reshape(P, -1).view(np.uint32)
         out[:, :a.shape[1]] = a
+    elif name == "home" and state is not None:
+        # State registers occupy dedicated whole DRAM pages (state_pages) that put_state overwrites below;
+        # skipping those pages avoids reading ~97% of home.npy from disk only to overwrite it.
+        sp = state_pages(img)
+        if sp:
+            read_row = np.arange(out.shape[0], dtype=np.int64) if row is None else row.copy()
+            r2d = read_row.reshape(P, -1)
+            for lo, hi in sp:
+                r2d[:, lo:hi] = -1
+            ch.read_into(name, out, read_row, masked=True)
+        else:
+            ch.read_into(name, out, row)
     elif name != "blob" or img.s["tab_stream"]:
         ch.read_into(name, out, row)
     if state is not None and name in ("arena", "home"):
@@ -263,22 +275,36 @@ class Ahead:
     once written and synchronized. `alive` buffers at most are built and not yet done, and multi-part uploads reuse
     those pooled buffers with parallel zeroing instead of reallocating and unmapping every part."""
 
-    def __init__(self, sg, alive=2, after=None):
+    def __init__(self, sg, alive=2, after=None, map_W=None):
         self.built, self._free = queue.Queue(), queue.Queue()
         self._in_flight, self._pool, self._done, self._total = None, [], 0, None
+        self.first_built = threading.Event()
         self.all_built = threading.Event()
+        self._maps_fut = None
         for _ in range(alive):
             self._free.put(None)
 
         def build():
             try:
                 if after is not None:
-                    after.wait()
+                    for ev in (after if isinstance(after, (list, tuple)) else (after,)):
+                        ev.wait()
                 pieces = sg.pieces()
+                if map_W is not None and sg.sparse:
+                    map_jobs = [(j, k, p.on(k), p.size) for j, p in enumerate(pieces) for k in sg.DEVBLK]
+
+                    def _build_maps(jobs=map_jobs, nparts=len(pieces), w=map_W):
+                        res = list(_READERS.map(lambda it: page_map(it[2], w, it[3]), jobs)) if len(jobs) > 1 else [page_map(it[2], w, it[3]) for it in jobs]
+                        works = [{} for _ in range(nparts)]
+                        for (j, k, _, _), r in zip(jobs, res):
+                            works[j][k] = r
+                        return works
+
+                    self._maps_fut = _READERS.submit(_build_maps)
                 self._total = len(pieces)
                 reuse = sg.sparse and len(pieces) > 1
                 K, max_rows, words = len(sg.DEVBLK), int(sg.rows.max()) if reuse else 0, sg.full[1]
-                for p in pieces:
+                for idx, p in enumerate(pieces):
                     slot = self._free.get()
                     if reuse:
                         if slot is None:
@@ -292,9 +318,12 @@ class Ahead:
                         slot = view
                         self._pool.append(slot)
                     self.built.put((slot, view))
+                    if idx == 0:
+                        self.first_built.set()
             except BaseException as e:     # next() raises it where the buffer was expected
                 self.built.put(e)
             finally:
+                self.first_built.set()
                 self.all_built.set()
         threading.Thread(target=build, daemon=True).start()
 
@@ -387,6 +416,7 @@ def upload(md, K, DEVBLK, shape, fill, name=None, host=None, out=None):
     if prof:
         ttnn.synchronize_device(md)
         t2 = time.time()
+    _bg_drop([h])
     del h
     if prof:
         mb = shape[0] * shape[1] * 4 / 2**20
@@ -467,15 +497,18 @@ def upload_placed(md, cells, grid, cores, DEVBLK, sg, name=None, ahead=None, out
     t = out if out is not None else ttnn.allocate_tensor_on_device(
         ttnn.Shape(list(sg.full)), ttnn.int32, ttnn.ROW_MAJOR_LAYOUT, md, ttnn.DRAM_MEMORY_CONFIG)
     t0 = time.time()
-    # Precompute page maps for all parts (parallel across parts) and reuse one t_map tensor across the loop.
-    map_jobs = [(j, k, p.on(k), p.size) for j, p in enumerate(parts) for k in DEVBLK]
-    if len(map_jobs) > 1:
-        map_res = list(_READERS.map(lambda it: page_map(it[2], W, it[3]), map_jobs))
+    # Reuse page maps precomputed in Ahead (overlapped with open_mesh_device) when available.
+    if getattr(ahead, "_maps_fut", None) is not None:
+        works = ahead._maps_fut.result()
     else:
-        map_res = [page_map(it[2], W, it[3]) for it in map_jobs]
-    works = [{} for _ in parts]
-    for (j, k, _, _), res in zip(map_jobs, map_res):
-        works[j][k] = res
+        map_jobs = [(j, k, p.on(k), p.size) for j, p in enumerate(parts) for k in DEVBLK]
+        if len(map_jobs) > 1:
+            map_res = list(_READERS.map(lambda it: page_map(it[2], W, it[3]), map_jobs))
+        else:
+            map_res = [page_map(it[2], W, it[3]) for it in map_jobs]
+        works = [{} for _ in parts]
+        for (j, k, _, _), res in zip(map_jobs, map_res):
+            works[j][k] = res
     mw = works[0][DEVBLK[0]][0].shape[1]
     map_buf = np.empty((K * W, mw), np.uint32)
     t_map = ttnn.allocate_tensor_on_device(ttnn.Shape([W, mw]), ttnn.int32, ttnn.ROW_MAJOR_LAYOUT, md, ttnn.DRAM_MEMORY_CONFIG)
@@ -596,6 +629,19 @@ def download_state(md, cells, grid, cores, DEVBLK, t, P, HPG, ranges):
     n_state = P * sum(h - l for l, h in ranges)
     scan_limit = int(os.environ.get("CFD_STATE_SCAN_PAGES", 65536))
     read = lambda x: ttnn.to_numpy(x, mesh_composer=ttnn.ConcatMeshToTensor(md, dim=0)).view(np.uint32)
+
+    def read_shards(x, rows_s):
+        ht = ttnn.from_device(x)
+        shards = ttnn.get_device_tensors(ht)
+        if len(shards) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(len(shards)) as ex:
+                out = list(ex.map(lambda s: s.to_numpy().view(np.uint32).reshape(rows_s, LANES), shards))
+        else:
+            out = [shards[0].to_numpy().view(np.uint32).reshape(rows_s, LANES)]
+        _bg_drop([shards, ht])
+        return out
+
     alloc = lambda r, w: ttnn.allocate_tensor_on_device(ttnn.Shape([r, w]), ttnn.int32, ttnn.ROW_MAJOR_LAYOUT, md, ttnn.DRAM_MEMORY_CONFIG)
     t0 = time.time()
     if K * n_state <= scan_limit:
@@ -617,14 +663,14 @@ def download_state(md, cells, grid, cores, DEVBLK, t, P, HPG, ranges):
         workers(md, cells, grid, cores, DEVBLK, "place.cpp", [NB], [t, t_stage, t_map], t_stage, [S, 4 * mw, 1],
                 lambda k: geo_chip, max(131072, ((4 * mw + 4096 * (NB + 1) + 65535) // 65536) * 65536))
         t2 = time.time()
-        x = read(t_stage).reshape(K, S + 1, LANES)
+        xs = read_shards(t_stage, S + 1)
         ttnn.deallocate(t_stage)
         ttnn.deallocate(t_map)
         if os.environ.get("CFD_UPLOAD_PROFILE"):
             print("state download: %d state pages per chip direct (no scan), map %.2f s, collect %.2f s, read %.2f s"
                   % (S, t1 - t0, t2 - t1, time.time() - t2), flush=True)
         row_map = np.where(on_chip, np.cumsum(on_chip) - 1, S).reshape(P, HPG)
-        return lambda d: Pages(x[d], row_map, zero_row=S)
+        return lambda d: Pages(xs[d], row_map, zero_row=S)
     m0, geo = page_map(np.zeros(rows, bool), W)
     mw = m0.shape[1]
     t_map = alloc(W, mw)
@@ -638,13 +684,13 @@ def download_state(md, cells, grid, cores, DEVBLK, t, P, HPG, ranges):
     workers(md, cells, grid, cores, DEVBLK, "place.cpp", [NB], [t, t_stage, t_map], t_stage, [S, 4 * mw, 1],
             lambda k: page_map(on[DEVBLK.index(k)], W)[1], max(131072, ((4 * mw + 4096 * (NB + 1) + 65535) // 65536) * 65536))
     t2 = time.time()
-    x = read(t_stage).reshape(K, S + 1, LANES)
+    xs = read_shards(t_stage, S + 1)
     ttnn.deallocate(t_stage)
     ttnn.deallocate(t_map)
     if os.environ.get("CFD_UPLOAD_PROFILE"):
         print("state download: %d of %d state pages per chip not zero, scan and map %.2f s, collect %.2f s, read %.2f s"
               % (S, n_state, t1 - t0, t2 - t1, time.time() - t2), flush=True)
-    return lambda d: Pages(x[d], np.where(on[d], np.cumsum(on[d]) - 1, S).reshape(P, HPG), zero_row=S)
+    return lambda d: Pages(xs[d], np.where(on[d], np.cumsum(on[d]) - 1, S).reshape(P, HPG), zero_row=S)
 
 
 def spread_pages(parts, P, HPG, ranges):
