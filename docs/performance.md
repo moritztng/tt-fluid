@@ -128,7 +128,7 @@ and is not priced. Two things the packed number does not show: a packed batch re
 (2,122 s for eight cases against 681 s for one case alone on that GPU), and each packed case holds one host core, 64
 for the server.
 
-Loop against loop. The Galaxy wall above starts from a pre-lowered image, so it holds no lowering time; the H100 wall includes about 136 s of mesh read and setup (559.7 s wall, 420 to 424 s solver loop at k=3). Counting only the solver loop, one H100 at k=3 runs 203.8 cases/h (424 s per three cases, scaled to 8 GPUs). The current Galaxy batch did not log a device wall; the earlier `glx7c` batch (333.3 s batch wall, older program) logged device walls of 311 to 314 s for 16 cases, which is 183.6 cases/h at the slowest. That gives $0.0523 against $0.0438 per case: about **1.19x** per dollar on the Galaxy, not 1.46x, and 0.90x raw throughput. Treat this as an estimate until a `c305a9f` device wall is logged.
+Loop against loop. The Galaxy wall above starts from a pre-lowered image, so it holds no lowering time; the H100 wall includes about 136 s of mesh read and setup (559.7 s wall, 420 to 424 s solver loop at k=3). Counting only the solver loop, one H100 at k=3 runs 203.8 cases/h (424 s per three cases, scaled to 8 GPUs). The current Galaxy batch (`c305a9f`, 48 cases in 3 batches of 16) logged device walls of 317.98 to 321.42 s (mean 319.88 s), which is 179.2 cases/h at the slowest. That gives $0.0523 per case on the H100 server against $0.0449 on the Galaxy: about **1.17x** per dollar on the Galaxy, not 1.46x, and 0.88x raw throughput. Raw data: `results/tenstorrent/galaxy-blackhole/k2main_timing_lowering.status`.
 Raw throughput on the same tuned dictionary: the Galaxy batch does 170.2 cases/h against 146.0 for the scaled tuned 8x H100 server (591.6 s for 24 cases), 1.17x on wall time; counting solver loops only it is 0.91x.
 Both ratios are real; which one applies depends on whether a run pays for mesh read and lowering each time.
 
@@ -140,7 +140,7 @@ One `HPC_motorbike Small` case, 800 iterations, from the `potentialFoam` start, 
 
 | system | wall | Cd vs OpenFOAM fp64 (counts) | basis | raw data |
 |---|---|---|---|---|
-| Galaxy, 16 chips (`k16pf`) | 64.8 s (64.6 to 64.9, n=3) | -5.5 +- 6.1, 3-draw screen, pass | pre-lowered image, `write=none`, 1343-1350 MHz | `results/tenstorrent/galaxy-blackhole/k16pf.status` |
+| Galaxy, 16 chips (`k16pf`) | 65.0 s (64.6 to 65.5, n=4) | -7.3 +- 5.6, 4-draw pooled, pass | pre-lowered image, `write=none`, 1343-1350 MHz | `results/tenstorrent/galaxy-blackhole/k16pf.status` |
 | Galaxy, 32 chips (`k32pf`) | 70.4 s (70.1 to 72.5, n=4) | -1.6 +- 5.6, 4-draw pooled, pass | same; 6.11 kW mean, 122.2 Wh | `k32pf.status`, `k32pf_pool.grade` |
 | Galaxy, 2 chips (`k2main`) | 338.4 s | -7.7 +- 4.6, 9-draw pooled, pass | one case of the 16-at-once batch | `k2main.status` |
 | 1x H100 SXM, `brae` | 276.9 s tuned / 400.0 s shipped | -1.3 (shipped run), pass | cold wall incl. mesh read; loop 151 s tuned | `results/nvidia/h100-brae/cells.tsv`, `results/nvidia/h100-1gpu/` |
@@ -150,8 +150,7 @@ One `HPC_motorbike Small` case, 800 iterations, from the `potentialFoam` start, 
 
 Differences in what each wall contains: the Galaxy walls start from a pre-lowered image and write nothing, the GPU and CPU walls
 read the mesh and include the final write. The Galaxy `k=16` and `k=32` programs were lowered once per chip count; their
-cold lowering time is not in these walls. `k=32` is slightly slower than `k=16` on this 8.66 M mesh. The 4th `k16pf` draw and
-`k=4`/`k=8` single-case runs have not been logged yet.
+cold lowering time is not in these walls. `k=32` is slightly slower than `k=16` on this 8.66 M mesh: its solver loop is faster (39.9 s against 46.1 s) but host open and image load cost more. One-time cold lowering walls (`k=1` 420 s, `k=2` 593 s, `k=16` 576 s, `k=32` 787 s, about 43 GB host RAM) are in `k2main_timing_lowering.status`. `k=4`/`k=8` single-case runs have not been logged.
 
 ### CPU baseline on HPC_motorbike Small
 
@@ -258,7 +257,7 @@ Reproduce scripts, one per system:
 | 8-GPU NVIDIA server | `bench/gpu/run_server.sh --mode timed` | Packed throughput and single-case time to solution. `--mode dev` and `--mode ab` are the discovery and same-box A/B modes. |
 | Dual EPYC CPU | `bench/cpu/run_epyc_baseline.sh` | OpenFOAM v2412 fp64, one rank per physical core, loop wall and process wall. |
 | H100 packed (SPUMA) | `bench/nvidia/pack_plan.sh`, `spuma_pack.sh` | Builds listed above. |
-| Blackhole Galaxy and QuietBox 2 | `ttfluid run <case> --arch bh --chips 2 -n 800 --no-check` | One process per chip pair, pinned with `TT_VISIBLE_DEVICES`. `bench/g35/k48_timed.sh` and `draws.sh` are the drivers we used. They contain site paths, so read them as a recipe and not as a portable script. |
+| Blackhole Galaxy and QuietBox 2 | `ttfluid run <case> --arch bh --chips 2 -n 800 --no-check` | One process per chip pair, pinned with `TT_VISIBLE_DEVICES`. `bench/galaxy/run_galaxy_k2.sh` is the portable driver (`--case`, `--state-in`, `--chips`, `--reps`, `--write-dir`, `--cache`). `bench/g35/` holds our earlier site-specific drivers. |
 
 ## Hardware and software
 
