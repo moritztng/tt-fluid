@@ -53,12 +53,6 @@ constexpr uint32_t SS = 16, SM = 0xfff;
 enum : uint32_t { N_END = 0, N_SIGC, N_WAITC, N_SIGB, N_WAITB, N_GATHER, N_HALO, N_JMP, N_BRT, N_STREAM, N_CODE, N_CODEAT };
 enum : uint32_t { W_NDONE = 1000, W_ABORT = 1004, W_CDONE = 1008, NH = 32 };   // vm_brisc.cpp sync layout
 
-#if defined(CFD_TRID) || defined(CFD_STRID)
-static __attribute__((noinline, optimize("Os"))) void cfd_set_trid(uint32_t id) {
-    noc_async_read_set_trid(id);
-}
-#endif
-
 // hsplit: BRISC sends a halo to receivers [0, h), NCRISC to [h, nrecv); h splits the values about in half. t = the
 // halo section [nrecv, (core, off, n, lanes...)...]
 static __attribute__((noinline, optimize("Os"))) uint32_t hsplit_at(const uint32_t* t) {
@@ -271,7 +265,7 @@ void kernel_main() {
     constexpr uint32_t DA = NOC_DRAM_READ_ALIGNMENT_BYTES;   // a DRAM read keeps its address mod DA: 32 B WH, 64 B BH
     constexpr uint32_t PS = 4096 + DA;
     const uint32_t in1 = get_write_ptr(cb_in) + RING * PS;   // cb_in's fifo, nothing written yet
-#if defined(CFD_TRID) || defined(CFD_STRID)
+#ifdef CFD_TRID
     const uint32_t in0 = in1 - RING * PS;
 #endif
     if (HP)
@@ -372,61 +366,50 @@ void kernel_main() {
 #else
     constexpr uint32_t DV = 0x7ffffff;
 #endif
-#if defined(CFD_TRID) || defined(CFD_STRID)
-    // run_vm --trid 1 / run_mesh --strid 1: STREAM tags ring slot k's reads with NOC transaction id 1 + k and pushes
-    // each slot, in order, as soon as its own reads landed (the id's outstanding count is 0) while later slots stay in
-    // flight; without it a batch waits for one full read barrier, i.e. for its last read. Residue-table reads carry
-    // TID_TAB + buffer, gather-cache and single-value reads TID_GC, so the patched page and a cache miss wait for their
-    // own reads only. Id 0 carries every untagged read and is never waited on: its count is an NIU register no program
-    // resets, and a count an earlier program left never drains (da35ea2 hung on it). Any id can be left so, hence a
-    // core whose ids 1..TID_GC do not all read 0 at start uses full read barriers for the run (hdr 48: bitmask).
+#ifdef CFD_TRID
+    // run_vm --trid 1: STREAM tags ring slot k's reads with NOC transaction id 1 + k and pushes each slot, in order, as
+    // soon as its own reads landed (the id's outstanding count is 0) while later slots stay in flight; without it a
+    // batch waits for one full read barrier, i.e. for its last read. Residue-table reads carry TID_TAB + buffer,
+    // gather-cache and single-value reads TID_GC, so the patched page and a cache miss wait for their own reads only.
+    // Id 0 carries every untagged read and is never waited on: its count is an NIU register no program resets, and a
+    // count an earlier program left never drains (da35ea2 hung on it). Any id can be left so, hence a core whose ids
+    // 1..TID_GC do not all read 0 at start uses full read barriers for the run (hdr 48: bitmask of those ids).
+    // Every wait is bounded: past `limit` it records the id, its count, RD_RESP_RECEIVED and reads issued (hdr 44..47,
+    // the first time; hdr 49 counts them), then waits for the full read counters, bounded too: flushed means the id's
+    // count lies and the core keeps going on full barriers; not flushed is a lost read and the run aborts (N code 21)
     constexpr uint32_t TID_TAB = RING + 1, TID_GC = RING + 3;
     static_assert(TID_GC <= NOC_MAX_TRANSACTION_ID, "one id per ring slot, two table buffers and the gather cache: --ring <= 12");
-    cfd_set_trid(0);   // the read tag is a cmd buffer register: a killed run may have left one set
+    noc_async_read_set_trid(0);   // the read tag is a cmd buffer register: a killed run may have left one set
     uint32_t tdirty = 0;
     for (uint32_t i = 1; i <= TID_GC; ++i)
         if (NOC_STATUS_READ_REG(noc_index, NIU_MST_REQS_OUTSTANDING_ID(i)) != 0) tdirty |= 1u << i;
     bool tclean = tdirty == 0, tdead = false;
-#ifdef CFD_TRID
     auto slot_id = [&](uint32_t a) { return 1 + (a - in0) / PS; };
-#endif
-    auto landed = [&](uint32_t id) __attribute__((always_inline)) {
+    auto landed = [&](uint32_t id) {
         return tdead || (tclean ? ncrisc_noc_read_with_transaction_id_flushed(noc_index, id) : ncrisc_noc_reads_flushed(noc_index));
     };
-    auto tbar = [&](uint32_t id) __attribute__((noinline)) {
-        if (!landed(id)) {
-            uint32_t s_ = get_timestamp_32b();
-            while (!landed(id)) {
-                if (get_timestamp_32b() - s_ > limit) {
-                    if (hdr[49]++ == 0) {
-                        hdr[44] = id;
-                        hdr[45] = NOC_STATUS_READ_REG(noc_index, NIU_MST_REQS_OUTSTANDING_ID(id));
-                        hdr[46] = NOC_STATUS_READ_REG(noc_index, NIU_MST_RD_RESP_RECEIVED);
-                        hdr[47] = noc_reads_num_issued[noc_index];
-                    }
-                    tclean = false;
-                    s_ = get_timestamp_32b();
-                    while (!ncrisc_noc_reads_flushed(noc_index))
-                        if (get_timestamp_32b() - s_ > limit) {
-                            tdead = true;   // the main loop aborts; every later wait returns at once
-                            break;
-                        }
-                    break;
+    auto tbar = [&](uint32_t id) {
+        uint32_t s_ = get_timestamp_32b();
+        while (!landed(id)) {
+            if (get_timestamp_32b() - s_ > limit) {
+                if (hdr[49]++ == 0) {
+                    hdr[44] = id;
+                    hdr[45] = NOC_STATUS_READ_REG(noc_index, NIU_MST_REQS_OUTSTANDING_ID(id));
+                    hdr[46] = NOC_STATUS_READ_REG(noc_index, NIU_MST_RD_RESP_RECEIVED);
+                    hdr[47] = noc_reads_num_issued[noc_index];
                 }
+                tclean = false;
+                s_ = get_timestamp_32b();
+                while (!ncrisc_noc_reads_flushed(noc_index))
+                    if (get_timestamp_32b() - s_ > limit) {
+                        tdead = true;   // the main loop aborts; every later wait returns at once
+                        break;
+                    }
+                break;
             }
         }
         invalidate_l1_cache();
     };
-#ifdef CFD_STRID
-    uint32_t gc_slots = 0;
-    auto gc_drain = [&]() __attribute__((noinline, optimize("Os"))) {
-        while (gc_slots) {
-            const uint32_t k_ = static_cast<uint32_t>(__builtin_ctz(gc_slots));
-            tbar(1 + k_);
-            gc_slots &= ~(1u << k_);
-        }
-    };
-#endif
 #endif
 #ifdef CFD_TABSTREAM
     // residue tables streamed from DRAM (ttres/tabstream.py): per map [base, halo part mask, uint16 tile bounds...],
@@ -448,8 +431,8 @@ void kernel_main() {
     auto load_tile = [&](uint32_t qi, uint32_t ns, uint32_t t, uint32_t b, uint32_t tm) -> bool {
         uint32_t st = ts0 + b * TSB;
         bool issued = false;
-#if defined(CFD_TRID) || defined(CFD_STRID)
-        cfd_set_trid(TID_TAB + b);
+#ifdef CFD_TRID
+        noc_async_read_set_trid(TID_TAB + b);
 #endif
         const uint32_t** sp = sp_[b];
         uint32_t* sn = sn_[b];
@@ -493,8 +476,8 @@ void kernel_main() {
             }
             st = (st + n * 4 + DA - 1) & ~(DA - 1);
         }
-#if defined(CFD_TRID) || defined(CFD_STRID)
-        cfd_set_trid(0);
+#ifdef CFD_TRID
+        noc_async_read_set_trid(0);
 #endif
         return issued;
     };
@@ -513,7 +496,7 @@ void kernel_main() {
     uint32_t qsrc[16];
     auto flush = [&]() {
         if (nq == 0) return;
-#if defined(CFD_TRID) || defined(CFD_STRID)
+#ifdef CFD_TRID
         tbar(TID_GC);
 #else
         noc_async_read_barrier();
@@ -536,13 +519,10 @@ void kernel_main() {
             if constexpr (GC_DM) {
                 j = t;
                 if (gcd[j] != d) {
-#ifdef CFD_STRID
-                    gc_drain();
-#endif
-#if defined(CFD_TRID) || defined(CFD_STRID)
-                    cfd_set_trid(TID_GC);
+#ifdef CFD_TRID
+                    noc_async_read_set_trid(TID_GC);
                     noc_async_read(dpage(d, t), get_write_ptr(cb_gc) + j * 4096, 4096);
-                    cfd_set_trid(0);
+                    noc_async_read_set_trid(0);
                     tbar(TID_GC);
 #else
                     noc_async_read(dpage(d, t), get_write_ptr(cb_gc) + j * 4096, 4096);
@@ -569,13 +549,10 @@ void kernel_main() {
                     while ((gpin[gcn >> 5] >> (gcn & 31)) & 1) gcn = gcn + 1 == NGC ? 0 : gcn + 1;   // patch()'s live tile pointers
                     j = gcn;
                     gcn = gcn + 1 == NGC ? 0 : gcn + 1;
-#ifdef CFD_STRID
-                    gc_drain();
-#endif
-#if defined(CFD_TRID) || defined(CFD_STRID)
-                    cfd_set_trid(TID_GC);
+#ifdef CFD_TRID
+                    noc_async_read_set_trid(TID_GC);
                     noc_async_read(dpage(d, t), get_write_ptr(cb_gc) + j * 4096, 4096);
-                    cfd_set_trid(0);
+                    noc_async_read_set_trid(0);
                     tbar(TID_GC);
 #else
                     noc_async_read(dpage(d, t), get_write_ptr(cb_gc) + j * 4096, 4096);
@@ -594,10 +571,10 @@ void kernel_main() {
         }
         const uint32_t off = (i & 1023) * 4;
         const uint32_t l1 = scr + DA * nq + (off & (DA - 1));
-#if defined(CFD_TRID) || defined(CFD_STRID)
-        cfd_set_trid(TID_GC);
+#ifdef CFD_TRID
+        noc_async_read_set_trid(TID_GC);
         noc_async_read(dpage(d, i >> 10) + off, l1, 4);
-        cfd_set_trid(0);
+        noc_async_read_set_trid(0);
 #else
         noc_async_read(dpage(d, i >> 10) + off, l1, 4);
 #endif
@@ -679,9 +656,9 @@ void kernel_main() {
                     cur_slot = t_cur;
                     if (gcd[t_cur] != d) {
 #ifdef CFD_TRID
-                        cfd_set_trid(TID_GC);
+                        noc_async_read_set_trid(TID_GC);
                         noc_async_read(dpage(d, t_cur), gc_base + t_cur * 4096, 4096);
-                        cfd_set_trid(0);
+                        noc_async_read_set_trid(0);
                         tbar(TID_GC);
 #else
                         noc_async_read(dpage(d, t_cur), gc_base + t_cur * 4096, 4096);
@@ -724,9 +701,9 @@ void kernel_main() {
                     }
                     if (miss) {
 #ifdef CFD_TRID
-                        cfd_set_trid(TID_GC);
+                        noc_async_read_set_trid(TID_GC);
                         noc_async_read(dpage(d, t_nxt), gc_base + j * 4096, 4096);
-                        cfd_set_trid(0);
+                        noc_async_read_set_trid(0);
 #else
                         noc_async_read(dpage(d, t_nxt), gc_base + j * 4096, 4096);
 #endif
@@ -827,8 +804,8 @@ void kernel_main() {
             }
         }
     };
-    // tile t of source d read at lane shift sh into dst (dst + phase: see encode.phase); returns true iff cb_gc was read
-    auto window = [&](uint32_t d, uint32_t t, int32_t sh, uint32_t dst, bool allow_gc = true) -> bool {
+    // tile t of source d read at lane shift sh into dst (dst + phase: see encode.phase)
+    auto window = [&](uint32_t d, uint32_t t, int32_t sh, uint32_t dst, bool allow_gc = true) {
         const uint32_t k = d >> 28;
         if ((k == 1 || k == 2) && (d & (1u << 27))) {   // bf16 constant or home page: 2 B a lane, the first 2048 B of its 4096-B page
             const int32_t o = static_cast<int32_t>(t * 2048) + 2 * sh;
@@ -838,7 +815,7 @@ void kernel_main() {
             if (pi >= 0 && pi < static_cast<int32_t>(NT)) noc_async_read_one_packet(dpage(d, pi) + w, dst, 2048 - w);
             if (w && pi + 1 >= 0 && pi + 1 < static_cast<int32_t>(NT))
                 noc_async_read_one_packet(dpage(d, pi + 1), dst + 2048 - w, w);
-            return false;
+            return;
         }
         const int32_t o = static_cast<int32_t>(t * 4096) + 4 * sh;
         dst += (4 * sh) & (DA - 1);
@@ -850,22 +827,20 @@ void kernel_main() {
             const int32_t pi = o >> 12;
             const uint32_t w = static_cast<uint32_t>(o) & 4095;
             if constexpr (GC_DM) {
-                bool used_gc = false;
                 const uint32_t dk = d & ~(1u << 26);
                 const uint32_t gc_base = get_write_ptr(cb_gc);
                 if (pi >= 0 && pi < static_cast<int32_t>(NT)) {
-                    const bool h0 = allow_gc && gcd[pi] == dk;
-                    used_gc |= h0;
-                    const uint64_t s0 = h0 ? get_noc_addr(gc_base + static_cast<uint32_t>(pi) * 4096 + w) : (dpage(d, pi) + w);
+                    const uint64_t s0 = (allow_gc && gcd[pi] == dk)
+                                            ? get_noc_addr(gc_base + static_cast<uint32_t>(pi) * 4096 + w)
+                                            : (dpage(d, pi) + w);
                     noc_async_read_one_packet(s0, dst, 4096 - w);
                 }
                 if (w && pi + 1 >= 0 && pi + 1 < static_cast<int32_t>(NT)) {
-                    const bool h1 = allow_gc && gcd[pi + 1] == dk;
-                    used_gc |= h1;
-                    const uint64_t s1 = h1 ? get_noc_addr(gc_base + static_cast<uint32_t>(pi + 1) * 4096) : dpage(d, pi + 1);
+                    const uint64_t s1 = (allow_gc && gcd[pi + 1] == dk)
+                                            ? get_noc_addr(gc_base + static_cast<uint32_t>(pi + 1) * 4096)
+                                            : dpage(d, pi + 1);
                     noc_async_read_one_packet(s1, dst + 4096 - w, w);
                 }
-                return used_gc;
             } else {
                 (void)allow_gc;
                 if (pi >= 0 && pi < static_cast<int32_t>(NT)) noc_async_read_one_packet(dpage(d, pi) + w, dst, 4096 - w);
@@ -873,7 +848,6 @@ void kernel_main() {
                     noc_async_read_one_packet(dpage(d, pi + 1), dst + 4096 - w, w);
             }
         }
-        return false;
     };
 
     const CfdNCtx nctx{hdr, S, &pc, P, core, xy0, sync, limit};
@@ -1075,15 +1049,12 @@ void kernel_main() {
                         const uint32_t tb = xs[e] & XT;
                         const uint32_t t_cur = tb >> 10;
                         if (gcd[t_cur] != d) {
-#ifdef CFD_STRID
-                            gc_drain();
-#endif
                             if (gcd[t_cur] == gc_full_d) gc_full_d = 0xffffffffu;
                             if (d != gc_d) { gc_d = d; gc_cnt = 0; }
-#if defined(CFD_TRID) || defined(CFD_STRID)
-                            cfd_set_trid(TID_GC);
+#ifdef CFD_TRID
+                            noc_async_read_set_trid(TID_GC);
                             noc_async_read(dpage(d, t_cur), gc_base + t_cur * 4096, 4096);
-                            cfd_set_trid(0);
+                            noc_async_read_set_trid(0);
 #else
                             noc_async_read(dpage(d, t_cur), gc_base + t_cur * 4096, 4096);
 #endif
@@ -1101,7 +1072,7 @@ void kernel_main() {
                     }
                     if (issued) {
                         gld = 0xffffffffu;
-#if defined(CFD_TRID) || defined(CFD_STRID)
+#ifdef CFD_TRID
                         tbar(TID_GC);
 #else
                         noc_async_read_barrier();
@@ -1169,9 +1140,9 @@ void kernel_main() {
                         }
                         if (miss) {
 #ifdef CFD_TRID
-                            cfd_set_trid(TID_GC);
+                            noc_async_read_set_trid(TID_GC);
                             noc_async_read(dpage(d, t_nxt), gc_base + j * 4096, 4096);
-                            cfd_set_trid(0);
+                            noc_async_read_set_trid(0);
 #else
                             noc_async_read(dpage(d, t_nxt), gc_base + j * 4096, 4096);
 #endif
@@ -1237,7 +1208,7 @@ void kernel_main() {
             run = false;
         }
     }
-#if defined(CFD_TRID) || defined(CFD_STRID)
+#ifdef CFD_TRID
     hdr[48] = tdirty;   // BRISC zeroed the header before `go`
 #endif
 #ifdef CFD_DPT
@@ -1362,7 +1333,7 @@ void kernel_main() {
             }
         }
         asm volatile("" ::: "memory");   // L1 written by the other agents between ops
-#if defined(CFD_TRID) || defined(CFD_STRID)
+#ifdef CFD_TRID
         if (tdead) {
             fail(21);
             break;
@@ -1386,16 +1357,7 @@ void kernel_main() {
         switch (op) {
             case N_END:
 #if defined(CFD_TABSTREAM) && !defined(CFD_TRID) && !defined(CFD_DEFER)
-                if (pf_op_pc) {
-                    if (pf_op_dram) {
-#ifdef CFD_STRID
-                        tbar(TID_TAB);
-#else
-                        noc_async_read_barrier();
-#endif
-                    }
-                    pf_op_pc = 0;
-                }
+                if (pf_op_pc) { if (pf_op_dram) noc_async_read_barrier(); pf_op_pc = 0; }
 #endif
                 run = false;
                 break;
@@ -1444,16 +1406,7 @@ void kernel_main() {
                     if (pf_op_pc == op_pc_) {
                         pf_op_pc = 0;
                     } else {
-                        if (pf_op_pc) {
-                            if (pf_op_dram) {
-#ifdef CFD_STRID
-                                tbar(TID_TAB);
-#else
-                                noc_async_read_barrier();
-#endif
-                            }
-                            pf_op_pc = 0;
-                        }
+                        if (pf_op_pc) { if (pf_op_dram) noc_async_read_barrier(); pf_op_pc = 0; }
                         load_tile(q0, 2 * nparts + 1, 0, 0, tm);
                     }
 #else
@@ -1481,13 +1434,7 @@ void kernel_main() {
 #endif
                     const bool pinned_g = (T[q0] >> 31) != 0;
                     for (uint32_t t = 0; t < tm; ++t) {
-                        if (!pinned_g) {
-#ifdef CFD_STRID
-                            tbar(TID_TAB + (t & 1));
-#else
-                            noc_async_read_barrier();   // tile t's tables (and the last flush of tile t - 1)
-#endif
-                        }
+                        if (!pinned_g) noc_async_read_barrier();   // tile t's tables (and the last flush of tile t - 1)
                         sp = sp_[t & 1], sn = sn_[t & 1];
                         uint32_t* const dt = dst + WT * t;   // CFD_WIDE: entries carry the lane within tile t
 #ifdef CFD_DENSE
@@ -1822,16 +1769,7 @@ void kernel_main() {
                     pflight_dram = pf_op_dram;
                     pf_op_pc = 0;
                 } else {
-                    if (pf_op_pc) {
-                        if (pf_op_dram) {
-#ifdef CFD_STRID
-                            tbar(TID_TAB);
-#else
-                            noc_async_read_barrier();
-#endif
-                        }
-                        pf_op_pc = 0;
-                    }
+                    if (pf_op_pc) { if (pf_op_dram) noc_async_read_barrier(); pf_op_pc = 0; }
                     if (p_first && run && t_first < tn) pf_load(p_first, t_first, 0);
                 }
 #endif
@@ -1880,11 +1818,7 @@ void kernel_main() {
 #endif
                 if (!run || t_first >= tn) {
 #if defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_TRID) && !defined(CFD_DEFER)
-#ifdef CFD_STRID
-                    if (pflight && pflight_dram) tbar(TID_TAB + pbuf);
-#else
                     if (pflight) noc_async_read_barrier();
-#endif
 #endif
                     break;
                 }
@@ -1904,38 +1838,6 @@ void kernel_main() {
                         cb_push_back(cb_in, 1);
                         ++npages;
                         --pend;
-                    }
-                };
-#elif defined(CFD_STRID) && defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_DEFER)
-                // Per-slot TRID (1..RING) + TID_TAB (RING+1..2) + TID_GC (RING+3): zero full barriers in N_STREAM.
-                // Ring cursor widx avoids division by PS and wraps across in1 without draining.
-                uint32_t widx = 0;
-                {
-                    const uint32_t wp_ = get_write_ptr(cb_in);
-                    while (in0 + widx * PS < wp_) ++widx;
-                }
-                auto push_one = [&]() __attribute__((always_inline)) {
-                    cb_push_back(cb_in, 1);
-                    gc_slots &= ~(1u << widx);
-                    if (++widx == RING) widx = 0;
-                    ++npages;
-                    --pend;
-                };
-                auto retire_nb = [&]() __attribute__((noinline)) {
-                    while (pend && landed(1 + widx)) {
-                        push_one();
-                    }
-                };
-                auto retire_one = [&]() __attribute__((noinline)) {
-                    if (!pend) return;
-                    if (!landed(1 + widx)) PSUB(11, tbar(1 + widx));
-                    push_one();
-                    while (pend && landed(1 + widx)) push_one();
-                };
-                auto retire_n = [&](uint32_t m_) __attribute__((noinline)) {
-                    while (m_--) {
-                        if (!landed(1 + widx)) PSUB(11, tbar(1 + widx));
-                        push_one();
                     }
                 };
 #else
@@ -2001,11 +1903,7 @@ void kernel_main() {
 #if defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_TRID) && !defined(CFD_DEFER)
                         if (pre_win) {
                             pre_win = false;
-#ifdef CFD_STRID
-                            retire_nb();
-#else
                             if (get_write_ptr(cb_in) + PS == in1) drain();
-#endif
                             p += 2 + 2 * (N[p + 1] & 0xf);
                             continue;
                         }
@@ -2023,9 +1921,6 @@ void kernel_main() {
 #endif
 #ifdef CFD_TRID
                         if (pend && !cb_pages_reservable_at_back(cb_in, pend + 1)) retire(true);
-#elif defined(CFD_STRID) && defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_DEFER)
-                        retire_nb();
-                        if (pend && !cb_pages_reservable_at_back(cb_in, pend + 1)) retire_one();
 #else
                         if (pend && !cb_pages_reservable_at_back(cb_in, pend + 1)) drain();
 #endif
@@ -2039,24 +1934,7 @@ void kernel_main() {
                         const uint32_t id = slot_id(pg);
                         noc_async_read_set_trid(id);
                         window(d, t, sh, pg);
-                        cfd_set_trid(0);
-#elif defined(CFD_STRID) && defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_DEFER)
-                        uint32_t k_slot = widx + pend;
-                        if (k_slot >= RING) k_slot -= RING;
-                        const uint32_t pg = in0 + k_slot * PS;
-                        const uint32_t id = 1 + k_slot;
-#ifdef CFD_DENSE
-                        const uint32_t mq_ = (N[p + 1] >> 4) & SM ? T[(N[p + 1] >> 4) & SM] : 0;
-                        const bool dn = mq_ && (T[(mq_ & 0xfffff) + 1] >> 31) && t < (mq_ >> 20);
-#else
-                        constexpr bool dn = false;
-                        (void)dn;
-#endif
-                        if (!dn) {
-                            cfd_set_trid(id);
-                            if (window(d, t, sh, pg)) gc_slots |= 1u << k_slot;
-                            cfd_set_trid(0);
-                        }
+                        noc_async_read_set_trid(0);
 #else
                         const uint32_t pg = get_write_ptr(cb_in) + pend * PS;
 #ifdef CFD_DENSE
@@ -2075,9 +1953,6 @@ void kernel_main() {
                         unhold();   // this entry's reads are in flight now
 #endif
                         const bool pat = (N[p + 1] >> 4) & SM;
-#if defined(CFD_STRID) && defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_TRID) && !defined(CFD_DEFER)
-                        uint32_t pat_off = 0;
-#endif
                         if (pat) {
 #ifdef CFD_PROF
                             const uint32_t tp_ = get_timestamp_32b();
@@ -2090,49 +1965,6 @@ void kernel_main() {
 #else
                             PSUB(16, tbar(id));
 #endif
-#elif defined(CFD_STRID) && defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_DEFER)
-                            // Wait ONLY on this page's window (!dn) and its prefetched table (TID_TAB + pbuf);
-                            // earlier unpatched slots stay in flight and land behind patch_s5/dense!
-                            if (!dn || pflight_dram) {
-                                PSUB(16, { if (!dn) tbar(id); if (pflight_dram) tbar(TID_TAB + pbuf); });
-                            }
-                            pflight = false;
-                            pflight_dram = false;
-                            const uint32_t cur_b = pbuf;
-                            np_ = N[p + 1] & 0xf;
-                            sp = sp_[cur_b], sn = sn_[cur_b];
-                            pat_off = pend - 1;
-                            while (pat_off && landed(1 + widx)) {
-                                push_one();
-                                --pat_off;
-                            }
-                            auto do_sprefetch = [&]() __attribute__((always_inline)) {
-                                const uint32_t p_nxt = p + 2 + 2 * np_;
-                                bool kf_nxt = false;   // the next entry's page is coded (CFD_KFOLD): no read, no slot
-#ifdef CFD_KFOLD
-                                if (e + 1 < ne && (N[p_nxt] >> 26 & 1)) {
-                                    const uint32_t i = (N[p_nxt] & DV) + t;
-                                    kf_nxt = KF[4 + (i >> 4)] >> (2 * (i & 15)) & 3;
-                                }
-#endif
-                                if (e + 1 < ne && !kf_nxt && !((N[p_nxt + 1] >> 4) & SM) &&
-                                    cb_pages_reservable_at_back(cb_in, pend + 1)) {
-                                    cb_reserve_back(cb_in, pend + 1);
-                                    uint32_t kn = widx + pend;
-                                    if (kn >= RING) kn -= RING;
-                                    cfd_set_trid(1 + kn);
-                                    window(N[p_nxt], t, static_cast<int32_t>(N[p_nxt + 1]) >> SS, in0 + kn * PS, false);
-                                    cfd_set_trid(0);
-                                    ++pend;
-                                    pre_win = true;
-                                }
-                                uint32_t nt_pf = 0, pp_pf = 0;
-                                if (next_pat_after(t, e, p, nt_pf, pp_pf)) {
-                                    pbuf = cur_b ^ 1;
-                                    pf_load(pp_pf, nt_pf, pbuf);
-                                }
-                            };
-                            if (!dn) do_sprefetch();
 #elif defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_DEFER)
                             // earlier unpatched slots + this page's window (if !dn) + prefetched table in sp_[pbuf]
                             if (pend > 1 || !dn || pflight_dram) {
@@ -2440,14 +2272,6 @@ void kernel_main() {
                         }
 #ifdef CFD_TRID
                         retire(false);
-#elif defined(CFD_STRID) && defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_DEFER)
-                        if (pat) {
-                            retire_n(pat_off);
-                            push_one();
-                            retire_nb();
-                        } else {
-                            retire_nb();
-                        }
 #elif defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_DEFER)
                         if (pat) {
                             cb_push_back(cb_in, 1);
@@ -2464,13 +2288,6 @@ void kernel_main() {
                 }
 #ifdef CFD_TRID
                 if (run) retire(true);
-#elif defined(CFD_STRID) && defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_DEFER)
-                if (run) {
-                    retire_n(pend);
-                    if (pflight && pflight_dram) tbar(TID_TAB + pbuf);
-                } else if (pflight || pend) {
-                    noc_async_read_barrier();
-                }
 #else
                 if (run) drain();
 #if defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_DEFER)
