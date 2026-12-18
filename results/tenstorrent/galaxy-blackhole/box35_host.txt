@@ -1,0 +1,8 @@
+# Equinix BH Galaxy .35 host record (RT-50), read-only, no device opened, 0 logins
+# captured 2026-12-18T13:01:30Z (box clock)
+Model name: AMD EPYC 9354P 32-Core Processor
+Socket(s): 1
+Core(s) per socket: 32
+Thread(s) per core: 2
+CPU(s): 64
+MemTotal: 593623472 kB (566 GiB)

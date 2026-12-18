@@ -19,7 +19,7 @@ counted the same way, on two bases (`python3 bench/per_dollar.py`, table "Headli
 What each side includes:
 
 - **Price and power.** The Galaxy is $185,947: its $160,000 list price plus a $25,947 host of the class it ran with
-  (EPYC 9354P, HPE DL345 Gen11). It is charged its 10 kW rating; its supplies read 8.38 kW while busy, so the 1.6 kW
+  (EPYC 9354P, HPE DL345 Gen11; host record in `results/tenstorrent/galaxy-blackhole/box35_host.txt`). It is charged its 10 kW rating; its supplies read 8.38 kW while busy, so the 1.6 kW
   between the two covers the host, whose power was not measured. The H100 server is $247,500, charged measured busy
   board power divided by 0.94 plus 0.15 kW of host per GPU.
 - **Scaling.** The GPU column is one H100 multiplied by eight. A full 8x H100 server measured with the shipped
@@ -28,7 +28,7 @@ What each side includes:
 - **Solver time.** `brae`'s clock starts after it has read the mesh and built its multigrid (it reads 1 to 2 s at the
   first iteration). The Galaxy device time starts after the case image is loaded. The per-case device times come from
   the run's JSON logs and are summarised in `results/tenstorrent/galaxy-blackhole/k2main_timing_lowering.status`; the
-  per-case logs themselves are not in this repository.
+  the 48 per-case lines are in `results/tenstorrent/galaxy-blackhole/k2main_percase.tsv`. The raw JSON logs are not in this repository.
 - **Whole run.** The Galaxy loads a pre-lowered image, and all 16 cases in the batch are the same case sharing one
   image. Lowering a new mesh or dictionary set takes about 10 minutes and 43 GB of host memory once per chip count
   (593 s for 2 chips), so a sweep of 16 different meshes would pay 16 lowerings. `brae` reads the mesh every run and,
@@ -204,6 +204,8 @@ One `HPC_motorbike Small` case, 800 iterations, from the `potentialFoam` start, 
 | 2x EPYC 9654, OpenFOAM v2412 fp64 | 722.5 s (n=3) | reference | scotch, 192 ranks pinned, p on GAMG | `results/openfoam/motorbike-small-epyc9654x2/` |
 | 8x RTX PRO 6000, SPUMA MPI np=8 | 1507.0 s | -1.0, pass | one case across 8 GPUs | `results/nvidia/rtx-pro-6000-server/` |
 
+A single case split across several H100s (SPUMA np=8) was not measured.
+
 Differences in what each wall contains: the Galaxy walls start from a pre-lowered image and write nothing, the GPU and CPU walls
 read the mesh and include the final write. The Galaxy `k=16` and `k=32` programs were lowered once per chip count; their
 cold lowering time is not in these walls. `k=32` is slightly slower than `k=16` on this 8.66 M mesh: its solver loop is faster (39.9 s against 46.1 s) but host open and image load cost more. One-time cold lowering walls (`k=1` 420 s, `k=2` 593 s, `k=16` 576 s, `k=32` 787 s, about 43 GB host RAM) are in `k2main_timing_lowering.status`. `k=4`/`k=8` single-case runs have not been logged.
@@ -235,7 +237,7 @@ The headline CPU row is a two-socket EPYC 9654 server (192 cores, $25,800, 0.87 
 HPC_motorbike Small is a size people rent GPUs for. Most OpenFOAM runs are far smaller, and the usual machine for
 them is a CPU server. So the second table prices OpenFOAM's own `simpleFoam/pitzDaily` tutorial (k-epsilon, 12,225
 cells, unmodified) on a Galaxy against a CPU server, with the same formula. Each side runs the case to the tutorial's
-own residualControl stop: OpenFOAM v2412 in 281 iterations, the device program in 273.
+own residualControl stop: OpenFOAM v2412 in 281 iterations, the device program in 273 (commit `47c3949`; the current program stops at 291, see [accuracy.md](accuracy.md)).
 
 | | 1x EPYC server (32 cores) | Blackhole Galaxy |
 |---|---|---|
