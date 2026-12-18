@@ -9,9 +9,10 @@ below is computed by `bench/per_dollar.py` from the files in `results/`.
 HPC_motorbike Small from the OpenFOAM HPC Technical Committee benchmark set
 (`incompressible/simpleFoam/HPC_motorbike/Small`: OpenFOAM's motorBike geometry meshed with snappyHexMesh to
 8,662,309 cells), steady incompressible
-simpleFoam with k-omega SST, 800 SIMPLE iterations from a potentialFoam initialisation, the solver settings the case
-ships with (p: tolerance 1e-7, relTol 0.01; U, k, omega: tolerance 1e-8, relTol 0.1). Both sides run all 800
-iterations; neither stops early. Accuracy is graded on the drag and lift history ([accuracy.md](accuracy.md)).
+simpleFoam with k-omega SST, 800 SIMPLE iterations from a potentialFoam initialisation, the case's own
+convergence tolerances (p: 1e-7, relTol 0.01; U, k, omega: 1e-8, relTol 0.1). Each system uses its own linear solvers
+(Galaxy `DRAM_AMG` with Jacobi and multigrid, `brae` its own multigrid with `fvSolution.spuma.mbs`, SPUMA and OpenFOAM GAMG),
+so inner iteration counts differ; all run the full 800 outer iterations and none stops early. Accuracy is graded on the drag and lift history ([accuracy.md](accuracy.md)).
 
 ## Cost per case
 
@@ -36,12 +37,11 @@ it is busy.
 | $/h | 0.634 | 0.634 | 10.028 | 15.339 |
 | cases in the batch | 1 (one board, the other idle) | 2 | 8 | 8 |
 | batch wall | 334.9 s (process wall, mean of two runs) | 1310.3 s (slower board, process wall) | 771.5 s (makespan of 8 concurrent runs) | 690.5 s (one GPU; 8x assumed) |
-| $/case | **0.0590** | 0.1154 | 0.2704 | 0.3678 |
-| QuietBox 2 advantage per $ | | 1.96x | **4.58x** | **6.24x** |
+| $/case | **0.0590** | 0.1154 | 0.2686 | 0.3678 |
+| QuietBox 2 advantage per $ | | 1.96x | **4.55x** | **6.24x** |
 
 The QuietBox 2 column is one case on board A (chips 0 and 1), run twice (`qb2a_H1_A`, `qb2a_H2_A` in
-`results/tenstorrent/quietbox2-p300x4/`, one record per run in `qb2a_runs.jsonl`) with the program and flags of the
-Galaxy batches below. Process walls 338.4 and 331.4 s, device walls 310.7 s both. AICLK read 1343 to 1350 MHz on
+`results/tenstorrent/quietbox2-p300x4/`, one record per run in `qb2a_runs.jsonl`) with the earlier `glx7c` program, not the `c305a9f` program of the Galaxy batches below. Process walls 338.4 and 331.4 s, device walls 310.7 s both. AICLK read 1343 to 1350 MHz on
 both chips during the runs (`.clk`, sampled through each run). Other jobs kept the 16-thread host at a load of 11 to 54, which is
 where the 7 s between the two process walls comes from. Board B was not used: one of its chips was held at 800 MHz,
 and a run on a chip below 1300 MHz is not a number. The one case is charged the whole box, so $0.0590 is an upper
@@ -56,28 +56,29 @@ the Galaxy batch covers them.
 |---|---|
 | capex | $160,000 |
 | price source | Tenstorrent list price ("starting at"), tenstorrent.com/hardware/galaxy, 2026-10-16 |
+| host | not in the $160,000. If a host of the class we use (EPYC 9354P server, $25,947) is added, capex is $185,947 and the compute-only row becomes $0.0530 per case (1.30x against `brae`, down from 1.46x); the with-write row becomes $0.0722 (0.96x) |
 | wall kW | 10.00 (top of the rated 8-10 kW range; the supplies read 8.38 kW, see below) |
 | $/h | 8.038 |
 | cases in the batch | 16 |
-| batch wall | 336.1 s (first launch to last exit, mean of three batches: 336.1, 336.3, 336.0 s) |
-| $/case | **0.0469** |
-| Galaxy advantage per $ over `brae` `ef66d0f` k=3, one H100 scaled to 8 ($0.0691) | **1.47x** (bar) |
-| Same, over `brae` `cef8739` on a measured 8x H100 server ($0.0897, shipped `fvSolution`, 1.25x slower than the tuned one on the same H100) | 1.91x |
-| Galaxy advantage per $ over SPUMA k=8 H100 ($0.0924, scaled from one GPU) | **1.97x** |
+| batch wall | 338.4 s (first launch to last exit, mean of three batches: 338.2, 338.4, 338.7 s) |
+| $/case | **0.0472** |
+| Galaxy advantage per $ over `brae` `ef66d0f` k=3, one H100 scaled to 8 ($0.0691) | **1.46x** (bar) |
+| Same, over `brae` `cef8739` on a measured 8x H100 server ($0.0897, shipped `fvSolution`, 1.25x slower than the tuned one on the same H100) | 1.90x |
+| Galaxy advantage per $ over SPUMA k=8 H100 ($0.0924, scaled from one GPU) | **1.96x** |
 
 Three batches ran on one Galaxy (`results/tenstorrent/galaxy-blackhole/k2main.status`: flags, chips, commit `c305a9f`,
 process wall and final state of every case). In each, sixteen cases started together with no stagger, one on each pair
 of chips, on all 32 chips, through the user command `ttfluid run --chips 2 -n 800` with images lowered on the host
-beforehand. All 48 cases finished. The batch walls are 336.1, 336.3 and 336.0 s. AICLK was sampled every second during
-each batch (`k2main_r<N>.aiclk`): busy chips ran at 1343 to 1350 MHz and none read below 1300 MHz. The chips drew about
-2.5 kW (hwmon sum, median); the power supplies were not readable on this host. The 10 kW charged is the rated average,
-the conservative choice for the Galaxy; the NVIDIA rows are charged measured board power. The H100 side of the ratio is
-one run. All 48 final states share one digest, and its single-draw drag is -0.57 counts against the OpenFOAM fp64
-reference, inside the 17.8 band of one draw. The pooled grade of an earlier build is in
-[accuracy.md](accuracy.md): -4.2 +- 4.7 counts against the 12.5 bar.
+beforehand. All 48 cases finished. The batch walls are 338.2, 338.4 and 338.7 s. All cases start from the same `potentialFoam` field as the GPU runs. AICLK was sampled every second during
+each batch (`k2main_r<N>.aiclk`): busy chips ran at 1343 to 1350 MHz (99.99 % of 30,446 samples at or above 1343; 2 ramp samples read 800). The wall
+supplies read 8.38 kW on average over the three batches (BMC `Power_Total`, idle box 3.01 kW), 49.2 Wh per case. The 10 kW
+charged is the rated average, the conservative choice for the Galaxy (at 8.38 kW the Galaxy would cost less per case); the NVIDIA rows are charged measured board power. The H100 side of the ratio is
+one run. All 48 final states share one digest, and its single-draw drag is -5.6 counts against the OpenFOAM fp64
+reference, inside the 17.8 band of one draw. Nine draws of this build pool to -7.7 +- 4.6 counts against the 12.5 bar
+(`k2main_draws_pool.grade`, see [accuracy.md](accuracy.md)).
 
 The Galaxy ran a later program than the QuietBox 2 row: the multigrid pressure solve and the assembly changes of the
-[tutorial](tutorial.md)'s Part 2 line, with `--usolve jacobi3 --tsolve jacobi --ucad 2 --uomega 1.0`. On two chips that line takes 39.3 s
+[tutorial](tutorial.md)'s Part 2 line, with `--usolve jacobi1 --ucad 4 --uomega 1.0 --tsolve mr` and the matched AMG stack. On two chips that line takes 39.3 s
 for the first 100 iterations against 161 s for the v0.1.0 line; the QuietBox 2 has run it on one board, not on both
 at once. The multigrid pressure solve is an algorithm a GPU can use too; SPUMA's GAMG already is
 one, with the settings its authors tuned for GPUs.
@@ -97,11 +98,11 @@ same precision mode, every case passing the drag check. The server is priced as 
 | batch wall, one GPU | 891.3 s | 1,331.6 s | 2,122.3 s | 2,062.2 s | 559.7 s |
 | busy board power per GPU | 295.6 W | 356.5 W | 409.5 W | 403.3 W | 611.2 W |
 | wall kW, 8 GPUs | 3.72 | 4.23 | 4.69 | 4.63 | 6.40 |
-| $/h | 10.207 | 10.308 | 10.396 | 10.386 | 10.731 |
+| $/h | 10.142 | 10.243 | 10.331 | 10.321 | 10.666 |
 | cases in the batch | 16 | 32 | 64 | 64 | 24 |
 | $/case | 0.1569 | 0.1184 | 0.0952 | 0.0924 | 0.0691 (one H100 scaled) |
 | QuietBox 2 advantage per $ | 2.66x | 2.01x | 1.61x | 1.57x | 1.17x |
-| Galaxy advantage per $ | 3.35x | 2.52x | 2.03x | 1.97x | 1.47x |
+| Galaxy advantage per $ | 3.32x | 2.51x | 2.01x | 1.96x | 1.46x |
 
 `brae` is an open-source GPU build of OpenFOAM's incompressible solvers ([simd-ai/brae](https://github.com/simd-ai/brae),
 AGPL-3.0). `bench/gpu/build_brae.sh` builds it unmodified from upstream `main` (`cef8739`, 2026-12-10; the last tag,
@@ -113,25 +114,50 @@ captured, so it has no time here (`results/nvidia/rtx-pro-6000-dev/amgx/`).
 
 The `brae` k=3 column (`results/nvidia/h100-brae/`) is the fastest open GPU path measured on this case: three cases fill
 79.1 GiB of an H100's 80 GiB (`k=4` OOMs) in 559.7 s on one H100 at 1980 MHz ($0.0691/case if scaled to 8 GPUs, `Cd +3.2 counts` PASS), but 741.3 s on a full 8-GPU server
-($0.0897/case, 1.91x on the Galaxy). That server ran the shipped `fvSolution`; a same-box A/B shows `ef66d0f` and `cef8739` are equal and the tuned
-dictionary is 1.25x faster, so the tuned row ($0.0691/case, 1.47x) is the bar. A tuned server figure would be scaled: $0.0716/case, 1.53x. `brae` reads the shipped `fvSolution` but preconditions the
+($0.0897/case, 1.90x on the Galaxy). That server ran the shipped `fvSolution`; a same-box A/B shows `ef66d0f` and `cef8739` are equal and the tuned
+dictionary is 1.25x faster, so the tuned row ($0.0691/case, 1.46x) is the bar. A tuned server figure would be scaled: $0.0716/case, 1.52x. `brae` reads the shipped `fvSolution` but preconditions the
 pressure PCG with its own multigrid instead of the DIC the file asks for (its log says so, and p takes about 13
-iterations per outer step at iteration 400); U, k and omega run DILU-PBiCGStab as asked
+iterations per outer step at iteration 400); with the shipped dictionary U, k and omega run DILU-PBiCGStab as asked (the tuned `fvSolution.spuma.mbs` asks for Jacobi-BiCGStab on U, Neumann6-BiCGStab on k and omega and an FP32-AMG PCG on p)
 (`results/nvidia/rtx-pro-6000-dev/brae_solvers_excerpt.txt`). Under SPUMA, eight cases with the Richardson smoother
-(`bench/nvidia/fvSolution.spuma.mbs.richardson`) cost $0.0924 per case (1.97x on the Galaxy, 1.57x on the QuietBox 2's
+(`bench/nvidia/fvSolution.spuma.mbs.richardson`) cost $0.0924 per case (1.96x on the Galaxy, 1.57x on the QuietBox 2's
 one measured board). These rows are derived from one GPU. Whole 8-GPU servers with packed GPUs were measured too
 (`results/nvidia/h100-server/`, `results/nvidia/rtx-pro-6000-server/`): 24 cases at once took 741.3 s on the 8x H100
-(116.5 cases/h, n=2) and 959.0 s on the 8x RTX PRO 6000 (90.1 cases/h, n=3), all graded PASS. The tuned dictionary does not help the PRO 6000: three cases per GPU took 915.2 s tuned against 919.3 s shipped (loops tied at 835 s), so its scaled 8-GPU price is $0.0750 per case and the H100 stays the bar (`results/nvidia/rtx-pro-6000-tuned/`). One PRO 6000 alone solves a single case in 364.5 s tuned (436.8 s shipped), still slower than one H100's 276.9 s. A SPUMA cell
+(116.5 cases/h, n=2) and 959.0 s on the 8x RTX PRO 6000 (90.1 cases/h, n=3), all graded PASS. The tuned dictionary does not help the PRO 6000: three cases per GPU took 915.2 s tuned against 919.3 s shipped (loops tied at 835 s), so its scaled 8-GPU price is $0.0750 per case and the H100 stays the bar (`results/nvidia/rtx-pro-6000-tuned/`). One PRO 6000 alone solves a single case in 364.5 s tuned (436.8 s shipped), still slower than one H100's 276.9 s. SPUMA is not at its best on the PRO 6000 server: every MPI rank sat blocked in the NVIDIA driver (GPU utilisation 22 %), so one case across 8 GPUs took 1507.0 s and 8 cases per GPU under MPS was aborted after about 105 of 800 iterations (the cause was not diagnosed, so SPUMA has no PRO 6000 per-dollar row). A consumer RTX 5090 screen of `brae` reached 800 iterations in 342.2 s (Cd -0.1 counts, pass) but its driver license excludes datacenter use and it is not priced here (`results/nvidia/rtx5090-brae/`). A SPUMA cell
 of twelve cases per GPU (73 GiB of the 80) ran 300 iterations only
 and is not priced. Two things the packed number does not show: a packed batch returns its first result later
 (2,122 s for eight cases against 681 s for one case alone on that GPU), and each packed case holds one host core, 64
 for the server.
 
-Loop against loop. The rows above are cold process walls: the Galaxy figure includes lowering, the H100 figure includes
-about 136 s of mesh read and setup (559.7 s wall, 420 to 424 s solver loop at k=3). Counting only the solver loop, one
-H100 at k=3 runs 203.8 cases/h (424 s per three cases, scaled to 8 GPUs) and the Galaxy runs 185.4 cases/h (310.7 s
-device wall for 16 cases), which is $0.0523 against $0.0434 per case: **1.21x** per dollar on the Galaxy, not 1.47x.
+Loop against loop. The Galaxy wall above starts from a pre-lowered image, so it holds no lowering time; the H100 wall includes about 136 s of mesh read and setup (559.7 s wall, 420 to 424 s solver loop at k=3). Counting only the solver loop, one H100 at k=3 runs 203.8 cases/h (424 s per three cases, scaled to 8 GPUs). The current Galaxy batch did not log a device wall; the earlier `glx7c` batch (333.3 s batch wall, older program) logged device walls of 311 to 314 s for 16 cases, which is 183.6 cases/h at the slowest. That gives $0.0523 against $0.0438 per case: about **1.19x** per dollar on the Galaxy, not 1.46x, and 0.90x raw throughput. Treat this as an estimate until a `c305a9f` device wall is logged.
+Raw throughput on the same tuned dictionary: the Galaxy batch does 170.2 cases/h against 146.0 for the scaled tuned 8x H100 server (591.6 s for 24 cases), 1.17x on wall time; counting solver loops only it is 0.91x.
 Both ratios are real; which one applies depends on whether a run pays for mesh read and lowering each time.
+
+Writing results. The GPU walls include the final field write (`writeInterval 800`), the headline Galaxy batch ran with `write=none`. Measured on the Galaxy with real-disk `--write` (`k2main_write.status`): one k=2 case 359.1 s, sixteen at once 460.5 s (+122.1 s, +36.1 %, 28.2 GB of ASCII fields, 125.1 cases/h), $0.0643 per case at 10 kW, 1.07x vs `brae`.
+
+### Time to solution for one case
+
+One `HPC_motorbike Small` case, 800 iterations, from the `potentialFoam` start, each system at its best single-case setting.
+
+| system | wall | Cd vs OpenFOAM fp64 (counts) | basis | raw data |
+|---|---|---|---|---|
+| Galaxy, 16 chips (`k16pf`) | 64.8 s (64.6 to 64.9, n=3) | -5.5 +- 6.1, 3-draw screen, pass | pre-lowered image, `write=none`, 1343-1350 MHz | `results/tenstorrent/galaxy-blackhole/k16pf.status` |
+| Galaxy, 32 chips (`k32pf`) | 70.4 s (70.1 to 72.5, n=4) | -1.6 +- 5.6, 4-draw pooled, pass | same; 6.11 kW mean, 122.2 Wh | `k32pf.status`, `k32pf_pool.grade` |
+| Galaxy, 2 chips (`k2main`) | 338.4 s | -7.7 +- 4.6, 9-draw pooled, pass | one case of the 16-at-once batch | `k2main.status` |
+| 1x H100 SXM, `brae` | 276.9 s tuned / 400.0 s shipped | -1.3 (shipped run), pass | cold wall incl. mesh read; loop 151 s tuned | `results/nvidia/h100-brae/cells.tsv`, `results/nvidia/h100-1gpu/` |
+| 1x RTX PRO 6000, `brae` | 364.5 s tuned / 436.8 s shipped | -14.6 (tuned), pass | same | `results/nvidia/rtx-pro-6000-tuned/`, `rtx-pro-6000-server/` |
+| 2x EPYC 9654, OpenFOAM v2412 fp64 | 722.5 s (n=3) | reference | scotch, 192 ranks pinned, p on GAMG | `results/openfoam/motorbike-small-epyc9654x2/` |
+| 8x RTX PRO 6000, SPUMA MPI np=8 | 1507.0 s | -1.0, pass | one case across 8 GPUs | `results/nvidia/rtx-pro-6000-server/` |
+
+Differences in what each wall contains: the Galaxy walls start from a pre-lowered image and write nothing, the GPU and CPU walls
+read the mesh and include the final write. The Galaxy `k=16` and `k=32` programs were lowered once per chip count; their
+cold lowering time is not in these walls. `k=32` is slightly slower than `k=16` on this 8.66 M mesh. The 4th `k16pf` draw and
+`k=4`/`k=8` single-case runs have not been logged yet.
+
+### CPU baseline on HPC_motorbike Small
+
+The 722.5 s is the process wall of one case strong-scaled over 192 ranks, which includes about 96 s of uncollated per-rank result I/O (`processor0..191/`). The 32-core 9355P row in the multi-solver tables is a solver-loop time, so the two CPU rows do not share a basis.
+
+The headline CPU row is a two-socket EPYC 9654 server (192 cores, $25,800, 0.87 kW estimated as 2x 360 W TDP plus a 0.15 kW platform, power not measured), running OpenFOAM v2412 fp64 on all cores for one case: 722.5 s, `$0.2311` per case, `4.89x` the Galaxy's cost (`3.92x` the QuietBox 2's). The 32-core 9354P/9355P figures elsewhere in this document are the cheaper one-case-per-32-cores setting used for the 1 M to 8 M cell solver comparisons and the `pitzDaily` tutorial, not the best CPU for one large case. Run log: `results/openfoam/motorbike-small-epyc9654x2/`.
 
 ## A small case: the pitzDaily tutorial
 
@@ -188,9 +214,9 @@ HPC_motorbike Small, where it is the whole process wall including startup, which
 | interFoam, damBreak refined to 1.0 M cells | 600 | 91.54 | 32, one chip each | 38.62 | **4.24x** |
 | rhoSimpleFoam, aerofoilNACA0012 at 1.0 M cells | 100 | 47.13 | 32, one chip each | 14.52 | **5.81x** |
 | buoyantSimpleFoam, buoyantCavity at 1.0 M cells | 100 | 10.79 | 32, one chip each | 6.61 | **2.92x** |
-| simpleFoam, HPC_motorbike Small (8.66 M) | 800 | 1673.86 | 16, two chips each | 336.13 | **4.46x** |
+| simpleFoam, HPC_motorbike Small (8.66 M) | 800 | 1673.86 | 16, two chips each | 338.43 | **4.43x** |
 
-Device time leaves out startup and lowering. Measured process wall for the two cases where we have both: `damBreak` 15.2 s warm and 31.5 s on a first run, NACA 12.2 s warm and 34.1 s on a first run. Warm and cold ratios for these are in the README table. `cavity3D` is only 15 steps, so its ratio is dominated by startup and should not be read as a sustained-throughput figure.
+Device time leaves out startup and lowering. The 32-at-once Galaxy device times in this table are slower per case than a single chip run alone: a one-chip `damBreak` 1M job takes 11.1 s of solver loop and 15.2 s of process wall with a warm lowering cache (31.5 s on a first run), and NACA 12.2 s warm (34.1 s first run), measured on a p150a at 1350 MHz (see [coverage](coverage.md)). The two sets of numbers are different setups, so do not compare them across. The ratios above use the 32-at-once device time against the CPU column, and no startup or lowering is counted for them. `cavity3D` runs only 15 steps, so a few seconds of startup would outweigh its solver time; read its ratio as a solver-loop figure, not sustained throughput.
 
 The CPU times are the fastest of three runs (four on NACA). On two cases a different pressure solver is faster on the
 CPU than the case's own, so the CPU ran that one: NACA with p on DIC-PCG (47 s against 101 s on the tutorial's GAMG,
@@ -225,13 +251,22 @@ faster of the two on this case (see Packed GPUs above). The rules we held oursel
 Build and run scripts: `bench/nvidia/spuma_build.sh`, `spdp_build.sh`, `spuma_pack.sh`, `spuma_min.sh`,
 `spuma_run.sh`, `boundfix.sh`.
 
+Reproduce scripts, one per system:
+
+| System | Script | Notes |
+|---|---|---|
+| 8-GPU NVIDIA server | `bench/gpu/run_server.sh --mode timed` | Packed throughput and single-case time to solution. `--mode dev` and `--mode ab` are the discovery and same-box A/B modes. |
+| Dual EPYC CPU | `bench/cpu/run_epyc_baseline.sh` | OpenFOAM v2412 fp64, one rank per physical core, loop wall and process wall. |
+| H100 packed (SPUMA) | `bench/nvidia/pack_plan.sh`, `spuma_pack.sh` | Builds listed above. |
+| Blackhole Galaxy and QuietBox 2 | `ttfluid run <case> --arch bh --chips 2 -n 800 --no-check` | One process per chip pair, pinned with `TT_VISIBLE_DEVICES`. `bench/g35/k48_timed.sh` and `draws.sh` are the drivers we used. They contain site paths, so read them as a recipe and not as a portable script. |
+
 ## Hardware and software
 
 | | Tenstorrent | NVIDIA |
 |---|---|---|
-| system | QuietBox 2: 2x p300c (4 Blackhole chips), AMD Ryzen 7 9700X host, 256 GB | 8x H100 80GB HBM3 SXM (700 W limit), 2x Xeon Platinum 8480+; 1x B200 |
-| clocks | AICLK 1343 to 1350 MHz on the two chips used (`qb2a_*.clk`); v0.1.0 run: 1350 MHz on all four (`vq3_aiclk.log`) | GPU clocks as reported by nvidia-smi (`gpu.csv`, every second) |
-| software | ttnn 0.68.0, tt-fluid at this release's device program | SPUMA (OpenFOAM v2412 GPU port), NVHPC, driver 615.71.09 |
+| system | QuietBox 2: 2x p300c (4 Blackhole chips), AMD Ryzen 7 9700X host, 256 GB. Galaxy: 32 Blackhole chips, EPYC 9354P host | H100 rows: 8x H100 80GB HBM3 SXM (700 W limit) on 2x Xeon Platinum 8480+ (SPUMA, `ef66d0f` runs) or a 96-vCPU VM of 2x Xeon Platinum 8462Y+ (measured server). RTX PRO 6000 row: 8x Server Edition (600 W) on 2x EPYC 9535, 1133 GB. 1x B200 |
+| clocks | AICLK 1343 to 1350 MHz on the two chips used (`qb2a_*.clk`); v0.1.0 run: 1350 MHz on all four (`vq3_aiclk.log`); Galaxy 1343 to 1350 MHz sampled during the batches (`k2main_r<N>.aiclk`) | GPU clocks as reported by nvidia-smi (`gpu.csv`, every second) |
+| software | ttnn 0.68.0, tt-fluid at this release's device program | SPUMA (OpenFOAM v2412 GPU port), `brae` (see above), NVHPC. Drivers: 615.71.09 (8480+ H100 runs), 595.112.13 (8462Y+ H100 server), 620.73.04 (PRO 6000) |
 | precision | fp32 throughout; omega floored at 1e-6 (`omegaMin`), OpenFOAM's single-precision `SMALL`, see [accuracy.md](accuracy.md#a-known-behaviour-of-the-case) | SPDP mixed |
 
 ## What the number is not
