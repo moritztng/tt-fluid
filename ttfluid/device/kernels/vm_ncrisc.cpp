@@ -126,6 +126,24 @@ static __attribute__((noinline, optimize("Os"))) bool cfd_nwait_cb(
     }
 }
 
+static __attribute__((noinline, optimize("Os"), cold)) void cfd_nabort_drain(
+    volatile uint32_t* S, uint32_t limit, uint32_t cb_cn, uint32_t cb_nc, uint32_t cb_bn, uint32_t cb_nb, uint32_t cb_in, uint32_t cb_ccode, uint32_t CR) {
+    const uint32_t s0 = get_timestamp_32b();
+    while (S[W_CDONE] == 0 && get_timestamp_32b() - s0 < 4 * limit) {
+        invalidate_l1_cache();
+        if (cb_pages_available_at_front(cb_cn, 1)) { cb_wait_front(cb_cn, 1); cb_pop_front(cb_cn, 1); }
+        if (cb_pages_reservable_at_back(cb_nc, 1)) { cb_reserve_back(cb_nc, 1); cb_push_back(cb_nc, 1); }
+        if (cb_pages_available_at_front(cb_bn, 1)) { cb_wait_front(cb_bn, 1); cb_pop_front(cb_bn, 1); }
+        if (cb_pages_reservable_at_back(cb_nb, 1)) { cb_reserve_back(cb_nb, 1); cb_push_back(cb_nb, 1); }
+        if (cb_pages_reservable_at_back(cb_in, 1)) { cb_reserve_back(cb_in, 1); cb_push_back(cb_in, 1); }
+        if (CR && cb_pages_reservable_at_back(cb_ccode, 1)) {
+            cb_reserve_back(cb_ccode, 1);
+            for (uint32_t i = 0; i < 256; ++i) reinterpret_cast<volatile uint32_t*>(get_write_ptr(cb_ccode))[i] = 0;
+            cb_push_back(cb_ccode, 1);
+        }
+    }
+}
+
 #ifdef CFD_TRACE
 // run_vm --trace N: agent g (0 unpack, 1 math, 2 pack, 3 BRISC, 4 NCRISC) records its first N ops issued at least
 // CFD_TRACE_AT cycles after its own start, at hdr word 1024 + g * (2N + 2): [count, start, (pc | op << 24, issue tick)...]
@@ -266,11 +284,7 @@ void kernel_main() {
     constexpr uint32_t glog_idx[4] = {GDMB + 7, GDMB + 11, GDMB + 14, GDMB + 15};
 #endif
     uint32_t gver_seen = 0;
-    auto gsync = [&]() {
-        if constexpr (NGC == 0) return;
-        invalidate_l1_cache();
-        const uint32_t gv = S[G_VER];
-        if (gv == gver_seen) return;
+    auto gsync_slow = [&](uint32_t gv) __attribute__((noinline, optimize("Os"))) {
         const uint32_t diff = gv - gver_seen;
         if (diff <= GLOG_N) {
             if constexpr (GC_DM) {
@@ -323,6 +337,12 @@ void kernel_main() {
             }
         }
         gver_seen = gv;
+    };
+    auto gsync = [&]() {
+        if constexpr (NGC == 0) return;
+        invalidate_l1_cache();
+        const uint32_t gv = S[G_VER];
+        if (gv != gver_seen) gsync_slow(gv);
     };
 #else
     auto gsync = [&]() { if constexpr (NGC != 0) ginv(); };
@@ -1016,37 +1036,48 @@ void kernel_main() {
         if constexpr (GC_DM) {
             const uint32_t gc_base = get_write_ptr(cb_gc);
             if (gc_full_d != d) {
-                bool issued = false;
-                for (uint32_t e = 0; e < n;) {
-                    const uint32_t tb = xs[e] & XT;
-                    const uint32_t t_cur = tb >> 10;
-                    if (gcd[t_cur] != d) {
-                        if (gcd[t_cur] == gc_full_d) gc_full_d = 0xffffffffu;
-                        if (d != gc_d) { gc_d = d; gc_cnt = 0; }
-#ifdef CFD_TRID
-                        noc_async_read_set_trid(TID_GC);
-                        noc_async_read(dpage(d, t_cur), gc_base + t_cur * 4096, 4096);
-                        noc_async_read_set_trid(0);
-#else
-                        noc_async_read(dpage(d, t_cur), gc_base + t_cur * 4096, 4096);
-#endif
-                        gcd[t_cur] = d;
-                        ++gmiss;
-                        if (++gc_cnt == CFD_NT) gc_full_d = d;
-                        issued = true;
-                    }
-                    uint32_t e1 = e + 1;
-                    while (e1 + 8 <= n && (xs[e1 + 7] & XT) == tb) e1 += 8;
-                    while (e1 < n && (xs[e1] & XT) == tb) ++e1;
-                    e = e1;
+                const uint32_t t_lo = (xs[0] & XT) >> 10;
+                const uint32_t t_hi = (xs[n - 1] & XT) >> 10;
+                bool all_hit = true;
+                for (uint32_t tq = t_lo; tq <= t_hi; ++tq) {
+                    if (gcd[tq] != d) { all_hit = false; break; }
                 }
-                if (issued) {
-                    gld = 0xffffffffu;
+                if (!all_hit) {
+                    bool issued = false;
+                    const uint32_t tb_last = xs[n - 1] & XT;
+                    for (uint32_t e = 0; e < n;) {
+                        const uint32_t tb = xs[e] & XT;
+                        const uint32_t t_cur = tb >> 10;
+                        if (gcd[t_cur] != d) {
+                            if (gcd[t_cur] == gc_full_d) gc_full_d = 0xffffffffu;
+                            if (d != gc_d) { gc_d = d; gc_cnt = 0; }
 #ifdef CFD_TRID
-                    tbar(TID_GC);
+                            noc_async_read_set_trid(TID_GC);
+                            noc_async_read(dpage(d, t_cur), gc_base + t_cur * 4096, 4096);
+                            noc_async_read_set_trid(0);
 #else
-                    noc_async_read_barrier();
+                            noc_async_read(dpage(d, t_cur), gc_base + t_cur * 4096, 4096);
 #endif
+                            gcd[t_cur] = d;
+                            ++gmiss;
+                            if (++gc_cnt == CFD_NT) gc_full_d = d;
+                            issued = true;
+                        }
+                        if (tb == tb_last) break;
+                        uint32_t e1 = e + 1;
+                        while (e1 + 32 <= n && (xs[e1 + 31] & XT) == tb) e1 += 32;
+                        while (e1 + 8 <= n && (xs[e1 + 7] & XT) == tb) e1 += 8;
+                        while (e1 < n && (xs[e1] & XT) == tb) ++e1;
+                        e = e1;
+                    }
+                    if (issued) {
+                        gld = 0xffffffffu;
+#ifdef CFD_TRID
+                        tbar(TID_GC);
+#else
+                        noc_async_read_barrier();
+#endif
+                    }
                 }
             }
             return scatter5(reinterpret_cast<const uint32_t*>(gc_base), xs, n, out, false);
@@ -2403,20 +2434,7 @@ void kernel_main() {
 #endif
     // drain until BRISC reports compute done: feed compute's and BRISC's waits, swallow their signals
     if (S[W_ABORT] || hdr[32]) {
-        const uint32_t s0 = get_timestamp_32b();
-        while (S[W_CDONE] == 0 && get_timestamp_32b() - s0 < 4 * limit) {
-            invalidate_l1_cache();
-            if (cb_pages_available_at_front(cb_cn, 1)) { cb_wait_front(cb_cn, 1); cb_pop_front(cb_cn, 1); }
-            if (cb_pages_reservable_at_back(cb_nc, 1)) { cb_reserve_back(cb_nc, 1); cb_push_back(cb_nc, 1); }
-            if (cb_pages_available_at_front(cb_bn, 1)) { cb_wait_front(cb_bn, 1); cb_pop_front(cb_bn, 1); }
-            if (cb_pages_reservable_at_back(cb_nb, 1)) { cb_reserve_back(cb_nb, 1); cb_push_back(cb_nb, 1); }
-            if (cb_pages_reservable_at_back(cb_in, 1)) { cb_reserve_back(cb_in, 1); cb_push_back(cb_in, 1); }
-            if (CR && cb_pages_reservable_at_back(cb_ccode, 1)) {   // a page of C_END for a compute waiting on code
-                cb_reserve_back(cb_ccode, 1);
-                for (uint32_t i = 0; i < 256; ++i) reinterpret_cast<volatile uint32_t*>(get_write_ptr(cb_ccode))[i] = 0;
-                cb_push_back(cb_ccode, 1);
-            }
-        }
+        cfd_nabort_drain(S, limit, cb_cn, cb_nc, cb_bn, cb_nb, cb_in, cb_ccode, CR);
     }
     {
         const uint32_t s_ = get_timestamp_32b();
