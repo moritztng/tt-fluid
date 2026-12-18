@@ -43,23 +43,21 @@
 static __attribute__((noinline, optimize("O3"))) void cfd_gather16(
     const uint32_t* src, const uint16_t* ix, uint32_t n, uint32_t* out) {
 #if defined(__riscv_zba)
-    const uint16_t* const end = ix + (n & ~15u);
-    if (ix != end) {
-        if ((reinterpret_cast<uintptr_t>(ix) & 3u) == 0)
+    const uint16_t* const all_end = ix + n;
+    if ((reinterpret_cast<uintptr_t>(ix) & 3u) == 0) {
+        const uint16_t* const end = ix + (n & ~15u);
+        if (ix != end)
             asm volatile("1:\n" CFD_G8_LW CFD_G8_HI CFD_G8_LO CFD_R16(CFD_ADR) CFD_R16(CFD_LDV) CFD_R16(CFD_STV)
                          "addi %[ix], %[ix], 32\naddi %[out], %[out], 64\nbne %[ix], %[end], 1b\n"
                          : [ix] "+r"(ix), [out] "+r"(out) : [src] "r"(src), [end] "r"(end), [msk] "r"(0xffffu) : CFD_CLOB);
-        else
-            asm volatile("1:\n" CFD_R16(CFD_LHU) CFD_R16(CFD_ADR) CFD_R16(CFD_LDV) CFD_R16(CFD_STV)
-                         "addi %[ix], %[ix], 32\naddi %[out], %[out], 64\nbne %[ix], %[end], 1b\n"
-                         : [ix] "+r"(ix), [out] "+r"(out) : [src] "r"(src), [end] "r"(end) : CFD_CLOB);
     }
-    const uint16_t* const e4 = ix + ((n & 15u) & ~3u);
+    const uint32_t rem = static_cast<uint32_t>(all_end - ix);
+    const uint16_t* const e4 = ix + (rem & ~3u);
     if (ix != e4)
         asm volatile("1:\n" CFD_R4(CFD_LHU) CFD_R4(CFD_ADR) CFD_R4(CFD_LDV) CFD_R4(CFD_STV)
                      "addi %[ix], %[ix], 8\naddi %[out], %[out], 16\nbne %[ix], %[e4], 1b\n"
                      : [ix] "+r"(ix), [out] "+r"(out) : [src] "r"(src), [e4] "r"(e4) : "t0", "t1", "t2", "t3", "memory");
-    for (uint32_t e = n & ~3u; e < n; ++e) *out++ = src[*ix++];
+    while (ix != all_end) *out++ = src[*ix++];
 #else
     uint32_t e = 0;
     for (; e + 8 <= n; e += 8) {
