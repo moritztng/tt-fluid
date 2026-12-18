@@ -1,0 +1,2 @@
+cold_lowering_wall_s=467.39 maxrss_gb=43.8 cpu_pct=335 chips=2 sha=66b9ed8 host_cpu_threads_memgb=AMD_Ryzen_7_9700X_8-Core_Processor_16_249
+note: cold k=2 lowering of HPC_motorbike Small on the QuietBox 2 host (/usr/bin/time, lower_k2.time); other jobs kept the host load at 5 to 13 during it (chain.status)
