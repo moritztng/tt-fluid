@@ -1,6 +1,7 @@
 """The mesh-only part of building a solver, kept between lowerings: the parsed polyMesh with its geometry, and the wall
 distance. Both depend on constant/polyMesh alone (the wall distance also on which patches are walls), so a case that
-changes only values (a 0/ field, a dictionary) reads them back instead of parsing and sweeping the mesh again. On
+changes only values (a 0/ field, a dictionary) reads them back instead of parsing and sweeping the mesh again. The
+host operators' ELL layout (solver/ell.py Ell: slots, per-slot geometry) is mesh-only too and kept the same way. On
 HPC_motorbike Small that is most of the 84 s a SimpleFoam takes to open the case, ~80 % of it the wall distance.
 
     with mesh_cache.cached(Cache(root)):
@@ -12,10 +13,12 @@ parse gives (tests/test_prep_cache.py).
 from contextlib import contextmanager
 from pathlib import Path
 
-from ttfluid.lower import cache as lcache
-from ttfluid.solver import simple, turbulence
+import numpy as np
 
-SOURCE = ["ttfluid.solver.mesh", "ttfluid.solver.foamio", "ttfluid.solver.turbulence"]
+from ttfluid.lower import cache as lcache
+from ttfluid.solver import ops, simple, turbulence
+
+SOURCE = ["ttfluid.solver.mesh", "ttfluid.solver.foamio", "ttfluid.solver.turbulence", "ttfluid.solver.ell"]
 
 
 def polymesh_digest(case):
@@ -24,8 +27,8 @@ def polymesh_digest(case):
 
 @contextmanager
 def cached(cache):
-    """simple.Mesh and turbulence.WallDistance served from `cache` while inside."""
-    Mesh, WallDistance = simple.Mesh, turbulence.WallDistance
+    """simple.Mesh, turbulence.WallDistance and the host operators' ELL layout (ops.Ell) served from `cache` while inside."""
+    Mesh, WallDistance, Ell = simple.Mesh, turbulence.WallDistance, ops.Ell
     src = lcache.source_digest(SOURCE)
 
     def mesh(case):
@@ -47,8 +50,22 @@ def cached(cache):
         vars(wd).update(cache.get("walldist", dict(polyMesh=key, patches=patches, tol=tol, source=src), build), mesh=m)
         return wd
 
-    simple.Mesh, turbulence.WallDistance = mesh, wall_distance
+    def ell(m, dtype=np.float64, order="face"):
+        key = getattr(m, "_prep_key", None)
+        if key is None or m.points is None:
+            return Ell(m, dtype, order)
+        patches = [(p.name, p.type, int(p.start), int(p.size)) for p in m.patches]
+
+        def build():   # as wall_distance: the layout's attributes without the mesh
+            return {k: v for k, v in vars(Ell(m, dtype, order)).items() if k != "mesh"}
+        e = object.__new__(Ell)
+        k = dict(polyMesh=key, patches=patches, cyclic=len(getattr(m, "cyclic", [])), dtype=np.dtype(dtype).str,
+                 order=order, source=src)
+        vars(e).update(cache.get("ell", k, build), mesh=m)
+        return e
+
+    simple.Mesh, turbulence.WallDistance, ops.Ell = mesh, wall_distance, ell
     try:
         yield
     finally:
-        simple.Mesh, turbulence.WallDistance = Mesh, WallDistance
+        simple.Mesh, turbulence.WallDistance, ops.Ell = Mesh, WallDistance, Ell
