@@ -107,6 +107,8 @@ class TracedOps(EllOps):
             kind, f = "pbicgstab", lambda A, x, b, c: krylov.pbicgstab(A, x, b, c, krylov.cycle(A, levels).vcycle)
         elif krylov.TSOLVE == "jacobi":
             kind, f = "jacobi", lambda A, x, b, c: krylov.smooth_jacobi_multi([A], [x], [b], c)[0]
+        elif krylov.TSOLVE == "rbgs":
+            kind, f = "rbgs", lambda A, x, b, c: krylov.smooth_rbgs1([A], [x], [b], c, getattr(self, "rb_plan", None))[0]
         elif krylov.TSOLVE == "mr":
             kind, f = "mr", lambda A, x, b, c: krylov.mr_multi([A], [x], [b], c)[0]
         else:
@@ -132,6 +134,8 @@ class TracedOps(EllOps):
             fn = lambda As, xs, bs, c: [krylov.smooth_jacobi_multi([A], [x], [b], c)[0] for A, x, b in zip(As, xs, bs)]
         elif mode == "jacobi3":
             fn = krylov.smooth_jacobi_multi
+        elif mode == "rbgs1":
+            fn = lambda As, xs, bs, c: krylov.smooth_rbgs1(As, xs, bs, c, getattr(self, "rb_plan", None))
         elif mode == "mr3":
             fn = krylov.mr_multi
         else:
@@ -400,6 +404,12 @@ def build(solver, max_outer=2000, amg_owner=None, amg_kind="pairwise", amg_smoot
             tr.index_space[id(p.faceCells)] = pspace[p.name]
     tr.index_space[id(ops.cnbr)] = cells
     tops = TracedOps(ops, tr, dict(pspace, __cells__=cells))
+    if krylov.USOLVE == "rbgs1" or krylov.TSOLVE == "rbgs":
+        rb_plan = krylov.RBPlan(m, ops, cells)
+        tops.rb_plan = rb_plan
+        if rb_plan.valid:
+            pspace[rb_plan.red_sp.name] = rb_plan.red_sp
+            pspace[rb_plan.blk_sp.name] = rb_plan.blk_sp
     if amg_owner is not None and amg_kind == "sa":
         from . import sa
         levels, lmax = sa_setup(ops, np.asarray(amg_owner), amg_smoothed, chip_cores=amg_chip_cores, depth=amg_depth, min_core=amg_min_core)
