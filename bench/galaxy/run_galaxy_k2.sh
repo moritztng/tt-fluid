@@ -2,7 +2,7 @@
 # bench/galaxy/run_galaxy_k2.sh: Portable Blackhole Galaxy benchmark driver for HPC_motorbike Small.
 # Runs whole-box throughput (default: 16x k=2 pairs across all 32 chips, n=3 batches) or single-case
 # strong scaling (k=16 or k=32) using the ttfluid CLI, with 1 Hz AICLK/hwmon sampling, optional BMC
-# PSU Power_Total sampling, cross-group digest verification, and optional OpenFOAM Cd grading.
+# PSU Power_Total sampling, and cross-group digest verification.
 #
 # Examples:
 #   # Whole-box 16x k=2 throughput (n=3, compute-only, from potentialFoam start):

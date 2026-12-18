@@ -53,8 +53,9 @@ and the 65.33 M-cell `occDrivAer` mesh runs across all 32 chips of one Blackhole
 cuts lowering time and host memory on multi-chip runs.
 
 **Why does a 2-chip run give slightly different residuals than a 1-chip run?**
-fp32 addition is not associative, and a different partition sums in a different order. Each partition gives the same
-answer every time.
+fp32 addition is not associative, and a different partition sums in a different order. On healthy hardware each partition
+gives the same answer every time (`bench/galaxy/run_galaxy_k2.sh` verifies cross-group digests automatically to catch
+any outlier chip slot; see [accuracy.md](accuracy.md)).
 
 **What happened to the development history?**
 It lives in a private repository. This repository starts from a curated snapshot at v0.1.0.
