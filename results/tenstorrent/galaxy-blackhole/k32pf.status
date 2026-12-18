@@ -1,0 +1,53 @@
+# k32pf: single-case motorbike Small (8.66 M) on 32 chips (k=32) from potentialFoam start, c305a9f, Equinix .35, 2026-12-18.
+# Proves RT-15 -44 count bias at k=32 was caused by uniform 0/ start, not chip count: 4-draw pooled PASS Cd -1.6 +- 5.6 counts (Cl -2.8) vs band 12.5.
+# Walls: 72.5 s (base + PSU), 70.7 / 70.4 / 70.1 s (perturbed draws d1..d3); busy AICLK 1343-1350 MHz (0 below 1300); PSU mean 6111 W, median 6685 W, max 7350 W, 122.2 Wh/case.
+## base + PSU
+2026-12-18T02:28:16Z start name=k32pf_psu_1218T0152 sha=c305a9f k=32 iters=800 groups=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 cache=/home/ttuser/flx3/img/k32_M stagger=0s state_in=/dev/shm/flx3/st_small_pf_dir.npz write=none host=DC16-2-BG-0102-u13-35
+2026-12-18T02:29:28Z group 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 rc=0 wall=72.5s
+2026-12-18T02:29:28Z batch wall=72.5s
+busy aiclk samples 2039 min 1343 max 1350 below1300 0 (0.0%)
+chip power sum W: median_active 2168 median_all 2168 max 2258 mean 1996 over 72 s (hwmon, chips only)
+PSU Power_Total over 72 s: n=10 median 6685 W mean 6111 W min 3080 max 7350; energy 0.1222 kWh = 122.2 Wh/case (1 cases)
+2026-12-18T02:29:28Z BATCH DONE
+file md5: 1 distinct: e44129cbf10c8139b3f149eb161eff45
+digests: 1 distinct over 1 groups: bcf3584a6b8de1b3 x1 (g0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31)
+cdgrade bcf3584a6b8de1b3 (g0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31) rc=0: its), reference OpenFOAM its 501-3372 | Cd 0.42234 +- 8.2 counts (own batch error 4.6) | OpenFOAM 0.42226 +- 3.5 | diff +0.7 counts, same its +6.9 | band 17.8 inside | Cl 0.07582 +- 7.4 counts (own batch error 11.6) | OpenFOAM 0.07714 +- 3.5 | diff -13.3 counts, same its -7.7 | band 16.3 inside | GRADE: PASS  Cd +0.7 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9 times in 10
+## draw d1
+2026-12-18T02:29:33Z start name=k32pf_d1_1218T0152 sha=c305a9f k=32 iters=800 groups=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 cache=/home/ttuser/flx3/img/k32_M stagger=0s state_in=/dev/shm/flx3_k2draws/start_d1.npz write=none host=DC16-2-BG-0102-u13-35
+2026-12-18T02:30:43Z group 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 rc=0 wall=70.7s
+2026-12-18T02:30:43Z batch wall=70.7s
+busy aiclk samples 1963 min 1343 max 1350 below1300 0 (0.0%)
+chip power sum W: median_active 2212 median_all 2198 max 2386 mean 2041 over 70 s (hwmon, chips only)
+2026-12-18T02:30:43Z BATCH DONE
+file md5: 1 distinct: b11ec108bdcd43cbd8b042fa8c6df255
+digests: 1 distinct over 1 groups: 7e4bba55310a06a7 x1 (g0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31)
+cdgrade 7e4bba55310a06a7 (g0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31) rc=0: 9 its), reference OpenFOAM its 501-3372 | Cd 0.42214 +- 8.2 counts (own batch error 6.1) | OpenFOAM 0.42226 +- 3.5 | diff -1.2 counts, same its +4.9 | band 17.8 inside | Cl 0.07749 +- 7.4 counts (own batch error 8.8) | OpenFOAM 0.07714 +- 3.5 | diff +3.4 counts, same its +9.0 | band 16.3 inside | GRADE: PASS  Cd -1.2 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9 times in 10
+## draw d2
+2026-12-18T02:30:48Z start name=k32pf_d2_1218T0152 sha=c305a9f k=32 iters=800 groups=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 cache=/home/ttuser/flx3/img/k32_M stagger=0s state_in=/dev/shm/flx3_k2draws/start_d2.npz write=none host=DC16-2-BG-0102-u13-35
+2026-12-18T02:31:58Z group 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 rc=0 wall=70.4s
+2026-12-18T02:31:58Z batch wall=70.4s
+busy aiclk samples 1987 min 1343 max 1350 below1300 0 (0.0%)
+chip power sum W: median_active 2230 median_all 2228 max 2414 mean 2085 over 70 s (hwmon, chips only)
+2026-12-18T02:31:58Z BATCH DONE
+file md5: 1 distinct: 12c223e941c6a6942fbf7b6ddb99fa50
+digests: 1 distinct over 1 groups: 0f5954b763263d01 x1 (g0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31)
+cdgrade 0f5954b763263d01 (g0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31) rc=0: 9 its), reference OpenFOAM its 501-3372 | Cd 0.42161 +- 8.2 counts (own batch error 6.6) | OpenFOAM 0.42226 +- 3.5 | diff -6.5 counts, same its -0.4 | band 17.8 inside | Cl 0.07703 +- 7.4 counts (own batch error 3.3) | OpenFOAM 0.07714 +- 3.5 | diff -1.1 counts, same its +4.5 | band 16.3 inside | GRADE: PASS  Cd -6.5 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9 times in 10
+## draw d3
+2026-12-18T02:32:02Z start name=k32pf_d3_1218T0152 sha=c305a9f k=32 iters=800 groups=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 cache=/home/ttuser/flx3/img/k32_M stagger=0s state_in=/dev/shm/flx3_k2draws/start_d3.npz write=none host=DC16-2-BG-0102-u13-35
+2026-12-18T02:33:12Z group 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 rc=0 wall=70.1s
+2026-12-18T02:33:12Z batch wall=70.2s
+busy aiclk samples 1964 min 1343 max 1350 below1300 0 (0.0%)
+chip power sum W: median_active 2236 median_all 2234 max 2419 mean 2082 over 70 s (hwmon, chips only)
+2026-12-18T02:33:12Z BATCH DONE
+file md5: 1 distinct: 508acc31dccc032738759f7bc03b68c2
+digests: 1 distinct over 1 groups: 6bcc77e2891dea57 x1 (g0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31)
+cdgrade 6bcc77e2891dea57 (g0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31) rc=0: 9 its), reference OpenFOAM its 501-3372 | Cd 0.42232 +- 8.2 counts (own batch error 8.9) | OpenFOAM 0.42226 +- 3.5 | diff +0.6 counts, same its +6.7 | band 17.8 inside | Cl 0.07711 +- 7.4 counts (own batch error 5.7) | OpenFOAM 0.07714 +- 3.5 | diff -0.3 counts, same its +5.2 | band 16.3 inside | GRADE: PASS  Cd +0.6 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9 times in 10
+## 4-draw pool.grade
+window 201-799 (599 its), reference OpenFOAM its 501-3372
+Cd 0.42234 +- 8.2 counts (own batch error 4.6) | OpenFOAM 0.42226 +- 3.5 | diff +0.7 counts, same its +6.9 | band 17.8 inside
+Cl 0.07582 +- 7.4 counts (own batch error 11.6) | OpenFOAM 0.07714 +- 3.5 | diff -13.3 counts, same its -7.7 | band 16.3 inside
+GRADE: PASS  Cd +0.7 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9 times in 10
+pooled with /home/ttuser/flx3/galaxy/runs/k32pf_d1_1218T0152/g0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31.hist.json:0: window 201-799, Cd -1.2 counts, tracks to 0.01
+pooled with /home/ttuser/flx3/galaxy/runs/k32pf_d2_1218T0152/g0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31.hist.json:0: window 201-799, Cd -6.5 counts, tracks to 0.01
+pooled with /home/ttuser/flx3/galaxy/runs/k32pf_d3_1218T0152/g0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31.hist.json:0: window 201-799, Cd +0.6 counts, tracks to 0.01
+POOLED GRADE: PASS  Cd -1.6 +- 5.6 counts (Cl -2.8) against a band of 12.5 on 2396 iterations of 4 runs; a bias of 20 counts fails 9 times in 10 | sigma from the run means 1.7, from the model 4.4
