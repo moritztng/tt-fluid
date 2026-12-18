@@ -72,7 +72,7 @@ Notes on this table:
 
 ## Against the fastest GPU setup
 
-The README compares a Blackhole Galaxy with its host against the fastest GPU setup we measured: `brae` `ef66d0f` with
+This section compares a Blackhole Galaxy with its host against the fastest GPU setup we measured: `brae` `ef66d0f` with
 the GPU-tuned `fvSolution.spuma.mbs`, three cases per H100 under MPS (cell `AB4` in `results/nvidia/h100-ab-brae/`,
 dictionary md5 recorded in every case directory), measured on one H100 and scaled to an 8-GPU server. Both sides are
 counted the same way, on two bases (`python3 bench/per_dollar.py`, table "Headline"):
@@ -170,7 +170,7 @@ the Galaxy batch covers them.
 | batch wall | 338.4 s (first launch to last exit, mean of three batches: 338.2, 338.4, 338.7 s) |
 | $/case | 0.0472 |
 | Galaxy per $ against the fastest `brae` cell, host and final write on both sides | 0.95x (see "Against the fastest GPU setup") |
-| Same, over `brae` `cef8739` on a measured 8x H100 server ($0.0897, shipped `fvSolution`, 1.25x slower than the tuned one on the same H100) | 1.90x |
+| Same basis (host and final write on both sides), over `brae` `cef8739` on a measured 8x H100 server ($0.0897, shipped `fvSolution`, 1.25x slower than the tuned one on the same H100) | 1.24x ($0.0897 / $0.0722; 1.90x if the Galaxy host and final write are both excluded, $0.0897 / $0.0472) |
 | Galaxy advantage per $ over SPUMA k=8 H100 ($0.0924, scaled from one GPU; host excluded, not the GPU at its best) | 1.96x |
 
 Three batches ran on one Galaxy (`results/tenstorrent/galaxy-blackhole/k2main.status`: flags, chips, commit `c305a9f`,
@@ -238,7 +238,7 @@ for the server.
 
 Loop against loop and whole run against whole run, with the Galaxy host included, are in "Against the fastest GPU setup" above.
 
-Writing results. The GPU walls include the final field write (`writeInterval 800`), the headline Galaxy batch ran with `write=none`. Measured on the Galaxy with real-disk `--write` (`k2main_write.status`): one k=2 case 359.1 s, sixteen at once 460.5 s (+122.1 s, +36.1 %, 28.2 GB of ASCII fields, 125.1 cases/h), $0.0643 per case at 10 kW ($0.0616 at the measured 8.01 kW supply), 1.07x vs `brae` with the Galaxy host excluded (0.95x with it, against the fastest `brae` cell; see "Against the fastest GPU setup"). `brae` also emits ASCII fields only (`results/nvidia/rtx-pro-6000-dev/brae_solvers_excerpt.txt`: "brae's field writer emits ascii only"), so both sides write the same 1.76 GB per case. The row is in `bench/per_dollar.py`.
+Writing results. The GPU walls include the final field write (`writeInterval 800`), the compute-only Galaxy batch above ran with `write=none`. Measured on the Galaxy with real-disk `--write` (`k2main_write.status`): one k=2 case 359.1 s, sixteen at once 460.5 s (+122.1 s, +36.1 %, 28.2 GB of ASCII fields, 125.1 cases/h), $0.0643 per case at 10 kW ($0.0616 at the measured 8.01 kW supply), 1.07x vs `brae` with the Galaxy host excluded (0.95x with it, against the fastest `brae` cell; see "Against the fastest GPU setup"). `brae` also emits ASCII fields only (`results/nvidia/rtx-pro-6000-dev/brae_solvers_excerpt.txt`: "brae's field writer emits ascii only"), so both sides write the same 1.76 GB per case. The row is in `bench/per_dollar.py`.
 
 ### Power and energy per case
 
@@ -252,9 +252,9 @@ Energy per case is wall power times batch wall divided by cases. Galaxy power is
 | 8x H100, `brae` tuned (derived from one H100) | 5.40 kW | 35.0 Wh |
 | 8x H100 server, `brae` shipped (measured) | 4.67 kW | 40.1 Wh |
 | 8x RTX PRO 6000 server, `brae` (measured) | 3.86 kW | 42.8 Wh |
-| 2x EPYC 9654 (rated, not measured) | 0.87 kW | 174.6 Wh |
+| 2x EPYC 9654 (rated, not measured) | 0.87 kW | 174.6 Wh (722.5 s process wall; 151.4 Wh over the 626.3 s loop) |
 
-Prices behind the GPU and CPU rows (list or quote, 2026-12-17, also in `bench/per_dollar.py`): 8x RTX PRO 6000 Server Edition, UpStation Octoserver 4U-E10G-GENOAX2 (2x EPYC 9654, 768 GB), $163,910; 2x EPYC 9654 server, Marigold Systems Dell PowerEdge R7625 (1 TB), $25,800. The Galaxy price excludes its host (see the host sensitivity above: with a $25,947 host the compute-only ratio against `brae` is 1.30x and the with-write ratio 0.96x).
+Prices behind the GPU and CPU rows (list or quote, 2026-12-17, also in `bench/per_dollar.py`): 8x RTX PRO 6000 Server Edition, UpStation Octoserver 4U-E10G-GENOAX2 (2x EPYC 9654, 768 GB), $163,910; 2x EPYC 9654 server, Marigold Systems Dell PowerEdge R7625 (1 TB), $25,800. The Galaxy price excludes its host (see the host sensitivity above: with a $25,947 host, matched against the fastest `brae` cell (`AB4`, $0.0685), the solver-time ratio is 1.01x and the whole-run ratio with final write is 0.95x, see "Against the fastest GPU setup").
 
 ### Time to solution for one case
 
@@ -417,6 +417,6 @@ Reproduce scripts, one per system:
   different solvers, and their licences restrict publishing benchmarks.
 - It is one case. HPC_motorbike Small is a realistic snappyHexMesh external-aerodynamics mesh, but other meshes and models will land
   elsewhere.
-- The Galaxy number is the mean of three batches, the QuietBox 2 number the mean of two runs on one board. The packed GPU rows are one run of one GPU, with eight assumed.
+- The QuietBox 2 headline is the mean of three runs on one board, and the Galaxy with-write headline is one batch (the compute-only Galaxy context batch is the mean of three batches, and the earlier `glx7c` QuietBox 2 row is two runs). The packed GPU rows are one run of one GPU, with eight assumed.
 - The 65 M-cell occDrivAer car case: the README quotes its `Cd` grade (details in [accuracy.md](accuracy.md)), but no
   speed number, because its raw timing data is not in this release.

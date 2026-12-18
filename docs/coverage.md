@@ -36,7 +36,7 @@ Raw logs live under `results/tenstorrent/unmodified-tutorials/` (stock rows `6f5
 
 Same case, same mesh, same step count on both sides.
 - Dual-socket CPU node: `2x AMD EPYC 9654` (192 cores, 1 rank/core, OpenFOAM v2412 fp64 `-O3 -march=native`, `scotch`, `results/openfoam/motorbike-small-epyc9654x2/cells.out`), median of `n=3` unless stated.
-- `tt-fluid`: `1x Blackhole p150a` at 1350 MHz AICLK, `n=1`. "Solver loop" = OpenFOAM solver timestamps vs `tt-fluid` device time. "Whole job" = whole `mpirun` including mesh read vs whole `ttfluid run` including the first-time lowering and `--write` (cold process; the warm-cache whole job is 15.2 s for `damBreak` 1M and 12.2 s for `NACA0012` 1M, see the README).
+- `tt-fluid`: `1x Blackhole p150a` at 1350 MHz AICLK, `n=1`. "Solver loop" = OpenFOAM solver timestamps vs `tt-fluid` device time. "Whole job" = whole `mpirun` including mesh read vs whole `ttfluid run` including the first-time lowering and `--write` (cold process; the warm-cache whole job is 15.2 s for `damBreak` 1M and 12.2 s for `NACA0012` 1M, see [performance.md](performance.md)).
 
 | Case | Steps | `tt-fluid` solver loop (`1x p150a`) | `2x EPYC 9654` solver loop (192 cores) | `tt-fluid` whole job (cold: lowering + `--write`) | `2x EPYC 9654` whole job | NVIDIA servers (`8x PRO 6000 SE` / `8x H100 SXM`) |
 |---|---:|---:|---:|---:|---:|:---:|
