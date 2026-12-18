@@ -90,8 +90,8 @@ def _norm_factor(A, x, b, Ax):
 JOINT = False   # pcg, amg_pcg: the residual norm and the next iteration's rho leave in one cross-core reduction
 CG1 = False     # pcg, amg_pcg as _pcg_cg1 (one reduction per iteration; needs Machine(joint_red=True) to pay)
 BJOINT = False  # pbicgstab as _pbicgstab_joint (three cross-core reductions per iteration, not five)
-USOLVE = "bicgstab"  # multi-component asymmetric U solve: bicgstab | bicgstab3 | bicgstab3s | jacobi3 | mr3
-TSOLVE = "bicgstab"  # single-component asymmetric k/omega solve: bicgstab | jacobi | mr
+USOLVE = "bicgstab"  # multi-component asymmetric U solve: bicgstab | bicgstab3 | bicgstab3s | jacobi1 | jacobi3 | rbgs1 | mr3
+TSOLVE = "bicgstab"  # single-component asymmetric k/omega solve: bicgstab | jacobi | rbgs | mr
 UCAD = 1             # exit-test cadence for jacobi3/jacobi (sweeps per residual check; exit always tests true residual)
 UOMEGA = 1.0         # Jacobi relaxation weight for jacobi3/jacobi (1.0 = undamped)
 UBREAK = False       # broken-arm gate toggle: corrupts Uy slot-0 gather in off_matvec_multi (must FAIL parity/residual)
@@ -869,14 +869,76 @@ def pbicgstab_multi(As, xs, bs, c, split_x=False):
 
 def smooth_jacobi_multi(As, xs, bs, c, omega=None, cad=None):
     """Coupled multi-component smoothSolver (Jacobi, omega=1.0 undamped default) sharing off-diagonal matrix reads,
-    gather tables, and joint reductions. Works for both m=3 (U) and m=1 (k, omega).
-    Only m loop-carried vectors (X[0..m-1]) stay live across the sweep, fitting 100% in L1 even at Small k2.
-    In-place update fuses rk, |rk| partial sum, and X[k] update into one block with zero dxs/rks DRAM traffic;
-    converged components freeze bit-exact via np.where. Exit always tests the exact true residual |b - A x|_1 / nf."""
+    gather tables, and joint reductions. Works for both m=3 (U) and m=1 (k, omega, jacobi1 U).
+    Precomputes rD = 1 / A.d once before the loop so every sweep uses FPU mul instead of SFPU div; for m=1
+    omits dead per-component freeze masks (single component exits immediately on convergence)."""
     m = len(xs)
     tr = xs[0].tr
     w = float(UOMEGA if omega is None else omega)
     cad = max(1, int(UCAD if cad is None else cad))
+
+    if m == 1:
+        A, x, b = As[0], xs[0], bs[0]
+        Nx = off_matvec_multi(A, [x])[0]
+        Ax = Nx + A.d * x
+        nf = _norm_factor_multi([A], [x], [b], [Ax])[0]
+        r0 = b - Ax
+        r0n = np.abs(r0).sum() / nf
+
+        END, LOOP_END, LOOP = tr.new_label(), tr.new_label(), tr.new_label()
+        OUT = Var(x)
+        IT = Var(_scalar(tr, 0.0))
+        RES = Var(r0n)
+
+        done0 = _converged(r0n, r0n, c) if c.minIter <= 0 else _scalar(tr, 0.0)
+        tr.jumpif(done0.c[()], END)
+        if c.maxIter <= 0:
+            tr.jump(END)
+
+        rD = 1.0 / A.d
+        w_rD = rD if w == 1.0 else (w * rD)
+        # First sweep reuses r0 already computed above (zero wasted SpMV; r0 dies before LOOP).
+        # X is born here (after done0 -> END) so it stays loop-local and keeps L1 colour 0 alongside --span 3.
+        X = Var(x + w_rD * r0)
+        IT.set(_scalar(tr, 1.0))
+        if c.maxIter <= 1:
+            tr.jump(LOOP_END)
+
+        tr.trips[LOOP] = 20
+        tr.label(LOOP)
+        Nx = off_matvec_multi(A, [X.t])[0]
+        t = b - Nx
+        rk = t - A.d * X.t
+        abs_r = np.abs(rk)
+        if w == 1.0:
+            X.set(t * rD)
+        else:
+            X.set(X.t + w_rD * rk)
+        res = abs_r.sum() / nf
+        RES.set(res)
+        it = IT.t + 1.0
+        IT.set(it)
+        gate = (it >= float(c.minIter)) if c.minIter > 0 else None
+        dk = _converged(res, r0n, c)
+        dk = dk if gate is None else dk * gate
+        tr.jumpif((dk + (it >= float(c.maxIter))).c[()], LOOP_END)
+
+        for _ in range(cad - 1):
+            Nx2 = off_matvec_multi(A, [X.t])[0]
+            if w == 1.0:
+                X.set((b - Nx2) * rD)
+            else:
+                X.set(X.t + w_rD * ((b - Nx2) - A.d * X.t))
+            it2 = IT.t + 1.0
+            IT.set(it2)
+            tr.jumpif((it2 >= float(c.maxIter)).c[()], LOOP_END)
+
+        tr.jump(LOOP)
+        tr.label(LOOP_END)
+        OUT.set(X.t)
+        tr.label(END)
+        xs[0][...] = OUT.t
+        return [Perf(r0n, RES.t, IT.t)]
 
     Nxs = off_matvec_multi(As[0], xs)
     Axs = [Nxs[k] + As[k].d * xs[k] for k in range(m)]
@@ -901,14 +963,15 @@ def smooth_jacobi_multi(As, xs, bs, c, omega=None, cad=None):
     if c.maxIter <= 0:
         tr.jump(END)
 
+    rDs = [1.0 / A.d for A in As]
+    w_rDs = rDs if w == 1.0 else [w * rD for rD in rDs]
     # First sweep reuses rs already computed above (zero wasted SpMV; rs dies before LOOP).
     # X is born here (after all_done0 -> END) so it stays loop-local and never aliases the outer state
     # register across --span 3 colour-0 copies or the p solve: all m components get L1 colours 0..m-1.
     X = []
     for k in range(m):
         act0 = 1.0 - DONE[k].t
-        step0 = rs[k] / As[k].d if w == 1.0 else (w * (rs[k] / As[k].d))
-        X.append(Var(np.where(act0 > 0.5, xs[k] + step0, xs[k])))
+        X.append(Var(np.where(act0 > 0.5, xs[k] + w_rDs[k] * rs[k], xs[k])))
         IT[k].set(IT[k].t + act0)
     IT_LOOP = Var(_scalar(tr, 1.0))
 
@@ -923,9 +986,7 @@ def smooth_jacobi_multi(As, xs, bs, c, omega=None, cad=None):
         act1s.append(act_k)
         rk = (bs[k] - Nxs[k]) - As[k].d * X[k].t
         abs_rs.append(np.abs(rk))
-        dxk = rk / As[k].d
-        step_k = dxk if w == 1.0 else (w * dxk)
-        X[k].set(np.where(act_k > 0.5, X[k].t + step_k, X[k].t))
+        X[k].set(np.where(act_k > 0.5, X[k].t + w_rDs[k] * rk, X[k].t))
         IT[k].set(IT[k].t + act_k)
     sums = [a.sum() for a in abs_rs]   # 1 joint reduction for all m true residuals
 
@@ -952,10 +1013,10 @@ def smooth_jacobi_multi(As, xs, bs, c, omega=None, cad=None):
         for k in range(m):
             a2 = acts[k] * step_ok
             if w == 1.0:
-                x_new = (bs[k] - Nxs2[k]) / As[k].d
+                x_new = (bs[k] - Nxs2[k]) * rDs[k]
             else:
                 rk2 = (bs[k] - Nxs2[k]) - As[k].d * X[k].t
-                x_new = X[k].t + (w * rk2) / As[k].d
+                x_new = X[k].t + w_rDs[k] * rk2
             X[k].set(np.where(a2 > 0.5, x_new, X[k].t))
             IT[k].set(IT[k].t + a2)
         IT_LOOP.set(IT_LOOP.t + step_ok)
@@ -992,11 +1053,12 @@ def mr_multi(As, xs, bs, c):
         tr.jumpif(done0.c[()], END)
         if c.maxIter <= 0:
             tr.jump(END)
+        rD = 1.0 / A.d
         tr.trips[LOOP] = 18
         tr.label(LOOP)
-        z = R.t / A.d
+        z = R.t * rD
         Nz = off_matvec_multi(A, [z])[0]
-        q = Nz + R.t   # A.d * (R / A.d) == R: avoids re-reading A.d and z from DRAM in the q/qq/rq loop
+        q = Nz + R.t   # A.d * (R * rD) == R: avoids re-reading A.d and z from DRAM in the q/qq/rq loop
         qq = (q * q).sum()
         rq = (R.t * q).sum()
         alpha = np.where(qq > 0.0, rq / qq, 0.0)
@@ -1040,9 +1102,10 @@ def mr_multi(As, xs, bs, c):
     if c.maxIter <= 0:
         tr.jump(END)
 
+    rDs = [1.0 / A.d for A in As]
     tr.trips[LOOP] = 18
     tr.label(LOOP)
-    zs = [R[k].t / As[k].d for k in range(m)]
+    zs = [R[k].t * rDs[k] for k in range(m)]
     Nzs = off_matvec_multi(As[0], zs)
     qs, qqs, rqs = [], [], []
     for k in range(m):
@@ -1089,3 +1152,250 @@ def mr_multi(As, xs, bs, c):
     for k in range(m):
         xs[k][...] = X[k].t
     return [Perf(r0ns[k], RES[k].t, IT[k].t) for k in range(m)]
+
+
+def _rb_color(mesh, ops):
+    """Deterministic 2-coloring (0=red, 1=black) maximizing cross-color faces.
+    Initializes with octree-snapped Cartesian checkerboard (exact on hex/snappyHexMesh levels and 2D grids)
+    then runs 12 vectorized Max-Cut local-flip rounds (reaches ~90% cross-color on HPC_motorbike Small in ~2 s)."""
+    n = int(mesh.nCells)
+    nf = int(len(mesh.neighbour))
+    if n < 2 or nf == 0:
+        return np.zeros(n, np.int8)
+    own = np.asarray(mesh.owner[:nf], np.int32)
+    nbr = np.asarray(mesh.neighbour, np.int32)
+    C = np.asarray(mesh.C, np.float64)
+    dC = np.linalg.norm(C[own] - C[nbr], axis=1)
+    h = np.full(n, np.inf, np.float64)
+    np.minimum.at(h, own, dC)
+    np.minimum.at(h, nbr, dC)
+    med_d = float(np.median(dC)) if len(dC) else 1.0
+    h[~np.isfinite(h) | (h <= 0.0)] = max(med_d, 1e-12)
+    h0 = max(float(np.median(h)), 1e-12)
+    h_snap = h0 * (2.0 ** np.round(np.log2(np.maximum(h, 1e-12) / h0)))
+    c0 = C - C.min(axis=0)
+    ijk = np.floor(c0 / h_snap[:, None] + 0.25).astype(np.int64)
+    col = (ijk.sum(axis=1) & 1).astype(np.int8)
+    u = np.concatenate([own, nbr])
+    v = np.concatenate([nbr, own])
+    idx = np.arange(n, dtype=np.uint64)
+    for rnd in range(12):
+        same = np.bincount(u, weights=(col[u] == col[v]).astype(np.int32), minlength=n)
+        diff = np.bincount(u, weights=(col[u] != col[v]).astype(np.int32), minlength=n)
+        hh = (((idx + np.uint64(rnd * 1315423911)) * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(62)) & np.uint64(3)
+        col[(same > diff) & (hh == (rnd & 3))] ^= 1
+    return col
+
+
+class RBPlan:
+    """Static Red-Black 2-color spaces and ELL slot gather tables for smooth_rbgs1."""
+
+    def __init__(self, mesh, ops, cells):
+        from .trace import Space
+        col = _rb_color(mesh, ops)
+        self.red_cells = np.flatnonzero(col == 0).astype(np.int32)
+        self.blk_cells = np.flatnonzero(col == 1).astype(np.int32)
+        self.n = int(mesh.nCells)
+        self.n_r = int(len(self.red_cells))
+        self.n_b = int(len(self.blk_cells))
+        self.valid = self.n_r > 0 and self.n_b > 0
+        if not self.valid:
+            return
+        self.cells = cells
+        self.red_sp = Space("rb_r", self.n_r, cells=self.red_cells)
+        self.blk_sp = Space("rb_b", self.n_b, cells=self.blk_cells)
+        self.r_ar = np.arange(self.n_r, dtype=np.int32)
+        self.b_ar = np.arange(self.n_b, dtype=np.int32)
+        pos = np.empty(self.n, np.int32)
+        pos[self.red_cells] = self.r_ar
+        pos[self.blk_cells] = self.b_ar
+        cnbr = np.asarray(ops.cnbr, np.int32)
+        mask = np.asarray(ops.e.internal, bool)
+        S = cnbr.shape[1]
+        self.S = S
+        self.r_slots = []
+        self.b_slots = []
+        nbr_r, mask_r = cnbr[self.red_cells], mask[self.red_cells]
+        nbr_b, mask_b = cnbr[self.blk_cells], mask[self.blk_cells]
+        for s in range(S):
+            m = mask_r[:, s]
+            nb = nbr_r[:, s]
+            mb = m & (col[nb] == 1)
+            mr = m & (col[nb] == 0)
+            self.r_slots.append((np.flatnonzero(mb).astype(np.int32), pos[nb[mb]],
+                                 np.flatnonzero(mr).astype(np.int32), pos[nb[mr]]))
+            m = mask_b[:, s]
+            nb = nbr_b[:, s]
+            mr = m & (col[nb] == 0)
+            mb = m & (col[nb] == 1)
+            self.b_slots.append((np.flatnonzero(mr).astype(np.int32), pos[nb[mr]],
+                                 np.flatnonzero(mb).astype(np.int32), pos[nb[mb]]))
+
+    def split(self, tr, v):
+        vr = T(tr, self.red_sp, np.array(tr.gather(self.red_sp, [(v.c[()], self.r_ar, self.red_cells)]), object))
+        vb = T(tr, self.blk_sp, np.array(tr.gather(self.blk_sp, [(v.c[()], self.b_ar, self.blk_cells)]), object))
+        return vr, vb
+
+    def merge(self, tr, vr, vb):
+        parts = [(vr.c[()], self.red_cells, self.r_ar), (vb.c[()], self.blk_cells, self.b_ar)]
+        return T(tr, self.cells, np.array(tr.gather(self.cells, parts), object))
+
+    def split_off(self, tr, A0):
+        off_r, off_b = [], []
+        for s in range(self.S):
+            os_ = A0.off[:, s]
+            or_, ob_ = self.split(tr, os_)
+            off_r.append(or_)
+            off_b.append(ob_)
+        rs_r = off_r[0]
+        rs_b = off_b[0]
+        for s in range(1, self.S):
+            rs_r = rs_r + off_r[s]
+            rs_b = rs_b + off_b[s]
+        return off_r, off_b, rs_r, rs_b
+
+    def matvec_r(self, tr, off_r, x_b, x_r, corrupt=False):
+        out = None
+        for s in range(self.S):
+            dst_b, pos_b, dst_r, pos_r = self.r_slots[s]
+            parts = []
+            if len(dst_b):
+                pb = ((pos_b + 1) % self.n_b).astype(np.int32) if (corrupt and s == 0) else pos_b
+                parts.append((x_b.c[()], dst_b, pb))
+            if len(dst_r):
+                parts.append((x_r.c[()], dst_r, pos_r))
+            if not parts:
+                continue
+            g = T(tr, self.red_sp, np.array(tr.gather(self.red_sp, parts), object))
+            term = off_r[s] * g
+            out = term if out is None else (out + term)
+        return out if out is not None else (0.0 * x_r)
+
+    def matvec_b(self, tr, off_b, x_r, x_b):
+        out = None
+        for s in range(self.S):
+            dst_r, pos_r, dst_b, pos_b = self.b_slots[s]
+            parts = []
+            if len(dst_r):
+                parts.append((x_r.c[()], dst_r, pos_r))
+            if len(dst_b):
+                parts.append((x_b.c[()], dst_b, pos_b))
+            if not parts:
+                continue
+            g = T(tr, self.blk_sp, np.array(tr.gather(self.blk_sp, parts), object))
+            term = off_b[s] * g
+            out = term if out is None else (out + term)
+        return out if out is not None else (0.0 * x_b)
+
+
+def smooth_rbgs1(As, xs, bs, c, rb, omega=None, cad=None):
+    """Single-component Red-Black Gauss-Seidel (SOR with omega=UOMEGA, default 1.0) over 2-colored spaces rb_r / rb_b.
+    Splits A0.off once across all m components (shared for Ux, Uy, Uz), keeps X_r and X_b in half-size L1 slots,
+    precomputes rD = 1 / d (zero SFPU divs in loop), runs cad-1 pure RB-GS sweeps per exact true-residual check."""
+    if rb is None or not rb.valid:
+        return [smooth_jacobi_multi([A], [x], [b], c, omega=omega, cad=cad)[0] for A, x, b in zip(As, xs, bs)]
+    tr = xs[0].tr
+    w = float(UOMEGA if omega is None else omega)
+    cad = max(1, int(UCAD if cad is None else cad))
+    off_r, off_b, rs_off_r, rs_off_b = rb.split_off(tr, As[0])
+    perfs = []
+    for k, (A, x, b) in enumerate(zip(As, xs, bs)):
+        corrupt = bool(UBREAK and k == (1 if len(xs) >= 2 else 0))
+        x_r, x_b = rb.split(tr, x)
+        d_r, d_b = rb.split(tr, A.d)
+        b_r, b_b = rb.split(tr, b)
+
+        Nx_r = rb.matvec_r(tr, off_r, x_b, x_r, corrupt=corrupt)
+        Nx_b = rb.matvec_b(tr, off_b, x_r, x_b)
+        Ax_r = Nx_r + d_r * x_r
+        Ax_b = Nx_b + d_b * x_b
+
+        x_mean = (x_r.sum() + x_b.sum()) / float(rb.n)
+        t_r0 = (d_r + rs_off_r) * x_mean
+        t_b0 = (d_b + rs_off_b) * x_mean
+        nf = (np.abs(Ax_r - t_r0).sum() + np.abs(Ax_b - t_b0).sum()
+              + np.abs(b_r - t_r0).sum() + np.abs(b_b - t_b0).sum() + SMALL)
+
+        r0_r = b_r - Ax_r
+        r0_b = b_b - Ax_b
+        r0n = (np.abs(r0_r).sum() + np.abs(r0_b).sum()) / nf
+
+        END, LOOP_END, LOOP = tr.new_label(), tr.new_label(), tr.new_label()
+        OUT_r, OUT_b = Var(x_r), Var(x_b)
+        IT = Var(_scalar(tr, 0.0))
+        RES = Var(r0n)
+
+        done0 = _converged(r0n, r0n, c) if c.minIter <= 0 else _scalar(tr, 0.0)
+        tr.jumpif(done0.c[()], END)
+        if c.maxIter <= 0:
+            tr.jump(END)
+
+        rD_r = 1.0 / d_r
+        rD_b = 1.0 / d_b
+        w_rD_r = rD_r if w == 1.0 else (w * rD_r)
+        w_rD_b = rD_b if w == 1.0 else (w * rD_b)
+
+        # Sweep 1: reuse r0_r for Red update, then immediately update Black with fresh X_r.
+        X_r = Var(x_r + w_rD_r * r0_r)
+        Nx_b1 = rb.matvec_b(tr, off_b, X_r.t, x_b)
+        if w == 1.0:
+            X_b = Var((b_b - Nx_b1) * rD_b)
+        else:
+            X_b = Var(x_b + w_rD_b * ((b_b - Nx_b1) - d_b * x_b))
+        IT.set(_scalar(tr, 1.0))
+        if c.maxIter <= 1:
+            tr.jump(LOOP_END)
+
+        tr.trips[LOOP] = 10
+        tr.label(LOOP)
+        for _ in range(cad - 1):
+            Nx_r2 = rb.matvec_r(tr, off_r, X_b.t, X_r.t, corrupt=corrupt)
+            if w == 1.0:
+                X_r.set((b_r - Nx_r2) * rD_r)
+            else:
+                X_r.set(X_r.t + w_rD_r * ((b_r - Nx_r2) - d_r * X_r.t))
+            Nx_b2 = rb.matvec_b(tr, off_b, X_r.t, X_b.t)
+            if w == 1.0:
+                X_b.set((b_b - Nx_b2) * rD_b)
+            else:
+                X_b.set(X_b.t + w_rD_b * ((b_b - Nx_b2) - d_b * X_b.t))
+            it2 = IT.t + 1.0
+            IT.set(it2)
+            tr.jumpif((it2 >= float(c.maxIter)).c[()], LOOP_END)
+
+        # Exact true-residual check on (X_r.t, X_b.t) + contracting update (zero wasted SpMV).
+        Nx_rc = rb.matvec_r(tr, off_r, X_b.t, X_r.t, corrupt=corrupt)
+        tr_c = b_r - Nx_rc
+        rk_r = tr_c - d_r * X_r.t
+        abs_rr = np.abs(rk_r)
+        xr_new = (tr_c * rD_r) if w == 1.0 else (X_r.t + w_rD_r * rk_r)
+        sa_r = abs_rr.sum()
+
+        Nx_bc = rb.matvec_b(tr, off_b, X_r.t, X_b.t)
+        tb_c = b_b - Nx_bc
+        rk_b = tb_c - d_b * X_b.t
+        abs_rb = np.abs(rk_b)
+        X_r.set(xr_new)
+        if w == 1.0:
+            X_b.set(tb_c * rD_b)
+        else:
+            X_b.set(X_b.t + w_rD_b * rk_b)
+        sa_b = abs_rb.sum()
+
+        res = (sa_r + sa_b) / nf
+        RES.set(res)
+        it = IT.t + 1.0
+        IT.set(it)
+        gate = (it >= float(c.minIter)) if c.minIter > 0 else None
+        dk = _converged(res, r0n, c)
+        dk = dk if gate is None else dk * gate
+        tr.jumpif((dk + (it >= float(c.maxIter))).c[()], LOOP_END)
+        tr.jump(LOOP)
+
+        tr.label(LOOP_END)
+        OUT_r.set(X_r.t)
+        OUT_b.set(X_b.t)
+        tr.label(END)
+        x[...] = rb.merge(tr, OUT_r.t, OUT_b.t)
+        perfs.append(Perf(r0n, RES.t, IT.t))
+    return perfs

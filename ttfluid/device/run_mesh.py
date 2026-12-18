@@ -140,10 +140,10 @@ ap.add_argument("--pshare", default="", help="N,B,U,M,P (five non-negative ints 
 ap.add_argument("--nfaces", type=int, default=0, help="compute tile faces (0 auto, 1 when max live lane < 256 and P <= 256, 4 full). Bit-exact")
 ap.add_argument("--sprefetch", type=int, default=1, help="1 (with --tabstream): double-buffer N_STREAM table reads into CB_TS's second staging slot, "
                 "push landed unpatched slots early, and pre-issue the next unpatched window read behind dense_tile/patch (CFD_SPREFETCH). 0 off. Bit-exact")
-ap.add_argument("--usolve", default="bicgstab", choices=["auto", "bicgstab", "bicgstab3", "bicgstab3s", "jacobi1", "jacobi3", "mr3"],
-                help="multi-component asymmetric U solve: auto (jacobi1, or bicgstab on a wall-resolved 3D PISO/PIMPLE mesh: ttfluid/device/amg_auto.py), bicgstab (default), bicgstab3 (3-RHS bitwise), bicgstab3s (split X), jacobi3 (3-RHS smoothSolver), mr3 (3-RHS MR)")
+ap.add_argument("--usolve", default="bicgstab", choices=["auto", "bicgstab", "bicgstab3", "bicgstab3s", "jacobi1", "jacobi3", "rbgs1", "mr3"],
+                help="multi-component asymmetric U solve: auto (jacobi1, or bicgstab on a wall-resolved 3D PISO/PIMPLE mesh: ttfluid/device/amg_auto.py), bicgstab (default), bicgstab3 (3-RHS bitwise), bicgstab3s (split X), jacobi3 (3-RHS smoothSolver), rbgs1 (Red-Black Gauss-Seidel), mr3 (3-RHS MR)")
 ap.add_argument("--reuse-gu", type=int, default=0, help="1: reuse KOmegaSST grad(U) in next iteration momentum() (bit-exact, DRAM mode)")
-ap.add_argument("--tsolve", default="bicgstab", choices=["bicgstab", "jacobi", "mr"],
+ap.add_argument("--tsolve", default="bicgstab", choices=["bicgstab", "jacobi", "rbgs", "mr"],
                 help="single-component asymmetric k/omega solve: bicgstab (default), jacobi (smoothSolver), mr (GMRES(1))")
 ap.add_argument("--ucad", type=int, default=1, help="exit-test cadence for --usolve jacobi3 / --tsolve jacobi (sweeps per true-residual check)")
 ap.add_argument("--uomega", type=float, default=1.0, help="Jacobi relaxation weight for --usolve jacobi3 / --tsolve jacobi (1.0 = undamped)")
@@ -718,16 +718,17 @@ else:
     mp = m.maps
     chip = lambda g: g // P
     NPL = len(getattr(mp, "plans", [None]))
+    _has_rb = any(pq["space"] in ("rb_r", "rb_b") for pq in getattr(mp, "plans", [])[1:])
     for q, pq in enumerate(getattr(mp, "plans", [])[1:], 1):    # without --amg-global coarse plans stay inside a chip
         xs = [(j, i) for (j, i) in pq["send"] if chip(j) != chip(i)]
-        assert a.amg_global or not xs, ("halo plan %d (%s) crosses chips" % (q, pq["space"]), xs[:4])
+        assert a.amg_global or pq["space"] in ("rb_r", "rb_b") or not xs, ("halo plan %d (%s) crosses chips" % (q, pq["space"]), xs[:4])
 
 
     # ---- the chips' halo plan: gateways, shadows, placement (ttfluid.resident.chipplan, shared with the per-chip lowering)
     from ttfluid.resident import chipplan  # noqa: E402
     cross = {(j, i): (mp.recv_off[(j, i)], len(mp.send[(j, i)])) for (j, i) in mp.send if chip(j) != chip(i)}
     extra_plans = None
-    if a.amg_global and NPL > 1:
+    if (a.amg_global or _has_rb) and NPL > 1:
         extra_plans = [
             ({(j, i): (pq["recv_off"][(j, i)], len(pq["send"][(j, i)])) for (j, i) in pq["send"] if chip(j) != chip(i)},
              pq["hmax"],
