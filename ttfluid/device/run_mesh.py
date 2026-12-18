@@ -798,8 +798,9 @@ else:
         ST.methods(Encoded, ["_tables", "_arena"])
         import ttfluid.resident.tabstream
         ST.methods(ttfluid.resident.tabstream, ["stream"])
+        _defer_ts = bool(_auto_tabpin and a.tabstream and not ttfluid.resident.encode.WIDE)
         def _enc(probe=False, tab_pin=None):
-            return Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin if tab_pin is None else tab_pin, probe=probe)
+            return Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=a.tabpin if tab_pin is None else tab_pin, probe=probe, defer_stream=(_defer_ts and not probe and tab_pin is None))
 
         _tab_res = 100_000 if (_auto_tabpin and a.arch in ("bh", "bh12") and m.T > 1 and not ttfluid.resident.encode.WIDE) else 0
         _l1_tgt = a.l1_bytes - _tab_res
@@ -922,17 +923,15 @@ else:
             if _pin_w >= 256:
                 a.tabpin = _pin_w
                 from ttfluid.resident import tabstream as _ts_pin
-                from ttfluid.resident.encode import _pad as _enc_pad
-                if _ts_pin.RUNSTATS is None and hasattr(E, "tab_cursor") and hasattr(E, "_stream_tables"):
-                    E.tab = E.tab_cursor
-                    S_pin = E._stream_tables(sort=bool(a.tsort), dense=E.tab_stream["dense"], brk=a.tabdense_break, pin_words=_pin_w)
-                    E.tab_stream = S_pin
-                    E.tab = _enc_pad(S_pin["l1"])
-                    E.tab_blob = _enc_pad(S_pin["blob"])
-                    E.tab_halo = np.array(S_pin["halo_off"], np.uint32)
+                if _ts_pin.RUNSTATS is None and hasattr(E, "tab_cursor") and hasattr(E, "finalize_stream"):
+                    E.finalize_stream(pin_words=_pin_w)
                 else:
                     E = Encoded(m, page=bool(a.page), pdev=P, tab_stream=a.tabstream, tab_sort=bool(a.tsort), phase=getattr(prog, "phase_at", None), gtile=bool(a.gtile), tab_dense=a.tabdense, tab_break=a.tabdense_break, arena=not stream_chips, kfold_broken=a.kfold_broken, evict=CACHE.evict if CACHE is not None else None, workers=a.workers, tab_pin=_pin_w)
                 print("tabpin auto: %d words/core pinned in L1 (CB bytes %d)" % (_pin_w, cb_bytes(E, full_gcache=True)), flush=True)
+            elif E.tab_stream.get("deferred"):
+                E.finalize_stream(pin_words=0)
+        if E.tab_stream is not None and E.tab_stream.get("deferred"):
+            E.finalize_stream(pin_words=a.tabpin)
         if a.tabdense:
             S_ = E.tab_stream
             print("tabdense %d: %d twin maps, %d of %d (core, twin) tables dense, L1 table %d words, blob %d words a core (staging %d w / %d B)" % (

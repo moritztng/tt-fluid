@@ -221,6 +221,9 @@ class Image:
     def used_chip(ch):
         """Non-zero 4-KB blocks of each array in one chip's dict, scanned in parallel across arrays."""
         items = list(ch.items())
+        from .. import _native
+        if _native.get_lib() is not None:
+            return {n: _used_pages(v) for n, v in items}
         return dict(zip((n for n, _ in items), _READERS.map(lambda kv: _used_pages(kv[1]), items)))
 
     @staticmethod

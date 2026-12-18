@@ -1553,6 +1553,26 @@ extern "C" void native_free(void* p) {
     std::free(p);
 }
 
+extern "C" void native_copy_and_free(void* __restrict__ dst, void* __restrict__ src, int64_t nbytes) {
+    if (nbytes > 0 && dst && src) {
+        if (nbytes < (1 << 20)) {
+            std::memcpy(dst, src, static_cast<size_t>(nbytes));
+        } else {
+            uint8_t* d = static_cast<uint8_t*>(dst);
+            const uint8_t* s = static_cast<const uint8_t*>(src);
+            constexpr int64_t CHUNK = 1 << 20;
+            const int64_t nchunks = (nbytes + CHUNK - 1) / CHUNK;
+            #pragma omp parallel for schedule(static)
+            for (int64_t c = 0; c < nchunks; ++c) {
+                const int64_t lo = c * CHUNK;
+                const int64_t len = std::min(CHUNK, nbytes - lo);
+                std::memcpy(d + lo, s + lo, static_cast<size_t>(len));
+            }
+        }
+    }
+    std::free(src);
+}
+
 // -----------------------------------------------------------------------------
 // 5. Fast parallel 128-bit content hash & fused column extract for trace._lift
 // -----------------------------------------------------------------------------
@@ -1625,53 +1645,21 @@ extern "C" void hash128_bytes(const uint8_t* __restrict__ data, int64_t nbytes, 
 // contiguous float32 buffers dst_ptrs[k] (so Python keeps each directly with zero copy in _const_prehashed),
 // while checking exact uniformity (!signbit(v0) && all == v0) and computing 128-bit hash per non-uniform column.
 template <typename SrcT, bool CheckSignbit>
-static void trace_extract_cols_impl(
-    int64_t N, int64_t K,
+static void trace_check_uni_strided_impl(
+    int64_t N, int64_t K, int64_t s0, int64_t s1,
     const SrcT* __restrict__ src,
-    float* const* __restrict__ dst_ptrs,
     uint8_t* __restrict__ is_uni,
-    uint64_t* __restrict__ hashes
+    float* __restrict__ uni_val
 ) {
-    if (N == 0) {
-        for (int64_t k = 0; k < K; ++k) {
-            is_uni[k] = 0;
-            hashes[2 * k] = hashes[2 * k + 1] = 0;
-        }
+    if (N <= 0) {
+        for (int64_t k = 0; k < K; ++k) { is_uni[k] = 0; uni_val[k] = 0.0f; }
         return;
     }
-    // Pass 1: cache-blocked transpose reading src sequentially ONCE (eliminates Kx DRAM stride traffic!)
-    constexpr int64_t ROW_BLK = 4096;
-    constexpr int64_t COL_BLK = 32;
-    const int64_t n_rblk = (N + ROW_BLK - 1) / ROW_BLK;
-    #pragma omp parallel for schedule(static) if(N * K >= 32768)
-    for (int64_t rb = 0; rb < n_rblk; ++rb) {
-        const int64_t b0 = rb * ROW_BLK;
-        const int64_t b1 = std::min<int64_t>(b0 + ROW_BLK, N);
-        if (K <= COL_BLK) {
-            for (int64_t i = b0; i < b1; ++i) {
-                const SrcT* __restrict__ row = src + i * K;
-                for (int64_t k = 0; k < K; ++k) {
-                    dst_ptrs[k][i] = static_cast<float>(row[k]);
-                }
-            }
-        } else {
-            for (int64_t k0 = 0; k0 < K; k0 += COL_BLK) {
-                const int64_t k1 = std::min<int64_t>(k0 + COL_BLK, K);
-                for (int64_t i = b0; i < b1; ++i) {
-                    const SrcT* __restrict__ row = src + i * K;
-                    for (int64_t k = k0; k < k1; ++k) {
-                        dst_ptrs[k][i] = static_cast<float>(row[k]);
-                    }
-                }
-            }
-        }
-    }
-    // Pass 2: check uniformity and hash each column in parallel
     if (K >= 4) {
         #pragma omp parallel for schedule(static)
         for (int64_t k = 0; k < K; ++k) {
-            const float* __restrict__ out = dst_ptrs[k];
-            const float v0 = out[0];
+            const float v0 = static_cast<float>(src[k * s1]);
+            uni_val[k] = v0;
             bool uni = true;
             if (CheckSignbit) {
                 uint32_t b0;
@@ -1679,25 +1667,22 @@ static void trace_extract_cols_impl(
                 uni = !(b0 & 0x80000000U);
             }
             if (uni && N > 1) {
-                if (!(out[1] == v0) || !(out[N - 1] == v0)) {
+                if (!(static_cast<float>(src[s0 + k * s1]) == v0) ||
+                    !(static_cast<float>(src[(N - 1) * s0 + k * s1]) == v0)) {
                     uni = false;
                 } else {
+                    const SrcT* col = src + k * s1;
                     for (int64_t i = 2; i < N - 1; ++i) {
-                        if (!(out[i] == v0)) { uni = false; break; }
+                        if (!(static_cast<float>(col[i * s0]) == v0)) { uni = false; break; }
                     }
                 }
             }
             is_uni[k] = uni ? 1 : 0;
-            if (!uni) {
-                hash128_bytes(reinterpret_cast<const uint8_t*>(out), N * 4, hashes + 2 * k);
-            } else {
-                hashes[2 * k] = hashes[2 * k + 1] = 0;
-            }
         }
     } else {
         for (int64_t k = 0; k < K; ++k) {
-            const float* __restrict__ out = dst_ptrs[k];
-            const float v0 = out[0];
+            const float v0 = static_cast<float>(src[k * s1]);
+            uni_val[k] = v0;
             int uni = 1;
             if (CheckSignbit) {
                 uint32_t b0;
@@ -1705,54 +1690,124 @@ static void trace_extract_cols_impl(
                 uni = !(b0 & 0x80000000U) ? 1 : 0;
             }
             if (uni && N > 1) {
-                if (!(out[1] == v0) || !(out[N - 1] == v0)) {
+                if (!(static_cast<float>(src[s0 + k * s1]) == v0) ||
+                    !(static_cast<float>(src[(N - 1) * s0 + k * s1]) == v0)) {
                     uni = 0;
                 } else {
+                    const SrcT* col = src + k * s1;
                     #pragma omp parallel for schedule(static) reduction(&:uni) if(N >= 65536)
                     for (int64_t i = 2; i < N - 1; ++i) {
-                        if (!(out[i] == v0)) uni = 0;
+                        if (!(static_cast<float>(col[i * s0]) == v0)) uni = 0;
                     }
                 }
             }
             is_uni[k] = static_cast<uint8_t>(uni);
-            if (!uni) {
-                hash128_bytes(reinterpret_cast<const uint8_t*>(out), N * 4, hashes + 2 * k);
-            } else {
-                hashes[2 * k] = hashes[2 * k + 1] = 0;
-            }
         }
     }
 }
 
-extern "C" void trace_extract_cols_f32_from_f32(
-    int64_t N, int64_t K,
-    const float* __restrict__ src,
-    float* const* __restrict__ dst_ptrs,
-    uint8_t* __restrict__ is_uni,
-    uint64_t* __restrict__ hashes
+template <typename SrcT>
+static void trace_extract_cols_strided_impl(
+    int64_t N, int64_t K, int64_t s0, int64_t s1,
+    const SrcT* __restrict__ src,
+    int64_t n_nu,
+    const int64_t* __restrict__ nu_cols,
+    float* const* __restrict__ nu_dst_ptrs,
+    uint64_t* __restrict__ nu_hashes
 ) {
-    trace_extract_cols_impl<float, true>(N, K, src, dst_ptrs, is_uni, hashes);
+    if (N <= 0 || n_nu <= 0) return;
+    // Pass 1: cache-blocked transpose reading src sequentially ONCE into only the non-uniform columns
+    constexpr int64_t ROW_BLK = 4096;
+    constexpr int64_t COL_BLK = 32;
+    const int64_t n_rblk = (N + ROW_BLK - 1) / ROW_BLK;
+    const bool all_contig = (s1 == 1 && s0 == K && n_nu == K);
+    #pragma omp parallel for schedule(static) if(N * n_nu >= 32768)
+    for (int64_t rb = 0; rb < n_rblk; ++rb) {
+        const int64_t b0 = rb * ROW_BLK;
+        const int64_t b1 = std::min<int64_t>(b0 + ROW_BLK, N);
+        if (all_contig) {
+            if (K <= COL_BLK) {
+                for (int64_t i = b0; i < b1; ++i) {
+                    const SrcT* __restrict__ row = src + i * K;
+                    for (int64_t k = 0; k < K; ++k) {
+                        nu_dst_ptrs[k][i] = static_cast<float>(row[k]);
+                    }
+                }
+            } else {
+                for (int64_t k0 = 0; k0 < K; k0 += COL_BLK) {
+                    const int64_t k1 = std::min<int64_t>(k0 + COL_BLK, K);
+                    for (int64_t i = b0; i < b1; ++i) {
+                        const SrcT* __restrict__ row = src + i * K;
+                        for (int64_t k = k0; k < k1; ++k) {
+                            nu_dst_ptrs[k][i] = static_cast<float>(row[k]);
+                        }
+                    }
+                }
+            }
+        } else {
+            for (int64_t c0 = 0; c0 < n_nu; c0 += COL_BLK) {
+                const int64_t c1 = std::min<int64_t>(c0 + COL_BLK, n_nu);
+                int64_t offs[COL_BLK];
+                float* dpts[COL_BLK];
+                const int64_t nc = c1 - c0;
+                for (int64_t j = 0; j < nc; ++j) {
+                    offs[j] = nu_cols[c0 + j] * s1;
+                    dpts[j] = nu_dst_ptrs[c0 + j];
+                }
+                for (int64_t i = b0; i < b1; ++i) {
+                    const SrcT* __restrict__ row = src + i * s0;
+                    for (int64_t j = 0; j < nc; ++j) {
+                        dpts[j][i] = static_cast<float>(row[offs[j]]);
+                    }
+                }
+            }
+        }
+    }
+    // Pass 2: hash each non-uniform column in parallel
+    if (n_nu >= 4) {
+        #pragma omp parallel for schedule(static)
+        for (int64_t j = 0; j < n_nu; ++j) {
+            hash128_bytes(reinterpret_cast<const uint8_t*>(nu_dst_ptrs[j]), N * 4, nu_hashes + 2 * j);
+        }
+    } else {
+        for (int64_t j = 0; j < n_nu; ++j) {
+            hash128_bytes(reinterpret_cast<const uint8_t*>(nu_dst_ptrs[j]), N * 4, nu_hashes + 2 * j);
+        }
+    }
 }
 
-extern "C" void trace_extract_cols_f32_from_f64(
-    int64_t N, int64_t K,
-    const double* __restrict__ src,
-    float* const* __restrict__ dst_ptrs,
-    uint8_t* __restrict__ is_uni,
-    uint64_t* __restrict__ hashes
-) {
-    trace_extract_cols_impl<double, true>(N, K, src, dst_ptrs, is_uni, hashes);
-}
+extern "C" void trace_check_uni_strided_f32(
+    int64_t N, int64_t K, int64_t s0, int64_t s1,
+    const float* __restrict__ src, uint8_t* __restrict__ is_uni, float* __restrict__ uni_val
+) { trace_check_uni_strided_impl<float, true>(N, K, s0, s1, src, is_uni, uni_val); }
 
-extern "C" void trace_extract_cols_f32_from_u8(
-    int64_t N, int64_t K,
-    const uint8_t* __restrict__ src,
-    float* const* __restrict__ dst_ptrs,
-    uint8_t* __restrict__ is_uni,
-    uint64_t* __restrict__ hashes
-) {
-    trace_extract_cols_impl<uint8_t, false>(N, K, src, dst_ptrs, is_uni, hashes);
-}
+extern "C" void trace_check_uni_strided_f64(
+    int64_t N, int64_t K, int64_t s0, int64_t s1,
+    const double* __restrict__ src, uint8_t* __restrict__ is_uni, float* __restrict__ uni_val
+) { trace_check_uni_strided_impl<double, true>(N, K, s0, s1, src, is_uni, uni_val); }
+
+extern "C" void trace_check_uni_strided_u8(
+    int64_t N, int64_t K, int64_t s0, int64_t s1,
+    const uint8_t* __restrict__ src, uint8_t* __restrict__ is_uni, float* __restrict__ uni_val
+) { trace_check_uni_strided_impl<uint8_t, false>(N, K, s0, s1, src, is_uni, uni_val); }
+
+extern "C" void trace_extract_cols_strided_f32(
+    int64_t N, int64_t K, int64_t s0, int64_t s1,
+    const float* __restrict__ src, int64_t n_nu,
+    const int64_t* __restrict__ nu_cols, float* const* __restrict__ nu_dst_ptrs, uint64_t* __restrict__ nu_hashes
+) { trace_extract_cols_strided_impl<float>(N, K, s0, s1, src, n_nu, nu_cols, nu_dst_ptrs, nu_hashes); }
+
+extern "C" void trace_extract_cols_strided_f64(
+    int64_t N, int64_t K, int64_t s0, int64_t s1,
+    const double* __restrict__ src, int64_t n_nu,
+    const int64_t* __restrict__ nu_cols, float* const* __restrict__ nu_dst_ptrs, uint64_t* __restrict__ nu_hashes
+) { trace_extract_cols_strided_impl<double>(N, K, s0, s1, src, n_nu, nu_cols, nu_dst_ptrs, nu_hashes); }
+
+extern "C" void trace_extract_cols_strided_u8(
+    int64_t N, int64_t K, int64_t s0, int64_t s1,
+    const uint8_t* __restrict__ src, int64_t n_nu,
+    const int64_t* __restrict__ nu_cols, float* const* __restrict__ nu_dst_ptrs, uint64_t* __restrict__ nu_hashes
+) { trace_extract_cols_strided_impl<uint8_t>(N, K, s0, s1, src, n_nu, nu_cols, nu_dst_ptrs, nu_hashes); }
 
 extern "C" int trace_const_scan_f32(
     const float* __restrict__ v,

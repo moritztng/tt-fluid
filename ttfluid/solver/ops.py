@@ -515,6 +515,7 @@ class EllOps:
         if not hasattr(self, "_fdw"):
             w = np.where(e.boundary, 1.0, np.where(self._side_pos, 1.0 - e.wown, e.wown)) * np.where(e.mask, e.magSf, 0)
             self._fdw = (w / self.rowsum(np.where(e.mask, e.magSf, 0))[:, None]).astype(self.dtype)
+            self._fdw.flags.writeable = False
         xo = self.nb(x)
         xs = np.broadcast_to(x[:, None], xo.shape) if not hasattr(x, "space") else x[:, None]
         bv = self.bslots(self.cells_on(x) if xb is None else xb, x)
