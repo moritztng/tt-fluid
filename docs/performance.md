@@ -19,8 +19,8 @@ field and are timed the same way: process wall from a prepared case to the final
 | once per new mesh, outside the wall | lowering on the host, 467 s | lowering on the host, 593 s | `decomposePar`, 80 s |
 | capex | $9,999 (host included) | $185,947 ($160,000 plus a $25,947 host) | $25,800 |
 | wall kW charged | 1.30 (system rating) | 10.00 (rating; supplies read 8.0 kW) | 0.87 (2x 360 W TDP plus 0.15 kW platform; rated, not measured) |
-| $/case | 0.0656 | 0.0722 | 0.2311 |
-| against the CPU server | 1.94x faster, 3.52x lower cost per case | 1.57x faster per case with 16 at once (125.1 cases per hour against 4.98), 3.20x lower cost per case | |
+| $/case | 0.0656 (one board busy); 0.0328 with both boards busy, projected | 0.0722 | 0.2311 |
+| against the CPU server | one board: 1.94x faster, 3.52x lower cost per case; both boards, projected: 3.88x the cases per hour (19.3 against 4.98), 7.05x lower cost per case | 1.57x faster per case with 16 at once (125.1 cases per hour against 4.98), 3.20x lower cost per case | |
 
 Notes on this table:
 
@@ -36,11 +36,19 @@ Notes on this table:
   on the QuietBox 2 host (Ryzen 7 9700X, 43.8 GB peak, measured while other jobs loaded the host) against 80 s. It is
   needed again after any change to the mesh, dictionaries or boundary conditions, where the CPU re-decomposes only for
   a new mesh. A first run including it takes 839.7 s against 802.5 s: 0.96x the CPU's speed and 1.74x lower cost
-  per case. Repeat runs of a prepared case (restarts, repeated benchmarks, the same case on several boards) get the
-  1.94x.
-- **Packing.** The QuietBox 2 run uses one of its two boards and is charged the whole box. The second board (chips 2
-  and 3) was out of service for a clock fault on one chip, so two cases at once were not measured; with two cases the
-  cost per case would fall further. The CPU runs one case on all 192 cores, 45,000 cells per core; packing several
+  per case (one board; two lowerings at once on the host are not measured). Repeat runs of a prepared case
+  (restarts, repeated benchmarks, the same case on several boards) get the prepared-case figures. Making preparation
+  faster and reusable is ongoing work.
+- **Both boards (the README's first row).** Every QuietBox 2 run above used one of its two boards and is charged the
+  whole box. The second board (chips 2 and 3) was out of service for a clock fault on one chip, so two cases at once
+  were not measured. The both-boards figures assume the second board runs a second case in the same 372.3 s: 2 cases
+  per 372.3 s against 1 per 722.5 s is 3.88x the cases per hour, and $0.0328 against $0.2311 is 7.05x lower cost per
+  case. The evidence is the Galaxy, where 16 two-chip pairs run side by side: each spends 318.0 to 321.4 s on the device
+  (48 runs, `results/tenstorrent/galaxy-blackhole/k2main_timing_lowering.status`) against 317.8 s for one pair alone
+  on the QuietBox 2. What is not measured is the host side for two cases at once (loading two images and writing two
+  sets of ASCII fields on the QuietBox 2's 8-core host); on the Galaxy's 32-core host, 16 cases at once took 460.5 s
+  with the write against 338.4 s without it. The figure is a projection until both boards are timed together.
+- **Packing on the CPU.** The CPU runs one case on all 192 cores, 45,000 cells per core; packing several
   smaller rank counts (2x96, 4x48) and `renumberMesh` were not measured for this case.
 - **CPU clock and power.** The CPU's clock was read 5 s into the run, not during the solve, and its 0.87 kW is a rating,
   not a measurement (a higher measured draw would raise the CPU's cost per case).
@@ -140,13 +148,13 @@ the Galaxy batch covers them.
 |---|---|
 | capex | $160,000 |
 | price source | Tenstorrent list price ("starting at"), tenstorrent.com/hardware/galaxy, 2026-10-16 |
-| host | not in the $160,000. If a host of the class we use (EPYC 9354P server, $25,947) is added, capex is $185,947 and the compute-only row becomes $0.0530 per case (1.30x against `brae`, down from 1.46x); the with-write row becomes $0.0722 (0.96x) |
+| host | not in the $160,000. If a host of the class we use (EPYC 9354P server, $25,947) is added, capex is $185,947 and the compute-only row becomes $0.0530 per case and the with-write row $0.0722, 0.95x the fastest `brae` cell per $ (see "Against the fastest GPU setup") |
 | wall kW | 10.00 (top of the rated 8-10 kW range; the supplies read 8.38 kW, see below) |
 | $/h | 8.038 |
 | cases in the batch | 16 |
 | batch wall | 338.4 s (first launch to last exit, mean of three batches: 338.2, 338.4, 338.7 s) |
 | $/case | 0.0472 |
-| Galaxy advantage per $ over `brae` `ef66d0f` k=3, one H100 scaled to 8 ($0.0691) | 1.46x (host excluded, mixed wall definitions; see "Against the fastest GPU setup") |
+| Galaxy per $ against the fastest `brae` cell, host and final write on both sides | 0.95x (see "Against the fastest GPU setup") |
 | Same, over `brae` `cef8739` on a measured 8x H100 server ($0.0897, shipped `fvSolution`, 1.25x slower than the tuned one on the same H100) | 1.90x |
 | Galaxy advantage per $ over SPUMA k=8 H100 ($0.0924, scaled from one GPU; host excluded, not the GPU at its best) | 1.96x |
 
@@ -186,7 +194,6 @@ same precision mode, every case passing the drag check. The server is priced as 
 | cases in the batch | 16 | 32 | 64 | 64 | 24 |
 | $/case | 0.1569 | 0.1184 | 0.0952 | 0.0924 | 0.0691 (one H100 scaled) |
 | QuietBox 2 advantage per $ | 2.66x | 2.01x | 1.61x | 1.57x | 1.17x |
-| Galaxy advantage per $ | 3.32x | 2.51x | 2.01x | 1.96x | 1.46x |
 
 `brae` is an open-source GPU build of OpenFOAM's incompressible solvers ([simd-ai/brae](https://github.com/simd-ai/brae),
 AGPL-3.0). `bench/gpu/build_brae.sh` builds it unmodified from upstream `main` (`cef8739`, 2026-12-10; the last tag,
@@ -274,7 +281,7 @@ Runs that do converge to a target are graded separately: `pitzDaily` reaches its
 
 The 722.5 s is the process wall of one case strong-scaled over 192 ranks (`mpirun` start to exit, mean of 721.3, 722.3 and 723.8 s). The 800 iterations, including the final write of the fields in binary into `processor0..191/` (`writeInterval 800`, `writeFormat binary`), take 626.3 s (first `Time =` line to `End`); the other 96 s are MPI start-up, reading the decomposed mesh and fields, and solver set-up. `decomposePar` (192 parts, scotch) ran once beforehand and took 80 s; it is not in the 722.5 s. Packing several smaller cases on the 192 cores was not cheaper on the 1 M-cell cases we measured (`db1m`: 25.1 s per case alone on 192 ranks, mean of 3, 45.2 s per case as eight 24-rank cases at once), so one case on every core is the CPU's best setting here; packing was not measured on `HPC_motorbike Small`. The 32-core 9355P row in the multi-solver tables is a solver-loop time, so the two CPU rows do not share a basis.
 
-The headline CPU row is a two-socket EPYC 9654 server (192 cores, $25,800, charged 0.87 kW: two 360 W TDP ratings plus a 0.15 kW platform allowance; its power was rated, not measured), running OpenFOAM v2412 fp64 on all cores for one case: 722.5 s, `$0.2311` per case, `4.89x` the Galaxy's cost (`3.92x` the QuietBox 2's). The 32-core 9354P/9355P figures elsewhere in this document are the cheaper one-case-per-32-cores setting used for the 1 M to 8 M cell solver comparisons and the `pitzDaily` tutorial, not the best CPU for one large case. Run log: `results/openfoam/motorbike-small-epyc9654x2/`.
+The headline CPU row is a two-socket EPYC 9654 server (192 cores, $25,800, charged 0.87 kW: two 360 W TDP ratings plus a 0.15 kW platform allowance; its power was rated, not measured), running OpenFOAM v2412 fp64 on all cores for one case: 722.5 s, `$0.2311` per case, `3.20x` the Galaxy's cost per case with its host and `3.52x` the QuietBox 2's with one board busy, on the matched wall of the headline section. The 32-core 9354P/9355P figures elsewhere in this document are the cheaper one-case-per-32-cores setting used for the 1 M to 8 M cell solver comparisons and the `pitzDaily` tutorial, not the best CPU for one large case. Run log: `results/openfoam/motorbike-small-epyc9654x2/`.
 
 ## A small case: the pitzDaily tutorial
 

@@ -199,8 +199,8 @@ the device run never holds the whole program in memory and reads only its chips'
    homes are staged in bounded chunks and cleared on the device. HPC_motorbike Small takes about 3.7 GB of host RAM
    per run on two chips and 3.9 GB on four, so eight four-chip cases share a Galaxy host in roughly 31 GB. On
    `occDrivAer 65.33 M` across all 32 chips of a Blackhole Galaxy (`4x8 --block2d --blocks --amg-global --red2-joint 1`),
-   1,000 SIMPLE iterations take 227.3 s of device time (285.1 s process wall, 24.4 GiB host RSS, $0.508 device /
-   $0.637 process at $8.0383/h, 79.6 % weak-scaling efficiency against Small k2).
+   1,000 SIMPLE iterations take 227.3 s of device time (285.1 s process wall from the lowered image, 24.4 GiB host RSS, 79.6 % weak-scaling efficiency against Small
+   k2).
 
 `lower/prep.py` and `lower/spmd.py` are legacy multi-process scripts superseded by `--workers N` in `run_mesh.py`.
 
