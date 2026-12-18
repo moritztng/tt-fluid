@@ -181,3 +181,24 @@ def test_the_run_cache_serves_a_value_sweep_from_one_lowering(tmp_path):
 def start_differences(*a):
     from ttfluid.lower import start
     return start.differences(*a)
+
+
+def test_cached_multigrid_traces_the_same_program(tmp_path):
+    """The pressure multigrid's setup comes back from the mesh cache for a case with other values, same program."""
+    from ttfluid.resident import program
+    a, b = tmp_path / "a", tmp_path / "b"
+    shutil.copytree(ROOT / "cases" / "pitzDaily", a)
+    shutil.copytree(a, b)
+    edit(b, "0/U", "uniform (10 0 0)", "uniform (13 0 0)")
+
+    def amg_trace(case):
+        s = SimpleFoam(case, backend="ell", dtype=np.float32, log=lambda *x: None)
+        owner = (np.arange(s.mesh.nCells) * 4 // s.mesh.nCells).astype(np.int64)
+        return program.build(s, 50, amg_owner=owner, amg_kind="matched")
+
+    cache = Cache(tmp_path / "cache", log=lambda *x, **k: None)
+    with mesh_cache.cached(cache):
+        miss, hit = amg_trace(a), amg_trace(b)
+    assert any(p.name.startswith("amg-") for p in (tmp_path / "cache").iterdir())
+    assert diff(miss, amg_trace(a)) == {}
+    assert diff(hit, amg_trace(b)) == {}
