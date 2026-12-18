@@ -1031,16 +1031,28 @@ else:
             L0 = max(len(t) for t in tab)
             shared = Image.shared_of(m, E, gtab, info, K, P, LOWER, L0)
             # If Encoded.__init__ already built and cached every chip's arena in _enc_arena_once,
-            # m.pre / m.pre_h / m.prog_pre (~30 GB on Small k2) are never read again; release them
-            # before writing chip images so MemAvailable (and Linux dirty-page headroom) stays high.
+            # m.pre / m.pre_h / m.prog_pre / m.code / prog.code (~35-40 GB on Small k2) are never
+            # read again; release them before writing chip images so MemAvailable (and Linux
+            # dirty-page headroom) stays high.
             _once = getattr(m, "_enc_arena_once", None)
-            if _once is not None and len(_once[1]) >= K:
+            _all_cached = (
+                _once is not None
+                and _once[0] == (id(m.phys), m.ntiles, m.hpages, m.cpages)
+                and all(E.cores[slice(k * P, (k + 1) * P)].tobytes() in _once[1] for k in range(K))
+            )
+            if _all_cached:
                 if hasattr(m, "pre") and isinstance(m.pre, dict):
                     m.pre.clear()
                 if hasattr(m, "pre_h") and isinstance(m.pre_h, dict):
                     m.pre_h.clear()
                 if hasattr(m, "prog_pre") and isinstance(m.prog_pre, dict):
                     m.prog_pre.clear()
+                if hasattr(m, "code") and isinstance(m.code, list):
+                    m.code.clear()
+                if getattr(m, "prog", None) is not None and isinstance(getattr(m.prog, "code", None), list):
+                    m.prog.code.clear()
+                import gc as _gc
+                _gc.collect()
             own = {name: np.asarray(m.lay.owner[name]) for name in shared["spaces"]}
 
             def members(name, k):
@@ -1051,6 +1063,8 @@ else:
             existed = bool(a.images) and Path(a.images).exists()
             written = []
             io_lock = threading.Lock()
+            used_lock = threading.Lock()
+            write_lock = threading.Lock()
             try:
                 if a.workers > 1 and K > 1:
                     if not a.preflight:
@@ -1070,7 +1084,8 @@ else:
                             ch["tab"] = ch["tab"].copy()
                             for r_i, ho in enumerate(ch["tab_halo"]):
                                 ch["tab"][r_i, int(ho):] = 0
-                        used_k = Image.used_chip(ch)
+                        with used_lock:
+                            used_k = Image.used_chip(ch)
                         _tc3 = time.perf_counter()
                         chip_bytes = Image.disk_bytes(used_k)
                         if a.preflight:
@@ -1078,11 +1093,14 @@ else:
                             return k, None, chip_bytes
                         with io_lock:
                             check_free(a.images, chip_bytes, a.min_free_gb)
-                        _tw, _td = [0.0], [0.0]
+                        _tw, _tw_wait, _td = [0.0], [0.0], [0.0]
                         def _run_write():
-                            _s = time.perf_counter()
-                            Image.write_chip_arrays(a.images, k, ch, used_k)
-                            _tw[0] = time.perf_counter() - _s
+                            _s0 = time.perf_counter()
+                            with write_lock:
+                                _s = time.perf_counter()
+                                _tw_wait[0] = _s - _s0
+                                Image.write_chip_arrays(a.images, k, ch, used_k)
+                                _tw[0] = time.perf_counter() - _s
                         def _run_digest():
                             _s = time.perf_counter()
                             r = Image.digest_chip(shared, ch)
@@ -1102,8 +1120,9 @@ else:
                             with io_lock:
                                 print(
                                     f"[chip{k}] arena={_tc1-_tc0:.2f}s chip_of={_tc2-_tc1:.2f}s "
-                                    f"used={_tc3-_tc2:.2f}s write={_tw[0]:.2f}s digest={_td[0]:.2f}s "
-                                    f"io_wall={_tc4-_tc3:.2f}s free={_tc5-_tc4:.2f}s total={_tc5-_tc0:.2f}s",
+                                    f"used={_tc3-_tc2:.2f}s write={_tw[0]:.2f}s(wait={_tw_wait[0]:.2f}s) "
+                                    f"digest={_td[0]:.2f}s io_wall={_tc4-_tc3:.2f}s "
+                                    f"free={_tc5-_tc4:.2f}s total={_tc5-_tc0:.2f}s",
                                     file=sys.stderr, flush=True,
                                 )
                         return k, dig_k, chip_bytes
