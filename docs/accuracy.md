@@ -53,6 +53,12 @@ answer is graded against OpenFOAM on the device's own output (section 3). The em
 The two partitions give different numbers: after 3 pitzDaily iterations the 1-chip and 2-chip residuals differ by about
 1 %. That is fp32 summation order, not an error. Each partition is deterministic, run after run.
 
+On a 32-chip Blackhole Galaxy, all 113 `k=2` pair-runs (including all 48 headline runs), all 7 `k=16` runs, all 7 `k=32`
+runs, and 440/440 `k=1` runs across 31 of 32 chips were bitwise identical; one single chip slot (`0000:81:00.0`, chip 16)
+showed intermittent 1-4 ULP fp32 single-chip drifts on 5/18 `k=1` runs prior to a clean full-box reset (`0/440` on all
+other chips, Fisher `p = 5.2e-8`; `0/4` after reset; see `results/tenstorrent/galaxy-blackhole/rt29_diag.status`).
+`bench/galaxy/run_galaxy_k2.sh` verifies cross-group final-state digests automatically and flags any outlier slot.
+
 ## 2a. Converged pitzDaily against OpenFOAM
 
 The comparison that matters is the converged answer. OpenFOAM v2412 (simpleFoam, kOmegaSST, fp64) stops pitzDaily by
