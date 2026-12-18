@@ -33,10 +33,12 @@ class TracedOps(EllOps):
         # Mark already-materialized read-only ELL arrays non-writeable so Tracer._lift_cache hits across ops/views.
         # Inspect e.__dict__ directly so lazy properties (dself, dother, delta) are never forced.
         ed = self.e.__dict__
-        for attr in ("Sf", "magSf", "internal", "boundary", "mask", "wown", "side"):
+        for attr in ("Sf", "magSf", "dc", "V", "internal", "boundary", "mask", "wown", "side"):
             arr = ed.get(attr)
             if type(arr) is np.ndarray and arr.flags.writeable:
                 arr.flags.writeable = False
+        if type(self.V) is np.ndarray and self.V.flags.writeable:
+            self.V.flags.writeable = False
 
     def ddt(self, field, rDeltaT, old, c=1.0):
         if isinstance(rDeltaT, T):
@@ -195,7 +197,39 @@ class TracedOps(EllOps):
                     scalar_tail = False
                 entries.append((cells, slots, pos, s.stop - s.start, va))
             if not entries:
+                if isinstance(like, T):
+                    return T(tr, like.space, np.full((e.S,) + tail, tr.imm(0.0), object))
                 return np.broadcast_to(np.zeros(1, tr.dtype), (nC, e.S) + tail)
+            if isinstance(like, T):
+                sp_c = like.space
+                z = tr.imm(0.0)
+                c = np.full((e.S,) + tail, z, object)
+                by_slot = {}
+                for cells, slots, pos, n_f, va in entries:
+                    if va.ndim == 0:
+                        for sl in np.unique(slots):
+                            sel = slots == sl
+                            by_slot.setdefault(int(sl), []).append((cells[sel], va, True))
+                    else:
+                        bv = np.broadcast_to(va, (n_f, 1) if scalar_tail else ((n_f,) + tail))[pos]
+                        for sl in np.unique(slots):
+                            sel = slots == sl
+                            by_slot.setdefault(int(sl), []).append((cells[sel], bv[sel], False))
+                if scalar_tail:
+                    for sl, items in by_slot.items():
+                        col = np.zeros(nC, tr.dtype)
+                        for cs, vals, is_sc in items:
+                            col[cs] = vals if is_sc else vals[:, 0]
+                        r = tr.const(col, sp_c)
+                        c[sl, :] = r
+                else:
+                    for sl, items in by_slot.items():
+                        for ti in np.ndindex(*tail):
+                            col = np.zeros(nC, tr.dtype)
+                            for cs, vals, is_sc in items:
+                                col[cs] = vals if is_sc else vals[(slice(None),) + ti]
+                            c[(sl,) + ti] = tr.const(col, sp_c)
+                return T(tr, sp_c, c)
             if scalar_tail:
                 base = np.zeros((nC, e.S, 1), tr.dtype)
                 for cells, slots, pos, n_f, va in entries:
@@ -307,8 +341,12 @@ def amg_setup(ops, owner, log=print, kind="pairwise", shape=None, chip_cores=Non
     boundary layers are not split by core cuts; `mc` overrides max_coarse); chip_cores: its coarse levels drop the
     couplings between two chips; depth: at most this many coarse levels."""
     from . import amg
+    from .. import _native
     e = ops.e
-    w = np.where(e.internal, np.asarray(e.magSf, np.float64) * np.asarray(e.dc, np.float64), 0.0)
+    if kind == "matched" and _native.get_lib() is not None:
+        w = (e.magSf, e.dc)
+    else:
+        w = np.where(e.internal, np.asarray(e.magSf, np.float64) * np.asarray(e.dc, np.float64), 0.0)
     if kind == "matched":
         passes = int(shape.get("agg", 3)) if shape else 3
         part_mode = shape.get("part", "core") if shape else "core"

@@ -16,6 +16,7 @@ quantity is a dict {patch name: values} over the non-empty patches, evaluated po
 values exactly as GeometricField algebra does.
 """
 import math
+import os
 from pathlib import Path
 
 import numpy as np
@@ -416,7 +417,8 @@ class WallDistance:
     floating-point operations lane by lane, and the min-reductions are order-independent (NaN skipped, as `<`).
     """
 
-    CHUNK = 1 << 20
+    CHUNK = 1 << 18
+    THREADS = min(8, os.cpu_count() or 1)
 
     def __init__(self, mesh, tol=0.01):
         self.mesh = mesh
@@ -477,19 +479,22 @@ class WallDistance:
         # ... then every other cell sharing a point with the wall, once, from the first wall point it is met at
         # (points in order of first use along the wall faces), against that point's wall faces only
         if nW:
-            iswp = np.zeros(len(pts), bool)
-            iswp[wpt] = True
-            useq, first = np.unique(wpt, return_index=True)
-            prank = np.full(len(pts), np.iinfo(np.int64).max, np.int64)
-            prank[useq] = first                    # rank = first position along the wall faces
-            e = np.nonzero(iswp[flat])[0]
-            fe = np.searchsorted(offs, e, side="right") - 1
-            rk = prank[flat[e]]
-            nI = mesh.nInternalFaces
-            cr = np.full(nC, np.iinfo(np.int64).max, np.int64)
-            np.minimum.at(cr, np.asarray(mesh.owner, np.int64)[fe], rk)
-            inn = fe < nI
-            np.minimum.at(cr, np.asarray(mesh.neighbour, np.int64)[fe[inn]], rk[inn])
+            from .. import _native
+            cr = _native.wall_point_cell_rank(len(pts), nC, wpt, offs, flat, mesh.owner, mesh.neighbour, mesh.nInternalFaces)
+            if cr is None:
+                iswp = np.zeros(len(pts), bool)
+                iswp[wpt] = True
+                useq, first = np.unique(wpt, return_index=True)
+                prank = np.full(len(pts), np.iinfo(np.int64).max, np.int64)
+                prank[useq] = first                    # rank = first position along the wall faces
+                e = np.nonzero(iswp[flat])[0]
+                fe = np.searchsorted(offs, e, side="right") - 1
+                rk = prank[flat[e]]
+                nI = mesh.nInternalFaces
+                cr = np.full(nC, np.iinfo(np.int64).max, np.int64)
+                np.minimum.at(cr, np.asarray(mesh.owner, np.int64)[fe], rk)
+                inn = fe < nI
+                np.minimum.at(cr, np.asarray(mesh.neighbour, np.int64)[fe[inn]], rk[inn])
             cells = np.nonzero((cr != np.iinfo(np.int64).max) & ~done)[0]
             v = wpt[cr[cells]]
             ix, pos = _csr_expand(self._pf_off, pidx[v])
@@ -513,37 +518,56 @@ class WallDistance:
                 self.near[p.name] = np.zeros(p.size)
 
     def _face_dist(self, c, g):
-        """_face_nearest_dist(wall face g, cell centre of c) for pair arrays."""
+        """_face_nearest_dist(wall face g, cell centre of c) for pair arrays. Blocks of pairs are independent and every
+        pair's distance is the same expressions lane by lane, so the blocks run on threads (numpy drops the GIL)."""
+        from .. import _native
+        res = _native.wall_face_dist(self.mesh.points, self.mesh.C, self._woff, self._wpt, self._wn, self._wctr, c, g)
+        if res is not None:
+            return res
+        from concurrent.futures import ThreadPoolExecutor
         C = self.mesh.C
         pts = self.mesh.points
         out = np.empty(len(c))
         n_of = self._wn[g]
+        col = lambda X: (X[:, 0], X[:, 1], X[:, 2])
+
+        def block(n, s):
+            gg = g[s]
+            P = pts[self._wpt[self._woff[gg][:, None] + np.arange(n)]]
+            pc = C[c[s]]
+            pt = (pc[:, 0], pc[:, 1], pc[:, 2])
+            if n == 3:
+                out[s] = _vtri_nearest_dist(col(P[:, 0]), col(P[:, 1]), col(P[:, 2]), pt)
+                return
+            ctr = col(self._wctr[gg])
+            best = np.full(len(s), GREAT)
+            for i in range(n):
+                d = _vtri_nearest_dist(col(P[:, i]), col(P[:, (i + 1) % n]), ctr, pt)
+                best = np.where(np.abs(d) < np.abs(best), d, best)
+            out[s] = best
+
+        jobs = []
         for n in np.unique(n_of):
             sel = np.nonzero(n_of == n)[0]
-            for s0 in range(0, len(sel), self.CHUNK):
-                s = sel[s0:s0 + self.CHUNK]
-                gg = g[s]
-                P = pts[self._wpt[self._woff[gg][:, None] + np.arange(n)]]
-                pc = C[c[s]]
-                pt = (pc[:, 0], pc[:, 1], pc[:, 2])
-                col = lambda X: (X[:, 0], X[:, 1], X[:, 2])
-                if n == 3:
-                    out[s] = _vtri_nearest_dist(col(P[:, 0]), col(P[:, 1]), col(P[:, 2]), pt)
-                    continue
-                ctr = col(self._wctr[gg])
-                best = np.full(len(s), GREAT)
-                for i in range(n):
-                    d = _vtri_nearest_dist(col(P[:, i]), col(P[:, (i + 1) % n]), ctr, pt)
-                    best = np.where(np.abs(d) < np.abs(best), d, best)
-                out[s] = best
+            jobs += [(n, sel[s0:s0 + self.CHUNK]) for s0 in range(0, len(sel), self.CHUNK)]
+        if len(jobs) > 1:
+            with ThreadPoolExecutor(min(len(jobs), self.THREADS)) as pool:
+                list(pool.map(lambda j: block(*j), jobs))
+        else:
+            for j in jobs:
+                block(*j)
         return out
 
     def _smallest(self, c, g, grp, ngrp):
         """smallest(): min over each group of the pair distances, starting from GREAT; `h < d` skips NaN (fmin)."""
-        res = np.full(ngrp, GREAT)
         if len(c) == 0:
-            return res
+            return np.full(ngrp, GREAT)
         d = self._face_dist(c, g)
+        from .. import _native
+        res = _native.group_fmin(d, grp, ngrp)
+        if res is not None:
+            return res
+        res = np.full(ngrp, GREAT)
         o = np.argsort(grp, kind="stable")
         gs = grp[o]
         st = np.nonzero(np.r_[True, gs[1:] != gs[:-1]])[0]
@@ -558,6 +582,10 @@ class WallDistance:
         independent, so candidate k of every target is applied in round k. The next changed list is ordered by
         each target's first successful update in the loop, as the scalar code appends it."""
         m = self.mesh
+        from .. import _native
+        res = _native.wall_mesh_wave(m.nCells, m.owner, m.neighbour, m.allCf, m.C, wf, tol)
+        if res is not None:
+            return res
         nC, nF, nI = m.nCells, m.nFaces, m.nInternalFaces
         own = np.asarray(m.owner, np.int64)
         nei = np.asarray(m.neighbour, np.int64)

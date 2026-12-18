@@ -5,9 +5,13 @@
     entry.store()    # after a lowering wrote its images to entry.tmp: keep them (and drop the oldest entries)
 
 The key is everything the images are lowered from: every runner flag except the run's own (iteration count, case path,
-result file, write directory), the content of the case directory, every source file of tt-fluid, the CFD_ environment
-variables, and the numpy and Python versions. A changed mesh, dictionary, field or flag is a new entry, never a stale
-hit. The iteration count stays out of it because images run any count (lower/image_dev.py set_outer). The hash seed
+result file, write directory), the content of the case directory apart from its start values (lower/start.py
+split_digest: the values in 0/ and a steady run's length), every source file of tt-fluid, the CFD_ environment
+variables, and the numpy and Python versions. A changed mesh, dictionary, boundary type or flag is a new entry, never a
+stale hit. A case that differs from the entry's only in its start values runs from the entry's images with its own
+start state (run_mesh --state-in), built in seconds from the cached mesh: an inlet speed sweep lowers once. That
+happens only when the entry was checked to carry exactly its own case's start state and the new values start the same
+registers at zero (start.json, lower/start.py); otherwise the case gets an entry of its own, keyed with its values. The iteration count stays out of it because images run any count (lower/image_dev.py set_outer). The hash seed
 stays out too: a lowering's images do not depend on it (tests/test_wave35_perf.py lowers under two seeds), and if they
 did, a cached image would still be one of the lowerings a fresh run could produce.
 """
@@ -20,12 +24,11 @@ from pathlib import Path
 
 import numpy as np
 
-from ttfluid.lower.cache import tree_digest
 
-FORMAT = 1
+FORMAT = 2   # 2: keyed without the start values (lower/start.py)
 # flags of the run, not the lowering (--cases / --legs / --overlap: how many cases or legs one process runs from the images)
 RUN_ONLY = {"--out": 1, "--write": 1, "--case": 1, "--runs": 1, "--noemu": 0, "--emu-rows": 1, "--cases": 1, "--legs": 1,
-            "--overlap": 1}
+            "--overlap": 1, "--mesh-cache": 1, "--cache-keep-gb": 1, "--state-in": 1}   # --state-in: read only by a run from images
 
 
 def lowering_flags(flags):
@@ -50,9 +53,12 @@ def source_digest():
     return h.hexdigest()
 
 
-def key(case, flags):
+def key(case, flags, free=None):
+    """The entry's key; `free`: the case's split_digest()[0] when the caller has it."""
+    from ttfluid.lower import start
     env = {k: v for k, v in os.environ.items() if k.startswith(("CFD_", "WM_PROJECT"))}
-    k = [FORMAT, lowering_flags([str(f) for f in flags]), tree_digest(case), source_digest(), env, np.__version__, sys.version.split()[0]]
+    free = free or start.split_digest(case)[0]
+    k = [FORMAT, lowering_flags([str(f) for f in flags]), free, source_digest(), env, np.__version__, sys.version.split()[0]]
     return hashlib.blake2b(json.dumps(k, sort_keys=True).encode(), digest_size=12).hexdigest()
 
 
@@ -62,8 +68,30 @@ class Entry:
         self.path = root / f"images-{k}"
         self.tmp = root / f".images-{k}.{os.getpid()}"
         self.hit = (self.path / "digests.json").is_file()
+        self.state = None   # the start state to run the images from, when they were lowered from other start values
         if self.hit:
             os.utime(self.path)   # last use, for prune
+
+    def start(self):
+        try:
+            return json.loads((self.path / "start.json").read_text())
+        except (OSError, ValueError):
+            return None
+
+    def record(self, case, mesh_root):
+        """start.json for the images just stored (lower/start.py record). Without it the entry serves only its own values."""
+        from ttfluid.lower import start
+        try:
+            return start.record(self.path, case, mesh_root)
+        except Exception as exc:   # the entry stays usable for its own case and no other
+            print("lowering cache: start state not checked (%s: %s)" % (type(exc).__name__, exc), flush=True)
+            rec = dict(values=start.split_digest(case)[1], state_ok=False)
+            (self.path / "start.json").write_text(json.dumps(rec))
+            return rec
+
+    def run_flags(self):
+        out = ["--from-images", str(self.path)]
+        return out + ["--state-in", str(self.state)] if self.state else out
 
     def store(self):
         """Keep the images a lowering wrote to tmp. False when there are none (the lowering refused or failed)."""
@@ -100,5 +128,33 @@ class RunCache:
         self.root, self.keep_gb = Path(root).expanduser(), keep_gb
         self.root.mkdir(parents=True, exist_ok=True)
 
+    @property
+    def meshes(self):
+        return self.root / "mesh"
+
     def entry(self, case, flags):
-        return Entry(self.root, key(case, flags), self.keep_gb)
+        """The entry to run `case` from: one lowered from this case's start values, or from other values on the same
+        mesh, dictionaries and boundary types with entry.state set; or a miss to lower into."""
+        from ttfluid.lower import start
+        free, values = start.split_digest(case)
+        k = key(case, flags, free)
+        e = Entry(self.root, k, self.keep_gb)
+        if not e.hit:
+            return e
+        rec = e.start()
+        if rec is not None and rec["values"] == values:
+            return e
+        if rec is not None and rec["state_ok"] and start.steady(case):
+            out = self.root / (".state-%s-%s.%d.npz" % (k, values[:8], os.getpid()))
+            try:
+                st = start.start_state(e.path, case, self.meshes, out)
+            except Exception as exc:
+                st = None
+                print("lowering cache: no start state for %s (%s: %s)" % (case, type(exc).__name__, exc), file=sys.stderr, flush=True)
+            if st is not None and "--state-in" in flags:   # the run's own start state replaces the images' anyway
+                os.unlink(st)
+                return e
+            if st is not None:
+                e.state = st
+                return e
+        return Entry(self.root, "%s-%s" % (k, values[:8]), self.keep_gb)   # lowered from these values themselves

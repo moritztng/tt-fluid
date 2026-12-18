@@ -33,7 +33,7 @@ SKIP = ("postProcessing", "dynamicCode")   # case sub-directories no solver inpu
 
 _STAT_MIN_BYTES = 1 << 20   # only cache digests of files >= 1 MB (polyMesh files, not tiny dicts)
 _STAT_AGE_NS = 2_000_000_000   # require mtime >= 2 s in the past so rapid edits never hit stale metadata
-_STAT_CACHE_LOCK = None
+_STAT_MEM = {}
 
 
 def _stat_cache_path():
@@ -65,24 +65,36 @@ def _save_stat_cache(data):
 def _file_digest(p, stat_cache=None, dirty=None):
     st = None
     key = None
-    if stat_cache is not None:
-        try:
-            rp = os.path.realpath(p)
-            st = os.stat(rp)
-            if st.st_size >= _STAT_MIN_BYTES and time.time_ns() - st.st_mtime_ns >= _STAT_AGE_NS:
-                key = f"{rp}|{st.st_dev}|{st.st_ino}|{st.st_size}|{st.st_mtime_ns}|{st.st_ctime_ns}"
-                hit = stat_cache.get(key)
+    standalone = stat_cache is None
+    try:
+        rp = os.path.realpath(p)
+        st = os.stat(rp)
+        if st.st_size >= _STAT_MIN_BYTES and time.time_ns() - st.st_mtime_ns >= _STAT_AGE_NS:
+            key = f"{rp}|{st.st_dev}|{st.st_ino}|{st.st_size}|{st.st_mtime_ns}|{st.st_ctime_ns}"
+            hit = _STAT_MEM.get(key) if standalone else stat_cache.get(key)
+            if hit is not None:
+                return hit
+            if standalone:
+                sc = _load_stat_cache()
+                hit = sc.get(key)
                 if hit is not None:
+                    _STAT_MEM[key] = hit
                     return hit
-        except OSError:
-            pass
+                stat_cache = sc
+    except OSError:
+        pass
     h = hashlib.blake2b(digest_size=16)
     with open(p, "rb") as f:
         while b := f.read(1 << 24):
             h.update(b)
     d = h.hexdigest()
-    if key is not None and dirty is not None:
-        dirty[key] = d
+    if key is not None:
+        _STAT_MEM[key] = d
+        if dirty is not None:
+            dirty[key] = d
+        elif standalone and stat_cache is not None:
+            stat_cache[key] = d
+            _save_stat_cache(stat_cache)
     return d
 
 
