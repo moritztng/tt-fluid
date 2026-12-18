@@ -1,6 +1,6 @@
 # c16hammer: RT-29 causal replay test on Equinix .35 (chips 16-31, 16x k=1, c305a9f, k1_M, 1 Hz hwmon sampler ON, 76 pod-monitor + ipmitool visits every 5 s), 2026-12-18.
 # Result: CLEAN (16/16 identical digest ba32c1dddec8462f, Cd +4.7 counts PASS, 0 busy AICLK < 1300 MHz). Rules out pod-monitor, ipmitool, and 1 Hz hwmon sampler.
-# Follow-up RT-29 hardware/slot isolation (dram_stress, symmetric cross-tray reset 0-15 under tt-smi -r 16-23, quiet 32x k=1 nsdiag) running in rt29_diag.
+# Follow-up RT-29 hardware/slot isolation (dram_stress, symmetric cross-tray reset 0-15 under tt-smi -r 16-23, quiet 32x k=1 nsdiag, and pure-ttnn + c16B stress) is recorded in rt29_diag.status.
 2026-12-18T02:34:14Z start name=c16H_1218T0152 sha=c305a9f k=1 iters=800 groups=16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 cache=/home/ttuser/flx3/img/k1_M stagger=0s state_in=none write=none host=DC16-2-BG-0102-u13-35
 2026-12-18T02:45:28Z group 20 rc=0 wall=673.3s
 2026-12-18T02:45:28Z group 27 rc=0 wall=673.5s
