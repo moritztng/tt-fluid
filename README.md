@@ -127,7 +127,7 @@ draw is still running.
 
 - **Blackhole Galaxy:** Mean of three batches (338.2, 338.4, 338.7 s), 16 cases started together (2 chips per case),
   charged from first launch to last exit. Busy chips ran at AICLK 1343 to 1350 MHz (99.99 % of 30,446 samples at or above 1343; 2 ramp samples at 800) (`k2main.status`
-  records flags, chips, commit `c305a9f` and final states; `k2main_r<N>.aiclk` the clock samples). Priced at $160,000 list and 10 kW rated average
+  records flags, chips, commit `c305a9f` and final states; `k2main_r<N>.aiclk` the clock samples). Priced at $160,000 list (Galaxy only, no host; with a $25,947 host the compute-only ratio against `brae` falls from 1.46x to 1.30x, see [performance.md](docs/performance.md)) and 10 kW rated average
   (the wall supplies read 8.38 kW mean, 49.2 Wh per case, from the BMC). Uses the multigrid configuration in
   [docs/tutorial.md](docs/tutorial.md#part-2-hpc_motorbike-small-on-a-quietbox-2) with `--usolve jacobi1 --ucad 4 --uomega 1.0 --tsolve mr` and the matched AMG stack (full resolved flag line in `results/tenstorrent/galaxy-blackhole/k2main.status`).
 - **QuietBox 2:** Mean of two runs (338.4 and 331.4 s process wall; 310.7 s device wall on both) on one p300c board

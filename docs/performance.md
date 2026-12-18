@@ -56,6 +56,7 @@ the Galaxy batch covers them.
 |---|---|
 | capex | $160,000 |
 | price source | Tenstorrent list price ("starting at"), tenstorrent.com/hardware/galaxy, 2026-10-16 |
+| host | not in the $160,000. If a host of the class we use (EPYC 9354P server, $25,947) is added, capex is $185,947 and the compute-only row becomes $0.0530 per case (1.30x against `brae`, down from 1.46x); the with-write row becomes $0.0722 (0.96x) |
 | wall kW | 10.00 (top of the rated 8-10 kW range; the supplies read 8.38 kW, see below) |
 | $/h | 8.038 |
 | cases in the batch | 16 |
@@ -215,7 +216,7 @@ HPC_motorbike Small, where it is the whole process wall including startup, which
 | buoyantSimpleFoam, buoyantCavity at 1.0 M cells | 100 | 10.79 | 32, one chip each | 6.61 | **2.92x** |
 | simpleFoam, HPC_motorbike Small (8.66 M) | 800 | 1673.86 | 16, two chips each | 338.43 | **4.43x** |
 
-Device time leaves out startup and lowering. Measured process wall for the two cases where we have both: `damBreak` 15.2 s warm and 31.5 s on a first run, NACA 12.2 s warm and 34.1 s on a first run. Warm and cold ratios for these are in the README table. `cavity3D` is only 15 steps, so its ratio is dominated by startup and should not be read as a sustained-throughput figure.
+Device time leaves out startup and lowering. The 32-at-once Galaxy device times in this table are slower per case than a single chip run alone: a one-chip `damBreak` 1M job takes 11.1 s of solver loop and 15.2 s of process wall with a warm lowering cache (31.5 s on a first run), and NACA 12.2 s warm (34.1 s first run), measured on a p150a at 1350 MHz (see [coverage](coverage.md)). The two sets of numbers are different setups, so do not compare them across. The ratios above use the 32-at-once device time against the CPU column, and no startup or lowering is counted for them. `cavity3D` runs only 15 steps, so a few seconds of startup would outweigh its solver time; read its ratio as a solver-loop figure, not sustained throughput.
 
 The CPU times are the fastest of three runs (four on NACA). On two cases a different pressure solver is faster on the
 CPU than the case's own, so the CPU ran that one: NACA with p on DIC-PCG (47 s against 101 s on the tutorial's GAMG,
@@ -254,9 +255,9 @@ Build and run scripts: `bench/nvidia/spuma_build.sh`, `spdp_build.sh`, `spuma_pa
 
 | | Tenstorrent | NVIDIA |
 |---|---|---|
-| system | QuietBox 2: 2x p300c (4 Blackhole chips), AMD Ryzen 7 9700X host, 256 GB | 8x H100 80GB HBM3 SXM (700 W limit), 2x Xeon Platinum 8480+; 1x B200 |
-| clocks | AICLK 1343 to 1350 MHz on the two chips used (`qb2a_*.clk`); v0.1.0 run: 1350 MHz on all four (`vq3_aiclk.log`) | GPU clocks as reported by nvidia-smi (`gpu.csv`, every second) |
-| software | ttnn 0.68.0, tt-fluid at this release's device program | SPUMA (OpenFOAM v2412 GPU port), NVHPC, driver 615.71.09 |
+| system | QuietBox 2: 2x p300c (4 Blackhole chips), AMD Ryzen 7 9700X host, 256 GB. Galaxy: 32 Blackhole chips, EPYC 9354P host | H100 rows: 8x H100 80GB HBM3 SXM (700 W limit) on 2x Xeon Platinum 8480+ (SPUMA, `ef66d0f` runs) or a 96-vCPU VM of 2x Xeon Platinum 8462Y+ (measured server). RTX PRO 6000 row: 8x Server Edition (600 W) on 2x EPYC 9535, 1133 GB. 1x B200 |
+| clocks | AICLK 1343 to 1350 MHz on the two chips used (`qb2a_*.clk`); v0.1.0 run: 1350 MHz on all four (`vq3_aiclk.log`); Galaxy 1343 to 1350 MHz sampled during the batches (`k2main_r<N>.aiclk`) | GPU clocks as reported by nvidia-smi (`gpu.csv`, every second) |
+| software | ttnn 0.68.0, tt-fluid at this release's device program | SPUMA (OpenFOAM v2412 GPU port), `brae` (see above), NVHPC. Drivers: 615.71.09 (8480+ H100 runs), 595.112.13 (8462Y+ H100 server), 620.73.04 (PRO 6000) |
 | precision | fp32 throughout; omega floored at 1e-6 (`omegaMin`), OpenFOAM's single-precision `SMALL`, see [accuracy.md](accuracy.md#a-known-behaviour-of-the-case) | SPDP mixed |
 
 ## What the number is not
