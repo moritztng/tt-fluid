@@ -72,6 +72,60 @@ static __attribute__((noinline, optimize("Os"))) uint32_t hsplit_at(const uint32
     return h;
 }
 
+struct CfdNCtx {
+    volatile uint32_t* hdr;
+    volatile uint32_t* S;
+    const uint32_t* pc;
+    uint32_t P, core, xy0, sync, limit;
+};
+
+static __attribute__((noinline, optimize("Os"), cold)) void cfd_nfail(const CfdNCtx* c, uint32_t why) {
+    if (c->hdr[32] == 0) {
+        c->hdr[32] = why;
+        c->hdr[33] = *c->pc;
+    }
+    if (c->S[W_ABORT] == 0) {
+        c->S[W_ABORT] = 1;
+        for (uint32_t j = 0; j < c->P; ++j) {
+            if (j == c->core) continue;
+            const uint32_t xy = get_common_arg_val<uint32_t>(c->xy0 + j);
+            noc_semaphore_inc(get_noc_addr(xy & 0xffff, xy >> 16, c->sync + 4 * W_ABORT), 1);
+        }
+    }
+}
+
+static __attribute__((noinline, optimize("Os"))) bool cfd_nwait_u32(
+    const CfdNCtx* c, volatile uint32_t* ptr, uint32_t want, bool ge, uint32_t why) {
+    invalidate_l1_cache();
+    uint32_t v = *ptr;
+    if (ge ? (v >= want) : (v == want)) return true;
+    const uint32_t s_ = get_timestamp_32b();
+    for (;;) {
+        invalidate_l1_cache();
+        v = *ptr;
+        if (ge ? (v >= want) : (v == want)) return true;
+        if (c->S[W_ABORT] || get_timestamp_32b() - s_ > c->limit) {
+            cfd_nfail(c, why);
+            return false;
+        }
+    }
+}
+
+static __attribute__((noinline, optimize("Os"))) bool cfd_nwait_cb(
+    const CfdNCtx* c, uint32_t cb, uint32_t n, bool back, uint32_t why) {
+    invalidate_l1_cache();
+    if (back ? cb_pages_reservable_at_back(cb, n) : cb_pages_available_at_front(cb, n)) return true;
+    const uint32_t s_ = get_timestamp_32b();
+    for (;;) {
+        invalidate_l1_cache();
+        if (back ? cb_pages_reservable_at_back(cb, n) : cb_pages_available_at_front(cb, n)) return true;
+        if (c->S[W_ABORT] || get_timestamp_32b() - s_ > c->limit) {
+            cfd_nfail(c, why);
+            return false;
+        }
+    }
+}
+
 #ifdef CFD_TRACE
 // run_vm --trace N: agent g (0 unpack, 1 math, 2 pack, 3 BRISC, 4 NCRISC) records its first N ops issued at least
 // CFD_TRACE_AT cycles after its own start, at hdr word 1024 + g * (2N + 2): [count, start, (pc | op << 24, issue tick)...]
@@ -776,20 +830,12 @@ void kernel_main() {
         }
     };
 
-    auto fail = [&](uint32_t why) __attribute__((noinline, cold)) {
-        if (hdr[32] == 0) {
-            hdr[32] = why;
-            hdr[33] = pc;
-        }
-        if (S[W_ABORT] == 0) {
-            S[W_ABORT] = 1;
-            for (uint32_t j = 0; j < P; ++j) {
-                if (j == core) continue;
-                const uint32_t xy = get_common_arg_val<uint32_t>(xy0 + j);
-                noc_semaphore_inc(get_noc_addr(xy & 0xffff, xy >> 16, sync + 4 * W_ABORT), 1);
-            }
-        }
-    };
+    const CfdNCtx nctx{hdr, S, &pc, P, core, xy0, sync, limit};
+    auto fail = [&](uint32_t why) { cfd_nfail(&nctx, why); };
+#define NWAIT_EQ(p, v, why) ((*(p) == (v)) || cfd_nwait_u32(&nctx, (p), (v), false, (why)))
+#define NWAIT_GE(p, v, why) ((*(p) >= (v)) || cfd_nwait_u32(&nctx, (p), (v), true, (why)))
+#define NWAIT_CBB(cb, n, why) (cb_pages_reservable_at_back((cb), (n)) || cfd_nwait_cb(&nctx, (cb), (n), true, (why)))
+#define NWAIT_CBF(cb, n, why) (cb_pages_available_at_front((cb), (n)) || cfd_nwait_cb(&nctx, (cb), (n), false, (why)))
 #define WAIT_UNTIL(cond, why)                                                    \
     ({                                                                           \
         bool ok_ = true;                                                         \
@@ -892,16 +938,16 @@ void kernel_main() {
         if (dc.nN) cfd_gather16(gs, ix, dc.nN, o);
         invalidate_l1_cache();
 #ifdef CFD_BMBOX
-        if (dc.nB && !WAIT_UNTIL(S[M_DONE] == bseq, 21)) return false;
+        if (dc.nB && !NWAIT_EQ(S + M_DONE, bseq, 21)) return false;
 #endif
 #ifdef CFD_TMBOX
-        if (dc.nU && !WAIT_UNTIL(S[T_DONE] == tseq, 22)) return false;
+        if (dc.nU && !NWAIT_EQ(S + T_DONE, tseq, 22)) return false;
 #endif
 #ifdef CFD_DMP_M
-        if (dc.nM && !WAIT_UNTIL(S[D_MDONE] == mseq, 23)) return false;
+        if (dc.nM && !NWAIT_EQ(S + D_MDONE, mseq, 23)) return false;
 #endif
 #ifdef CFD_DMP_P
-        if (dc.nP && !WAIT_UNTIL(S[D_PDONE] == pseq, 24)) return false;
+        if (dc.nP && !NWAIT_EQ(S + D_PDONE, pseq, 24)) return false;
 #endif
         if (dc.dz) const_cast<uint32_t*>(gs)[dc.zpos] = dc.zsav;
         return true;
@@ -957,10 +1003,10 @@ void kernel_main() {
         scatter(src_p, xs_p, oU, out_p);
 #endif
         invalidate_l1_cache();
-        if (!WAIT_UNTIL(S[M_DONE] == bseq, 21)) return false;
-        if (!WAIT_UNTIL(S[T_DONE] == tseq, 22)) return false;
-        if (!WAIT_UNTIL(S[D_MDONE] == mseq, 23)) return false;
-        if (!WAIT_UNTIL(S[D_PDONE] == pseq, 24)) return false;
+        if (!NWAIT_EQ(S + M_DONE, bseq, 21)) return false;
+        if (!NWAIT_EQ(S + T_DONE, tseq, 22)) return false;
+        if (!NWAIT_EQ(S + D_MDONE, mseq, 23)) return false;
+        if (!NWAIT_EQ(S + D_PDONE, pseq, 24)) return false;
         return true;
     };
     auto patch_s5 = [&](uint32_t d, const uint32_t* xs, uint32_t n, uint32_t* out) -> bool {
@@ -1004,7 +1050,7 @@ void kernel_main() {
                 }
             }
             return scatter5(reinterpret_cast<const uint32_t*>(gc_base), xs, n, out, false);
-        }
+        } else {
 #ifdef CFD_WIDE
         if constexpr (NGC != 0) {
             uint32_t e = 0, dummy;
@@ -1098,10 +1144,10 @@ void kernel_main() {
                     asm volatile("" ::: "memory");
                     cfd_scatter8_tile_wide(cp, xs + e, oU, out);
                     invalidate_l1_cache();
-                    if (!WAIT_UNTIL(S[M_DONE] == bseq, 21)) return false;
-                    if (!WAIT_UNTIL(S[T_DONE] == tseq, 22)) return false;
-                    if (!WAIT_UNTIL(S[D_MDONE] == mseq, 23)) return false;
-                    if (!WAIT_UNTIL(S[D_PDONE] == pseq, 24)) return false;
+                    if (!NWAIT_EQ(S + M_DONE, bseq, 21)) return false;
+                    if (!NWAIT_EQ(S + T_DONE, tseq, 22)) return false;
+                    if (!NWAIT_EQ(S + D_MDONE, mseq, 23)) return false;
+                    if (!NWAIT_EQ(S + D_PDONE, pseq, 24)) return false;
                 }
                 e = e1;
             }
@@ -1109,9 +1155,13 @@ void kernel_main() {
             return true;
         }
 #endif
-#endif
         patch(d, xs, n, out);
         return true;
+        }
+#else
+        patch(d, xs, n, out);
+        return true;
+#endif
     };
 #endif
 
@@ -1281,7 +1331,7 @@ void kernel_main() {
                 run = false;
                 break;
             case N_SIGC:
-                if (!WAIT_UNTIL(cb_pages_reservable_at_back(cb_nc, 1), 12)) { run = false; break; }
+                if (!NWAIT_CBB(cb_nc, 1, 12)) { run = false; break; }
                 cb_reserve_back(cb_nc, 1);
                 cb_push_back(cb_nc, 1);
                 break;
@@ -1289,12 +1339,12 @@ void kernel_main() {
 #if defined(CFD_TABSTREAM) && !defined(CFD_TRID) && !defined(CFD_DEFER)
                 if (!cb_pages_available_at_front(cb_cn, 1)) peek_prefetch();
 #endif
-                if (!WAIT_UNTIL(cb_pages_available_at_front(cb_cn, 1), 13)) { run = false; break; }
+                if (!NWAIT_CBF(cb_cn, 1, 13)) { run = false; break; }
                 cb_wait_front(cb_cn, 1);
                 cb_pop_front(cb_cn, 1);
                 break;
             case N_SIGB:
-                if (!WAIT_UNTIL(cb_pages_reservable_at_back(cb_nb, 1), 14)) { run = false; break; }
+                if (!NWAIT_CBB(cb_nb, 1, 14)) { run = false; break; }
                 cb_reserve_back(cb_nb, 1);
                 cb_push_back(cb_nb, 1);
                 break;
@@ -1302,7 +1352,7 @@ void kernel_main() {
 #if defined(CFD_TABSTREAM) && !defined(CFD_TRID) && !defined(CFD_DEFER)
                 if (!cb_pages_available_at_front(cb_bn, 1)) peek_prefetch();
 #endif
-                if (!WAIT_UNTIL(cb_pages_available_at_front(cb_bn, 1), 15)) { run = false; break; }
+                if (!NWAIT_CBF(cb_bn, 1, 15)) { run = false; break; }
                 cb_wait_front(cb_bn, 1);
                 cb_pop_front(cb_bn, 1);
                 break;
@@ -1338,7 +1388,7 @@ void kernel_main() {
                     for (uint32_t k = 0; k < nparts && run; ++k) {
                         const uint32_t s = parts[2 * k + 1];
                         if (s < NH && nsend[s]) {
-                            if (!WAIT_UNTIL(S[4 * s] >= hcnt[s] * nsend[s], 16)) { run = false; break; }
+                            if (!NWAIT_GE(S + 4 * s, hcnt[s] * nsend[s], 16)) { run = false; break; }
                         }
                     }
                     if (!run) { noc_async_read_barrier(); break; }
@@ -1433,13 +1483,13 @@ void kernel_main() {
                                 scatter(hs, sp[1], hN, dt);
 #ifdef CFD_BMBOX
                                 if (hb) {
-                                    if (!WAIT_UNTIL(S[M_DONE] == bseq, 21)) { run = false; break; }
+                                    if (!NWAIT_EQ(S + M_DONE, bseq, 21)) { run = false; break; }
 #ifdef CFD_TMBOX
-                                    if (!WAIT_UNTIL(S[T_DONE] == tseq, 22)) { run = false; break; }
+                                    if (!NWAIT_EQ(S + T_DONE, tseq, 22)) { run = false; break; }
 #endif
 #if defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && !defined(CFD_WIDE)
-                                    if (!WAIT_UNTIL(S[D_MDONE] == mseq, 23)) { run = false; break; }
-                                    if (!WAIT_UNTIL(S[D_PDONE] == pseq, 24)) { run = false; break; }
+                                    if (!NWAIT_EQ(S + D_MDONE, mseq, 23)) { run = false; break; }
+                                    if (!NWAIT_EQ(S + D_PDONE, pseq, 24)) { run = false; break; }
 #endif
                                 }
 #endif
@@ -1520,10 +1570,10 @@ void kernel_main() {
                         }
                         for (uint32_t e = 0; e < sn[2 * nparts]; ++e) dt[sp[2 * nparts][e]] = 0;
 #ifdef CFD_BGTS
-                        if (nj && !WAIT_UNTIL(S[M_DONE] == bseq, 21)) { run = false; break; }
+                        if (nj && !NWAIT_EQ(S + M_DONE, bseq, 21)) { run = false; break; }
 #endif
 #ifdef CFD_TGTS
-                        if (nt && !WAIT_UNTIL(S[T_DONE] == tseq, 22)) { run = false; break; }
+                        if (nt && !NWAIT_EQ(S + T_DONE, tseq, 22)) { run = false; break; }
 #endif
 #endif
                         }
@@ -1537,7 +1587,7 @@ void kernel_main() {
                     }
 #ifdef CFD_GTILE
                     for (; gowe && run; --gowe) {
-                        if (!WAIT_UNTIL(cb_pages_reservable_at_back(cb_nc, 1), 12)) { run = false; break; }
+                        if (!NWAIT_CBB(cb_nc, 1, 12)) { run = false; break; }
                         cb_reserve_back(cb_nc, 1);
                         cb_push_back(cb_nc, 1);
                     }
@@ -1545,7 +1595,7 @@ void kernel_main() {
                     nvals += 1;
                     break;
                 }
-#endif
+#else
                 uint32_t* dst = A + N[pc] * 1024;
                 uint32_t q = T[1 + N[pc + 1]];
                 const uint32_t* parts = N + pc + 2;   // per part: source descriptor, halo slot
@@ -1625,6 +1675,7 @@ void kernel_main() {
                 const uint32_t nz = T[q++];
                 if (mode != 2)
                     for (uint32_t e = 0; e < nz; ++e) dst[T[q + e]] = 0;
+#endif
                 break;
             }
             case N_STREAM: {
@@ -1700,7 +1751,7 @@ void kernel_main() {
                     for (uint32_t k = 0; k < np_; ++k) {
                         const uint32_t s = N[pp + 3 + 2 * k];
                         if (s < NH && nsend[s]) {
-                            if (!WAIT_UNTIL(S[4 * s] >= hcnt[s] * nsend[s], 16)) { run = false; break; }
+                            if (!NWAIT_GE(S + 4 * s, hcnt[s] * nsend[s], 16)) { run = false; break; }
                         }
                     }
                 }
@@ -1843,7 +1894,7 @@ void kernel_main() {
                         if (pend && !cb_pages_reservable_at_back(cb_in, pend + 1)) drain();
 #endif
                         bool ok = true;
-                        PSUB(10, ok = WAIT_UNTIL(cb_pages_reservable_at_back(cb_in, pend + 1), 17));
+                        PSUB(10, ok = NWAIT_CBB(cb_in, pend + 1, 17));
                         if (!ok) { run = false; break; }
                         cb_reserve_back(cb_in, pend + 1);
 #ifdef CFD_TRID
@@ -1970,7 +2021,8 @@ void kernel_main() {
 #else
                             constexpr bool use_s5_stream = false;
 #endif
-                            for (uint32_t k = 0; k < np_ && !dn && !use_s5_stream; ++k) {
+                            if constexpr (!use_s5_stream) {
+                            for (uint32_t k = 0; k < np_ && !dn; ++k) {
                                 const uint32_t sd = N[p + 2 + 2 * k], n = sn[2 * k], nh = sn[2 * k + 1];
                                 nkeep[k] = n;
                                 hkeep[k] = nh;
@@ -2016,6 +2068,7 @@ void kernel_main() {
                                 S[T_SEQ] = ++tseq;
                             }
 #endif
+                            }
 #endif
                             for (uint32_t k = 0; k < np_; ++k) {
                                 const uint32_t sd = N[p + 2 + 2 * k];
@@ -2143,18 +2196,20 @@ void kernel_main() {
                             cyc[23] += get_timestamp_32b() - tz_, cnt[23] += sn[2 * np_];
 #endif
 #ifdef CFD_BPATCH
+                            if constexpr (!use_s5_stream) {
                             if (nj) {
                                 bool okb = true;
-                                PSUB(18, okb = WAIT_UNTIL(S[M_DONE] == bseq, 21));   // part 18 (GATHER halo wait, 0 in STREAM runs)
+                                PSUB(18, okb = NWAIT_EQ(S + M_DONE, bseq, 21));   // part 18 (GATHER halo wait, 0 in STREAM runs)
                                 if (!okb) { run = false; break; }
                             }
 #ifdef CFD_TPAT
                             if (nt) {
                                 bool okt = true;
-                                PSUB(18, okt = WAIT_UNTIL(S[T_DONE] == tseq, 22));
+                                PSUB(18, okt = NWAIT_EQ(S + T_DONE, tseq, 22));
                                 if (!okt) { run = false; break; }
                             }
 #endif
+                            }
 #endif
 #ifdef CFD_TRID
                             if (t_next < tn) load_tile(qi, 2 * np_ + 1, t_next, slot ^ 1, tm);
@@ -2230,7 +2285,7 @@ void kernel_main() {
                 // copy into the stage after BRISC's part, write, then signal those receivers
                 const uint32_t nrecv = T[tab_halo];   // plan 0 only: hsplit builds have one plan (Machine asserts it)
                 if (nrecv && (tile >> 28) == 0) {
-                    if (!WAIT_UNTIL(S[(512 + 16 * s) / 4] >= hcnt[s] * nrecv, 30)) { run = false; break; }
+                    if (!NWAIT_GE(S + (512 + 16 * s) / 4, hcnt[s] * nrecv, 30)) { run = false; break; }
                     const uint32_t* x = A + tile * 1024;
                     const uint32_t stage = get_write_ptr(CFD_HSPLIT);
                     uint32_t* ST = reinterpret_cast<uint32_t*>(stage);
