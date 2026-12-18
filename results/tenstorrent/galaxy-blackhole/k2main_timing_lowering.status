@@ -7,6 +7,7 @@ k2pf_r1_1218T0152: n=16 ms_device min=317.98s med=321.18s mean=319.88s max=321.4
 k2pf_r2_1218T0152: n=16 ms_device min=317.98s med=321.18s mean=319.88s max=321.41s (batch_wall=338.4s)
 k2pf_r3_1218T0152: n=16 ms_device min=317.98s med=321.18s mean=319.88s max=321.42s (batch_wall=338.7s)
 k2main_all48:      n=48 ms_device min=317.98s med=321.18s mean=319.88s max=321.42s batch_max_loop_rate=179.21 cases/h
+# Per-case lines: k2main_percase.tsv. Device time is fixed per chip pair (repeats within 0.02 s across batches), so the three batch summaries coincide.
 
 ## 2. Single-case strong scaling ms_device vs process wall (Small 8.66 M, potentialFoam start, c305a9f)
 # Device loop speeds up from k=16 (46.12 s) to k=32 (39.86 s); host open/image-load overhead makes k=32 process wall slower (70.9 s vs 65.0 s).
