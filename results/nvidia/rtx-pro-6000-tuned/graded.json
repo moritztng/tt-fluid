@@ -1,0 +1,518 @@
+[
+  {
+    "cell": {
+      "tag": "T_brae_tuned_mps_k3_cold_r1",
+      "wall": "915.22",
+      "per_case": "305.07",
+      "per_gpu_case": "305.07",
+      "cases_h": "11.80",
+      "ok": "3/3",
+      "nan": "0",
+      "cold": "1",
+      "gpus": "1",
+      "its": "800,800,800",
+      "loop": "835,835,835",
+      "p_gpu_mean": "342.3W",
+      "p_gpu_busy": "369.1W",
+      "p_box_mean": "342.3W",
+      "p_box_busy": "369.1W",
+      "util": "91.1%",
+      "umem": "72.4%",
+      "sm_med": "2422MHz",
+      "gpu_mem_max": "79760MiB",
+      "host_rss_max": "30011MiB"
+    },
+    "grade": "PASS",
+    "dicts": "ok",
+    "cd_cases": [
+      {
+        "case": "T_brae_tuned_mps_k3_cold_r1_c0",
+        "Cd_diff": -14.634483098713847,
+        "Cl_diff": -13.359938608574762,
+        "grade": "PASS"
+      },
+      {
+        "case": "T_brae_tuned_mps_k3_cold_r1_c1",
+        "Cd_diff": -14.634483098713847,
+        "Cl_diff": -13.359938608574762,
+        "grade": "PASS"
+      },
+      {
+        "case": "T_brae_tuned_mps_k3_cold_r1_c2",
+        "Cd_diff": -14.634483098713847,
+        "Cl_diff": -13.359938608574762,
+        "grade": "PASS"
+      }
+    ],
+    "residuals_c0": {
+      "100": {
+        "Ux": {
+          "init": 0.000900044,
+          "final": 8.29159e-05,
+          "iters": 9
+        },
+        "Uy": {
+          "init": 0.0265786,
+          "final": 0.00245578,
+          "iters": 12
+        },
+        "Uz": {
+          "init": 0.0190503,
+          "final": 0.00141032,
+          "iters": 10
+        },
+        "p": {
+          "init": 0.0101401,
+          "final": 8.41694e-05,
+          "iters": 13
+        },
+        "omega": {
+          "init": 8.81871e-05,
+          "final": 7.66565e-06,
+          "iters": 2
+        },
+        "k": {
+          "init": 0.00225151,
+          "final": 0.000166222,
+          "iters": 2
+        }
+      },
+      "200": {
+        "Ux": {
+          "init": 0.000974921,
+          "final": 5.36791e-05,
+          "iters": 13
+        },
+        "Uy": {
+          "init": 0.0277423,
+          "final": 0.00182795,
+          "iters": 12
+        },
+        "Uz": {
+          "init": 0.0202885,
+          "final": 0.00197899,
+          "iters": 10
+        },
+        "p": {
+          "init": 0.00877518,
+          "final": 7.55234e-05,
+          "iters": 13
+        },
+        "omega": {
+          "init": 7.09105e-05,
+          "final": 5.90154e-06,
+          "iters": 2
+        },
+        "k": {
+          "init": 0.00192625,
+          "final": 0.000154948,
+          "iters": 2
+        }
+      },
+      "400": {
+        "Ux": {
+          "init": 0.00090945,
+          "final": 8.62236e-05,
+          "iters": 9
+        },
+        "Uy": {
+          "init": 0.0286526,
+          "final": 0.0011603,
+          "iters": 13
+        },
+        "Uz": {
+          "init": 0.0199792,
+          "final": 0.00116912,
+          "iters": 11
+        },
+        "p": {
+          "init": 0.00891655,
+          "final": 8.07557e-05,
+          "iters": 14
+        },
+        "omega": {
+          "init": 7.21425e-05,
+          "final": 4.02929e-06,
+          "iters": 3
+        },
+        "k": {
+          "init": 0.00203235,
+          "final": 0.000138659,
+          "iters": 2
+        }
+      },
+      "800": {
+        "Ux": {
+          "init": 0.000989647,
+          "final": 8.79656e-05,
+          "iters": 10
+        },
+        "Uy": {
+          "init": 0.0284091,
+          "final": 0.00145041,
+          "iters": 12
+        },
+        "Uz": {
+          "init": 0.020645,
+          "final": 0.00190232,
+          "iters": 11
+        },
+        "p": {
+          "init": 0.00898861,
+          "final": 8.69694e-05,
+          "iters": 13
+        },
+        "omega": {
+          "init": 7.3891e-05,
+          "final": 6.60144e-06,
+          "iters": 2
+        },
+        "k": {
+          "init": 0.0021088,
+          "final": 0.000151154,
+          "iters": 2
+        }
+      }
+    }
+  },
+  {
+    "cell": {
+      "tag": "TTS_brae_tuned_1gpu_cold_r1",
+      "wall": "364.52",
+      "per_case": "364.52",
+      "per_gpu_case": "364.52",
+      "cases_h": "9.88",
+      "ok": "1/1",
+      "nan": "0",
+      "cold": "1",
+      "gpus": "1",
+      "its": "800",
+      "loop": "287",
+      "p_gpu_mean": "288.2W",
+      "p_gpu_busy": "349.0W",
+      "p_box_mean": "288.2W",
+      "p_box_busy": "349.0W",
+      "util": "78.4%",
+      "umem": "57.5%",
+      "sm_med": "2422MHz",
+      "gpu_mem_max": "26577MiB",
+      "host_rss_max": "10236MiB"
+    },
+    "grade": "PASS",
+    "dicts": "ok",
+    "cd_cases": [
+      {
+        "case": "TTS_brae_tuned_1gpu_cold_r1_c0",
+        "Cd_diff": -14.634483098713847,
+        "Cl_diff": -13.359938608574762,
+        "grade": "PASS"
+      }
+    ],
+    "residuals_c0": {
+      "100": {
+        "Ux": {
+          "init": 0.000900044,
+          "final": 8.29159e-05,
+          "iters": 9
+        },
+        "Uy": {
+          "init": 0.0265786,
+          "final": 0.00245578,
+          "iters": 12
+        },
+        "Uz": {
+          "init": 0.0190503,
+          "final": 0.00141032,
+          "iters": 10
+        },
+        "p": {
+          "init": 0.0101401,
+          "final": 8.41694e-05,
+          "iters": 13
+        },
+        "omega": {
+          "init": 8.81871e-05,
+          "final": 7.66565e-06,
+          "iters": 2
+        },
+        "k": {
+          "init": 0.00225151,
+          "final": 0.000166222,
+          "iters": 2
+        }
+      },
+      "200": {
+        "Ux": {
+          "init": 0.000974921,
+          "final": 5.36791e-05,
+          "iters": 13
+        },
+        "Uy": {
+          "init": 0.0277423,
+          "final": 0.00182795,
+          "iters": 12
+        },
+        "Uz": {
+          "init": 0.0202885,
+          "final": 0.00197899,
+          "iters": 10
+        },
+        "p": {
+          "init": 0.00877518,
+          "final": 7.55234e-05,
+          "iters": 13
+        },
+        "omega": {
+          "init": 7.09105e-05,
+          "final": 5.90154e-06,
+          "iters": 2
+        },
+        "k": {
+          "init": 0.00192625,
+          "final": 0.000154948,
+          "iters": 2
+        }
+      },
+      "400": {
+        "Ux": {
+          "init": 0.00090945,
+          "final": 8.62236e-05,
+          "iters": 9
+        },
+        "Uy": {
+          "init": 0.0286526,
+          "final": 0.0011603,
+          "iters": 13
+        },
+        "Uz": {
+          "init": 0.0199792,
+          "final": 0.00116912,
+          "iters": 11
+        },
+        "p": {
+          "init": 0.00891655,
+          "final": 8.07557e-05,
+          "iters": 14
+        },
+        "omega": {
+          "init": 7.21425e-05,
+          "final": 4.02929e-06,
+          "iters": 3
+        },
+        "k": {
+          "init": 0.00203235,
+          "final": 0.000138659,
+          "iters": 2
+        }
+      },
+      "800": {
+        "Ux": {
+          "init": 0.000989647,
+          "final": 8.79656e-05,
+          "iters": 10
+        },
+        "Uy": {
+          "init": 0.0284091,
+          "final": 0.00145041,
+          "iters": 12
+        },
+        "Uz": {
+          "init": 0.020645,
+          "final": 0.00190232,
+          "iters": 11
+        },
+        "p": {
+          "init": 0.00898861,
+          "final": 8.69694e-05,
+          "iters": 13
+        },
+        "omega": {
+          "init": 7.3891e-05,
+          "final": 6.60144e-06,
+          "iters": 2
+        },
+        "k": {
+          "init": 0.0021088,
+          "final": 0.000151154,
+          "iters": 2
+        }
+      }
+    }
+  },
+  {
+    "cell": {
+      "tag": "T_brae_shipped_mps_k3_cold_r1",
+      "wall": "919.34",
+      "per_case": "306.45",
+      "per_gpu_case": "306.45",
+      "cases_h": "11.75",
+      "ok": "3/3",
+      "nan": "0",
+      "cold": "1",
+      "gpus": "1",
+      "its": "800,800,800",
+      "loop": "835,834,835",
+      "p_gpu_mean": "312.4W",
+      "p_gpu_busy": "337.1W",
+      "p_box_mean": "312.4W",
+      "p_box_busy": "337.1W",
+      "util": "90.9%",
+      "umem": "59.1%",
+      "sm_med": "2422MHz",
+      "gpu_mem_max": "80450MiB",
+      "host_rss_max": "31494MiB"
+    },
+    "grade": "PASS",
+    "dicts": "ok",
+    "cd_cases": [
+      {
+        "case": "T_brae_shipped_mps_k3_cold_r1_c0",
+        "Cd_diff": 9.200082939054276,
+        "Cl_diff": 4.5612773077108315,
+        "grade": "PASS"
+      },
+      {
+        "case": "T_brae_shipped_mps_k3_cold_r1_c1",
+        "Cd_diff": 9.200082939054276,
+        "Cl_diff": 4.5612773077108315,
+        "grade": "PASS"
+      },
+      {
+        "case": "T_brae_shipped_mps_k3_cold_r1_c2",
+        "Cd_diff": 9.200082939054276,
+        "Cl_diff": 4.5612773077108315,
+        "grade": "PASS"
+      }
+    ],
+    "residuals_c0": {
+      "100": {
+        "Ux": {
+          "init": 0.000827283,
+          "final": 5.89567e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0266466,
+          "final": 0.00184048,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0177773,
+          "final": 0.00115022,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.0100195,
+          "final": 8.64731e-05,
+          "iters": 12
+        },
+        "omega": {
+          "init": 8.30956e-05,
+          "final": 1.82881e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00217216,
+          "final": 4.95425e-05,
+          "iters": 1
+        }
+      },
+      "200": {
+        "Ux": {
+          "init": 0.000844554,
+          "final": 5.67892e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0248739,
+          "final": 0.00176751,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.015991,
+          "final": 0.00108385,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.00771873,
+          "final": 7.10001e-05,
+          "iters": 12
+        },
+        "omega": {
+          "init": 6.3334e-05,
+          "final": 1.37788e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00163415,
+          "final": 3.60493e-05,
+          "iters": 1
+        }
+      },
+      "400": {
+        "Ux": {
+          "init": 0.000906029,
+          "final": 6.10259e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0316121,
+          "final": 0.00237586,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0186373,
+          "final": 0.00127238,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.00877239,
+          "final": 8.62217e-05,
+          "iters": 13
+        },
+        "omega": {
+          "init": 6.63846e-05,
+          "final": 1.53736e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.0018666,
+          "final": 4.26566e-05,
+          "iters": 1
+        }
+      },
+      "800": {
+        "Ux": {
+          "init": 0.000839044,
+          "final": 8.35689e-05,
+          "iters": 2
+        },
+        "Uy": {
+          "init": 0.0266806,
+          "final": 0.00192745,
+          "iters": 2
+        },
+        "Uz": {
+          "init": 0.0194251,
+          "final": 0.00134602,
+          "iters": 2
+        },
+        "p": {
+          "init": 0.00862729,
+          "final": 7.1969e-05,
+          "iters": 12
+        },
+        "omega": {
+          "init": 6.34242e-05,
+          "final": 1.45078e-06,
+          "iters": 1
+        },
+        "k": {
+          "init": 0.00172438,
+          "final": 3.93908e-05,
+          "iters": 1
+        }
+      }
+    }
+  }
+]

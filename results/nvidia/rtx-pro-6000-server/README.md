@@ -25,3 +25,7 @@ release has no multi-GPU mode.
 
 `graded.json` is `bench/gpu/grade_session.py` on the session; it covers the cells in `cells.tsv` (the 1-GPU TTS cells
 were run by `tts1.sh` after the planned session and are graded with `bench/cdgrade.py` directly).
+
+See `../rtx-pro-6000-tuned/` for the same-box tuned (`fvSolution.spuma.mbs`) vs shipped control on 1x RTX PRO 6000 SE:
+under `k=3` MPS the solver loops tie (`835 s` vs `835 s`, wall `915.22 s` vs `919.34 s`), so the 8x server's `$0.0782/case`
+does not move with the tuned dictionary. Unpacked (`k=1`), tuned cuts 1-GPU TTS to `364.52 s` (`287 s` loop).
