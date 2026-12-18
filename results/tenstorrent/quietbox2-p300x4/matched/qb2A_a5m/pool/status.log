@@ -1,0 +1,15 @@
+2026-12-18T22:02:09Z START sha=b41786d free_root=  30G free_shm= 284G
+d1: U changed 25986927 of 25986927
+d2: U changed 25986927 of 25986927
+d3: U changed 25986927 of 25986927
+d4: U changed 25986927 of 25986927
+d5: U changed 25986927 of 25986927
+2026-12-18T22:03:46Z LOWER a5m rc=0 wall=1:27.10
+2026-12-18T22:08:10Z RUN a5m_d3 pair=3 rc=0 proc=263.7s digest=6362790e1fcf4478 clk=[n=514 min=1343 med=1350 lt1300=0] grade=[GRADE: PASS  Cd +6.7 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9]
+2026-12-18T22:08:10Z RUN a5m_d4 pair=4 rc=0 proc=263.9s digest=876b385ed1e9d580 clk=[n=514 min=1343 med=1350 lt1300=0] grade=[GRADE: PASS  Cd +1.1 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9]
+2026-12-18T22:08:12Z RUN a5m_d2 pair=2 rc=0 proc=265.9s digest=34f12cac528e575f clk=[n=518 min=1343 med=1350 lt1300=0] grade=[GRADE: PASS  Cd -5.1 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9]
+2026-12-18T22:08:12Z RUN a5m_d0 pair=0 rc=0 proc=266.1s digest=fe53ba06ba1656b0 clk=[n=524 min=1343 med=1350 lt1300=0] grade=[GRADE: PASS  Cd +2.9 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9]
+2026-12-18T22:08:12Z RUN a5m_d1 pair=1 rc=0 proc=266.3s digest=c6279dda4322dda1 clk=[n=524 min=1343 med=1350 lt1300=0] grade=[GRADE: PASS  Cd -1.0 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9]
+2026-12-18T22:08:12Z RUN a5m_d5 pair=5 rc=0 proc=266.4s digest=4c0ad475989b35c9 clk=[n=524 min=1343 med=1350 lt1300=0] grade=[GRADE: PASS  Cd +1.8 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9]
+2026-12-18T22:08:12Z POOL a5m rc=0 POOLED GRADE: PASS  Cd +1.1 +- 5.0 counts (Cl +2.4) against a band of 12.5 on 3594 iterations of 6 runs; a bias of 19 counts fails 9 times in 10 | sigma from the run means 1.6, from the model 3.6
+2026-12-18T22:08:17Z DONE (shm cleared)

@@ -1,0 +1,43 @@
+{
+  "ok": true,
+  "schema_version": "1.0",
+  "command": "run",
+  "exit_code": 0,
+  "data": {
+    "schema_version": "1.0",
+    "timestamp_utc": "2026-12-18T22:03:31.141739+00:00",
+    "command": "run",
+    "case": "/home/ttuser/cfd3/qb2/small_tt",
+    "solver": "simpleFoam",
+    "profile": "dram-amg",
+    "iterations": 800,
+    "arch": "bh",
+    "chips": 2,
+    "ok": true,
+    "status": "completed",
+    "exit_code": 0,
+    "wall_s": 128.3728,
+    "rows_completed": null,
+    "residuals": {},
+    "forces": {},
+    "diverged": false,
+    "triage": null,
+    "aiclk": null,
+    "ms_device": null,
+    "vs_emu": null,
+    "write_dir": null,
+    "foam_file": null,
+    "resume_command": "ttfluid run /home/ttuser/cfd3/qb2/small_tt -n 800 --profile dram-amg --arch bh --chips 2 --resume",
+    "resumed": false,
+    "skipped_compute": false
+  },
+  "verdict": {
+    "status": "completed",
+    "summary": "run completed on small_tt (800 iters, 128.37s)."
+  },
+  "next_actions": [
+    "ttfluid status /home/ttuser/flx/referee/a5mA --json"
+  ],
+  "warnings": [],
+  "error": null
+}
