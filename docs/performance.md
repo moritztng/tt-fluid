@@ -228,9 +228,9 @@ Runs that do converge to a target are graded separately: `pitzDaily` reaches its
 
 ### CPU baseline on HPC_motorbike Small
 
-The 722.5 s is the process wall of one case strong-scaled over 192 ranks, which includes about 96 s of uncollated per-rank result I/O (`processor0..191/`). The 32-core 9355P row in the multi-solver tables is a solver-loop time, so the two CPU rows do not share a basis.
+The 722.5 s is the process wall of one case strong-scaled over 192 ranks (`mpirun` start to exit, mean of 721.3, 722.3 and 723.8 s). The 800 iterations, including the final write of the fields in binary into `processor0..191/` (`writeInterval 800`, `writeFormat binary`), take 626.3 s (first `Time =` line to `End`); the other 96 s are MPI start-up, reading the decomposed mesh and fields, and solver set-up. `decomposePar` (192 parts, scotch) ran once beforehand and took 80 s; it is not in the 722.5 s. Packing several smaller cases on the 192 cores was not cheaper on the 1 M-cell cases we measured (`db1m`: 25.1 s per case alone on 192 ranks, mean of 3, 45.2 s per case as eight 24-rank cases at once), so one case on every core is the CPU's best setting here; packing was not measured on `HPC_motorbike Small`. The 32-core 9355P row in the multi-solver tables is a solver-loop time, so the two CPU rows do not share a basis.
 
-The headline CPU row is a two-socket EPYC 9654 server (192 cores, $25,800, 0.87 kW estimated as 2x 360 W TDP plus a 0.15 kW platform, power not measured), running OpenFOAM v2412 fp64 on all cores for one case: 722.5 s, `$0.2311` per case, `4.89x` the Galaxy's cost (`3.92x` the QuietBox 2's). The 32-core 9354P/9355P figures elsewhere in this document are the cheaper one-case-per-32-cores setting used for the 1 M to 8 M cell solver comparisons and the `pitzDaily` tutorial, not the best CPU for one large case. Run log: `results/openfoam/motorbike-small-epyc9654x2/`.
+The headline CPU row is a two-socket EPYC 9654 server (192 cores, $25,800, charged 0.87 kW: two 360 W TDP ratings plus a 0.15 kW platform allowance; its power was rated, not measured), running OpenFOAM v2412 fp64 on all cores for one case: 722.5 s, `$0.2311` per case, `4.89x` the Galaxy's cost (`3.92x` the QuietBox 2's). The 32-core 9354P/9355P figures elsewhere in this document are the cheaper one-case-per-32-cores setting used for the 1 M to 8 M cell solver comparisons and the `pitzDaily` tutorial, not the best CPU for one large case. Run log: `results/openfoam/motorbike-small-epyc9654x2/`.
 
 ## A small case: the pitzDaily tutorial
 
@@ -347,6 +347,8 @@ Reproduce scripts, one per system:
 - It is not a speed record. One H100 alone finishes a case in 277 s under `brae` (151 s in the solver; about 770 s
   under SPUMA), a pair of Blackhole chips in about 330 s on the current program, and one p300c board took about 1300 s on the v0.1.0 one. On the like-for-like Headline basis the
   Galaxy costs about the same per case as the best 8x H100 setup and has 0.80x to 0.85x of its throughput.
+- It is not a claim against commercial solvers. We make no speed claim against Ansys Fluent or Simcenter STAR-CCM+: they are
+  different solvers, and their licences restrict publishing benchmarks.
 - It is one case. HPC_motorbike Small is a realistic snappyHexMesh external-aerodynamics mesh, but other meshes and models will land
   elsewhere.
 - The Galaxy number is the mean of three batches, the QuietBox 2 number the mean of two runs on one board. The packed GPU rows are one run of one GPU, with eight assumed.

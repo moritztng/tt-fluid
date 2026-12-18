@@ -27,8 +27,8 @@ Run `ttfluid schema --json` for live capability discovery, and see [AGENTS.md](.
 [skills/tt-fluid/SKILL.md](../skills/tt-fluid/SKILL.md).
 
 **Why fp32? OpenFOAM runs in fp64.**
-The chip's vector unit works in fp32. On the benchmark case the mean drag coefficient is 8 counts (0.2 %) below OpenFOAM's
-fp64 result, well inside the 12.5-count band; GPU runs in OpenFOAM's mixed precision average +8 counts across 9 runs
+The chip's vector unit works in fp32. On the benchmark case the mean drag coefficient over nine runs is 7.7 counts (0.00077)
+below OpenFOAM's fp64 result, inside the 12.5-count band; nine GPU runs in OpenFOAM's mixed precision (SPUMA SPDP) pool to +8.4 counts
 ([accuracy.md](accuracy.md)). Mixed-precision OpenFOAM (SPDP) on GPUs makes the same trade.
 
 **Why is a single H100 faster per case but a QuietBox 2 can be cheaper per case?**
@@ -36,6 +36,10 @@ Price. One H100 SXM running `brae` finishes one 8.66 M-cell case in 277 s wall (
 cases in 555 to 560 s; under SPUMA it takes about 770 s. One p300c board finishes the case in 335 s (an earlier
 program, no field write), while a QuietBox 2 with two boards costs $9,999, host included, and an 8-GPU H100 server
 costs $247,500. The full calculation and its caveats are in [performance.md](performance.md).
+
+**How does it compare with Ansys Fluent or STAR-CCM+?**
+We make no speed claim against commercial solvers. They are different solvers, and their licences restrict publishing
+benchmarks. Our comparisons are against OpenFOAM itself on CPUs and against open-source GPU builds of OpenFOAM.
 
 **How do I know the numbers are real?**
 The `HPC_motorbike Small` scoreboard comes out of `bench/per_dollar.py` run on files in `results/`: the raw device logs with
