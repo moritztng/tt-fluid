@@ -4,6 +4,10 @@
     entry.hit        # images of this exact lowering are on disk: run with --from-images entry.path
     entry.store()    # after a lowering wrote its images to entry.tmp: keep them (and drop the oldest entries)
 
+An entry is pinned while a process uses it: the Entry that hit or stored it, and a run_mesh --from-images reading it,
+hold a shared lock on its digests.json, and prune never drops a locked entry. Without that, a sweep that lowers the
+next case while the chips run this one, or a second board lowering its own case, deleted images a live run still reads.
+
 The key is everything the images are lowered from: every runner flag except the run's own (iteration count, case path,
 result file, write directory), the content of the case directory apart from its start values (lower/start.py
 split_digest: the values in 0/ and a steady run's length), every source file of tt-fluid, the CFD_ environment
@@ -15,6 +19,7 @@ registers at zero (start.json, lower/start.py); otherwise the case gets an entry
 stays out too: a lowering's images do not depend on it (tests/test_wave35_perf.py lowers under two seeds), and if they
 did, a cached image would still be one of the lowerings a fresh run could produce.
 """
+import fcntl
 import hashlib
 import json
 import os
@@ -62,12 +67,43 @@ def key(case, flags, free=None):
     return hashlib.blake2b(json.dumps(k, sort_keys=True).encode(), digest_size=12).hexdigest()
 
 
+def pin(d):
+    """A shared lock on entry d's digests.json that keeps prune off it while the returned file is open. None: d is gone."""
+    d = Path(d)
+    try:
+        f = open(d / "digests.json", "rb")
+    except FileNotFoundError:
+        return None
+    fcntl.flock(f, fcntl.LOCK_SH)
+    if (d / "digests.json").exists():   # not removed by a prune that held the lock while we waited for it
+        return f
+    f.close()
+    return None
+
+
+def _drop(d):
+    """Remove entry d unless a process has it pinned. True when it is gone."""
+    try:
+        f = open(d / "digests.json", "rb")
+    except FileNotFoundError:   # never a whole entry (store renames only complete ones in)
+        shutil.rmtree(d, ignore_errors=True)
+        return True
+    with f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        shutil.rmtree(d, ignore_errors=True)
+        return True
+
+
 class Entry:
     def __init__(self, root, k, keep_gb):
         self.root, self.keep_gb = root, keep_gb
         self.path = root / f"images-{k}"
         self.tmp = root / f".images-{k}.{os.getpid()}"
-        self.hit = (self.path / "digests.json").is_file()
+        self._pin = pin(self.path)
+        self.hit = self._pin is not None
         self.state = None   # the start state to run the images from, when they were lowered from other start values
         if self.hit:
             os.utime(self.path)   # last use, for prune
@@ -102,8 +138,9 @@ class Entry:
             os.rename(self.tmp, self.path)
         except OSError:   # another run stored the same entry first
             shutil.rmtree(self.tmp, ignore_errors=True)
+        self._pin = pin(self.path)
         prune(self.root, self.keep_gb, keep=self.path)
-        return (self.path / "digests.json").is_file()
+        return self._pin is not None
 
     def discard(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -114,13 +151,13 @@ def _bytes(d):
 
 
 def prune(root, keep_gb, keep=None):
-    """Drop the least recently used entries until the cache holds at most keep_gb (never `keep`)."""
+    """Drop the least recently used entries until the cache holds at most keep_gb (never `keep`, never a pinned one)."""
     entries = sorted((d for d in root.glob("images-*") if d.is_dir()), key=lambda d: d.stat().st_mtime, reverse=True)
     total = 0
     for d in entries:
-        total += _bytes(d)
-        if total > keep_gb * 1e9 and d != keep:
-            shutil.rmtree(d, ignore_errors=True)
+        n = _bytes(d)
+        if total + n <= keep_gb * 1e9 or d == keep or not _drop(d):
+            total += n
 
 
 class RunCache:
