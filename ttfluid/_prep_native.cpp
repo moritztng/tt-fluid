@@ -1655,53 +1655,98 @@ static void trace_check_uni_strided_impl(
         for (int64_t k = 0; k < K; ++k) { is_uni[k] = 0; uni_val[k] = 0.0f; }
         return;
     }
-    if (K >= 4) {
-        #pragma omp parallel for schedule(static)
-        for (int64_t k = 0; k < K; ++k) {
-            const float v0 = static_cast<float>(src[k * s1]);
-            uni_val[k] = v0;
-            bool uni = true;
-            if (CheckSignbit) {
-                uint32_t b0;
-                std::memcpy(&b0, &v0, 4);
-                uni = !(b0 & 0x80000000U);
-            }
-            if (uni && N > 1) {
-                if (!(static_cast<float>(src[s0 + k * s1]) == v0) ||
-                    !(static_cast<float>(src[(N - 1) * s0 + k * s1]) == v0)) {
-                    uni = false;
-                } else {
-                    const SrcT* col = src + k * s1;
-                    for (int64_t i = 2; i < N - 1; ++i) {
-                        if (!(static_cast<float>(col[i * s0]) == v0)) { uni = false; break; }
-                    }
-                }
-            }
-            is_uni[k] = uni ? 1 : 0;
+    const int64_t probes[7] = {
+        N > 1 ? 1 : 0,
+        N - 1,
+        N >> 1,
+        N >> 2,
+        (3 * N) >> 2,
+        N >> 3,
+        (7 * N) >> 3,
+    };
+    std::vector<int64_t> cand_k;
+    std::vector<int64_t> cand_off;
+    std::vector<float> cand_v0;
+    cand_k.reserve(static_cast<size_t>(K));
+    cand_off.reserve(static_cast<size_t>(K));
+    cand_v0.reserve(static_cast<size_t>(K));
+    for (int64_t k = 0; k < K; ++k) {
+        const int64_t off = k * s1;
+        const float v0 = static_cast<float>(src[off]);
+        uni_val[k] = v0;
+        bool uni = true;
+        if (CheckSignbit) {
+            uint32_t b0;
+            std::memcpy(&b0, &v0, 4);
+            uni = !(b0 & 0x80000000U);
         }
-    } else {
-        for (int64_t k = 0; k < K; ++k) {
-            const float v0 = static_cast<float>(src[k * s1]);
-            uni_val[k] = v0;
-            int uni = 1;
-            if (CheckSignbit) {
-                uint32_t b0;
-                std::memcpy(&b0, &v0, 4);
-                uni = !(b0 & 0x80000000U) ? 1 : 0;
+        if (uni && N > 1) {
+            for (int p = 0; p < 7; ++p) {
+                if (!(static_cast<float>(src[probes[p] * s0 + off]) == v0)) {
+                    uni = false;
+                    break;
+                }
             }
-            if (uni && N > 1) {
-                if (!(static_cast<float>(src[s0 + k * s1]) == v0) ||
-                    !(static_cast<float>(src[(N - 1) * s0 + k * s1]) == v0)) {
-                    uni = 0;
-                } else {
-                    const SrcT* col = src + k * s1;
-                    #pragma omp parallel for schedule(static) reduction(&:uni) if(N >= 65536)
-                    for (int64_t i = 2; i < N - 1; ++i) {
-                        if (!(static_cast<float>(col[i * s0]) == v0)) uni = 0;
+        }
+        if (!uni) {
+            is_uni[k] = 0;
+        } else if (N <= 2) {
+            is_uni[k] = 1;
+        } else {
+            is_uni[k] = 1;
+            cand_k.push_back(k);
+            cand_off.push_back(off);
+            cand_v0.push_back(v0);
+        }
+    }
+    const int64_t nc = static_cast<int64_t>(cand_k.size());
+    if (nc == 0) return;
+    // Single row-major blocked pass over only still-candidate columns (sequential DRAM reads + cross-block early-out).
+    std::vector<std::atomic<uint8_t>> ok(static_cast<size_t>(nc));
+    for (int64_t j = 0; j < nc; ++j) ok[j].store(1, std::memory_order_relaxed);
+    constexpr int64_t ROW_BLK = 4096;
+    const int64_t n_rblk = (N + ROW_BLK - 1) / ROW_BLK;
+    #pragma omp parallel for schedule(static) if(N * nc >= 32768)
+    for (int64_t rb = 0; rb < n_rblk; ++rb) {
+        const int64_t b0 = std::max<int64_t>(1, rb * ROW_BLK);
+        const int64_t b1 = std::min<int64_t>((rb + 1) * ROW_BLK, N - 1);
+        if (b0 >= b1) continue;
+        // Gather candidate indices still alive at the start of this block.
+        int64_t act_j[64];
+        int64_t act_off[64];
+        float act_v0[64];
+        for (int64_t c0 = 0; c0 < nc; c0 += 64) {
+            const int64_t c1 = std::min<int64_t>(c0 + 64, nc);
+            int64_t na = 0;
+            for (int64_t j = c0; j < c1; ++j) {
+                if (ok[j].load(std::memory_order_relaxed)) {
+                    act_j[na] = j;
+                    act_off[na] = cand_off[j];
+                    act_v0[na] = cand_v0[j];
+                    ++na;
+                }
+            }
+            if (na == 0) continue;
+            for (int64_t i = b0; i < b1 && na > 0; ++i) {
+                const SrcT* __restrict__ row = src + i * s0;
+                int64_t a = 0;
+                while (a < na) {
+                    if (!(static_cast<float>(row[act_off[a]]) == act_v0[a])) {
+                        ok[act_j[a]].store(0, std::memory_order_relaxed);
+                        --na;
+                        act_j[a] = act_j[na];
+                        act_off[a] = act_off[na];
+                        act_v0[a] = act_v0[na];
+                    } else {
+                        ++a;
                     }
                 }
             }
-            is_uni[k] = static_cast<uint8_t>(uni);
+        }
+    }
+    for (int64_t j = 0; j < nc; ++j) {
+        if (!ok[j].load(std::memory_order_relaxed)) {
+            is_uni[cand_k[j]] = 0;
         }
     }
 }

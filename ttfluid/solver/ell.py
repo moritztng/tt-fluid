@@ -401,7 +401,6 @@ class Ell:
         I, m = self.inner[r], self.mesh
         return self._cyc(self._vslots(r, I, m.Cf[self.face[r][I]] - m.C[self.nbr[r][I]]), r, "dNinO", "dOinN")
 
-    @_rows_memo
     def slot_dlim(self, r):
         """cellLimited extrapolation: face centre minus the row cell's centre, boundary faces too."""
         if self.cyclic is None and self.face.dtype == np.int32 and r.step in (None, 1):
@@ -423,8 +422,16 @@ class Ell:
     corr = property(lambda self: self.slot_corr(slice(0, self.nCells)))
     dself = property(lambda self: self.slot_dself(slice(0, self.nCells)))
     dother = property(lambda self: self.slot_dother(slice(0, self.nCells)))
-    dlim = property(lambda self: self.slot_dlim(slice(0, self.nCells)))
     dCC = property(lambda self: self.slot_dCC(slice(0, self.nCells)))
+
+    @property
+    def dlim(self):
+        out = getattr(self, "_dlim_ro", None)
+        if out is None:
+            out = self.slot_dlim(slice(0, self.nCells))
+            out.flags.writeable = False
+            self._dlim_ro = out
+        return out
 
     # ---- the three primitives ------------------------------------------------------------------------------------
     def extend(self, x, ghosts):
