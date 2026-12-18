@@ -1,3 +1,2 @@
-cold_lowering_wall_s=127.88 maxrss_gib=72.7 cpu_pct=416 chips=2 sha=290d00c merged_in=cdb2797 host_cpu_threads_memgb=AMD_Ryzen_7_9700X_8-Core_Processor_16_249
-warm_prep_wall_s=3.19 warm_maxrss_gib=9.1
-note: cold k=2 lowering of HPC_motorbike Small on the QuietBox 2 host with the stkA560b flags (/usr/bin/time -v, prep_flx4/stack_stkA.time, verified byte-identical per-chip images to qb2A_flx4 in prep_flx4/stack_stkA_p6.log); other jobs loaded the host at load1 3.4 to 8.9 (82.9 s pre-write plus 41.2 s disk write spike). Earlier 66b9ed8 baseline (467.39 s) is preserved in lower_k2.time; default --amg-kind matched flags (93.95 s, 39.9 GiB) are in prep_flx4/fast5b.time.
+cold_lowering_wall_s=467.39 maxrss_gb=43.8 cpu_pct=335 chips=2 sha=66b9ed8 host_cpu_threads_memgb=AMD_Ryzen_7_9700X_8-Core_Processor_16_249
+note: cold k=2 lowering of HPC_motorbike Small on the QuietBox 2 host (/usr/bin/time, lower_k2.time); other jobs kept the host load at 5 to 13 during it (chain.status)

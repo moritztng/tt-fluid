@@ -101,7 +101,7 @@ def systems(r):
                     price=H100_PRICE)
 
     return [
-        dict(name="Tenstorrent QuietBox 2 (2x p300c, glx7c build, no write)", capex=9_999, kw=1.30, cases=1,
+        dict(name="Tenstorrent QuietBox 2 (2x p300c, 4 Blackhole chips)", capex=9_999, kw=1.30, cases=1,
              s_batch=sum(process_wall(qb / f"qb2a_{h}_A.log") for h in ("H1", "H2")) / 2,
              how="measured: one case on one board, the other board idle, whole box charged, mean of 2 runs",
              price="Tenstorrent store, host included"),
@@ -112,7 +112,7 @@ def systems(r):
         dict(name="Tenstorrent Blackhole Galaxy (32 Blackhole chips), with final write", capex=160_000, kw=10.0, cases=16,
              s_batch=float(re.findall(r"batch wall=([\d.]+)s", (r / "tenstorrent/galaxy-blackhole/k2main_write.status").read_text())[-1]),
              how="measured: 16 cases at once with real-disk --write of the final ASCII fields (28.2 GB), first launch to last exit "
-                 "(8.01 kW measured at the supply would give $0.0612)",
+                 "(8.01 kW measured at the supply would give $0.0616)",
              price="Tenstorrent list price (starting at)"),
         dict(name="Tenstorrent QuietBox 2, v0.1.0 program", capex=9_999, kw=1.30, cases=2,
              s_batch=max(process_wall(qb / "vq3_A.log"), process_wall(qb / "vq3_B.log")),
@@ -190,13 +190,13 @@ EPYC_CAPEX, EPYC_KW = 25_799.99, 0.87      # Dell PowerEdge R7625 2x EPYC 9654; 
 def cpu_headline(r):
     """The README headline: a QuietBox 2 against a 2x EPYC 9654 server running OpenFOAM v2412 fp64 on all 192 cores.
     800 iterations from the same potentialFoam field to the final fields on disk (CPU binary per rank, Tenstorrent
-    binary). Tenstorrent: process wall from the lowered image, so loading it counts. CPU: first iteration to `End`, so
+    ASCII). Tenstorrent: process wall from the lowered image, so loading it counts. CPU: first iteration to `End`, so
     its mesh read and set-up are free; our MPI launch costs it about 92 s whatever the mesh (a 1 M-cell cavity takes
     88 to 96 s of process wall for a 0.4 s loop), which a well-configured cluster would not pay.
     QuietBox 2: one case on board A, the whole box charged to it; if both boards ran at once, that row is added.
     Until it is measured, a projected row assumes board B runs a second case in the same wall as board A: on the Galaxy,
     16 such pairs at once each spend 318 to 321 s on the device against 317.8 s for one pair alone on the QuietBox 2
-    (k2main_timing_lowering.status). Host work for two cases at once (image load, binary write) is not measured."""
+    (k2main_timing_lowering.status). Host work for two cases at once (image load, ASCII write) is not measured."""
     r = Path(r)
     q = r / "tenstorrent/quietbox2-p300x4/matched"
     cpu_log = (r / "openfoam/motorbike-small-epyc9654x2/cells.out").read_text()
@@ -204,17 +204,11 @@ def cpu_headline(r):
     lower = float(re.search(r"cold_lowering_wall_s=([\d.]+)", (q / "lower_k2.wall").read_text()).group(1))
     out = [dict(name="2x EPYC 9654 server (192 cores), OpenFOAM v2412 fp64", capex=EPYC_CAPEX, kw=EPYC_KW, cases=1,
                 s_batch=c_wall, prep_s=80.0, prep="decomposePar np=192, scotch (epyc_baseline.log)")]
-    for tag, cases in (("qb2A_flx4", 1), ("qb2AB_write", 2)):
-        st = q / tag / "status.log"
-        if st.is_file():
-            walls = [float(w) for w in re.findall(r"REP r\d+ rc=0 wall=([\d.]+)s", st.read_text())]
-        else:
-            reps = sorted(glob.glob(str(q / tag / "r*/summary.txt")))
-            if not reps:
-                continue
-            walls = [max(float(w) for w in re.findall(r"group \S+ rc=0 wall=([\d.]+)s", open(f).read())) for f in reps]
-        if not walls:
+    for tag, cases in (("qb2A_write", 1), ("qb2AB_write", 2)):
+        reps = sorted(glob.glob(str(q / tag / "r*/summary.txt")))
+        if not reps:
             continue
+        walls = [max(float(w) for w in re.findall(r"group \S+ rc=0 wall=([\d.]+)s", open(f).read())) for f in reps]
         out.append(dict(name=f"QuietBox 2 (2x p300c), {cases} case{'s' * (cases > 1)} at once", capex=QB2_CAPEX, kw=QB2_KW,
                         cases=cases, s_batch=mean(walls), runs=walls, prep_s=lower, prep="k=2 lowering on the host, cached"))
     gx = r / "tenstorrent/galaxy-blackhole"
