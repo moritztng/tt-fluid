@@ -234,6 +234,15 @@ without that check and prints the distance. It is the caller's statement that th
 with runs whose image digests are equal, as these are. Changes that leave the final state bitwise equal to these runs
 (the later assembly and kernel changes were accepted on that test) carry this grade.
 
+The Galaxy row in the cost table is a later build, `c305a9f`, started from the same `potentialFoam` field as the GPU
+runs (`k2main_draws_pool.grade`). Nine draws pool to -7.7 +- 4.6 counts (Cl +1.9) against the 12.5 bar, on 5391
+iterations, with all eight cross-tray pairs bit-identical. The grade is a pass.
+
+```bash
+G=results/tenstorrent/galaxy-blackhole
+python3 bench/cdgrade.py --draws --run $G/k2main_0-1.hist.json:0 $(for f in $G/k2main_d[1-8].hist.json; do echo --pool $f:0; done)
+```
+
 `--usolve jacobi3 --tsolve jacobi` replaces the Krylov solves of U, k and omega with Jacobi sweeps and changes the
 trajectory again. An earlier Galaxy batch (`glx7c`, no longer in the cost table) ran it: sixteen cases, the same eight starts
 twice, each start ending in the same final state on both of its chip pairs. One history per start is in the
@@ -259,6 +268,14 @@ The v0.1.0 QuietBox 2 runs in the cost table (`vq3_A`, `vq3_B`) ran a later buil
 order, a gather tile cache and fused SpMV row products). Each change was accepted only if the final state after 800
 iterations stayed bitwise equal, so the cost runs follow the board A history above; `vq3.status` records the bitwise
 comparison of both boards' final states against two earlier builds.
+
+### GPU codes against OpenFOAM fp64
+
+The GPU rows in the cost tables are graded the same way (`bench/cdgrade.py`, window 201-800). `brae` on one H100 with the
+shipped dictionary: Cd -1.3, Cl -2.4 counts, pass (`results/nvidia/h100-1gpu/`). The tuned dictionary on 3 cases per H100:
+Cd +3.2, Cl +12.7 counts, pass (`results/nvidia/h100-brae/`). One RTX PRO 6000 with the tuned dictionary: Cd -14.6, Cl -13.4
+counts, pass (`results/nvidia/rtx-pro-6000-tuned/`). SPUMA MPI on 8 PRO 6000: Cd -1.0, Cl -9.4 counts, pass. Single runs
+are graded against the 17.8 count one-run band.
 
 ### A known behaviour of the case
 

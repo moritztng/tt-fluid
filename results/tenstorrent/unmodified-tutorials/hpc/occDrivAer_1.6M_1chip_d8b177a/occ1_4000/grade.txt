@@ -20,3 +20,8 @@ Cl its 1001-3999: run 0.11941 +- 11.4 counts | reference 0.11938 +- 10.8 | diff 
 === vs published results/tenstorrent/occdrivaer-coarse/dev.hist.json (1001..3999) ===
 Cd its 1001-3999: run 0.27374 +- 2.7 counts | reference 0.27378 +- 2.7 | diff -0.4 +- 3.8 counts (1 sigma, batch means)
 Cl its 1001-3999: run 0.11941 +- 11.4 counts | reference 0.11993 +- 11.5 | diff -5.3 +- 16.2 counts (1 sigma, batch means)
+
+# Reading note: the pre-registered bar above picks the nearest of three OpenFOAM references, which is generous.
+# Against the 8-rank references the run passes (p8 +0.2, p8dev +1.7 counts). Against the serial reference it FAILS
+# (+14.6 +- 4.6 counts, band 9.2). The OpenFOAM references differ from each other by up to 14.6 counts, so one
+# 1-chip run cannot settle which is closer. The docs report the serial gap (+15.0 counts) next to the passes.

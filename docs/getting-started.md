@@ -69,7 +69,7 @@ How to read it:
 ttfluid run cases/pitzDaily -n 300 --chips 1 --write out/pitzDaily
 ```
 
-This runs the emulator (about 3.5 minutes on one CPU core), then the device (3.5 s on a p300 chip at 1350 MHz,
+This runs the 3-iteration emulator check (the slow part, minutes on one CPU core), then the device (3.5 s on a p300 chip at 1350 MHz,
 compile included), then writes the final fields into `out/pitzDaily/<N>/`, N being the number of iterations
 run, inside a copy of the case. It also creates `out/pitzDaily/pitzDaily.foam` and `.ttfluid_receipt.json`, so you can
 open `paraview out/pitzDaily/pitzDaily.foam` directly or inspect results with `ttfluid inspect out/pitzDaily` and
