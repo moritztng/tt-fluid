@@ -28,7 +28,7 @@ Finite-volume CFD on GPUs is bound by memory bandwidth. A Tenstorrent chip is a 
 with local SRAM, linked by an on-chip network and chip-to-chip Ethernet. tt-fluid keeps the full iteration resident on
 that grid: each core owns a block of cells, exchanges halos directly with its neighbours, and never returns to the host
 inside a run. On `HPC_motorbike Small` (8.66 M cells, 800 SIMPLE iterations), a 32-chip Blackhole Galaxy delivers
-**$0.0472 per case**: **1.46x** cheaper than `brae` on an H100 (the faster `ef66d0f` build, scaled to 8 GPUs) and **1.96x** cheaper than packed SPUMA (derived from one H100),
+**$0.0472 per case**: **1.46x** cheaper than `brae` on an H100 (tuned `fvSolution.spuma.mbs` on the `ef66d0f` build, scaled to 8 GPUs) and **1.96x** cheaper than packed SPUMA (derived from one H100),
 with mean drag 8 counts (0.2 %) from OpenFOAM fp64. The Galaxy wall starts from a pre-lowered image (no lowering time), while the GPU walls include mesh read. Counting only the solver loop it is about 1.19x per dollar and 0.90x raw throughput against `brae` ([performance](docs/performance.md)). With real-disk `--write` of the final fields the Galaxy batch takes 460.5 s ($0.0643 per case, 1.07x vs `brae`).
 
 ## Quickstart
@@ -99,6 +99,7 @@ reproduced by `python3 bench/per_dollar.py` from raw logs in `results/`.
 | 8x H100 SXM, SPUMA SPDP (8/GPU, Richardson) | $247,500 | 64 (MPS, 8x derived) | 2062.2 s | $0.0924 | 1.96x | 1.57x | [cells](results/nvidia/h100-packed) |
 | 8x H100 SXM, `brae` `ef66d0f` (3/GPU), one H100 scaled to 8 | $247,500 | 24 (MPS, 8x derived) | 559.7 s | **$0.0691** | **1.46x** | **1.17x** | [cells](results/nvidia/h100-brae) |
 | 8x H100 SXM server, `brae` `cef8739` (3/GPU), measured | $247,500 | 24 (MPS) | 741.3 s | $0.0897 | 1.90x | 1.52x | [cells](results/nvidia/h100-server) |
+| 8x RTX PRO 6000 Server Edition, `brae` (3/GPU), measured | $163,910 | 24 (MPS) | 959.0 s | $0.0782 | 1.66x | 1.33x | [logs](results/nvidia/rtx-pro-6000-server) |
 | 2x EPYC 9654 server (192 cores), OpenFOAM v2412 fp64 | $25,800 | 1 (all 192 cores) | 722.5 s | $0.2311 | 4.89x | 3.92x | [logs](results/openfoam/motorbike-small-epyc9654x2) |
 
 Ratios above `1.00x` mean the Tenstorrent system is cheaper per case. Unpacked one-case-per-GPU rows (H100 `5.69x`, B200 `7.79x`) and the v0.1.0 QuietBox 2 row are in [performance.md](docs/performance.md); they are not the GPU at its best. At tutorial sizes, CPUs remain cheaper:
@@ -175,8 +176,8 @@ graded against OpenFOAM fp64 on the case named in that cell, which is not always
 
 | solver / case | cells | accuracy vs OpenFOAM fp64 | per $ vs H100 (only `HPC_motorbike Small` has GPU logs in `results/`) | per $ vs CPU (device time) | status / caveats |
 |---|---|---|---|---|---|
-| `simpleFoam` SST, `HPC_motorbike Small` | 8.66 M | Cd -7.7 +- 4.6 counts pooled over 9 draws, `c305a9f` (pass, band 12.5) | **1.46x** (`brae` k=3, `ef66d0f`, one H100 scaled to 8) / **1.96x** (SPUMA k=8, derived) | **4.43x** | Galaxy: 3 batches. H100: brae and SPUMA scaled from one GPU; a measured 8x server on the slower `cef8739` build gives 1.90x |
-| `simpleFoam` SST, `HPC_motorbike Medium` | 17.4 M | Cd +12.1 +- 18.3 counts (pass) | withheld, no raw GPU logs in `results/` | - | 32 chips as 1 case |
+| `simpleFoam` SST, `HPC_motorbike Small` | 8.66 M | Cd -7.7 +- 4.6 counts pooled over 9 draws, `c305a9f` (pass, band 12.5) | **1.46x** (`brae` k=3, `ef66d0f`, one H100 scaled to 8) / **1.96x** (SPUMA k=8, derived) | **4.43x** | Galaxy: 3 batches. H100: brae and SPUMA scaled from one GPU; a measured 8x server with the shipped `fvSolution` (`cef8739`) gives 1.90x |
+| `simpleFoam` SST, `HPC_motorbike Medium` | 17.4 M | Cd +12.1 +- 18.3 counts (pass) | withheld, no raw GPU logs in `results/` | - | 32 chips as 1 case; speed not logged in this repository |
 | `icoFoam`, `cavity3D` 1M / 8M | 1 M / 8 M | U 1.1e-4 / 1.0e-3, p 8.9e-4 / 7.3e-3 (pass) | withheld, no raw GPU logs in `results/` | **3.14x** / **6.03x** | provisional: GPU step-15 field grade pending; CPU column is the older, slower chip time |
 | `simpleFoam` `kEpsilon`, `HPC_motorbike Small` | 8.66 M | not graded on this mesh; `pitzDaily` tutorial dp +0.015 % (pass); unmodified `pitzDaily` U 0.09 %, p 0.11 % ([coverage](docs/coverage.md)) | withheld, no raw GPU logs in `results/` | - | GPU ratio withheld |
 | `simpleFoam` limited/non-orth, `diffuser3M` | 3.0 M | Cp within bar (pass) | withheld, no raw GPU logs in `results/` | - | GPU Cp verified (-0.0009 % vs OF) |
@@ -184,7 +185,7 @@ graded against OpenFOAM fp64 on the case named in that cell, which is not always
 | `simpleFoam` MRF, porosity, cyclic | 6.4 k - 191 k | torque 3e-7, cyclic 1e-4 (pass) | - | - | small cases; CPU is cheaper at this size |
 | `interFoam` VOF, `damBreak` 1M / `DTCHull` | 1.0 M / 845 k | 2,268-cell tutorial: front 0.014 %, vol 0.0002 % (pass). 1.0 M mesh after 600 steps: `alpha.water` 7.4e-5, `p_rgh` 6.3e-5 vs OpenFOAM fp64 (pass, [coverage](docs/coverage.md)) | withheld, no raw GPU logs in `results/` | **4.24x** | 1 chip/case, 600 steps; process wall 15.2 s with the lowering cache warm (31.5 s on a first run); CPU column is the Galaxy pack; GPU field grade pending; `DTCHull` time-mean resistance +0.71 % vs OF over steps 3001..4000 (pass; the 200-iteration tutorial row in coverage reads `Fx` -2.6 %) |
 | `rhoSimpleFoam`, `aerofoilNACA0012` | 1.0 M | U 0.0007 %, T 0.006 % over 5 tight-tolerance iterations (pass); the 1.0 M mesh at 100 iterations is graded in [coverage](docs/coverage.md) (U 3.7e-3, T 1.7e-2 vs 4-rank OpenFOAM) | withheld, no raw GPU logs in `results/` | **5.81x** | 1 chip/case, 100 iterations; process wall 12.2 s warm (34.1 s on a first run); CPU column is the Galaxy pack; GPU accuracy grade pending |
-| `buoyantSimpleFoam`, `buoyantCavity` + `buoyantPimpleFoam` | 1.0 M / 79 k | wall heat -0.065 % on the 79 k tutorial (10,000 iterations), -0.23 % buoyantPimpleFoam (pass); 1.0 M mesh converged grade in [coverage](docs/coverage.md) | - (not measured under our protocol) | **2.92x** | SPUMA paper reports 6.93x dev / 3.47x proc, a literature figure we have not reproduced; accuracy from the 79 k tutorial |
+| `buoyantSimpleFoam`, `buoyantCavity` + `buoyantPimpleFoam` | 1.0 M / 79 k | wall heat -0.065 % on the 79 k tutorial (10,000 iterations), -0.23 % buoyantPimpleFoam (pass); 1.0 M mesh converged grade in [coverage](docs/coverage.md) | - (not measured under our protocol) | **2.92x** | no GPU ratio measured; accuracy from the 79 k tutorial |
 | `SpalartAllmaras`, `SA-DDES`, `SST-DDES` | 12 k - 49 k | worst field 1.2e-4 (pass) | - | - | small cases |
 | `pimpleFoam` 3D `SA-DDES`, extruded pitzDaily | 1.0 M | nut 8.2e-5, p 2.3e-5 (pass) | withheld, no raw GPU logs in `results/` | - | 1 chip/case, 100 steps; process wall 67 s with the lowering cache warm (120 s on a first run, which lowers and stores) |
 
@@ -219,6 +220,8 @@ solvers, schemes, boundary conditions, `fvOptions`, function objects, and fp32 p
 Every OpenFOAM v2412 tutorial for the supported solvers, run from its unmodified directory with its own meshing step.
 `agree with OpenFOAM` compares the fp64 solver against OpenFOAM v2412 over 10 steps; `pass on a chip` runs the same 10
 steps on a Blackhole chip ([procedure](docs/accuracy.md#11-the-openfoam-tutorials-one-procedure-for-all)).
+
+This census is a 10-step screen run earlier. It is not updated by the longer graded runs in [docs/coverage.md](docs/coverage.md) (for example `interFoam` `damBreak` and `DTCHull` pass there), so read coverage.md for the current status of any case it lists.
 
 <!-- tutorials: written by bench/tutorials.py readme -->
 | solver | tutorials | load | agree with OpenFOAM | pass on a chip | refused | no mesh | crash |
