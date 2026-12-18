@@ -21,6 +21,11 @@ import numpy as np
 from ttfluid.lower import cache as lcache
 
 STATE_ONLY = ("internal", "value")   # the entries of a field file the start state carries
+# controlDict entries a steady case's images do not read: how long it runs (the iteration count is patched into the
+# images at run time, lower/image_dev.py set_outer) and how its results are written. A transient solver reads
+# endTime and writeInterval into its time loop, so for those every entry stays in the key.
+RUN_LENGTH = ("endTime", "stopAt", "writeControl", "writeInterval", "purgeWrite", "writeFormat", "writePrecision",
+              "writeCompression", "timeFormat", "timePrecision", "runTimeModifiable", "graphFormat")
 
 
 def _dig(x):
@@ -51,9 +56,21 @@ def _field_parts(path):
     return free, values
 
 
+def _control_part(path):
+    """system/controlDict without RUN_LENGTH for a steady solver, or None: keyed by its bytes."""
+    from ttfluid.solver import supported
+    try:
+        c = supported.control(path.parent.parent)
+        steady = supported._words(c.get("application", "simpleFoam")) not in supported.TRANSIENT + supported.VOF
+    except Exception:
+        return None
+    return {k: _dig(v) for k, v in c.items() if not (steady and k in RUN_LENGTH)} if steady else None
+
+
 def split_digest(case):
     """(digest of the case without its 0/ values, digest of those values). Files directly in 0/ that read as fields
-    are split; every other file of the case, includes under 0/ among them, is keyed by its bytes."""
+    are split, a steady case's controlDict is keyed without RUN_LENGTH, and every other file of the case, includes
+    under 0/ among them, is keyed by its bytes."""
     case = Path(case)
     free, values = [], []
     files = []
@@ -64,7 +81,10 @@ def split_digest(case):
     for rel in sorted(files):
         p = case / rel
         parts = _field_parts(p) if rel.parent == Path("0") else None
-        if parts is None:
+        ctl = _control_part(p) if rel == Path("system/controlDict") else None
+        if ctl is not None:
+            free.append([str(rel), ctl])
+        elif parts is None:
             free.append([str(rel), lcache._file_digest(p)])
         else:
             free.append([str(rel), parts[0]])
