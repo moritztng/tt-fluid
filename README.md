@@ -1,7 +1,7 @@
 # TT-Fluid
 
 [![CI](https://github.com/moritztng/tt-fluid/actions/workflows/ci.yml/badge.svg)](https://github.com/moritztng/tt-fluid/actions/workflows/ci.yml)
-[![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **TT-Fluid runs OpenFOAM finite-volume CFD solvers directly on Tenstorrent chips.** Point it at a standard OpenFOAM case
 directory: it reads `application` from `system/controlDict`, executes every iteration or time step on the device
@@ -160,8 +160,17 @@ device emulator on one and two chips. CI runs on Python 3.10 and 3.12 with `ruff
 
 If you use tt-fluid, please cite it using the metadata in [CITATION.cff](CITATION.cff).
 
+## Acknowledgements
+
+TT-Fluid builds on OpenFOAM and its community: the solvers it reimplements, the tutorial cases and the reference
+results it is tested against. Thanks to the OpenFOAM HPC Technical Committee for the `HPC_motorbike` and `occDrivAer`
+benchmark cases, to the SPUMA (CINECA) and brae teams for the open GPU solvers we compare against, and to Tenstorrent
+for tt-metal and ttnn.
+
 ## License
 
-GPL-3.0-or-later ([LICENSE](LICENSE)). The `pitzDaily` case and case dictionaries come from OpenFOAM (OpenCFD Ltd,
-GPL-3.0-or-later). Development history before v0.1.0 lives in a private repository; this repository starts from a
+MIT ([LICENSE](LICENSE)). The OpenFOAM tutorial cases, case dictionaries and reference results under `cases/` and
+`tests/data/` come from OpenFOAM (OpenCFD Ltd) and stay GPL-3.0-or-later; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for every third-party file and its license. OpenFOAM is a registered
+trademark of OpenCFD Ltd; this project is not affiliated with or endorsed by OpenCFD. Development history before v0.1.0 lives in a private repository; this repository starts from a
 curated snapshot.

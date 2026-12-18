@@ -7,7 +7,7 @@ authors:
     given-names: "Moritz"
 version: 0.1.0
 date-released: 2026-10-19
-license: GPL-3.0-or-later
+license: MIT
 repository-code: "https://github.com/moritztng/tt-fluid"
 keywords:
   - computational fluid dynamics

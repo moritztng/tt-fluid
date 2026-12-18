@@ -31,7 +31,7 @@ ruff check . && pytest -q          # what CI runs, ~20 s
 - Run `ruff check .` and `pytest -q` before pushing.
 - Device runs: always bound them (`timeout -s TERM ...`) and never kill a device process with SIGKILL; a killed process
   can leave the card needing a reset.
-- By contributing you agree that your contribution is licensed under GPL-3.0-or-later.
+- By contributing you agree that your contribution is licensed under the MIT license.
 
 ## Reporting a bug
 
