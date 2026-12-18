@@ -12,10 +12,16 @@ constants and the homes are mostly zero pages: the host writes only the pages th
 arrays themselves (upload_placed). CFD_IMG_VERIFY=1 reads every uploaded tensor back chip by chip and compares it
 with the image.
 """
+import atexit
+import mmap
 import os
+import pickle
 import queue
+import struct
+import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -397,7 +403,362 @@ def _ttnn():
     return fast_ttnn.load()
 
 
-def upload(md, K, DEVBLK, shape, fill, name=None, host=None, out=None):
+def _pipe_write_all(fd, data):
+    mv = memoryview(data)
+    pos = 0
+    n = len(mv)
+    while pos < n:
+        w = os.write(fd, mv[pos:])
+        if w <= 0:
+            raise EOFError("short write on preloader pipe")
+        pos += w
+
+
+def _pipe_read_exact(fd, n):
+    chunks = []
+    got = 0
+    while got < n:
+        b = os.read(fd, n - got)
+        if not b:
+            return None
+        chunks.append(b)
+        got += len(b)
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
+def _send_msg(fd, obj):
+    payload = pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL)
+    _pipe_write_all(fd, struct.pack("<I", len(payload)))
+    _pipe_write_all(fd, payload)
+
+
+def _recv_msg(fd):
+    hdr = _pipe_read_exact(fd, 4)
+    if hdr is None:
+        return None
+    (n,) = struct.unpack("<I", hdr)
+    body = _pipe_read_exact(fd, n)
+    if body is None:
+        return None
+    return pickle.loads(body)
+
+
+class ShmAhead:
+    """Ahead-compatible adapter backed by ForkPreloader's anonymous MAP_SHARED ring slots."""
+
+    def __init__(self, preloader, name, meta):
+        self._pre = preloader
+        self._name = name
+        self._meta = meta
+        self._next_idx = 0
+        self._in_flight_slot = None
+        self._total = len(meta["parts"])
+        self._done = 0
+
+    def meta(self):
+        m = self._meta
+        parts = [SimpleNamespace(first=f, size=sz, shape=sh) for f, sz, sh in m["parts"]]
+        return m["sparse"], m["full"], m["shape"], parts, m["works"]
+
+    def next(self):
+        slot, shape = self._pre._wait_part(self._name, self._next_idx)
+        self._next_idx += 1
+        self._in_flight_slot = slot
+        mm = self._pre._shm[self._name][slot]
+        K = len(self._pre._DEVBLK)
+        n = K * shape[0] * shape[1]
+        return np.frombuffer(mm, dtype=np.uint32, count=n).reshape(K * shape[0], shape[1])
+
+    def done(self):
+        slot, self._in_flight_slot = self._in_flight_slot, None
+        self._done += 1
+        if self._done >= self._total:
+            self._pre._close_shm(self._name)
+        elif slot is not None:
+            self._pre._send_free(self._name, slot)
+
+
+class ForkPreloader:
+    """GIL-free preloader using a forked worker process and anonymous MAP_SHARED memory.
+
+    In ttnn 0.68, open_mesh_device, copy_host_to_device_tensor and synchronize_device hold the Python GIL,
+    preventing Python threads from overlapping image I/O and state scatter behind mesh open and PCIe transfers.
+    Forking while single-threaded (before fast_ttnn.load()) lets the child read sparse image files, compute
+    page_maps and run put_state with zero GIL contention and zero /dev/shm files.
+    """
+
+    def __init__(self, K, DEVBLK, filled_fn, staged_map, map_W):
+        self._K = K
+        self._DEVBLK = DEVBLK
+        self._closed = False
+        self._pid = None
+        self._c2p_r = self._p2c_w = None
+        self._shm = {}
+        self._meta_shm = mmap.mmap(-1, 8 << 20, flags=mmap.MAP_SHARED | mmap.MAP_ANONYMOUS)
+        self._arrays = {}
+        self._meta = {}
+        self._fallback = set()
+        self._ready_parts = {"consts": {}, "home": {}}
+        self._keep_views = []
+
+        def _alloc(nbytes):
+            return mmap.mmap(-1, max(4096, int(nbytes)), flags=mmap.MAP_SHARED | mmap.MAP_ANONYMOUS)
+
+        ar_shape = filled_fn("arena")[0]
+        bl_shape = filled_fn("blob")[0]
+        self._shm["arena"] = [_alloc(K * ar_shape[0] * ar_shape[1] * 4)]
+        self._shm["blob"] = [_alloc(K * bl_shape[0] * bl_shape[1] * 4)]
+        slot_cap = {}
+        for name in ("consts", "home"):
+            sg = staged_map[name]
+            full_bytes = K * sg.full[0] * sg.full[1] * 4
+            sb = min(full_bytes, sg.cap) if sg.cap is not None else full_bytes
+            slot_cap[name] = sb
+            self._shm[name] = [_alloc(sb), _alloc(sb)]
+
+        c2p_r, c2p_w = os.pipe()
+        p2c_r, p2c_w = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.close(c2p_r)
+            os.close(p2c_w)
+            self._run_child(c2p_w, p2c_r, K, DEVBLK, filled_fn, staged_map, slot_cap, map_W)
+            os._exit(0)
+
+        os.close(c2p_w)
+        os.close(p2c_r)
+        self._pid = pid
+        self._c2p_r = c2p_r
+        self._p2c_w = p2c_w
+        atexit.register(self.close)
+
+    def _run_child(self, c2p_w, p2c_r, K, DEVBLK, filled_fn, staged_map, slot_cap, map_W):
+        try:
+            meta_pos = 0
+
+            def _send_meta(name, meta):
+                nonlocal meta_pos
+                blob = pickle.dumps(meta, protocol=pickle.HIGHEST_PROTOCOL)
+                n = len(blob)
+                if meta_pos + n <= len(self._meta_shm):
+                    self._meta_shm[meta_pos:meta_pos + n] = blob
+                    _send_msg(c2p_w, ("staged_meta_shm", name, meta_pos, n))
+                    meta_pos += n
+                else:
+                    _send_msg(c2p_w, ("staged_meta", name, meta))
+
+            def _fill_into(mm, shape, fill, zeroed):
+                n = K * shape[0] * shape[1]
+                buf = np.frombuffer(mm, dtype=np.uint32, count=n).reshape(K * shape[0], shape[1])
+                host_buffer(K, DEVBLK, shape, fill, buf=buf, zeroed=zeroed)
+
+            # 1. arena (small, immediate)
+            ar_shape, ar_fill = filled_fn("arena")
+            _fill_into(self._shm["arena"][0], ar_shape, ar_fill, zeroed=True)
+            _send_msg(c2p_w, ("array_ready", "arena", ar_shape))
+
+            # Helper to prepare staged metadata + fill initial ring slots (up to 2)
+            parts_by = {}
+            next_idx = {}
+
+            def _prep_staged(name):
+                sg = staged_map[name]
+                pieces = sg.pieces()
+                max_b = max(p.shape[0] * p.shape[1] * K * 4 for p in pieces)
+                if max_b > slot_cap[name]:
+                    _send_msg(c2p_w, ("staged_fallback", name))
+                    return
+                works = None
+                if sg.sparse:
+                    map_jobs = [(j, k, p.on(k), p.size) for j, p in enumerate(pieces) for k in DEVBLK]
+                    res = (list(_READERS.map(lambda it: page_map(it[2], map_W, it[3]), map_jobs))
+                           if len(map_jobs) > 1 else [page_map(it[2], map_W, it[3]) for it in map_jobs])
+                    works = [{} for _ in range(len(pieces))]
+                    for (j, k, _, _), r in zip(map_jobs, res):
+                        works[j][k] = r
+                meta = dict(
+                    sparse=sg.sparse,
+                    full=sg.full,
+                    shape=sg.shape if sg.sparse else sg.full,
+                    parts=[(p.first, p.size, p.shape) if sg.sparse else (0, 0, p.shape) for p in pieces],
+                    works=works,
+                )
+                _send_meta(name, meta)
+                parts_by[name] = pieces
+                n_init = min(2, len(pieces))
+                for s in range(n_init):
+                    _fill_into(self._shm[name][s], pieces[s].shape, pieces[s].fill, zeroed=True)
+                    _send_msg(c2p_w, ("part_ready", name, s, s, pieces[s].shape))
+                next_idx[name] = n_init
+
+            # 2. consts slots 0..1 (while parent opens mesh)
+            _prep_staged("consts")
+
+            # 3. blob (while parent is still opening mesh)
+            bl_shape, bl_fill = filled_fn("blob")
+            _fill_into(self._shm["blob"][0], bl_shape, bl_fill, zeroed=True)
+            _send_msg(c2p_w, ("array_ready", "blob", bl_shape))
+
+            # 4. home slots 0..1 (while parent is still opening mesh)
+            _prep_staged("home")
+
+            # 5. Refill ring slots and free mmaps asynchronously in the child as parent uploads parts
+            while True:
+                msg = _recv_msg(p2c_r)
+                if msg is None or msg[0] == "stop":
+                    break
+                if msg[0] == "free":
+                    _, nm, slot = msg
+                    idx = next_idx.get(nm, 0)
+                    pieces = parts_by.get(nm, ())
+                    if idx < len(pieces):
+                        next_idx[nm] = idx + 1
+                        _fill_into(self._shm[nm][slot], pieces[idx].shape, pieces[idx].fill, zeroed=False)
+                        _send_msg(c2p_w, ("part_ready", nm, idx, slot, pieces[idx].shape))
+                elif msg[0] == "drop":
+                    _, nm = msg
+                    for mm in self._shm.pop(nm, ()):
+                        try:
+                            mm.close()
+                        except BufferError:
+                            pass
+            for nm in list(self._shm):
+                for mm in self._shm.pop(nm, ()):
+                    try:
+                        mm.close()
+                    except BufferError:
+                        pass
+            if self._meta_shm is not None:
+                try:
+                    self._meta_shm.close()
+                except BufferError:
+                    pass
+        except BaseException:
+            try:
+                _send_msg(c2p_w, ("error", traceback.format_exc()))
+            except OSError:
+                pass
+            os._exit(1)
+        finally:
+            try:
+                os.close(c2p_w)
+            except OSError:
+                pass
+            try:
+                os.close(p2c_r)
+            except OSError:
+                pass
+
+    def _pump(self):
+        msg = _recv_msg(self._c2p_r)
+        if msg is None:
+            raise RuntimeError("ForkPreloader child exited unexpectedly")
+        kind = msg[0]
+        if kind == "error":
+            raise RuntimeError("ForkPreloader child failed:\n" + msg[1])
+        if kind == "array_ready":
+            _, name, shape = msg
+            self._arrays[name] = shape
+        elif kind == "staged_meta":
+            _, name, meta = msg
+            self._meta[name] = meta
+        elif kind == "staged_meta_shm":
+            _, name, off, n = msg
+            self._meta[name] = pickle.loads(self._meta_shm[off:off + n])
+        elif kind == "staged_fallback":
+            _, name = msg
+            self._fallback.add(name)
+        elif kind == "part_ready":
+            _, name, idx, slot, shape = msg
+            self._ready_parts[name][idx] = (slot, shape)
+
+    def _send_free(self, name, slot):
+        if self._p2c_w is not None:
+            try:
+                _send_msg(self._p2c_w, ("free", name, slot))
+            except (BrokenPipeError, OSError):
+                pass
+
+    def _wait_part(self, name, idx):
+        while idx not in self._ready_parts[name]:
+            self._pump()
+        return self._ready_parts[name].pop(idx)
+
+    def get_array(self, name):
+        while name not in self._arrays:
+            self._pump()
+        shape = self._arrays[name]
+        mm = self._shm[name][0]
+        n = self._K * shape[0] * shape[1]
+        return np.frombuffer(mm, dtype=np.uint32, count=n).reshape(self._K * shape[0], shape[1])
+
+    def ahead(self, name):
+        while name not in self._meta and name not in self._fallback:
+            self._pump()
+        if name in self._fallback:
+            self._close_shm(name)
+            return None
+        return ShmAhead(self, name, self._meta[name])
+
+    def _close_shm(self, name):
+        mms = self._shm.pop(name, ())
+        for mm in mms:
+            try:
+                mm.close()
+            except BufferError:
+                pass
+        if self._p2c_w is not None:
+            try:
+                _send_msg(self._p2c_w, ("drop", name))
+            except (BrokenPipeError, OSError):
+                pass
+
+    def detach_stop(self):
+        """Signal the child to drop remaining shared mappings and exit asynchronously; close() reaps it later."""
+        if self._p2c_w is not None:
+            try:
+                _send_msg(self._p2c_w, ("stop",))
+            except (BrokenPipeError, OSError):
+                pass
+            try:
+                os.close(self._p2c_w)
+            except OSError:
+                pass
+            self._p2c_w = None
+        if self._c2p_r is not None:
+            try:
+                os.close(self._c2p_r)
+            except OSError:
+                pass
+            self._c2p_r = None
+        for name in list(self._shm):
+            for mm in self._shm.pop(name, ()):
+                try:
+                    mm.close()
+                except BufferError:
+                    pass
+        if self._meta_shm is not None:
+            try:
+                self._meta_shm.close()
+            except BufferError:
+                pass
+            self._meta_shm = None
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        atexit.unregister(self.close)
+        self.detach_stop()
+        if self._pid is not None:
+            try:
+                os.waitpid(self._pid, 0)
+            except ChildProcessError:
+                pass
+            self._pid = None
+
+
+def upload(md, K, DEVBLK, shape, fill, name=None, host=None, out=None, bg_free=True, verify_en=True):
     """A (K * rows, words) uint32 mesh tensor whose device d holds the array fill(DEVBLK[d], out) writes into its zeroed
     (rows, words) buffer out, all shards written in one copy. host: a call that gives host_shards(...) of this array,
     built ahead (a future's result, or a buffer of Ahead). out: reuse an existing device tensor in place. With
@@ -413,16 +774,19 @@ def upload(md, K, DEVBLK, shape, fill, name=None, host=None, out=None):
     t = out if out is not None else ttnn.allocate_tensor_on_device(
         shard, ttnn.int32, ttnn.ROW_MAJOR_LAYOUT, md, ttnn.DRAM_MEMORY_CONFIG)
     ttnn.copy_host_to_device_tensor(h, t)
-    if prof:
+    if prof or not bg_free:
         ttnn.synchronize_device(md)
+    if prof:
         t2 = time.time()
-    _bg_drop([h])
+    if bg_free:
+        _bg_drop([h])
     del h
     if prof:
         mb = shape[0] * shape[1] * 4 / 2**20
         print("upload %s: %d chips x %.0f MB, host shards %.2f s, write %.2f s (%.0f MB/s over the mesh), free %.2f s"
               % (name, K, mb, t1 - t0, t2 - t1, K * mb / max(t2 - t1, 1e-9), time.time() - t2), flush=True)
-    verify(t, K, DEVBLK, shape, fill, name)
+    if verify_en:
+        verify(t, K, DEVBLK, shape, fill, name)
     return t
 
 
@@ -477,28 +841,37 @@ def upload_placed(md, cells, grid, cores, DEVBLK, sg, name=None, ahead=None, out
     core of a chip lays its share of the part with both its data movement processors (kernels/place.cpp), copying the
     staged pages to their places and writing the rest as zeros. The array ends up as upload leaves it; the PCIe write
     carries a fifth of the bytes (zeros cost it what data costs) and the host never holds the zero pages. Not
-    sparse: a plain upload. cells[d]: device d's mesh coordinate; ahead: the Ahead of sg, started earlier; out: reuse
-    an existing device tensor in place (keeping its buffer address unchanged across --cases / --runs)."""
+    sparse: a plain upload. cells[d]: device d's mesh coordinate; ahead: the Ahead or ShmAhead of sg, started earlier;
+    out: reuse an existing device tensor in place (keeping its buffer address unchanged across --cases / --runs)."""
     ttnn = _ttnn()
     K, W = len(DEVBLK), 2 * len(cores)
     prof = name and os.environ.get("CFD_UPLOAD_PROFILE")
     ahead = ahead or Ahead(sg)
-    parts = sg.pieces()
+    is_shm = hasattr(ahead, "meta")
+    if is_shm:
+        sparse, full_shape, staged_shape, parts, pre_works = ahead.meta()
+    else:
+        parts = sg.pieces()
+        sparse, full_shape, staged_shape, pre_works = sg.sparse, sg.full, sg.shape, None
 
     def write(p, label, dst=None):
-        t = upload(md, K, DEVBLK, p.shape, p.fill, label,
-                   lambda: host_shards(md, K, DEVBLK, p.shape, p.fill, ahead.next()), out=dst)
-        if not prof:
+        p_fill = getattr(p, "fill", sg.fill_full)
+        t = upload(md, K, DEVBLK, p.shape, p_fill, label,
+                   lambda: host_shards(md, K, DEVBLK, p.shape, p_fill, ahead.next()),
+                   out=dst, bg_free=not is_shm, verify_en=not is_shm or not sparse)
+        if not prof and not is_shm:
             ttnn.synchronize_device(md)
         ahead.done()
         return t
-    if not sg.sparse:
+    if not sparse:
         return write(parts[0], name, dst=out)
     t = out if out is not None else ttnn.allocate_tensor_on_device(
-        ttnn.Shape(list(sg.full)), ttnn.int32, ttnn.ROW_MAJOR_LAYOUT, md, ttnn.DRAM_MEMORY_CONFIG)
+        ttnn.Shape(list(full_shape)), ttnn.int32, ttnn.ROW_MAJOR_LAYOUT, md, ttnn.DRAM_MEMORY_CONFIG)
     t0 = time.time()
-    # Reuse page maps precomputed in Ahead (overlapped with open_mesh_device) when available.
-    if getattr(ahead, "_maps_fut", None) is not None:
+    # Reuse page maps precomputed in ShmAhead / Ahead (overlapped with open_mesh_device) when available.
+    if pre_works is not None:
+        works = pre_works
+    elif getattr(ahead, "_maps_fut", None) is not None:
         works = ahead._maps_fut.result()
     else:
         map_jobs = [(j, k, p.on(k), p.size) for j, p in enumerate(parts) for k in DEVBLK]
@@ -515,7 +888,7 @@ def upload_placed(md, cells, grid, cores, DEVBLK, sg, name=None, ahead=None, out
     maps = time.time() - t0
     laid = 0.0
     from concurrent.futures import ThreadPoolExecutor
-    prep_ex = ThreadPoolExecutor(1) if len(parts) > 1 else None
+    prep_ex = ThreadPoolExecutor(1) if (len(parts) > 1 and not is_shm) else None
     next_fut = None
     try:
         for j, p in enumerate(parts):
@@ -553,7 +926,7 @@ def upload_placed(md, cells, grid, cores, DEVBLK, sg, name=None, ahead=None, out
     ttnn.deallocate(t_map)
     if prof:
         print("place %s: %d of %d pages per chip staged in %d part(s), maps %.2f s, laid on the chips in %.2f s (compile included)"
-              % (name, sg.shape[0], sg.full[0], len(parts), maps, laid), flush=True)
+              % (name, staged_shape[0], full_shape[0], len(parts), maps, laid), flush=True)
     verify(t, K, DEVBLK, sg.full, sg.fill_full, name)
     return t
 

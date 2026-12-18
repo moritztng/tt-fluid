@@ -90,6 +90,42 @@ def _npy_header_bytes(arr):
     return bio.getvalue()
 
 
+def _gf2_matrix_times(mat, vec):
+    acc = 0
+    i = 0
+    while vec:
+        if vec & 1:
+            acc ^= mat[i]
+        vec >>= 1
+        i += 1
+    return acc
+
+
+def _gf2_matrix_square(mat):
+    return [_gf2_matrix_times(mat, row) for row in mat]
+
+
+def _crc32_combine(crc1, crc2, len2):
+    """Exact IEEE 802.3 CRC32(A || B) from CRC32(A), CRC32(B), and len(B) (zlib crc32_combine algorithm)."""
+    if len2 <= 0:
+        return crc1 & 0xFFFFFFFF
+    odd = [0xEDB88320] + [1 << i for i in range(31)]
+    even = _gf2_matrix_square(odd)
+    odd = _gf2_matrix_square(even)
+    while len2:
+        even = _gf2_matrix_square(odd)
+        if len2 & 1:
+            crc1 = _gf2_matrix_times(even, crc1)
+        len2 >>= 1
+        if not len2:
+            break
+        odd = _gf2_matrix_square(even)
+        if len2 & 1:
+            crc1 = _gf2_matrix_times(odd, crc1)
+        len2 >>= 1
+    return (crc1 ^ crc2) & 0xFFFFFFFF
+
+
 def _pwrite_all(fd, mv, off):
     n = len(mv)
     pos = 0
@@ -102,8 +138,9 @@ def _pwrite_all(fd, mv, off):
 
 
 def save_state(path, state_dict, hist_json=None, ell_order=None):
-    """Write an uncompressed .npz (ZIP_STORED) in parallel across _READERS: parallel CRC32 and parallel pwrite,
-    100% standard ZIP readable by np.load and load_state's zero-copy mmap path. Falls back to np.savez if >= 4 GB."""
+    """Write an uncompressed .npz (ZIP_STORED) in parallel across _READERS: parallel chunked CRC32 and parallel
+    chunked pwrite (splitting large arrays like phi across threads), 100% standard ZIP readable by np.load and
+    load_state's zero-copy mmap path. Falls back to np.savez if >= 4 GB."""
     items = [(k, np.ascontiguousarray(v) if isinstance(v, np.ndarray) else np.asarray(v))
              for k, v in state_dict.items()]
     if hist_json is not None:
@@ -136,10 +173,36 @@ def save_state(path, state_dict, hist_json=None, ell_order=None):
         np.savez(path, **kw)
         return
 
-    def _crc(e):
-        e[4] = zlib.crc32(e[2], zlib.crc32(e[1])) & 0xFFFFFFFF
+    chunk_sz = 1 << 25   # 32 MB chunks: spreads single large arrays (e.g. phi 693 MB) across all _READERS threads
+    crc_tasks = []
+    entry_chunks = []
+    for ei, (_, nhdr, mv, _, _, _) in enumerate(entries):
+        n = len(mv)
+        if n <= chunk_sz:
+            crc_tasks.append((nhdr, mv))
+            entry_chunks.append((ei, len(crc_tasks) - 1, 1, None))
+        else:
+            start = len(crc_tasks)
+            lens = []
+            for pos in range(0, n, chunk_sz):
+                sub = mv[pos:min(pos + chunk_sz, n)]
+                crc_tasks.append((nhdr if pos == 0 else None, sub))
+                lens.append(len(sub))
+            entry_chunks.append((ei, start, len(lens), lens))
 
-    list(_READERS.map(_crc, entries))
+    def _crc_task(t):
+        nhdr, sub = t
+        return zlib.crc32(sub, zlib.crc32(nhdr) if nhdr is not None else 0) & 0xFFFFFFFF
+
+    crc_vals = list(_READERS.map(_crc_task, crc_tasks))
+    for ei, start, count, lens in entry_chunks:
+        if count == 1:
+            entries[ei][4] = crc_vals[start]
+        else:
+            c = crc_vals[start]
+            for j in range(1, count):
+                c = _crc32_combine(c, crc_vals[start + j], lens[j])
+            entries[ei][4] = c
 
     off = 0
     for e in entries:
@@ -164,18 +227,24 @@ def save_state(path, state_dict, hist_json=None, ell_order=None):
         fd = fp.fileno()
         os.ftruncate(fd, total)
 
-        def _write_entry(e):
-            fname, nhdr, mv, sz, crc, loff = e
+        write_tasks = []
+        for fname, nhdr, mv, sz, crc, loff in entries:
             lfh = struct.pack(
                 "<IHHHHHIIIHH",
                 0x04034B50, 20, 0, 0, 0, 0, crc, sz, sz, len(fname), 0,
             ) + fname + nhdr
-            _pwrite_all(fd, memoryview(lfh), loff)
-            if len(mv):
-                _pwrite_all(fd, mv, loff + len(lfh))
+            write_tasks.append((memoryview(lfh), loff))
+            data_off = loff + len(lfh)
+            n = len(mv)
+            if n <= chunk_sz:
+                if n:
+                    write_tasks.append((mv, data_off))
+            else:
+                for pos in range(0, n, chunk_sz):
+                    write_tasks.append((mv[pos:min(pos + chunk_sz, n)], data_off + pos))
+        write_tasks.append((memoryview(tail), cd_off))
 
-        list(_READERS.map(_write_entry, entries))
-        _pwrite_all(fd, memoryview(tail), cd_off)
+        list(_READERS.map(lambda it: _pwrite_all(fd, it[0], it[1]), write_tasks))
 
 
 class Pages:
