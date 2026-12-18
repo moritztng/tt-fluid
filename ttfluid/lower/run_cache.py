@@ -150,7 +150,7 @@ class RunCache:
                 st = start.start_state(e.path, case, self.meshes, out)
             except Exception as exc:
                 st = None
-                print("lowering cache: no start state for %s (%s: %s)" % (case, type(exc).__name__, exc), flush=True)
+                print("lowering cache: no start state for %s (%s: %s)" % (case, type(exc).__name__, exc), file=sys.stderr, flush=True)
             if st is not None and "--state-in" in flags:   # the run's own start state replaces the images' anyway
                 os.unlink(st)
                 return e

@@ -221,3 +221,17 @@ def test_wall_distance_on_threads_is_bit_identical(monkeypatch):
             assert v.dtype == many[k].dtype and np.array_equal(v.view(np.uint8), many[k].view(np.uint8)), k
         elif isinstance(v, dict):
             assert all(np.array_equal(np.asarray(v[q]).view(np.uint8), np.asarray(many[k][q]).view(np.uint8)) for q in v), k
+
+
+def test_a_start_state_keeps_stdout_clean(tmp_path, capsys):
+    """`ttfluid run --json` answers on stdout: building a start state from the cache must not print there."""
+    from ttfluid.lower import start
+    a, b = tmp_path / "a", tmp_path / "b"
+    shutil.copytree(ROOT / "cases" / "pitzDaily", a)
+    shutil.copytree(a, b)
+    edit(b, "0/U", "uniform (10 0 0)", "uniform (12 0 0)")
+    img = lower(a, tmp_path / "img")
+    start.record(img, a, tmp_path / "mesh")
+    capsys.readouterr()
+    assert start.start_state(img, b, tmp_path / "mesh", tmp_path / "b.npz") is not None
+    assert capsys.readouterr().out == ""
