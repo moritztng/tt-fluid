@@ -141,7 +141,7 @@ and include the final write (the write adds about 36 % on the Galaxy, see [perfo
   server row is $0.0897/case (1.90x on Galaxy). That server ran `brae` `cef8739` with the shipped `fvSolution`. A same-box
   A/B on one H100 (`results/nvidia/h100-ab-brae/`) shows `ef66d0f` and `cef8739` are equal; the 1.25x gap is the tuned
   `fvSolution.spuma.mbs` used for the `ef66d0f` run. The tuned row ($0.0691/case, 1.46x) stays the bar because it is the GPU at its best.
-  A tuned-dictionary server figure would be scaled, not measured: 591.6 s, $0.0716/case, 1.52x. The other packed rows scale one
+  A tuned-dictionary server figure would be scaled, not measured: 591.6 s at the tuned busy power, $0.0730/case, 1.55x. The other packed rows scale one
   measured H100 to 8 GPUs.
 
 </details>

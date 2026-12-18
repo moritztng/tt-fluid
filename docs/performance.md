@@ -115,7 +115,7 @@ captured, so it has no time here (`results/nvidia/rtx-pro-6000-dev/amgx/`).
 The `brae` k=3 column (`results/nvidia/h100-brae/`) is the fastest open GPU path measured on this case: three cases fill
 79.1 GiB of an H100's 80 GiB (`k=4` OOMs) in 559.7 s on one H100 at 1980 MHz ($0.0691/case if scaled to 8 GPUs, `Cd +3.2 counts` PASS), but 741.3 s on a full 8-GPU server
 ($0.0897/case, 1.90x on the Galaxy). That server ran the shipped `fvSolution`; a same-box A/B shows `ef66d0f` and `cef8739` are equal and the tuned
-dictionary is 1.25x faster, so the tuned row ($0.0691/case, 1.46x) is the bar. A tuned server figure would be scaled: $0.0716/case, 1.52x. `brae` reads the shipped `fvSolution` but preconditions the
+dictionary is 1.25x faster, so the tuned row ($0.0691/case, 1.46x) is the bar. A tuned server figure would be scaled from the tuned busy power ($10.666/h): $0.0730/case, 1.55x. `brae` reads the shipped `fvSolution` but preconditions the
 pressure PCG with its own multigrid instead of the DIC the file asks for (its log says so, and p takes about 13
 iterations per outer step at iteration 400); with the shipped dictionary U, k and omega run DILU-PBiCGStab as asked (the tuned `fvSolution.spuma.mbs` asks for Jacobi-BiCGStab on U, Neumann6-BiCGStab on k and omega and an FP32-AMG PCG on p)
 (`results/nvidia/rtx-pro-6000-dev/brae_solvers_excerpt.txt`). Under SPUMA, eight cases with the Richardson smoother

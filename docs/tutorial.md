@@ -30,8 +30,8 @@ Without a card, run the same thing on the emulator alone:
 ttfluid check cases/pitzDaily -n 1000
 ```
 
-On our machine the emulator took 323 s and ended at iteration 371 with initial residuals U 9.9e-4, p 1.7e-3, k 1.5e-4,
-omega 3.6e-4.
+On a CPU the emulator takes a few minutes and stops at iteration 394, the same stop as the device
+([accuracy.md](accuracy.md#2a-converged-pitzdaily-against-openfoam)).
 
 ### Look at the result
 
