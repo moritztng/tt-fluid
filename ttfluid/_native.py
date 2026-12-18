@@ -177,6 +177,11 @@ def _configure(lib):
         _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
     ]
     lib.group_fmin_f64.argtypes = [_C_I64, _C_I64, _C_VP, _C_VP, _C_VP]
+    lib.chip_arena_count_in_range.argtypes = [_C_I64, _C_I64, _C_I64, _C_VP]
+    lib.chip_arena_count_in_range.restype = _C_I64
+    lib.chip_arena_group_by_core.argtypes = [_C_I64, _C_I64, _C_I64, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP]
+    lib.chip_arena_scatter_f32_cores.argtypes = [_C_I64, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_I64, _C_I64]
+    lib.chip_arena_scatter_bf16_cores.argtypes = [_C_I64, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_I64, _C_I64]
     lib.bf16_bits_finite_f32.argtypes = [_C_VP, _C_I64, _C_VP]
     lib.bf16_bits_finite_f32.restype = _C_INT
     for fn in (lib.ops_sf_nb_f32, lib.ops_sf_nb_f64):
@@ -972,6 +977,51 @@ def encode_stream_tables(
     l1 = [L_flat[lo[i]:lo[i + 1]] for i in range(P)]
     blob = [B_flat[bo[i]:bo[i + 1]] for i in range(P)]
     return l1, blob, halo_off.tolist(), tuple(int(x) for x in stats)
+
+
+def chip_arena_group_by_core(own, lane, c0, nP):
+    lib = get_lib()
+    if lib is None or nP <= 0:
+        return None
+    oa = np.ascontiguousarray(own, np.int64)
+    la = np.ascontiguousarray(lane, np.int64)
+    n_tot = len(oa)
+    n_sel = int(lib.chip_arena_count_in_range(n_tot, int(c0), int(nP), _ptr(oa)))
+    core_off = np.empty(int(nP) + 1, np.int64)
+    out_idx = np.empty(n_sel, np.int64)
+    out_ln = np.empty(n_sel, np.int64)
+    lib.chip_arena_group_by_core(
+        n_tot, int(c0), int(nP), _ptr(oa), _ptr(la), _ptr(core_off), _ptr(out_idx), _ptr(out_ln),
+    )
+    return core_off, out_idx, out_ln
+
+
+def chip_arena_scatter_f32_cores(dst, core_off, idx, ln, vals, n_tiles):
+    lib = get_lib()
+    if lib is None or dst.dtype != np.float32 or dst.ndim != 3:
+        return False
+    if dst.strides[2] != 4 or dst.strides[1] != 1024 * 4 or dst.strides[0] % 4 != 0:
+        return False
+    va = np.ascontiguousarray(vals, np.float32)
+    lib.chip_arena_scatter_f32_cores(
+        len(core_off) - 1, _ptr(core_off), _ptr(idx), _ptr(ln), _ptr(va), _ptr(dst),
+        int(n_tiles) * 1024, dst.strides[0] // 4,
+    )
+    return True
+
+
+def chip_arena_scatter_bf16_cores(dst, core_off, idx, ln, vals_u16, n_tiles):
+    lib = get_lib()
+    if lib is None or dst.dtype != np.float32 or dst.ndim != 3:
+        return False
+    if dst.strides[2] != 4 or dst.strides[1] != 1024 * 4 or dst.strides[0] % 2 != 0:
+        return False
+    va = np.ascontiguousarray(vals_u16, np.uint16)
+    lib.chip_arena_scatter_bf16_cores(
+        len(core_off) - 1, _ptr(core_off), _ptr(idx), _ptr(ln), _ptr(va), _ptr(dst),
+        int(n_tiles), dst.strides[0] // 2,
+    )
+    return True
 
 
 def chip_arena_scatter_f32(dst, idx, oc, ln, vals, n_tiles):

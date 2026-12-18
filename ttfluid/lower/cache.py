@@ -245,13 +245,17 @@ class Cache:
         with open(d / "value.pkl", "wb") as f:
             _Pickler(f, protocol=5, buffer_callback=bufs.append).dump(value)
         raws = [b.raw() for b in bufs]
+        from .. import _native
+        has_native = _native.get_lib() is not None
         used_list, need = [], 0
         for m in raws:
             if m.nbytes:
                 a = np.frombuffer(m, np.uint8)
-                n = len(a) // 4096
-                head = a[:n * 4096].view(np.uint64).reshape(n, 512).any(1) if n else np.zeros(0, bool)
-                u = np.r_[head, a[n * 4096:].any()] if len(a) > n * 4096 else head
+                u = _native.used_pages_4k(a) if has_native else None
+                if u is None:
+                    n = len(a) // 4096
+                    head = a[:n * 4096].view(np.uint64).reshape(n, 512).any(1) if n else np.zeros(0, bool)
+                    u = np.r_[head, a[n * 4096:].any()] if len(a) > n * 4096 else head
                 used_list.append(u)
                 need += int(u.sum()) * 4096
             else:
@@ -259,17 +263,35 @@ class Cache:
         if shutil.disk_usage(d).free - need < floor:
             return None
         index, off = [], 0
-        with open(d / "buffers.bin", "wb") as f:
-            for m, u in zip(raws, used_list):
-                if u is not None:
-                    a = memoryview(m).cast("B")
-                    edge = np.flatnonzero(np.diff(np.r_[False, u, False]))
-                    for lo, hi in zip(edge[::2].tolist(), edge[1::2].tolist()):
-                        f.seek(off + lo * 4096)
-                        f.write(a[lo * 4096:min(hi * 4096, len(a))])
-                index.append((off, m.nbytes))
-                off = -(-(off + max(m.nbytes, 1)) // 4096) * 4096   # an empty array keeps an address of its own
-            f.truncate(off)
+        tasks = []
+        chunk = 1 << 26   # 64 MB chunks for parallel pwrite
+        for m, u in zip(raws, used_list):
+            if u is not None:
+                a = memoryview(m).cast("B")
+                edge = np.flatnonzero(np.diff(np.r_[False, u, False]))
+                for lo, hi in zip(edge[::2].tolist(), edge[1::2].tolist()):
+                    b0 = lo * 4096
+                    b1 = min(hi * 4096, len(a))
+                    for pos in range(b0, b1, chunk):
+                        end = min(pos + chunk, b1)
+                        tasks.append((a[pos:end], off + pos))
+            index.append((off, m.nbytes))
+            off = -(-(off + max(m.nbytes, 1)) // 4096) * 4096   # an empty array keeps an address of its own
+        with open(d / "buffers.bin", "wb", buffering=0) as f:
+            fd = f.fileno()
+            os.ftruncate(fd, off)
+            def _write_one(it):
+                mv, foff = it
+                p, n = 0, len(mv)
+                while p < n:
+                    w = os.pwrite(fd, mv[p:], foff + p)
+                    assert w > 0
+                    p += w
+            if len(tasks) > 1:
+                with ThreadPoolExecutor(min(8, len(tasks))) as ex:
+                    list(ex.map(_write_one, tasks))
+            elif tasks:
+                _write_one(tasks[0])
         (d / "index.json").write_text(json.dumps(index))
         return need
 

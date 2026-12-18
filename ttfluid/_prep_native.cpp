@@ -313,6 +313,13 @@ extern "C" void wall_mesh_wave_f64(
     std::vector<int64_t> changedCells;
     changedCells.reserve(nC);
 
+    auto should_take = [&](double cdv, double dist2) -> bool {
+        if (!(cdv > -SMALL)) return true;
+        const double diff = cdv - dist2;
+        const bool keep = (diff < 0.0) || (diff < SMALL) || ((cdv > SMALL) && (diff / cdv < tol));
+        return !keep;
+    };
+
     auto try_update = [&](int64_t t, int64_t w, const double* X,
                           int64_t* to, double* td, uint8_t* mark,
                           std::vector<int64_t>& next_list) {
@@ -321,16 +328,7 @@ extern "C" void wall_mesh_wave_f64(
         const double dy = X[3 * t + 1] - Cf[3 * w + 1];
         const double dz = X[3 * t + 2] - Cf[3 * w + 2];
         const double dist2 = dx * dx + dy * dy + dz * dz;
-        const double cdv = td[t];
-        bool take;
-        if (!(cdv > -SMALL)) {
-            take = true;
-        } else {
-            const double diff = cdv - dist2;
-            const bool keep = (diff < 0.0) || (diff < SMALL) || ((cdv > SMALL) && (diff / cdv < tol));
-            take = !keep;
-        }
-        if (take) {
+        if (should_take(td[t], dist2)) {
             to[t] = w;
             td[t] = dist2;
             if (!mark[t]) {
@@ -340,15 +338,88 @@ extern "C" void wall_mesh_wave_f64(
         }
     };
 
+    // Exact bit-identical two-phase parallel half-sweep:
+    // Because td[t] decreases monotonically within a half-sweep, should_take(td_start[t], dist2)
+    // is a mathematically exact necessary condition for should_take(td_later[t], dist2), and
+    // to_start[t] == w guarantees no later update can beat dist2(t, w) with w again.
+    // Phase 1 computes all random-access dist2 values and filters candidates in parallel per slice;
+    // Phase 2 replays surviving candidates in exact visiting order without touching Cf/Cc.
+    struct WaveCand {
+        int64_t t;
+        int64_t w;
+        double dist2;
+    };
+    int nthreads = 1;
+    #ifdef _OPENMP
+    nthreads = std::max(1, omp_get_max_threads());
+    #endif
+    std::vector<std::vector<WaveCand>> t_cand(nthreads);
+
     const int64_t maxIter = nC + 1;
     for (int64_t it = 0; it < maxIter; ++it) {
         // faceToCell
         changedCells.clear();
-        for (int64_t f : changedFaces) {
-            const int64_t w = fo[f];
-            try_update(own[f], w, Cc, co.data(), cd.data(), markC.data(), changedCells);
-            if (f < nI) {
-                try_update(nei[f], w, Cc, co.data(), cd.data(), markC.data(), changedCells);
+        const int64_t ncf = static_cast<int64_t>(changedFaces.size());
+        if (nthreads > 1 && ncf >= 4096) {
+            const int64_t* cf_ptr = changedFaces.data();
+            const int64_t* fo_ptr = fo.data();
+            const int64_t* co_ro = co.data();
+            const double* cd_ro = cd.data();
+            #pragma omp parallel num_threads(nthreads)
+            {
+                int tid = 0;
+                #ifdef _OPENMP
+                tid = omp_get_thread_num();
+                #endif
+                auto& buf = t_cand[tid];
+                buf.clear();
+                const int64_t s0 = (ncf * tid) / nthreads;
+                const int64_t s1 = (ncf * (tid + 1)) / nthreads;
+                for (int64_t idx = s0; idx < s1; ++idx) {
+                    const int64_t f = cf_ptr[idx];
+                    const int64_t w = fo_ptr[f];
+                    const double wx = Cf[3 * w + 0], wy = Cf[3 * w + 1], wz = Cf[3 * w + 2];
+                    const int64_t c0 = own[f];
+                    if (co_ro[c0] != w) {
+                        const double dx = Cc[3 * c0 + 0] - wx;
+                        const double dy = Cc[3 * c0 + 1] - wy;
+                        const double dz = Cc[3 * c0 + 2] - wz;
+                        const double d2 = dx * dx + dy * dy + dz * dz;
+                        if (should_take(cd_ro[c0], d2)) buf.push_back({c0, w, d2});
+                    }
+                    if (f < nI) {
+                        const int64_t c1 = nei[f];
+                        if (co_ro[c1] != w) {
+                            const double dx = Cc[3 * c1 + 0] - wx;
+                            const double dy = Cc[3 * c1 + 1] - wy;
+                            const double dz = Cc[3 * c1 + 2] - wz;
+                            const double d2 = dx * dx + dy * dy + dz * dz;
+                            if (should_take(cd_ro[c1], d2)) buf.push_back({c1, w, d2});
+                        }
+                    }
+                }
+            }
+            for (int tid = 0; tid < nthreads; ++tid) {
+                for (const auto& cand : t_cand[tid]) {
+                    const int64_t t = cand.t;
+                    if (!markC[t]) {
+                        co[t] = cand.w;
+                        cd[t] = cand.dist2;
+                        markC[t] = 1;
+                        changedCells.push_back(t);
+                    } else if (co[t] != cand.w && should_take(cd[t], cand.dist2)) {
+                        co[t] = cand.w;
+                        cd[t] = cand.dist2;
+                    }
+                }
+            }
+        } else {
+            for (int64_t f : changedFaces) {
+                const int64_t w = fo[f];
+                try_update(own[f], w, Cc, co.data(), cd.data(), markC.data(), changedCells);
+                if (f < nI) {
+                    try_update(nei[f], w, Cc, co.data(), cd.data(), markC.data(), changedCells);
+                }
             }
         }
         for (int64_t c : changedCells) markC[c] = 0;
@@ -356,11 +427,62 @@ extern "C" void wall_mesh_wave_f64(
 
         // cellToFace
         changedFaces.clear();
-        for (int64_t c : changedCells) {
-            const int64_t w = co[c];
-            const int64_t s0 = cf_off[c], s1 = cf_off[c + 1];
-            for (int64_t k = s0; k < s1; ++k) {
-                try_update(cf_idx[k], w, Cf, fo.data(), fd.data(), markF.data(), changedFaces);
+        const int64_t ncc = static_cast<int64_t>(changedCells.size());
+        if (nthreads > 1 && ncc >= 2048) {
+            const int64_t* cc_ptr = changedCells.data();
+            const int64_t* co_ptr = co.data();
+            const int64_t* fo_ro = fo.data();
+            const double* fd_ro = fd.data();
+            const int64_t* cfo_ptr = cf_off.data();
+            const int64_t* cfi_ptr = cf_idx.data();
+            #pragma omp parallel num_threads(nthreads)
+            {
+                int tid = 0;
+                #ifdef _OPENMP
+                tid = omp_get_thread_num();
+                #endif
+                auto& buf = t_cand[tid];
+                buf.clear();
+                const int64_t s0 = (ncc * tid) / nthreads;
+                const int64_t s1 = (ncc * (tid + 1)) / nthreads;
+                for (int64_t idx = s0; idx < s1; ++idx) {
+                    const int64_t c = cc_ptr[idx];
+                    const int64_t w = co_ptr[c];
+                    const double wx = Cf[3 * w + 0], wy = Cf[3 * w + 1], wz = Cf[3 * w + 2];
+                    const int64_t k0 = cfo_ptr[c], k1 = cfo_ptr[c + 1];
+                    for (int64_t k = k0; k < k1; ++k) {
+                        const int64_t f = cfi_ptr[k];
+                        if (fo_ro[f] != w) {
+                            const double dx = Cf[3 * f + 0] - wx;
+                            const double dy = Cf[3 * f + 1] - wy;
+                            const double dz = Cf[3 * f + 2] - wz;
+                            const double d2 = dx * dx + dy * dy + dz * dz;
+                            if (should_take(fd_ro[f], d2)) buf.push_back({f, w, d2});
+                        }
+                    }
+                }
+            }
+            for (int tid = 0; tid < nthreads; ++tid) {
+                for (const auto& cand : t_cand[tid]) {
+                    const int64_t t = cand.t;
+                    if (!markF[t]) {
+                        fo[t] = cand.w;
+                        fd[t] = cand.dist2;
+                        markF[t] = 1;
+                        changedFaces.push_back(t);
+                    } else if (fo[t] != cand.w && should_take(fd[t], cand.dist2)) {
+                        fo[t] = cand.w;
+                        fd[t] = cand.dist2;
+                    }
+                }
+            }
+        } else {
+            for (int64_t c : changedCells) {
+                const int64_t w = co[c];
+                const int64_t s0 = cf_off[c], s1 = cf_off[c + 1];
+                for (int64_t k = s0; k < s1; ++k) {
+                    try_update(cf_idx[k], w, Cf, fo.data(), fd.data(), markF.data(), changedFaces);
+                }
             }
         }
         for (int64_t f : changedFaces) markF[f] = 0;
@@ -3950,6 +4072,142 @@ extern "C" int encode_stream_tables_i64(
 // -----------------------------------------------------------------------------
 // 9. chip_arena scatter, kfold, deadpass uniform/tile-counts, sparse used_pages
 // -----------------------------------------------------------------------------
+
+extern "C" int64_t chip_arena_count_in_range(
+    int64_t n_total,
+    int64_t c0,
+    int64_t nP,
+    const int64_t* __restrict__ own
+) {
+    int64_t cnt = 0;
+    #pragma omp parallel for schedule(static) reduction(+:cnt) if(n_total >= 65536)
+    for (int64_t i = 0; i < n_total; ++i) {
+        const int64_t c = own[i] - c0;
+        if (static_cast<uint64_t>(c) < static_cast<uint64_t>(nP)) ++cnt;
+    }
+    return cnt;
+}
+
+extern "C" void chip_arena_group_by_core(
+    int64_t n_total,
+    int64_t c0,
+    int64_t nP,
+    const int64_t* __restrict__ own,
+    const int64_t* __restrict__ lane,
+    int64_t* __restrict__ core_off,   // length nP + 1
+    int64_t* __restrict__ out_idx,    // length n_sel
+    int64_t* __restrict__ out_ln      // length n_sel
+) {
+    // 1. Per-thread histogram of elements per local core c in [0, nP)
+    int nthreads = 1;
+    #ifdef _OPENMP
+    nthreads = (n_total >= 65536) ? std::max(1, omp_get_max_threads()) : 1;
+    #endif
+    std::vector<int64_t> th_cnt(static_cast<size_t>(nthreads) * static_cast<size_t>(nP), 0);
+    #pragma omp parallel num_threads(nthreads)
+    {
+        int tid = 0;
+        #ifdef _OPENMP
+        tid = omp_get_thread_num();
+        #endif
+        const int64_t i0 = (n_total * tid) / nthreads;
+        const int64_t i1 = (n_total * (tid + 1)) / nthreads;
+        int64_t* cnt = th_cnt.data() + static_cast<size_t>(tid) * static_cast<size_t>(nP);
+        for (int64_t i = i0; i < i1; ++i) {
+            const int64_t c = own[i] - c0;
+            if (static_cast<uint64_t>(c) < static_cast<uint64_t>(nP)) {
+                cnt[c] += 1;
+            }
+        }
+    }
+    int64_t running = 0;
+    for (int64_t c = 0; c < nP; ++c) {
+        core_off[c] = running;
+        for (int t = 0; t < nthreads; ++t) {
+            int64_t& cell = th_cnt[static_cast<size_t>(t) * static_cast<size_t>(nP) + static_cast<size_t>(c)];
+            const int64_t v = cell;
+            cell = running;
+            running += v;
+        }
+    }
+    core_off[nP] = running;
+
+    #pragma omp parallel num_threads(nthreads)
+    {
+        int tid = 0;
+        #ifdef _OPENMP
+        tid = omp_get_thread_num();
+        #endif
+        const int64_t i0 = (n_total * tid) / nthreads;
+        const int64_t i1 = (n_total * (tid + 1)) / nthreads;
+        int64_t* cur = th_cnt.data() + static_cast<size_t>(tid) * static_cast<size_t>(nP);
+        for (int64_t i = i0; i < i1; ++i) {
+            const int64_t c = own[i] - c0;
+            if (static_cast<uint64_t>(c) < static_cast<uint64_t>(nP)) {
+                const int64_t pos = cur[c]++;
+                out_idx[pos] = i;
+                out_ln[pos] = lane[i];
+            }
+        }
+    }
+}
+
+extern "C" void chip_arena_scatter_f32_cores(
+    int64_t nP,
+    const int64_t* __restrict__ core_off,
+    const int64_t* __restrict__ idx,
+    const int64_t* __restrict__ ln,
+    const uint32_t* __restrict__ vals_u32,
+    uint32_t* __restrict__ dst_u32,
+    int64_t stride_lanes,
+    int64_t row_stride_lanes
+) {
+    const int64_t n_sel = core_off[nP];
+    #pragma omp parallel for schedule(dynamic, 1) if(n_sel >= 65536 && nP >= 2)
+    for (int64_t c = 0; c < nP; ++c) {
+        const int64_t k0 = core_off[c], k1 = core_off[c + 1];
+        uint32_t* __restrict__ row = dst_u32 + c * row_stride_lanes;
+        for (int64_t k = k0; k < k1; ++k) {
+            const uint32_t bits = vals_u32[idx[k]];
+            if (bits != 0U) {
+                const int64_t l = ln[k];
+                if (l < stride_lanes) {
+                    row[l] = bits;
+                }
+            }
+        }
+    }
+}
+
+extern "C" void chip_arena_scatter_bf16_cores(
+    int64_t nP,
+    const int64_t* __restrict__ core_off,
+    const int64_t* __restrict__ idx,
+    const int64_t* __restrict__ ln,
+    const uint16_t* __restrict__ vals_u16,
+    uint16_t* __restrict__ dst_u16,
+    int64_t n_tiles,
+    int64_t row_stride_u16
+) {
+    const int64_t stride_lanes = n_tiles * 1024;
+    const int64_t n_sel = core_off[nP];
+    #pragma omp parallel for schedule(dynamic, 1) if(n_sel >= 65536 && nP >= 2)
+    for (int64_t c = 0; c < nP; ++c) {
+        const int64_t k0 = core_off[c], k1 = core_off[c + 1];
+        uint16_t* __restrict__ row = dst_u16 + c * row_stride_u16;
+        for (int64_t k = k0; k < k1; ++k) {
+            const uint16_t h = vals_u16[idx[k]];
+            if (h != 0U) {
+                const int64_t l = ln[k];
+                if (l < stride_lanes) {
+                    const int64_t tile = l >> 10;
+                    const int64_t in_t = l & 1023;
+                    row[tile * 2048 + in_t] = h;
+                }
+            }
+        }
+    }
+}
 
 extern "C" void chip_arena_scatter_f32(
     int64_t n,
