@@ -191,7 +191,10 @@ def cpu_headline(r):
     """The README headline: a QuietBox 2 against a 2x EPYC 9654 server running OpenFOAM v2412 fp64 on all 192 cores.
     One basis both sides: process wall from the prepared case (CPU: decomposed; QuietBox 2: lowered image) through 800
     iterations from the same potentialFoam field to the final fields on disk (CPU binary per rank, QuietBox 2 ASCII).
-    QuietBox 2: one case on board A, the whole box charged to it; if both boards ran at once, that row is added."""
+    QuietBox 2: one case on board A, the whole box charged to it; if both boards ran at once, that row is added.
+    Until it is measured, a projected row assumes board B runs a second case in the same wall as board A: on the Galaxy,
+    16 such pairs at once each spend 318 to 321 s on the device against 317.8 s for one pair alone on the QuietBox 2
+    (k2main_timing_lowering.status). Host work for two cases at once (image load, ASCII write) is not measured."""
     r = Path(r)
     q = r / "tenstorrent/quietbox2-p300x4/matched"
     cpu_log = (r / "openfoam/motorbike-small-epyc9654x2/cells.out").read_text()
@@ -206,12 +209,19 @@ def cpu_headline(r):
         walls = [max(float(w) for w in re.findall(r"group \S+ rc=0 wall=([\d.]+)s", open(f).read())) for f in reps]
         out.append(dict(name=f"QuietBox 2 (2x p300c), {cases} case{'s' * (cases > 1)} at once", capex=QB2_CAPEX, kw=QB2_KW,
                         cases=cases, s_batch=mean(walls), runs=walls, prep_s=lower, prep="k=2 lowering on the host, cached"))
+    if len(out) == 2:   # both boards not measured yet: project board B from board A
+        a = out[1]
+        out.append(dict(a, name="QuietBox 2 (2x p300c), 2 cases at once, PROJECTED from one board", cases=2, projected=True))
     for s in out:
         s["usd_h"] = tco_h(s["capex"], s["kw"])
+        s["cases_h"] = 3600 * s["cases"] / s["s_batch"]
+        s["cases_h_vs_cpu"] = s["cases_h"] / (3600 / c_wall)
         s["usd_case"] = s["s_batch"] / 3600 * s["usd_h"] / s["cases"]
         s["speed_vs_cpu"] = c_wall / s["s_batch"]
         s["cost_vs_cpu"] = out[0]["usd_case"] / s["usd_case"]
     for s in out:   # a first run on a new mesh also pays the one-time preparation (lowering / decomposePar)
+        if s.get("projected"):
+            continue    # two lowerings at once on the host are not measured
         s["first_s"] = s["prep_s"] + s["s_batch"]
         s["usd_first"] = s["first_s"] / 3600 * s["usd_h"] / s["cases"]
         s["speed_first_vs_cpu"] = out[0]["first_s"] / s["first_s"]
@@ -349,12 +359,14 @@ def main():
               f"{s['s_batch']:.1f} | {s['cases_h']:.1f} | {s['usd_case']:.4f} | {per} | {tput} |")
     cpu = cpu_headline(a.results)
     print("\nHeadline: QuietBox 2 against a 192-core CPU server, prepared case to final fields on disk\n")
-    print("| system | capex $ | wall kW | $/h | cases at once | process wall s | $/case | speed vs CPU | cost advantage | one-time prep s | first run s | first-run speed | first-run cost advantage |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    print("| system | capex $ | wall kW | $/h | cases at once | process wall s | cases/h | $/case | cases/h vs CPU | cost advantage | one-time prep s | first run s | first-run speed | first-run cost advantage |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for s in cpu:
+        first = (f"{s['first_s']:.1f} | {s['speed_first_vs_cpu']:.2f}x | {s['cost_first_vs_cpu']:.2f}x" if "first_s" in s
+                 else "not projected | | ")
         print(f"| {s['name']} | {s['capex']:,.0f} | {s['kw']:.2f} | {s['usd_h']:.3f} | {s['cases']} | {s['s_batch']:.1f} | "
-              f"{s['usd_case']:.4f} | {s['speed_vs_cpu']:.2f}x | {s['cost_vs_cpu']:.2f}x | {s['prep_s']:.0f} ({s['prep']}) | "
-              f"{s['first_s']:.1f} | {s['speed_first_vs_cpu']:.2f}x | {s['cost_first_vs_cpu']:.2f}x |")
+              f"{s['cases_h']:.2f} | {s['usd_case']:.4f} | {s['cases_h_vs_cpu']:.2f}x | {s['cost_vs_cpu']:.2f}x | "
+              f"{s['prep_s']:.0f} ({s['prep']}) | {first} |")
     if a.json:
         Path(a.json).write_text(json.dumps(rows + small + [s for _, *pair in big for s in pair] + head + cpu, indent=1) + "\n")
 

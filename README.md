@@ -26,14 +26,16 @@ Euler-Euler multiphase solvers.
 
 TT-Fluid runs your OpenFOAM case on Tenstorrent hardware, with the whole solve on the chips.
 
-| Against a 192-core CPU server, OpenFOAM `HPC_motorbike Small` (8.7 M cells) | Speed | Cost per case |
+| OpenFOAM `HPC_motorbike Small` (8.7 M cells), against a $26k 192-core CPU server | Speed | Cost per case |
 |---|---|---|
-| QuietBox 2, prepared case | 1.9x faster | 3.5x lower |
-| QuietBox 2, new case including its preparation | about the same | 1.7x lower |
+| $10k QuietBox 2, prepared case, both boards busy | almost 4x the cases per hour | 7x lower |
+| $10k QuietBox 2, new case including its one-time preparation | about the same | 1.7x lower |
 | Galaxy, 16 prepared cases at once | 1.6x faster each | 3.2x lower |
 
-Same case and start, drag graded against OpenFOAM in fp64, timed the same way on both sides up to the final fields on
-disk. Method and all results: [docs/performance.md](docs/performance.md).
+Same case, drag matching OpenFOAM in fp64, timed the same way on both sides up to the final fields on disk. The
+QuietBox 2 was measured on one board, with the second assumed to match, as 16 chip pairs running side by side on a
+Galaxy do. Preparation takes about 8 minutes per new case today; we are making it faster and reusable. Method and all results:
+[docs/performance.md](docs/performance.md).
 
 ## Quickstart
 
@@ -140,6 +142,7 @@ device emulator on one and two chips. CI runs on Python 3.10 and 3.12 with `ruff
 
 - Raise Galaxy throughput past the fastest 8x H100 setup we measured, and take the final field write off the critical
   path.
+- Make the one-time preparation of a new case faster and reusable across runs.
 - Close the first-iteration `kOmegaSST` gap on `pitzDaily`.
 - Broaden device coverage for remaining OpenFOAM boundary conditions.
 
