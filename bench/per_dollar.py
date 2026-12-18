@@ -183,6 +183,37 @@ def headline(r):
     return out
 
 
+QB2_CAPEX, QB2_KW = 9_999, 1.30            # Tenstorrent store, host included, 2026-10-16; full system rating charged
+EPYC_CAPEX, EPYC_KW = 25_799.99, 0.87      # Dell PowerEdge R7625 2x EPYC 9654; 2x 360 W TDP + 0.15 kW platform (rated)
+
+
+def cpu_headline(r):
+    """The README headline: a QuietBox 2 against a 2x EPYC 9654 server running OpenFOAM v2412 fp64 on all 192 cores.
+    One basis both sides: process wall from the prepared case (CPU: decomposed; QuietBox 2: lowered image) through 800
+    iterations from the same potentialFoam field to the final fields on disk (CPU binary per rank, QuietBox 2 ASCII).
+    QuietBox 2: one case on board A, the whole box charged to it; if both boards ran at once, that row is added."""
+    r = Path(r)
+    q = r / "tenstorrent/quietbox2-p300x4/matched"
+    cpu_log = (r / "openfoam/motorbike-small-epyc9654x2/cells.out").read_text()
+    c_wall = mean(re.findall(r"^CELL \S+ case=mbs_gamg cases=1 ranks=192 .* rc=0 .*process_makespan_s=([\d.]+)", cpu_log, re.M))
+    lower = float(re.search(r"cold_lowering_wall_s=([\d.]+)", (q / "lower_k2.wall").read_text()).group(1))
+    out = [dict(name="2x EPYC 9654 server (192 cores), OpenFOAM v2412 fp64", capex=EPYC_CAPEX, kw=EPYC_KW, cases=1,
+                s_batch=c_wall, prep_s=80.0, prep="decomposePar np=192, scotch (epyc_baseline.log)")]
+    for tag, cases in (("qb2A_write", 1), ("qb2AB_write", 2)):
+        reps = sorted(glob.glob(str(q / tag / "r*/summary.txt")))
+        if not reps:
+            continue
+        walls = [max(float(w) for w in re.findall(r"group \S+ rc=0 wall=([\d.]+)s", open(f).read())) for f in reps]
+        out.append(dict(name=f"QuietBox 2 (2x p300c), {cases} case{'s' * (cases > 1)} at once", capex=QB2_CAPEX, kw=QB2_KW,
+                        cases=cases, s_batch=mean(walls), runs=walls, prep_s=lower, prep="k=2 lowering on the host, cached"))
+    for s in out:
+        s["usd_h"] = tco_h(s["capex"], s["kw"])
+        s["usd_case"] = s["s_batch"] / 3600 * s["usd_h"] / s["cases"]
+        s["speed_vs_cpu"] = c_wall / s["s_batch"]
+        s["cost_vs_cpu"] = out[0]["usd_case"] / s["usd_case"]
+    return out
+
+
 def pitzdaily(r):
     """The simpleFoam/pitzDaily tutorial (k-epsilon, 12,225 cells, run to its own residualControl stop): a CPU server
     with one serial OpenFOAM case per hardware thread against a Galaxy with 20 cases on every chip."""
@@ -311,8 +342,15 @@ def main():
         per, tput = (f"{s['galaxy_per_usd']:.2f}x", f"{s['galaxy_throughput']:.2f}x") if "galaxy_per_usd" in s else ("", "")
         print(f"| {s['basis']} | {s['name']} | {s['capex']:,.0f} | {s['kw']:.2f} | {s['usd_h']:.3f} | {s['cases']} | "
               f"{s['s_batch']:.1f} | {s['cases_h']:.1f} | {s['usd_case']:.4f} | {per} | {tput} |")
+    cpu = cpu_headline(a.results)
+    print("\nHeadline: QuietBox 2 against a 192-core CPU server, prepared case to final fields on disk\n")
+    print("| system | capex $ | wall kW | $/h | cases at once | process wall s | $/case | speed vs CPU | cost advantage | one-time prep s |")
+    print("|---|---|---|---|---|---|---|---|---|---|")
+    for s in cpu:
+        print(f"| {s['name']} | {s['capex']:,.0f} | {s['kw']:.2f} | {s['usd_h']:.3f} | {s['cases']} | {s['s_batch']:.1f} | "
+              f"{s['usd_case']:.4f} | {s['speed_vs_cpu']:.2f}x | {s['cost_vs_cpu']:.2f}x | {s['prep_s']:.0f} ({s['prep']}) |")
     if a.json:
-        Path(a.json).write_text(json.dumps(rows + small + [s for _, *pair in big for s in pair] + head, indent=1) + "\n")
+        Path(a.json).write_text(json.dumps(rows + small + [s for _, *pair in big for s in pair] + head + cpu, indent=1) + "\n")
 
 
 if __name__ == "__main__":
