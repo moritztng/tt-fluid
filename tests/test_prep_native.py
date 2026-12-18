@@ -282,3 +282,44 @@ def test_native_amg_matched_build_bit_exact():
                 assert len(lay1) == len(lay2)
                 for (q1, fl1, rw1), (q2, fl2, rw2) in zip(lay1, lay2):
                     assert q1 == q2 and np.array_equal(fl1, fl2) and np.array_equal(rw1, rw2)
+
+
+def test_sparse_stored_seek_data_and_of_state_save(tmp_path):
+    """Verify _stored (SEEK_DATA/SEEK_HOLE without FIEMAP_FLAG_SYNC) sees freshly written sparse pages
+    and of_state.save writes standard .npz readable by both np.load and load_state."""
+    import numpy as np
+    from ttfluid.lower import of_state
+    from ttfluid.lower.image import _ChipFiles, _save_sparse, _used_pages, load_state
+
+    # 1. Fresh sparse .npy: SEEK_DATA must see dirty page-cache extents immediately
+    arr = np.zeros((64, 1024), dtype=np.float32)
+    arr[0, 3] = 1.5
+    arr[7, 512] = -2.25
+    arr[31:35, :] = 4.0
+    arr[63, -1] = 9.0
+    chip_dir = tmp_path / "chip0"
+    chip_dir.mkdir()
+    _save_sparse(chip_dir / "consts.npy", arr, _used_pages(arr))
+    cf = _ChipFiles(chip_dir)
+    pages = cf.pages("consts")
+    assert pages[0] and pages[7] and pages[31:35].all() and pages[63]
+    out = np.zeros_like(arr)
+    cf.read_into("consts", out)
+    assert np.array_equal(out, arr)
+
+    # 2. of_state.save uses parallel save_state and matches np.load / load_state bit-for-bit
+    st = {
+        "p": np.linspace(-1.0, 1.0, 2048, dtype=np.float32),
+        "U": np.arange(2048 * 3, dtype=np.float32).reshape(2048, 3),
+    }
+    layout = {"p": ([], [["cells", 0, 2]]), "U": ([3], [["cells", 2, 2]] * 3)}
+    n_of = {"cells": 2048}
+    of_state.G["ell_order"] = np.array([0, 1, 2], dtype=np.int32)
+    npz_path = tmp_path / "state.npz"
+    of_state.save(str(npz_path), st, layout, n_of)
+    z = np.load(npz_path)
+    mm = load_state(str(npz_path))
+    for k in ("p", "U", "ell_order"):
+        expected = st[k] if k in st else of_state.G["ell_order"]
+        assert np.array_equal(z[k], expected)
+        assert np.array_equal(mm[k], expected)

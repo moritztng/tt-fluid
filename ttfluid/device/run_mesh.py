@@ -1030,6 +1030,17 @@ else:
                 CACHE.evict()
             L0 = max(len(t) for t in tab)
             shared = Image.shared_of(m, E, gtab, info, K, P, LOWER, L0)
+            # If Encoded.__init__ already built and cached every chip's arena in _enc_arena_once,
+            # m.pre / m.pre_h / m.prog_pre (~30 GB on Small k2) are never read again; release them
+            # before writing chip images so MemAvailable (and Linux dirty-page headroom) stays high.
+            _once = getattr(m, "_enc_arena_once", None)
+            if _once is not None and len(_once[1]) >= K:
+                if hasattr(m, "pre") and isinstance(m.pre, dict):
+                    m.pre.clear()
+                if hasattr(m, "pre_h") and isinstance(m.pre_h, dict):
+                    m.pre_h.clear()
+                if hasattr(m, "prog_pre") and isinstance(m.prog_pre, dict):
+                    m.prog_pre.clear()
             own = {name: np.asarray(m.lay.owner[name]) for name in shared["spaces"]}
 
             def members(name, k):
@@ -1047,30 +1058,54 @@ else:
                         written.append(Path(a.images) / "shared.npz")
 
                     def _do_chip(k):
+                        _tc0 = time.perf_counter()
                         rows = slice(k * P, (k + 1) * P)
                         arrs = E.chip_arena(rows, evict=CACHE.evict if CACHE is not None else None)
+                        _tc1 = time.perf_counter()
                         ch = Image.chip_of(E, tab, rows, L0, shared, lambda name: members(name, k), arrays=arrs)
                         del arrs
+                        _tc2 = time.perf_counter()
                         if a.workers_break and k > 0:
                             # Broken arm: zero cross-chip halo section on chip > 0 to prove parity gate catches dropped halos
                             ch["tab"] = ch["tab"].copy()
                             for r_i, ho in enumerate(ch["tab_halo"]):
                                 ch["tab"][r_i, int(ho):] = 0
                         used_k = Image.used_chip(ch)
+                        _tc3 = time.perf_counter()
                         chip_bytes = Image.disk_bytes(used_k)
                         if a.preflight:
                             del ch, used_k
                             return k, None, chip_bytes
                         with io_lock:
                             check_free(a.images, chip_bytes, a.min_free_gb)
+                        _tw, _td = [0.0], [0.0]
+                        def _run_write():
+                            _s = time.perf_counter()
+                            Image.write_chip_arrays(a.images, k, ch, used_k)
+                            _tw[0] = time.perf_counter() - _s
+                        def _run_digest():
+                            _s = time.perf_counter()
+                            r = Image.digest_chip(shared, ch)
+                            _td[0] = time.perf_counter() - _s
+                            return r
                         with ThreadPoolExecutor(2) as io_ex:
-                            fw = io_ex.submit(Image.write_chip_arrays, a.images, k, ch, used_k)
-                            fd = io_ex.submit(Image.digest_chip, shared, ch)
+                            fw = io_ex.submit(_run_write)
+                            fd = io_ex.submit(_run_digest)
                             fw.result()
                             dig_k = fd.result()
+                        _tc4 = time.perf_counter()
                         with io_lock:
                             written.append(Path(a.images) / f"chip{k}")
                         del ch, used_k
+                        _tc5 = time.perf_counter()
+                        if a.stages:
+                            with io_lock:
+                                print(
+                                    f"[chip{k}] arena={_tc1-_tc0:.2f}s chip_of={_tc2-_tc1:.2f}s "
+                                    f"used={_tc3-_tc2:.2f}s write={_tw[0]:.2f}s digest={_td[0]:.2f}s "
+                                    f"io_wall={_tc4-_tc3:.2f}s free={_tc5-_tc4:.2f}s total={_tc5-_tc0:.2f}s",
+                                    file=sys.stderr, flush=True,
+                                )
                         return k, dig_k, chip_bytes
 
                     with ST("chips_parallel"):
