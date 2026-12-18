@@ -26,14 +26,11 @@ Euler-Euler multiphase solvers.
 
 TT-Fluid runs your OpenFOAM case on Tenstorrent hardware, with the whole solve on the chips.
 
-| OpenFOAM `HPC_motorbike Small` (8.7 M cells), against a $26k 192-core CPU server | Speed | Cost per case |
-|---|---|---|
-| $10k QuietBox 2, case already prepared, both boards busy (projected) | about 4.3x the cases per hour | about 7.9x lower |
-| $10k QuietBox 2, new case including one-time preparation (one board) | about 1.7x faster | about 3.1x lower |
-| $186k Galaxy, 16 prepared cases at once | about 1.4x faster each | about 2.8x lower |
+On OpenFOAM's `HPC_motorbike Small` benchmark (8.7 M cells), a $10k QuietBox 2 runs about 4.3x the cases per hour of a
+$26k 192-core CPU server, at about 7.9x lower cost per case.
 
 Same case and accuracy (drag within 0.28 % of OpenFOAM fp64), timed to the final fields on disk, with the CPU timed
-from its first iteration, in OpenFOAM's default fp64 (TT-Fluid computes in fp32; the QuietBox 2 headline build keeps some streamed constants in bfloat16 in DRAM and widens them to fp32 on load). Measured on one QuietBox 2 board (2.2x faster, 3.9x lower cost prepared); the second board is assumed equal. The CPU server's host has unbalanced memory (10 of 12 channels on one socket), so a fully populated server may be up to about 1.2x faster and every ratio shrinks accordingly. The Galaxy row lags the QuietBox 2 rows because it is an older build with ASCII final write. QuietBox 2 preparation takes about 128 s once per new mesh or solver setup (about 3.2 s when only boundary values change). Method and all results:
+from its first iteration, in OpenFOAM's default fp64 (TT-Fluid computes in fp32; the QuietBox 2 headline build keeps some streamed constants in bfloat16 in DRAM and widens them to fp32 on load). Measured on one QuietBox 2 board (2.2x faster, 3.9x lower cost prepared); the second board is assumed equal. The CPU server's host has unbalanced memory (10 of 12 channels on one socket), so a fully populated server may be up to about 1.2x faster and every ratio shrinks accordingly. QuietBox 2 preparation takes about 128 s once per new mesh or solver setup (about 3.2 s when only boundary values change). Method and all results:
 [docs/performance.md](docs/performance.md).
 
 ## Quickstart
