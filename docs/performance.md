@@ -20,14 +20,18 @@ field and are timed the same way: process wall from a prepared case to the final
 | capex | $9,999 (host included) | $185,947 ($160,000 plus a $25,947 host) | $25,800 |
 | wall kW charged | 1.30 (system rating) | 10.00 (rating; supplies read 8.0 kW) | 0.87 (2x 360 W TDP plus 0.15 kW platform; rated, not measured) |
 | $/case | 0.0656 | 0.0722 | 0.2311 |
-| against the CPU server | 1.94x faster, 3.52x lower cost per case | 25x the cases per hour (125.1 against 4.98), 3.20x lower cost per case | |
+| against the CPU server | 1.94x faster, 3.52x lower cost per case | 1.57x faster per case with 16 at once (125.1 cases per hour against 4.98), 3.20x lower cost per case | |
 
 Notes on this table:
 
 - **Clock and accuracy.** All three QuietBox 2 runs ran at 1350 MHz AICLK and spent 317.8 s on the device; the rest of
   the wall (34 to 71 s) is host work: loading the image and formatting the ASCII fields, which varied with other load
-  on the host. All three end on the same forces and residuals. Mean drag over iterations 201 to 799 is 5.6 counts
-  below OpenFOAM's fp64 result, inside the 17.8-count band (`results/tenstorrent/quietbox2-p300x4/matched/qb2A_write/cdgrade.txt`).
+  on the host. All three end on the same drag, lift and residuals, bit-identical to the Galaxy's run from the same start
+  (last row of `results/tenstorrent/galaxy-blackhole/k2main_0-1.hist.json`). Mean drag over iterations 201 to 799 is
+  5.6 counts (0.13 %) below OpenFOAM's fp64 mean, inside the 17.8-count band; the linear solvers differ (multigrid on
+  the device, OpenFOAM's GAMG on the CPU) (`results/tenstorrent/quietbox2-p300x4/matched/qb2A_write/cdgrade.txt`).
+- **Solver loop alone.** The CPU's 800 iterations take 626.3 s of its 722.5 s (its binary write included); the
+  QuietBox 2's take 317.8 s on the device (write not included). That is 1.97x, close to the process-wall ratio.
 - **A first run on a new mesh.** Lowering is the QuietBox 2's equivalent of `decomposePar`, and it is slower: 467 s
   on the QuietBox 2 host (Ryzen 7 9700X, 43.8 GB peak, measured while other jobs loaded the host) against 80 s. It is
   needed again after any change to the mesh, dictionaries or boundary conditions, where the CPU re-decomposes only for
@@ -37,9 +41,9 @@ Notes on this table:
 - **Packing.** The QuietBox 2 run uses one of its two boards and is charged the whole box. The second board (chips 2
   and 3) was out of service for a clock fault on one chip, so two cases at once were not measured; with two cases the
   cost per case would fall further. The CPU runs one case on all 192 cores, 45,000 cells per core; packing several
-  smaller rank counts was not measured for this case.
-- **CPU clock and power.** The CPU's clock was not sampled during the solve, and its 0.87 kW is a rating, not a
-  measurement.
+  smaller rank counts (2x96, 4x48) and `renumberMesh` were not measured for this case.
+- **CPU clock and power.** The CPU's clock was read 5 s into the run, not during the solve, and its 0.87 kW is a rating,
+  not a measurement (a higher measured draw would raise the CPU's cost per case).
 - Computed by `python3 bench/per_dollar.py` (table "Headline: QuietBox 2 against a 192-core CPU server") from
   `results/openfoam/motorbike-small-epyc9654x2/` and `results/tenstorrent/quietbox2-p300x4/matched/`.
 
