@@ -269,6 +269,14 @@ order, a gather tile cache and fused SpMV row products). Each change was accepte
 iterations stayed bitwise equal, so the cost runs follow the board A history above; `vq3.status` records the bitwise
 comparison of both boards' final states against two earlier builds.
 
+### GPU codes against OpenFOAM fp64
+
+The GPU rows in the cost tables are graded the same way (`bench/cdgrade.py`, window 201-800). `brae` on one H100 with the
+shipped dictionary: Cd -1.3, Cl -2.4 counts, pass (`results/nvidia/h100-1gpu/`). The tuned dictionary on 3 cases per H100:
+Cd +3.2, Cl +12.7 counts, pass (`results/nvidia/h100-brae/`). One RTX PRO 6000 with the tuned dictionary: Cd -14.6, Cl -13.4
+counts, pass (`results/nvidia/rtx-pro-6000-tuned/`). SPUMA MPI on 8 PRO 6000: Cd -1.0, Cl -9.4 counts, pass. Single runs
+are graded against the 17.8 count one-run band.
+
 ### A known behaviour of the case
 
 HPC_motorbike Small has gone NaN on the device in two cases: after about 2,200 iterations on a 1x2 block, and in
