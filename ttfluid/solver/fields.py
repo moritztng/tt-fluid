@@ -886,7 +886,7 @@ class VolField:
     def boundary_items(self):
         return self.bc.items()
 
-    def write(self, case, time, name=None):
+    def write(self, case, time, name=None, binary=False):
         from . import foamio
         boundary = {}
         for p in self.mesh.patches:
@@ -910,4 +910,4 @@ class VolField:
                 off += k
         n = name or self.name
         foamio.write_field(f"{case}/{time}/{n}", n, self.cls, self.dims or [0] * 7, self.internal, boundary,
-                           location=str(time))
+                           location=str(time), binary=binary)

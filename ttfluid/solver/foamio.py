@@ -645,6 +645,16 @@ def read_field(path):
             "width": width}
 
 
+def _fmt_binary(v, width):
+    """'nonuniform List<T> N (raw bytes)' as OpenFOAM writes it with writeFormat binary (scalar=64, little-endian), or
+    the ASCII 'uniform' entry: OpenFOAM writes uniform values as text in binary files too."""
+    a = np.asarray(v, dtype=np.float64)
+    if a.ndim == 0 or (width > 1 and a.ndim == 1):
+        return _fmt_value(a, width).encode()
+    tname = {1: "scalar", 3: "vector"}[width]
+    return b"nonuniform List<%s> \n%d\n(" % (tname.encode(), len(a)) + np.ascontiguousarray(a, "<f8").tobytes() + b")"
+
+
 def _fmt_value(v, width):
     v = np.asarray(v, dtype=np.float64)
     if v.ndim == 0 or (width > 1 and v.ndim == 1):
@@ -658,8 +668,11 @@ def _fmt_value(v, width):
     return "\n".join([f"nonuniform List<{tname}> ", str(len(v)), "("] + ([body] if body is not None else []) + [")"])
 
 
-def write_field(path, name, cls, dims, internal, boundary, location="0"):
-    """Write an ASCII vol*Field that OpenFOAM tools (foamToVTK, postProcess, paraFoam) read."""
+def write_field(path, name, cls, dims, internal, boundary, location="0", binary=False):
+    """Write a vol*Field that OpenFOAM tools (foamToVTK, postProcess, paraFoam) read: ASCII, or with binary=True as
+    writeFormat binary writes it (label 32, scalar 64 little-endian lists; the bits of the doubles, no formatting)."""
+    if binary:
+        return _write_field_binary(path, name, cls, dims, internal, boundary, location)
     width = _FIELD_WIDTH[cls]
     out = [
         "FoamFile\n{\n    version     2.0;\n    format      ascii;\n"
@@ -683,3 +696,29 @@ def write_field(path, name, cls, dims, internal, boundary, location="0"):
     out.append("}\n")
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text("\n".join(out))
+
+
+def _write_field_binary(path, name, cls, dims, internal, boundary, location):
+    width = _FIELD_WIDTH[cls]
+    out = [
+        ("FoamFile\n{\n    version     2.0;\n    format      binary;\n    arch        \"LSB;label=32;scalar=64\";\n"
+         f"    class       {cls};\n    location    \"{location}\";\n    object      {name};\n}}\n").encode(),
+        ("dimensions      [" + " ".join(f"{d:g}" for d in dims) + "];\n").encode(),
+        b"internalField   " + _fmt_binary(internal, width) + b";\n",
+        b"boundaryField\n{",
+    ]
+    for pname, e in boundary.items():
+        out.append(f"    {pname}\n    {{".encode())
+        for k, v in e.items():
+            if isinstance(v, str):
+                out.append(f"        {k} {v};".encode())
+            elif isinstance(v, (list, tuple)):
+                out.append(f"        {k} {' '.join(map(str, v))};".encode())
+            elif isinstance(v, dict):
+                continue
+            else:
+                out.append(f"        {k} ".encode() + _fmt_binary(v, width) + b";")
+        out.append(b"    }")
+    out.append(b"}\n")
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_bytes(b"\n".join(out))

@@ -643,8 +643,18 @@ class SimpleFoam:
         return history, wall
 
     def write(self, case):
-        for f in self.fields():
-            f.write(case, self.time, f.name)
+        """The fields at self.time in the case's controlDict writeFormat (binary or ascii, OpenFOAM's default);
+        binary fields are written on threads (raw bytes, no formatting)."""
+        fmt = self.case.control.get("writeFormat", "ascii")
+        binary = str(fmt[0] if isinstance(fmt, (list, tuple)) else fmt) == "binary"
+        if not binary:
+            for f in self.fields():
+                f.write(case, self.time, f.name)
+            return
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(len(self.fields())) as ex:
+            for r in [ex.submit(f.write, case, self.time, f.name, True) for f in self.fields()]:
+                r.result()
 
 
 
