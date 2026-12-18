@@ -1,0 +1,321 @@
+{
+  "ok": false,
+  "schema_version": "1.0",
+  "command": "validate",
+  "exit_code": 3,
+  "data": {
+    "case": "/home/ttuser/flx/flx3-cover/stock/arm_DTCHullMoving",
+    "application": "interFoam",
+    "turbulence_model": "kOmegaSST",
+    "mesh": {
+      "exists": true,
+      "cells": 134064,
+      "faces": 413238,
+      "internal_faces": 391146,
+      "points": 145340,
+      "patches": [
+        {
+          "name": "atmosphere",
+          "type": "patch",
+          "size": 798,
+          "start": 391146
+        },
+        {
+          "name": "inlet",
+          "type": "patch",
+          "size": 3192,
+          "start": 391944
+        },
+        {
+          "name": "outlet",
+          "type": "patch",
+          "size": 3192,
+          "start": 395136
+        },
+        {
+          "name": "bottom",
+          "type": "symmetryPlane",
+          "size": 798,
+          "start": 398328
+        },
+        {
+          "name": "side",
+          "type": "symmetryPlane",
+          "size": 7056,
+          "start": 399126
+        },
+        {
+          "name": "midPlane",
+          "type": "symmetryPlane",
+          "size": 7056,
+          "start": 406182
+        }
+      ],
+      "patch_count": 6
+    },
+    "time_control": {
+      "startFrom": "startTime",
+      "startTime": "0",
+      "endTime": "35",
+      "deltaT": "0.0001",
+      "writeControl": "adjustable",
+      "writeInterval": "1"
+    },
+    "schemes": {
+      "ddtSchemes": {
+        "default": "Euler"
+      },
+      "gradSchemes": {
+        "default": "Gauss linear",
+        "limitedGrad": "cellLimited Gauss linear 1"
+      },
+      "divSchemes": {
+        "div(rhoPhi,U)": "Gauss linearUpwind grad(U)",
+        "div(phi,alpha)": "Gauss vanLeer",
+        "div(phirb,alpha)": "Gauss linear",
+        "div(phi,k)": "Gauss linearUpwind limitedGrad",
+        "div(phi,omega)": "Gauss linearUpwind limitedGrad",
+        "div(((rho*nuEff)*dev2(T(grad(U)))))": "Gauss linear"
+      },
+      "laplacianSchemes": {
+        "default": "Gauss linear corrected"
+      },
+      "snGradSchemes": {
+        "default": "corrected"
+      },
+      "interpolationSchemes": {
+        "default": "linear"
+      }
+    },
+    "fv_solution_keys": [
+      "PIMPLE",
+      "cache",
+      "relaxationFactors",
+      "solvers"
+    ],
+    "fields_0": [
+      "U",
+      "alpha.water",
+      "k",
+      "nut",
+      "omega",
+      "p_rgh",
+      "pointDisplacement"
+    ],
+    "bcs": {
+      "U": {
+        "cyclic": "cyclic",
+        "cyclicAMI": "cyclicAMI",
+        "cyclicACMI": "cyclicACMI",
+        "cyclicSlip": "cyclicSlip",
+        "empty": "empty",
+        "nonuniformTransformCyclic": "nonuniformTransformCyclic",
+        "processor": "processor",
+        "processorCyclic": "processorCyclic",
+        "symmetryPlane": "symmetryPlane",
+        "symmetry": "symmetry",
+        "wedge": "wedge",
+        "overset": "overset",
+        "inlet": "fixedValue",
+        "outlet": "outletPhaseMeanVelocity",
+        "atmosphere": "pressureInletOutletVelocity",
+        "hull": "movingWallVelocity"
+      },
+      "alpha.water": {
+        "cyclic": "cyclic",
+        "cyclicAMI": "cyclicAMI",
+        "cyclicACMI": "cyclicACMI",
+        "cyclicSlip": "cyclicSlip",
+        "empty": "empty",
+        "nonuniformTransformCyclic": "nonuniformTransformCyclic",
+        "processor": "processor",
+        "processorCyclic": "processorCyclic",
+        "symmetryPlane": "symmetryPlane",
+        "symmetry": "symmetry",
+        "wedge": "wedge",
+        "overset": "overset",
+        "inlet": "fixedValue",
+        "outlet": "variableHeightFlowRate",
+        "atmosphere": "inletOutlet",
+        "hull": "zeroGradient"
+      },
+      "k": {
+        "cyclic": "cyclic",
+        "cyclicAMI": "cyclicAMI",
+        "cyclicACMI": "cyclicACMI",
+        "cyclicSlip": "cyclicSlip",
+        "empty": "empty",
+        "nonuniformTransformCyclic": "nonuniformTransformCyclic",
+        "processor": "processor",
+        "processorCyclic": "processorCyclic",
+        "symmetryPlane": "symmetryPlane",
+        "symmetry": "symmetry",
+        "wedge": "wedge",
+        "overset": "overset",
+        "inlet": "fixedValue",
+        "outlet": "inletOutlet",
+        "atmosphere": "inletOutlet",
+        "hull": "kqRWallFunction"
+      },
+      "nut": {
+        "cyclic": "cyclic",
+        "cyclicAMI": "cyclicAMI",
+        "cyclicACMI": "cyclicACMI",
+        "cyclicSlip": "cyclicSlip",
+        "empty": "empty",
+        "nonuniformTransformCyclic": "nonuniformTransformCyclic",
+        "processor": "processor",
+        "processorCyclic": "processorCyclic",
+        "symmetryPlane": "symmetryPlane",
+        "symmetry": "symmetry",
+        "wedge": "wedge",
+        "overset": "overset",
+        "inlet": "fixedValue",
+        "outlet": "zeroGradient",
+        "atmosphere": "zeroGradient",
+        "hull": "nutkRoughWallFunction"
+      },
+      "omega": {
+        "cyclic": "cyclic",
+        "cyclicAMI": "cyclicAMI",
+        "cyclicACMI": "cyclicACMI",
+        "cyclicSlip": "cyclicSlip",
+        "empty": "empty",
+        "nonuniformTransformCyclic": "nonuniformTransformCyclic",
+        "processor": "processor",
+        "processorCyclic": "processorCyclic",
+        "symmetryPlane": "symmetryPlane",
+        "symmetry": "symmetry",
+        "wedge": "wedge",
+        "overset": "overset",
+        "inlet": "fixedValue",
+        "outlet": "inletOutlet",
+        "atmosphere": "inletOutlet",
+        "hull": "omegaWallFunction"
+      },
+      "p_rgh": {
+        "cyclic": "cyclic",
+        "cyclicAMI": "cyclicAMI",
+        "cyclicACMI": "cyclicACMI",
+        "cyclicSlip": "cyclicSlip",
+        "empty": "empty",
+        "nonuniformTransformCyclic": "nonuniformTransformCyclic",
+        "processor": "processor",
+        "processorCyclic": "processorCyclic",
+        "symmetryPlane": "symmetryPlane",
+        "symmetry": "symmetry",
+        "wedge": "wedge",
+        "overset": "overset",
+        "inlet": "fixedFluxPressure",
+        "outlet": "zeroGradient",
+        "atmosphere": "totalPressure",
+        "hull": "fixedFluxPressure"
+      },
+      "pointDisplacement": {
+        "cyclic": "cyclic",
+        "cyclicAMI": "cyclicAMI",
+        "cyclicACMI": "cyclicACMI",
+        "cyclicSlip": "cyclicSlip",
+        "empty": "empty",
+        "nonuniformTransformCyclic": "nonuniformTransformCyclic",
+        "processor": "processor",
+        "processorCyclic": "processorCyclic",
+        "symmetryPlane": "symmetryPlane",
+        "symmetry": "symmetry",
+        "wedge": "wedge",
+        "overset": "overset",
+        "inlet": "fixedValue",
+        "outlet": "fixedValue",
+        "atmosphere": "fixedValue",
+        "hull": "calculated"
+      }
+    },
+    "function_objects": {
+      "active": [
+        "forces"
+      ],
+      "skipped": [],
+      "forces_monitor": {
+        "name": "forces",
+        "type": "forces",
+        "attach_flag": true
+      }
+    },
+    "unread_keys": [
+      {
+        "code": "W_IGNORED_SOLVER_OPTION",
+        "file": "system/fvSolution",
+        "key": "solvers.(U|k|omega).*.nSweeps",
+        "value": "1",
+        "why": "tt-fluid uses its own device Krylov/AMG linear solver and ignores OpenFOAM option 'nSweeps'.",
+        "fix": "Use --profile or pass --amg-* / --usolve / --tsolve flags after -- to tune the linear solver."
+      },
+      {
+        "code": "W_UNREAD_SOLUTION_KEY",
+        "file": "system/fvSolution",
+        "key": "PIMPLE.moveMeshOuterCorrectors",
+        "value": "no",
+        "why": "tt-fluid does not consume 'PIMPLE.moveMeshOuterCorrectors' in system/fvSolution.",
+        "fix": "Remove 'moveMeshOuterCorrectors' from PIMPLE or confirm it is not required for your setup."
+      }
+    ],
+    "recommended_profile": {
+      "chips": 1,
+      "arch": "bh",
+      "mode": "dram-amg",
+      "extra_flags": [
+        "--tabstream"
+      ],
+      "rationale": "134,064 cells exceed on-chip SRAM; use 1 Blackhole chip with DRAM-AMG (--tabstream)."
+    },
+    "issues": [
+      {
+        "severity": "error",
+        "file": "constant/dynamicMeshDict",
+        "key": "dynamicFvMesh",
+        "value": "dynamicMotionSolverFvMesh",
+        "implemented": "staticFvMesh, or no such file",
+        "hint": "Change 'dynamicFvMesh' in constant/dynamicMeshDict (currently 'dynamicMotionSolverFvMesh') to: staticFvMesh, or no such file."
+      }
+    ]
+  },
+  "verdict": {
+    "status": "unsupported",
+    "summary": "Case 'arm_DTCHullMoving' (interFoam, kOmegaSST) has 1 unsupported setting(s)."
+  },
+  "next_actions": [
+    "Change 'dynamicFvMesh' in constant/dynamicMeshDict (currently 'dynamicMotionSolverFvMesh') to: staticFvMesh, or no such file."
+  ],
+  "warnings": [
+    {
+      "code": "W_IGNORED_SOLVER_OPTION",
+      "file": "system/fvSolution",
+      "key": "solvers.(U|k|omega).*.nSweeps",
+      "value": "1",
+      "why": "tt-fluid uses its own device Krylov/AMG linear solver and ignores OpenFOAM option 'nSweeps'.",
+      "fix": "Use --profile or pass --amg-* / --usolve / --tsolve flags after -- to tune the linear solver."
+    },
+    {
+      "code": "W_UNREAD_SOLUTION_KEY",
+      "file": "system/fvSolution",
+      "key": "PIMPLE.moveMeshOuterCorrectors",
+      "value": "no",
+      "why": "tt-fluid does not consume 'PIMPLE.moveMeshOuterCorrectors' in system/fvSolution.",
+      "fix": "Remove 'moveMeshOuterCorrectors' from PIMPLE or confirm it is not required for your setup."
+    }
+  ],
+  "error": {
+    "code": "UNSUPPORTED_CASE",
+    "message": "1 unsupported setting(s) found in arm_DTCHullMoving",
+    "details": [
+      {
+        "severity": "error",
+        "file": "constant/dynamicMeshDict",
+        "key": "dynamicFvMesh",
+        "value": "dynamicMotionSolverFvMesh",
+        "implemented": "staticFvMesh, or no such file",
+        "hint": "Change 'dynamicFvMesh' in constant/dynamicMeshDict (currently 'dynamicMotionSolverFvMesh') to: staticFvMesh, or no such file."
+      }
+    ]
+  }
+}

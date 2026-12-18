@@ -1,0 +1,40 @@
+=== PROVENANCE ===
+2026-12-17T22:00:17Z
+eb8585d5d698
+Linux eb8585d5d698 6.8.0-149-generic #149~22.04.1-Ubuntu SMP PREEMPT_DYNAMIC Wed Oct 28 20:58:45 UTC  x86_64 x86_64 x86_64 GNU/Linux
+index, name, memory.total [MiB], clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W], driver_version, compute_cap, compute_mode
+0, NVIDIA H100 80GB HBM3, 81559 MiB, 1980 MHz, 2619 MHz, 700.00 W, 615.71.09, 9.0, Default
+pid, process_name, used_gpu_memory [MiB]
+	[4mGPU0	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	0-23,96-119	0		N/A
+
+Legend:
+
+  X    = Self
+  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes (e.g., QPI/UPI)
+  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node
+  PHB  = Connection traversing PCIe as well as a PCIe Host Bridge (typically the CPU)
+  PXB  = Connection traversing multiple PCIe bridges (without traversing the PCIe Host Bridge)
+  PIX  = Connection traversing at most a single PCIe bridge
+  NV#  = Connection traversing a bonded set of # NVLinks
+CPU(s):                                  192
+Model name:                              INTEL(R) XEON(R) PLATINUM 8568Y+
+Thread(s) per core:                      2
+Core(s) per socket:                      48
+Socket(s):                               2
+CPU(s) scaling MHz:                      23%
+Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc art arch_perfmon pebs bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf tsc_known_freq pni pclmulqdq dtes64 monitor ds_cpl vmx smx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid dca sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault epb cat_l3 cat_l2 cdp_l3 intel_ppin cdp_l2 ssbd mba ibrs ibpb stibp ibrs_enhanced tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid cqm rdt_a avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb intel_pt avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves cqm_llc cqm_occup_llc cqm_mbm_total cqm_mbm_local split_lock_detect user_shstk avx_vnni avx512_bf16 wbnoinvd dtherm ida arat pln pts hwp hwp_act_window hwp_epp hwp_pkg_req hfi vnmi avx512vbmi umip pku ospke waitpkg avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg tme avx512_vpopcntdq la57 rdpid bus_lock_detect cldemote movdiri movdir64b enqcmd fsrm md_clear serialize tsxldtrk pconfig arch_lbr ibt amx_bf16 avx512_fp16 amx_tile amx_int8 flush_l1d arch_capabilities ibpb_exit_to_user
+192
+               total        used        free      shared  buff/cache   available
+Mem:             850         380         363          32         146         469
+b689846f9b3575045b8423b84524802f  /root/s/mbs_np1_bin/system/fvSolution
+0c51c542d9739a60f5caf28c0ea3edb8  /root/s/mbs_np1_bin/system/fvSchemes
+9b1e685aa00211d32a642ae695ea94a2  /root/s/mbs_np1_bin/system/controlDict
+d21709ca9a06dec8af69c28e1ce505d2  /root/s/mbs_np1_bin/constant/polyMesh/owner
+549e35c6987c071cb13d42cda51a6a62  /root/s/mbs_np1_bin/0/U
+62a569c338c0b3f791c005d32e2417f8  /root/s/mbs_np1_bin/0/p
+b62891faf0ca4deec170801009279b72  /root/s/mbs_np1_bin/0/k
+71c08d2aba447085eaabf2097a31d651  /root/s/mbs_np1_bin/0/omega
+c12c574ef047e9afc1e531364be15be2  /root/s/mbs_np1_bin/0/nut
+/opt/brae_ef66d0f ef66d0f5d8f62e5ef34c7841e58b988c57a9f558 cb232f0e4162
+/opt/brae cef873972b77324067e305bb3fed89b8e9cde4d7 8661fb463bee

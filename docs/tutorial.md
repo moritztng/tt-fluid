@@ -22,7 +22,7 @@ The emulator runs first (it is the slow part here: just under a second per itera
 line of the output is the result row, also appended to `ttfluid_runs.jsonl`. `rows` is the number of iterations run before residualControl stopped it.
 `vs_emu` compares the device with the emulator; it is small but not 0 (see [accuracy.md](accuracy.md)).
 
-On one p300 chip the device stopped at iteration 355 (2 chips: 400) and its fields lie within 0.4 % (U) and 0.8 % (p) of OpenFOAM v2412's converged solution ([accuracy.md](accuracy.md#2a-converged-pitzdaily-against-openfoam)).
+On one p300 chip the device stopped at iteration 394 (OpenFOAM v2412: 381). Its fields differ from OpenFOAM's at its stop by at most 0.63 % (U) and 2.4 % (p) of each field's largest value, about the spread between OpenFOAM's own stop and its 2000-iteration state ([accuracy.md](accuracy.md#2a-converged-pitzdaily-against-openfoam)).
 
 Without a card, run the same thing on the emulator alone:
 
@@ -44,6 +44,10 @@ ttfluid status out/pitzDaily                          # receipt summary, residua
 paraview out/pitzDaily/pitzDaily.foam                 # or: foamToVTK -case out/pitzDaily -latestTime
 postProcess -case out/pitzDaily -func 'components(U)' -latestTime
 ```
+
+On a headless server, render with `pvbatch` from ParaView's EGL build (for example
+`ParaView-5.13.3-egl-MPI-Linux-Python3.10-x86_64`). The osmesa builds of 5.12 and 5.13 crash on Ubuntu 24.04 because
+their bundled OSMesa clashes with the system Mesa. A minimal container also needs `apt install libegl1 libopengl0`.
 
 Running OpenFOAM's own `simpleFoam` on `cases/pitzDaily` gives the reference to compare against. Expect differences at
 the level of fp32 arithmetic and solver tolerances: OpenFOAM's own GAMG and PCG runs of this case differ from each other
@@ -78,7 +82,7 @@ single run. The copies are the same case for now, and a core has to hold about 2
 
 This is the largest case in the README's cost table. It needs a host with about 60 GB of free RAM for the one-time lowering
 and a QuietBox 2, or any machine with p300 boards, for the run. The README's table was made with the
-line below plus `--usolve jacobi3 --tsolve jacobi`, and `results/tenstorrent/quietbox2-p300x4/qb2a_runs.jsonl` holds
+line below plus `--usolve jacobi3 --tsolve jacobi --ucad 2 --uomega 1.0`, and `results/tenstorrent/quietbox2-p300x4/qb2a_runs.jsonl` holds
 the exact flags of those runs.
 Part 2 was not re-run from a clean clone: it needs the big-memory host and about an hour. If a step does not work as
 written, please open an issue.

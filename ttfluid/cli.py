@@ -89,6 +89,7 @@ DRAM_AMG = [
 # Threads for the parallel parts of the lowering (Maps.finish, encode, kfold/deadpass, per-chip images): the images are
 # byte-identical to one thread's (tests/test_parallel_lower.py), 61 -> 54 s on the 1M-cell SA-DDES case.
 LOWER_WORKERS = max(1, min(8, (os.cpu_count() or 2) // 2))
+CHECK_ROWS = 3   # `run` checks the device against the CPU emulator over this many iterations (seconds, not minutes)
 
 
 def smoother_flags(case, solver):
@@ -294,6 +295,7 @@ def _parse_runner_stdout(text):
         "aiclk_suspect": None,
         "ms_device": None,
         "written": None,
+        "vs_emu": None,
     }
     lines = text.splitlines()
     for line in lines:
@@ -336,6 +338,8 @@ def _parse_runner_stdout(text):
                         info["ms_device"] = obj["ms_device"]
                     if obj.get("written") is not None:
                         info["written"] = obj["written"]
+                    if obj.get("vs_emu") is not None:
+                        info["vs_emu"] = obj["vs_emu"]
             except json.JSONDecodeError:
                 pass
         emu_row = _parse_emu_row_line(s)
@@ -515,6 +519,10 @@ def resolve_run_plan(a, extra, case, sysfs_root="/sys/class/tenstorrent"):
         base_flags.append("--amg-global")
     if profile == "sram":
         base_flags += smoother_flags(case, solver)
+    elif solver == "interFoam":
+        # Non-monotone Krylov transport solves (mr/bicgstab) blow up k/omega in air cells beside the waterline
+        # on turbulent VOF cases such as DTCHull (docs/accuracy.md section 6); monotone Jacobi stays bounded.
+        base_flags = _merge_runner_flags(base_flags, ["--tsolve", "jacobi", "--uomega", "0.9"])
     if a.chips >= 2 and arch.startswith("bh"):
         # Blackhole neighbours (a p300 board, a Galaxy) share Ethernet links 0 and 1: halos on 0, the reductions on 1
         base_flags += ["--gw", "1", "--links", "0", "--rlink", "1"]
@@ -522,13 +530,12 @@ def resolve_run_plan(a, extra, case, sysfs_root="/sys/class/tenstorrent"):
             base_flags += ["--block2d", "--strips"]
     if force_obj and force_obj.get("attach_flag"):
         base_flags += ["--forces", force_obj["name"]]
+    if write_dir is not None:
+        base_flags += ["--write", str(write_dir)]
     if a.cmd == "check":
         base_flags.append("--emuonly")
     else:
-        if write_dir is not None:
-            base_flags += ["--write", str(write_dir)]
-        if getattr(a, "no_check", False):
-            base_flags.append("--noemu")
+        base_flags += ["--noemu"] if getattr(a, "no_check", False) else ["--emu-rows", str(CHECK_ROWS)]
 
     runner_flags = _merge_runner_flags(base_flags, extra)
     mem_est = estimate_memory(n_cells, chips=a.chips, arch=arch, profile=profile)
@@ -538,7 +545,7 @@ def resolve_run_plan(a, extra, case, sysfs_root="/sys/class/tenstorrent"):
     elif getattr(a, "no_check", False):
         mode_label = "run (device, --no-check)"
     else:
-        mode_label = "run (device + CPU emulator check)"
+        mode_label = f"run (device + CPU emulator check of the first {CHECK_ROWS} iterations)"
 
     try:
         case_display = str(case.relative_to(Path.cwd()))
@@ -601,6 +608,10 @@ def _format_human_run_summary(cmd, case, iterations, parsed, wall_s, ax_code, fo
                 hw_parts.append(f"AICLK={cmin}-{cmax} MHz" if cmin != cmax else f"AICLK={cmin} MHz")
         if hw_parts:
             lines.append("  hardware: " + "  ".join(hw_parts))
+    ve = parsed.get("vs_emu")
+    if isinstance(ve, dict) and ve.get("rows"):
+        lines.append(f"  check: first {min(ve['rows'])} iterations vs the CPU emulator, worst relative difference "
+                     f"{ve.get('worst_rel', 0.0):.2e}, iteration counts {'equal' if ve.get('its_equal') else 'differ'}")
     if ax_code == EXIT_SOLVER:
         if triage is not None:
             lines.append(format_human_divergence_triage(triage))
@@ -695,6 +706,27 @@ def _handle_run_or_check(a, extra, ap, is_json):
     resolved_profile = plan["profile"]
 
     if getattr(a, "show_plan", False):
+        from ttfluid.solver.supported import Refused, check as check_supported
+
+        try:
+            check_supported(case)
+        except Refused as exc:
+            msg = str(exc)
+            if is_json:
+                payload = envelope(
+                    a.cmd,
+                    ok=False,
+                    exit_code=EXIT_PREFLIGHT,
+                    data={"case": str(case), "plan": plan},
+                    verdict={"status": "error", "summary": msg},
+                    next_actions=[f"ttfluid validate {case} --json"],
+                    error={"code": "UNSUPPORTED_CASE", "message": msg},
+                )
+                emit_json(payload)
+            else:
+                print(msg, file=sys.stderr)
+            raise SystemExit(EXIT_PREFLIGHT)
+
         run_cmd = (
             f"ttfluid {a.cmd} {case} -n {a.iterations} --profile {resolved_profile} "
             f"--arch {resolved_arch} --chips {a.chips}"
@@ -964,6 +996,7 @@ def _handle_run_or_check(a, extra, ap, is_json):
         "triage": triage,
         "aiclk": parsed["aiclk"],
         "ms_device": parsed["ms_device"],
+        "vs_emu": parsed["vs_emu"],
         "write_dir": str(write_dir) if write_dir is not None else None,
         "foam_file": foam_file,
         "resume_command": resume_cmd,

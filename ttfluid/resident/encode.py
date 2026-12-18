@@ -228,7 +228,8 @@ class Encoded:
         return set(s)
 
     def __init__(self, m, page=False, pdev=None, tab_stream=False, look=False, cores=None, tab_sort=False, phase=None,
-                 gtile=False, tab_dense=0, tab_break=0, arena=True, kfold_broken=0, evict=None, workers=1, tab_pin=0):
+                 gtile=False, tab_dense=0, tab_break=0, arena=True, kfold_broken=0, evict=None, workers=1, tab_pin=0,
+                 probe=False):
         """page: the compute stream is paged from DRAM through a ring NCRISC fills (vm_ncrisc N_CODE): every basic
         block starts on a PW-word page, the padding is C_JMP (in paged mode JMP and BRT end a block and compute moves
         on to the next delivered page), and NCRISC pushes the pages of a MIR instruction before any of its own ops
@@ -414,9 +415,9 @@ class Encoded:
                     dense_gather_j.add(j)
                     self.lds_skipped += 1
 
-        need_kf = bool(getattr(m, "kfold", False))
-        need_dp = bool(getattr(m, "deadpass", False))
-        if arena:
+        need_kf = bool(getattr(m, "kfold", False)) and not probe
+        need_dp = bool(getattr(m, "deadpass", False)) and not probe
+        if arena and not probe:
             self.arena, self.home, self.consts = self.chip_arena(evict=evict, populate_tables=False)
         if need_kf or need_dp:
             n_cores = len(self.cores)
@@ -1211,17 +1212,107 @@ class Encoded:
             from . import tabstream as _ts
             self.tab_cursor, self.tab_halo_cursor = self.tab, self.tab_halo
             dense_spec = [(o, sh, tab_dense, dense_ftm.get((o, sh), 0), zw) for o, sh, zw in twin]
-            if _ts.RUNSTATS is not None:
-                S = _ts.stream(self, sort=tab_sort, dense=dense_spec, brk=tab_break,
-                               workers=max(8, self.workers), pin_words=tab_pin)
+            if probe and not tab_pin and _ts.RUNSTATS is None:
+                l1_w = self._stream_tables_l1_words(dense=dense_spec)
+                self.tab_stream = {"l1_words": l1_w, "dense": list(dense_spec), "probe": True}
+                self.tab = np.empty((0, l1_w), np.uint32)
+                self.tab_blob = None
+                self.tab_halo = None
             else:
-                S = self._stream_tables(sort=tab_sort, dense=dense_spec, brk=tab_break, pin_words=tab_pin)
-            self.tab_stream = S
-            self.tab = _pad(S["l1"])
-            self.tab_blob = _pad(S["blob"])
-            self.tab_halo = np.array(S["halo_off"], np.uint32)
+                if _ts.RUNSTATS is not None:
+                    S = _ts.stream(self, sort=tab_sort, dense=dense_spec, brk=tab_break,
+                                   workers=max(8, self.workers), pin_words=tab_pin)
+                else:
+                    S = self._stream_tables(sort=tab_sort, dense=dense_spec, brk=tab_break, pin_words=tab_pin)
+                self.tab_stream = S
+                self.tab = _pad(S["l1"])
+                self.tab_blob = _pad(S["blob"])
+                self.tab_halo = np.array(S["halo_off"], np.uint32)
         else:
             self.tab_stream = None
+
+    def _stream_tables_l1_words(self, dense=()):
+        """Exact max per-core L1 word count of _stream_tables(pin_words=0) without sorting or packing blobs."""
+        m = self.m
+        dense = list(dense)
+        wide = WIDE
+        P, T, nm = len(self.tab), m.T, len(m.maps.tab)
+        nparts = [t["nparts"] for t in m.maps.tab] + [m.maps.tab[de[0]]["nparts"] for de in dense]
+        n_maps = len(nparts)
+        nplans = len(m.maps.plans)
+        xs = 22 if wide else 16
+        dense_meta = [(de[0], de[2], de[3] if len(de) > 3 else 0) for de in dense]
+        tab_all = self.tab
+        tab_halo_all = self.tab_halo
+        halo_dir_all = self.halo_dir
+        tab_len_all = self.tab_len
+        max_l1 = 0
+        for i in range(P):
+            tab = tab_all[i]
+            l_len = 1 + n_maps
+            for mid in range(n_maps):
+                if mid < nm:
+                    orig, dmin, ftm = mid, 0, 0
+                else:
+                    orig, dmin, ftm = dense_meta[mid - nm]
+                npt = nparts[mid]
+                q0 = int(tab[1 + orig])
+                if npt == 1:
+                    nl0 = int(tab[q0])
+                    nh0 = int(tab[q0 + 1])
+                    nz0 = int(tab[q0 + 2 + nl0 + nh0])
+                    mx_lane = -1
+                    if nl0:
+                        v = int(tab[q0 + 1 + nl0]) >> xs
+                        if v > mx_lane:
+                            mx_lane = v
+                    if nh0:
+                        v = int(tab[q0 + 1 + nl0 + nh0]) >> xs
+                        if v > mx_lane:
+                            mx_lane = v
+                    if nz0:
+                        v = int(tab[q0 + 2 + nl0 + nh0 + nz0])
+                        if v > mx_lane:
+                            mx_lane = v
+                    tm_nat = (mx_lane >> 10) + 1 if mx_lane >= 0 else 1
+                    n_sec = 3
+                    n_ent = nl0 + nh0 + nz0
+                    dn = mid >= nm and nl0 >= dmin * tm_nat
+                else:
+                    mx_lane = -1
+                    qp = q0
+                    n_ent = 0
+                    for _ in range(npt):
+                        nl_p = int(tab[qp])
+                        nh_p = int(tab[qp + 1])
+                        if nl_p:
+                            v = int(tab[qp + 1 + nl_p]) >> xs
+                            if v > mx_lane:
+                                mx_lane = v
+                        if nh_p:
+                            v = int(tab[qp + 1 + nl_p + nh_p]) >> xs
+                            if v > mx_lane:
+                                mx_lane = v
+                        n_ent += nl_p + nh_p
+                        qp += 2 + nl_p + nh_p
+                    nz_p = int(tab[qp])
+                    if nz_p:
+                        v = int(tab[qp + nz_p])
+                        if v > mx_lane:
+                            mx_lane = v
+                    n_ent += nz_p
+                    tm_nat = (mx_lane >> 10) + 1 if mx_lane >= 0 else 1
+                    n_sec = 2 * npt + 1
+                    dn = False
+                tm = max(tm_nat, ftm) if dn else tm_nat
+                nH = n_sec * tm + 1
+                wide_u16 = wide and n_ent < (1 << 16)
+                l_len += (2 + ((nH + 1) >> 1)) if (not wide or wide_u16) else (2 + nH)
+            d = (NH - 1 + nplans) if halo_dir_all[i] else 0
+            l1_i = l_len + (int(tab_len_all[i]) - (int(tab_halo_all[i]) - d))
+            if l1_i > max_l1:
+                max_l1 = l1_i
+        return max_l1
 
     def _stream_tables(self, sort=False, dense=(), brk=0, pin_words=0):
         """Fast bit-exact builder for tabstream layout with unpinned cache across auto-tabpin retries."""
@@ -1297,8 +1388,23 @@ class Encoded:
                             out_e[a_i:b_i] = ent[a_i:b_i][np.argsort(ks, kind="stable")]
                 return ent if out_e is None else out_e
 
+            # Per-core memo of the sorted local sections and dense halves across calls on the same tables: the --l1 auto
+            # probes re-stream the same gather tables (the _tables cache hands every probe the same object) and only
+            # the dense twin spec moves with the placement, so an entry is keyed by everything that shapes it.
+            _memo = getattr(m, "_enc_tabstream_memo", None)
+            if _memo is None or _memo[0] is not tab_all or _memo[1] != (bool(sort), wide):
+                _memo = (tab_all, (bool(sort), wide), [{} for _ in range(len(tab_all))])
+                if type(self) is Encoded:
+                    m._enc_tabstream_memo = _memo
+            core_memo = _memo[2]
+
+            def _frozen(a):
+                a.flags.writeable = False
+                return a
+
             def _core(i):
                 tab = tab_all[i]
+                memo_i = core_memo[i]
                 L_words = [n_maps] + [0] * n_maps
                 l_len = 1 + n_maps
                 B_chunks = []
@@ -1308,7 +1414,7 @@ class Encoded:
                 loc_sum = 0
                 loc_cnt = 0
                 nd_i = 0
-                sorted_l_cache = {} if sort else None
+                sorted_l_cache = memo_i if sort else None
                 for mid in range(n_maps):
                     if mid < nm:
                         orig, dsh, dmin, ftm, zw = mid, 0, 0, 0, T
@@ -1455,7 +1561,7 @@ class Encoded:
                                             ent = cached
                                         else:
                                             ent = _sort_src_tile(ent, (0, ne))
-                                            sorted_l_cache[orig] = ent
+                                            sorted_l_cache[orig] = ent = _frozen(ent)
                                     else:
                                         ent = _sort_src_tile(ent, (0, ne))
                                 if wide:
@@ -1502,12 +1608,17 @@ class Encoded:
                                 assert npt == 1 and kind == "l" and (ne <= 1 or (lanes[1:] > lanes[:-1]).all())
                                 loc_tile += bounds[1:] - bounds[:-1]
                                 H.extend((b_len - base + np.arange(tm) * 512).tolist())
-                                idx = dense_index(ent, tm, dsh, z_fill=dz_idx if dz else 0)
-                                if brk and i == 0:
-                                    ln_brk = lanes[:2 * min(brk, ne // 2)]
-                                    idx[ln_brk[0::2]], idx[ln_brk[1::2]] = idx[ln_brk[1::2]].copy(), idx[ln_brk[0::2]].copy()
                                 n_keep = (tm - 1) * 512 + n16_last * 8
-                                h_arr = _half_u32(idx[:n_keep * 2])
+                                dkey = ("d", orig, tm, dsh, dz_idx if dz else 0, n_keep)
+                                h_arr = None if brk and i == 0 else memo_i.get(dkey)
+                                if h_arr is None:
+                                    idx = dense_index(ent, tm, dsh, z_fill=dz_idx if dz else 0)
+                                    if brk and i == 0:
+                                        ln_brk = lanes[:2 * min(brk, ne // 2)]
+                                        idx[ln_brk[0::2]], idx[ln_brk[1::2]] = idx[ln_brk[1::2]].copy(), idx[ln_brk[0::2]].copy()
+                                    h_arr = _frozen(_half_u32(idx[:n_keep * 2]))
+                                    if not (brk and i == 0):
+                                        memo_i[dkey] = h_arr
                                 B_chunks.append(h_arr)
                                 b_len += len(h_arr)
                                 per_tile += 512
@@ -1520,7 +1631,7 @@ class Encoded:
                                         ent = cached
                                     else:
                                         ent = _sort_src_tile(ent, bounds)
-                                        sorted_l_cache[orig] = ent
+                                        sorted_l_cache[orig] = ent = _frozen(ent)
                                 else:
                                     ent = _sort_src_tile(ent, bounds)
                             H.extend((b_len - base + bounds[:tm]).tolist())
@@ -1659,7 +1770,14 @@ class Encoded:
         m = self.m
         maps, cores = m.maps, self.cores
         hrun = getattr(m, "hrun", False)
-        _tkey = (cores.tobytes(), hrun, WIDE) if (type(self) is Encoded and getattr(self, "_tab_stream_flag", False)) else None
+        _halo_sig = (
+            (m.nhalo, tuple(sorted(m.halo_plan.items())), tuple(m.hoff[:m.nhalo]))
+            if len(maps.plans) > 1 else ()
+        )
+        _tkey = (
+            (cores.tobytes(), hrun, WIDE, _halo_sig, getattr(m, "_place_gen", 0) if hrun else 0)
+            if (type(self) is Encoded and getattr(self, "_tab_stream_flag", False)) else None
+        )
         _tcache = getattr(m, "_enc_tables_cache", None) if _tkey is not None else None
         if _tcache is not None and _tcache[0] == _tkey:
             _, self.tab, self.tab_halo, self.halo_off, self.halo_dir, self.tab_len, hrun_stat = _tcache
@@ -1866,6 +1984,13 @@ class Encoded:
                 self.tab[r, off:off + ln] = arr
                 off += ln
         self.tab_halo = np.array(self.halo_off, np.uint32)
+        if len(maps.plans) > 1 and P > 0:
+            for s in range(m.nhalo):
+                q = m.halo_plan.get(s, 0)
+                assert m.hoff[s] + maps.hmax_q[q] <= m.hwords, (
+                    f"halo slot {s} (plan {q}) [{m.hoff[s]}..{m.hoff[s] + maps.hmax_q[q]}) exceeds hwords={m.hwords}"
+                )
+                assert int(self.tab[0][int(self.tab_halo[0]) - 1 - s]) == (q | (m.hoff[s] << 8))
         if _tkey is not None:
             m._enc_tables_cache = (_tkey, self.tab, self.tab_halo, self.halo_off, self.halo_dir, self.tab_len, list(self.hrun_stat))
 

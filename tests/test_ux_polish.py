@@ -367,6 +367,28 @@ def test_schema_reflects_profile_and_show_plan():
         assert "auto" in arch_arg["choices"]
 
 
+def test_show_plan_refuses_unsupported_case(tmp_path):
+    """Can-fail arm: an unsupported OpenFOAM case must fail loudly with exit code 3 even on --show-plan."""
+    bad = tmp_path / "moving_mesh_case"
+    shutil.copytree(REPO / "cases" / "pitzDaily", bad)
+    (bad / "constant" / "dynamicMeshDict").write_text(
+        "FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\n"
+        "dynamicFvMesh dynamicMotionSolverFvMesh;\n",
+        encoding="utf-8",
+    )
+    p_json = _run_cli("run", str(bad), "--show-plan", "--json")
+    assert p_json.returncode == 3
+    env = json.loads(p_json.stdout)
+    assert env["ok"] is False
+    assert env["exit_code"] == 3
+    assert env["error"]["code"] == "UNSUPPORTED_CASE"
+    assert "dynamicMeshDict" in env["error"]["message"]
+
+    p_hum = _run_cli("run", str(bad), "--show-plan")
+    assert p_hum.returncode == 3
+    assert "dynamicMeshDict" in p_hum.stderr
+
+
 def test_zero_em_dashes_in_ux_polish_files():
     targets = [
         REPO / "ttfluid" / "ax.py",

@@ -1,0 +1,45 @@
+=== W2 SCRIPT 2026-12-17T10:51:00Z sha=8c12c66 waiting for 1797508333 ===
+card 0 busy or not ours: holders=[3905133] active=[gapboard-c0 flx3-cover] 11:52:22
+card 0 busy or not ours: holders=[3905133] active=[gapboard-c0 flx3-cover] 11:52:45
+card 0 busy or not ours: holders=[3905133] active=[gapboard-c0 flx3-cover] 11:53:08
+card 0 busy or not ours: holders=[3905133] active=[gapboard-c0 flx3-cover] 11:53:32
+card 0 busy or not ours: holders=[3905133] active=[gapboard-c0 flx3-cover] 11:53:54
+card 0 busy or not ours: holders=[3905133] active=[gapboard-c0 flx3-cover] 11:54:15
+card 0 busy or not ours: holders=[3905133] active=[gapboard-c0 flx3-cover] 11:54:36
+card 0 busy or not ours: holders=[3905133] active=[gapboard-c0 flx3-cover] 11:54:58
+card 0 busy or not ours: holders=[3905133] active=[gapboard-c0 flx3-cover] 11:55:19
+--- CASE buoy1m_1000 11:55:41 ---
+RESULT buoy1m_1000 rc=0 wall=76.704s aiclk= 6 800 3 1343 295 1350 
+"rows": 1000
+"abort": {"cores": 0, "brisc": [], "ncrisc": []
+"rows": 1000
+ttfluid run [ok] buoyantCavity_1M (n=1000, wall=75.73s)
+  residuals: p_rgh=7.300e-04  k=1.393e-03  omega=1.197e-05  h=2.701e-04
+  hardware: device=65.499s  AICLK=1350 MHz
+--- CASE occ_stop1 11:56:58 ---
+RESULT occ_stop1 rc=3 wall=4.440s aiclk= 3 800 15 1350 
+"rows": 0
+"rows": 0
+--- CASE occ_stop2 11:57:02 ---
+RESULT occ_stop2 rc=3 wall=5.695s aiclk= 3 800 20 1350 
+"rows": 0
+"rows": 0
+--- CASE occ_stop3 11:57:08 ---
+RESULT occ_stop3 rc=3 wall=4.477s aiclk= 3 800 15 1350 
+"rows": 0
+"rows": 0
+--- CASE occ_limit 11:57:12 ---
+RESULT occ_limit rc=3 wall=5.388s aiclk= 3 800 19 1350 
+"rows": 0
+"rows": 0
+--- CASE occ_fresh 11:57:18 ---
+RESULT occ_fresh rc=4 wall=275.291s aiclk= 931 800 149 1350 
+"rows": 0
+"rows": 0
+ttfluid run [failed] occDrivAer_1.6M (n=3, wall=273.38s)
+  hardware: device=1.111s  AICLK=1350 MHz
+--- CASE occ_hlate0 12:01:53 ---
+RESULT occ_hlate0 rc=2 wall=0.203s aiclk= 1 800 
+--- CASE occ_gcache0 12:01:53 ---
+RESULT occ_gcache0 rc=2 wall=0.178s aiclk= 1 800 
+=== W2 END 2026-12-17T12:01:53Z ===

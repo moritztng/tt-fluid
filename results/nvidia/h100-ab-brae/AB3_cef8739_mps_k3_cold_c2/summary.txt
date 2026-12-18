@@ -1,0 +1,1 @@
+/root/s/AB3_cef8739_mps_k3_cold_c2 solver=brae cold=1 rc=0 iters=800/800 nan=0 wall=564.92s loop=423.0s first_it=1.45s s/iter_med=0.5300 s/iter_mean=0.5249
