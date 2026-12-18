@@ -81,3 +81,39 @@ def test_a_dictionary_value_changes_the_program(tmp_path):
     shutil.copytree(a, b)
     edit(b, "constant/transportProperties", "1e-05", "2e-05")
     assert set(diff(trace(a), trace(b))) - {"state"}
+
+
+FLAGS = ("--arch bh --mesh 1,2 --cores 4 --layout rcb --strips --wplace 2 --gw 1 --nsh 1 --page 16 --nwin 8192 --tabstream --tsort 1 "
+         "--lsched --phase --sliced --fuse --cse 1 --hlate 1 --l1 1 --tabpin 0 --min-free-gb 1").split()
+
+
+def lower(case, d):
+    import os
+    import subprocess
+    import sys
+    r = subprocess.run([sys.executable, "-m", "ttfluid.device.run_mesh", "case", "50", *FLAGS, "--case", str(case), "--images", str(d)],
+                       cwd=ROOT, env=dict(os.environ, PYTHONHASHSEED="0"), capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    return d
+
+
+def test_images_of_one_case_run_another_from_its_start_state(tmp_path):
+    from ttfluid.lower import start
+    a, b, c = (tmp_path / x for x in "abc")
+    shutil.copytree(ROOT / "cases" / "pitzDaily", a)
+    shutil.copytree(a, b)
+    shutil.copytree(a, c)
+    edit(b, "0/U", "uniform (10 0 0)", "uniform (13 0 0)")                       # inlet speed: same zero registers
+    edit(c, "0/U", "internalField   uniform (0 0 0)", "internalField   uniform (3 0.5 0)")   # U starts non-zero
+    assert start.split_digest(a)[0] == start.split_digest(b)[0] == start.split_digest(c)[0]
+    assert start.split_digest(a)[1] != start.split_digest(b)[1]
+    img, mesh = lower(a, tmp_path / "img_a"), tmp_path / "mesh"
+    assert start.record(img, a, mesh)["state_ok"]
+    st = start.start_state(img, b, mesh, tmp_path / "b.npz")
+    assert st is not None
+    assert start.differences(img, st, lower(b, tmp_path / "img_b")) == []     # the device is given the same run
+    assert start.start_state(img, c, mesh, tmp_path / "c.npz") is None        # a zero register would fold otherwise
+    # and the gate can fail: a started from its own values is not b's run
+    own = start.start_state(img, a, mesh, tmp_path / "a.npz")
+    d = start.differences(img, own, tmp_path / "img_b")
+    assert d and {x.split("/")[1] for x in d} <= {"arena", "home"}
