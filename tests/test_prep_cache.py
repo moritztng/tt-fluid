@@ -223,6 +223,24 @@ def test_wall_distance_on_threads_is_bit_identical(monkeypatch):
             assert all(np.array_equal(np.asarray(v[q]).view(np.uint8), np.asarray(many[k][q]).view(np.uint8)) for q in v), k
 
 
+def test_cell_limited_gradient_on_threads_is_bit_identical(monkeypatch):
+    """The host cellLimited gradient (kOmegaSST's grad(U) in correctNut, most of a start state) runs its row blocks
+    on the ops pool: every value is the one the serial loop gives."""
+    from ttfluid.solver import ops
+    s = SimpleFoam(ROOT / "cases" / "pitzDaily", backend="ell", dtype=np.float64, log=lambda *x: None)
+    o = ops.EllOps(s.mesh, np.float64, chunk=512)
+    assert len(o._rows()) > 8
+    g = np.random.default_rng(0).standard_normal((s.mesh.nCells, 3, 3))
+    monkeypatch.setattr(ops, "_ops_pool", lambda: None)
+    one = o._cell_limited(s.U, g, 1.0)
+    monkeypatch.undo()
+    monkeypatch.setenv("OMP_NUM_THREADS", "4")
+    assert ops._ops_pool() is not None
+    many = o._cell_limited(s.U, g, 1.0)
+    assert np.array_equal(one.view(np.uint8), many.view(np.uint8))
+    assert not np.array_equal(one, g)   # the limiter acted
+
+
 def test_a_start_state_keeps_stdout_clean(tmp_path, capsys):
     """`ttfluid run --json` answers on stdout: building a start state from the cache must not print there."""
     from ttfluid.lower import start
