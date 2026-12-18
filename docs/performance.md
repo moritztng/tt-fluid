@@ -9,20 +9,39 @@ below is computed by `bench/per_dollar.py` from the files in `results/`.
 Most OpenFOAM users run on CPUs, so the README compares against a two-socket EPYC 9654 server (192 cores) running
 OpenFOAM v2412 in fp64 on every core. Both sides run the same case for 800 iterations from the same `potentialFoam`
 field and are timed the same way: process wall from a prepared case to the final fields on disk
-(`python3 bench/per_dollar.py`, table "CPU headline").
+(`python3 bench/per_dollar.py`, table "Headline: QuietBox 2 against a 192-core CPU server").
 
 | `HPC_motorbike Small`, one case | QuietBox 2 | Blackhole Galaxy with host | 2x EPYC 9654 server |
 |---|---|---|---|
 | hardware used | one p300c board (2 of 4 chips), the whole box charged | 16 cases at once, 2 chips each | 192 MPI ranks, one per core |
-| process wall | @QW@ s (@QRUNS@) | 460.5 s for 16 cases (one batch) | 722.5 s (721.3, 722.3, 723.8) |
+| process wall | 372.3 s (351.8, 389.2, 376.0) | 460.5 s for 16 cases (one batch) | 722.5 s (721.3, 722.3, 723.8) |
 | the wall includes | loading the lowered image, 800 iterations, writing the final fields (ASCII) | same | MPI start, reading the decomposed mesh and fields, set-up, 800 iterations, writing the final fields (binary) |
-| once per new mesh, outside the wall | lowering on the host, @LW@ s | lowering on the host, 593 s | `decomposePar`, 80 s |
+| once per new mesh, outside the wall | lowering on the host, 467 s | lowering on the host, 593 s | `decomposePar`, 80 s |
 | capex | $9,999 (host included) | $185,947 ($160,000 plus a $25,947 host) | $25,800 |
 | wall kW charged | 1.30 (system rating) | 10.00 (rating; supplies read 8.0 kW) | 0.87 (2x 360 W TDP plus 0.15 kW platform; rated, not measured) |
-| $/case | @QC@ | 0.0722 | 0.2311 |
-| against the CPU server | @SPEED@x faster, @COST@x lower cost per case | @GSPEED@, 3.20x lower cost per case | |
+| $/case | 0.0656 | 0.0722 | 0.2311 |
+| against the CPU server | 1.94x faster, 3.52x lower cost per case | 25x the cases per hour (125.1 against 4.98), 3.20x lower cost per case | |
 
-@QB2NOTES@
+Notes on this table:
+
+- **Clock and accuracy.** All three QuietBox 2 runs ran at 1350 MHz AICLK and spent 317.8 s on the device; the rest of
+  the wall (34 to 71 s) is host work: loading the image and formatting the ASCII fields, which varied with other load
+  on the host. All three end on the same forces and residuals. Mean drag over iterations 201 to 799 is 5.6 counts
+  below OpenFOAM's fp64 result, inside the 17.8-count band (`results/tenstorrent/quietbox2-p300x4/matched/qb2A_write/cdgrade.txt`).
+- **A first run on a new mesh.** Lowering is the QuietBox 2's equivalent of `decomposePar`, and it is slower: 467 s
+  on the QuietBox 2 host (Ryzen 7 9700X, 43.8 GB peak, measured while other jobs loaded the host) against 80 s. It is
+  needed again after any change to the mesh, dictionaries or boundary conditions, where the CPU re-decomposes only for
+  a new mesh. A first run including it takes 839.7 s against 802.5 s: 0.96x the CPU's speed and 1.74x lower cost
+  per case. Repeat runs of a prepared case (restarts, repeated benchmarks, the same case on several boards) get the
+  1.94x.
+- **Packing.** The QuietBox 2 run uses one of its two boards and is charged the whole box. The second board (chips 2
+  and 3) was out of service for a clock fault on one chip, so two cases at once were not measured; with two cases the
+  cost per case would fall further. The CPU runs one case on all 192 cores, 45,000 cells per core; packing several
+  smaller rank counts was not measured for this case.
+- **CPU clock and power.** The CPU's clock was not sampled during the solve, and its 0.87 kW is a rating, not a
+  measurement.
+- Computed by `python3 bench/per_dollar.py` (table "Headline: QuietBox 2 against a 192-core CPU server") from
+  `results/openfoam/motorbike-small-epyc9654x2/` and `results/tenstorrent/quietbox2-p300x4/matched/`.
 
 ## Against the fastest GPU setup
 
@@ -100,6 +119,7 @@ it is busy.
 | $/case | 0.0590 | 0.1154 | 0.2686 | 0.3678 |
 | QuietBox 2 advantage per $ (GPU columns: SPUMA, one case per GPU, not the GPU at its best; against the fastest `brae` cell, $0.0691, it is 1.17x) | | 1.96x | 4.55x | 6.24x |
 
+This table predates the matched run in the headline section (372.3 s with the final write, current program).
 The QuietBox 2 column is one case on board A (chips 0 and 1), run twice (`qb2a_H1_A`, `qb2a_H2_A` in
 `results/tenstorrent/quietbox2-p300x4/`, one record per run in `qb2a_runs.jsonl`) with the earlier `glx7c` program, not the `c305a9f` program of the Galaxy batches below. Process walls 338.4 and 331.4 s, device walls 310.7 s both. AICLK read 1343 to 1350 MHz on
 both chips during the runs (`.clk`, sampled through each run). Other jobs kept the 16-thread host at a load of 11 to 54, which is

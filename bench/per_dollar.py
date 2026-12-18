@@ -211,6 +211,11 @@ def cpu_headline(r):
         s["usd_case"] = s["s_batch"] / 3600 * s["usd_h"] / s["cases"]
         s["speed_vs_cpu"] = c_wall / s["s_batch"]
         s["cost_vs_cpu"] = out[0]["usd_case"] / s["usd_case"]
+    for s in out:   # a first run on a new mesh also pays the one-time preparation (lowering / decomposePar)
+        s["first_s"] = s["prep_s"] + s["s_batch"]
+        s["usd_first"] = s["first_s"] / 3600 * s["usd_h"] / s["cases"]
+        s["speed_first_vs_cpu"] = out[0]["first_s"] / s["first_s"]
+        s["cost_first_vs_cpu"] = out[0]["usd_first"] / s["usd_first"]
     return out
 
 
@@ -344,11 +349,12 @@ def main():
               f"{s['s_batch']:.1f} | {s['cases_h']:.1f} | {s['usd_case']:.4f} | {per} | {tput} |")
     cpu = cpu_headline(a.results)
     print("\nHeadline: QuietBox 2 against a 192-core CPU server, prepared case to final fields on disk\n")
-    print("| system | capex $ | wall kW | $/h | cases at once | process wall s | $/case | speed vs CPU | cost advantage | one-time prep s |")
-    print("|---|---|---|---|---|---|---|---|---|---|")
+    print("| system | capex $ | wall kW | $/h | cases at once | process wall s | $/case | speed vs CPU | cost advantage | one-time prep s | first run s | first-run speed | first-run cost advantage |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for s in cpu:
         print(f"| {s['name']} | {s['capex']:,.0f} | {s['kw']:.2f} | {s['usd_h']:.3f} | {s['cases']} | {s['s_batch']:.1f} | "
-              f"{s['usd_case']:.4f} | {s['speed_vs_cpu']:.2f}x | {s['cost_vs_cpu']:.2f}x | {s['prep_s']:.0f} ({s['prep']}) |")
+              f"{s['usd_case']:.4f} | {s['speed_vs_cpu']:.2f}x | {s['cost_vs_cpu']:.2f}x | {s['prep_s']:.0f} ({s['prep']}) | "
+              f"{s['first_s']:.1f} | {s['speed_first_vs_cpu']:.2f}x | {s['cost_first_vs_cpu']:.2f}x |")
     if a.json:
         Path(a.json).write_text(json.dumps(rows + small + [s for _, *pair in big for s in pair] + head + cpu, indent=1) + "\n")
 

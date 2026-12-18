@@ -24,14 +24,17 @@ Euler-Euler multiphase solvers.
 
 ## Performance
 
-TT-Fluid runs your OpenFOAM case on Tenstorrent hardware, with the whole solve on the chip grid.
+TT-Fluid runs your OpenFOAM case on Tenstorrent hardware, with the whole solve on the chips.
 
 | OpenFOAM `HPC_motorbike Small`, 8.7 M cells | Speed | Cost per case |
 |---|---|---|
-| QuietBox 2 vs a 192-core CPU server | @SPEED@x faster | @COST@x lower |
-| Galaxy vs a 192-core CPU server | @GSPEED@ | @GCOST@x lower |
+| QuietBox 2 vs a 192-core CPU server | 1.9x faster | 3.5x lower |
+| Galaxy vs the same CPU server | 25x the cases per hour | 3.2x lower |
 
-Same case, same accuracy, timed the same way on both sides. Method and all results: [docs/performance.md](docs/performance.md).
+Same case and start, drag graded against the CPU's fp64 result, timed the same way from a prepared case to the final
+fields on disk. Each new mesh or settings change is first prepared on
+the QuietBox 2 host in 8 minutes (the CPU decomposes a new mesh in 80 s). Method and all results:
+[docs/performance.md](docs/performance.md).
 
 ## Quickstart
 

@@ -1,0 +1,9 @@
+# QuietBox 2 board A (chips 0,1), HPC_motorbike Small, 800 it from the potentialFoam start, tt-fluid 66b9ed8, 2026-12-18.
+# All three reps end on the same forces and residuals (digest 23cf04a05b57f314); AICLK 1350 MHz in every rep's JSON.
+# Two "Program size ... too large for kernel config buffer" lines in each log are run_mesh's size check: the program is
+# rebuilt for size (--os) and the run continues (ttfluid/device/run_mesh.py, OS_AUTO).
+# python3 bench/cdgrade.py --run r1/g0,1_case_1x2_state.npz:0   (state file not committed, 1 GB)
+window 201-799 (599 its), reference OpenFOAM its 501-3372
+Cd 0.42171 +- 8.2 counts (own batch error 8.9) | OpenFOAM 0.42226 +- 3.5 | diff -5.6 counts, same its +0.6 | band 17.8 inside
+Cl 0.07721 +- 7.4 counts (own batch error 7.3) | OpenFOAM 0.07714 +- 3.5 | diff +0.7 counts, same its +6.3 | band 16.3 inside
+GRADE: PASS  Cd -5.6 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9 times in 10
