@@ -1,0 +1,7 @@
+2026-12-18T13:32:24Z start rep=2 sha=unknown k=2 iters=800 groups=0,1 cache=/home/ttuser/flx/readme2/img_k2 stagger=0s state_in=/home/ttuser/flx/readme2/st_small_pf_dir.npz write=/home/ttuser/flx/readme2/write/qb2A_write host=tt-quietbox2
+2026-12-18T13:38:53Z group 0,1 rc=0 wall=389.2s
+2026-12-18T13:38:53Z batch wall=389.2s
+chip power sum W: median_active 150 max 165 mean 139 over 389 s
+ms_device s: n=1 min=317.85 med=317.85 mean=317.85 max=317.85
+digests: 1 distinct over 1 groups: 23cf04a05b57f314 x1 (g0,1)
+2026-12-18T13:38:53Z BATCH DONE
