@@ -154,7 +154,10 @@ def start_state(images, case, mesh_root, out):
     img, st, layout, n_of = solver_state(images, case, mesh_root)
     if zeros(st, layout) != rec["zeros"]:
         return None
-    of_state.save(str(out), st, layout, n_of)
+    import contextlib
+    import sys
+    with contextlib.redirect_stdout(sys.stderr):   # the CLI's stdout may be its --json answer
+        of_state.save(str(out), st, layout, n_of)
     return out
 
 
