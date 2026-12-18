@@ -12,8 +12,9 @@ def test_vm_compute_nfaces1_and_fast_sfpu_cmp():
     """Wave-8 vm_compute.cpp keeps 1-face compute mode, surgical C_FOLD 0x1000, and fast SFPU compares."""
     src = (ROOT / "ttfluid" / "device" / "kernels" / "vm_compute.cpp").read_text()
     assert "#if defined(CFD_NFACES) && (CFD_NFACES == 1)" in src
-    assert "static inline void cfd_sfpu_cmp_face()" in src
-    assert "cfd_sfpu_cmp_op<C_GTZ>" in src
+    assert "void cfd_sfpu_cmp_op(uint32_t op, uint32_t a)" in src
+    assert "if (op == C_GTZ)" in src
+    assert "cfd_sfpu_cmp_op(op, a);" in src
     assert "(w & 0x1000u) != 0u" in src
 
 
