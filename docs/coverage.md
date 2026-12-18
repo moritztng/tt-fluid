@@ -71,7 +71,7 @@ graded against OpenFOAM fp64 on the case named in that cell, which is not always
 
 | solver / case | cells | accuracy vs OpenFOAM fp64 | per $ vs H100 (only `HPC_motorbike Small` has GPU logs in `results/`) | per $ vs CPU (device time) | status / caveats |
 |---|---|---|---|---|---|
-| `simpleFoam` SST, `HPC_motorbike Small` | 8.66 M | Cd -7.7 +- 4.6 counts pooled over 9 draws, `c305a9f` (pass, band 12.5) | 1.01x on solver time, 0.95x whole run (Galaxy with host vs fastest `brae` cell, one H100 scaled to 8; [performance](performance.md#headline)) | **4.43x** | Galaxy: 3 batches of 16. Throughput 0.85x of the 8x H100 on solver time |
+| `simpleFoam` SST, `HPC_motorbike Small` | 8.66 M | Cd -7.7 +- 4.6 counts pooled over 9 draws, `c305a9f` (pass, band 12.5) | 1.01x on solver time, 0.95x whole run (Galaxy with host vs fastest `brae` cell, one H100 scaled to 8; [performance](performance.md#against-the-fastest-gpu-setup)) | **4.43x** | Galaxy: 3 batches of 16. Throughput 0.85x of the 8x H100 on solver time |
 | `simpleFoam` SST, `HPC_motorbike Medium` | 17.4 M | Cd +12.1 +- 18.3 counts (pass) | withheld, no raw GPU logs in `results/` | - | 32 chips as 1 case; speed not logged in this repository |
 | `icoFoam`, `cavity3D` 1M / 8M | 1 M / 8 M | U 1.1e-4 / 1.0e-3, p 8.9e-4 / 7.3e-3 (pass) | withheld, no raw GPU logs in `results/` | **3.14x** / **6.03x** | provisional: GPU step-15 field grade pending; CPU column is the older, slower chip time |
 | `simpleFoam` `kEpsilon`, `HPC_motorbike Small` | 8.66 M | not graded on this mesh; `pitzDaily` tutorial dp +0.015 % (pass); unmodified `pitzDaily` U 0.09 %, p 0.11 % (above) | withheld, no raw GPU logs in `results/` | - | GPU ratio withheld |

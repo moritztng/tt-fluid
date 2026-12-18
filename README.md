@@ -22,29 +22,16 @@ program without hardware.
 Out of scope (refused by name): moving or deforming meshes, combustion and species transport, Lagrangian particles, and
 Euler-Euler multiphase solvers.
 
-## Why it matters
+## Performance
 
-A Tenstorrent chip is a grid of cores with their own SRAM, linked by an on-chip network and to neighbouring chips by
-Ethernet. TT-Fluid keeps every solver iteration on that grid, so one large case spreads across many chips without
-returning to the host. On the 8.66 M-cell `HPC_motorbike Small` benchmark, half a Galaxy (16 Blackhole chips) runs the
-800 SIMPLE iterations in 46 s of solver time (65 s process wall), and a full 32-chip Galaxy costs about the same per
-case as an 8x H100 server running the fastest GPU setup we measured. Its throughput is 0.85x of that server on solver
-time today (0.80x including the final write), which is the gap we are working on.
+TT-Fluid runs your OpenFOAM case on Tenstorrent hardware, with the whole solve on the chip grid.
 
-| `HPC_motorbike Small`, 800 iterations | Blackhole Galaxy, with host | 8x H100 SXM, [`brae`](https://github.com/simd-ai/brae) (one H100 measured, x8) |
+| OpenFOAM `HPC_motorbike Small`, 8.7 M cells | Speed | Cost per case |
 |---|---|---|
-| one case, solver time | 46 s on 16 chips | 151 s on one GPU (`brae` runs a case on one GPU) |
-| throughput, solver time | 179 cases/h (16 at once) | 210 cases/h (24 at once) |
-| cost per case: solver time / whole run with final write | $0.050 / $0.072 | $0.051 / $0.069 |
-| mean drag vs OpenFOAM fp64 (1 count = 0.0001 in Cd) | -7.7 +- 4.6 counts over 9 runs, pass | +3.2 counts, one run, pass |
+| QuietBox 2 vs a 192-core CPU server | @SPEED@x faster | @COST@x lower |
+| Galaxy vs a 192-core CPU server | @GSPEED@ | @GCOST@x lower |
 
-Solver time is the 800 iterations only on both sides; the whole run adds loading the case and writing the final fields
-as ASCII on both sides. Cost is one three-year formula for both: the Galaxy at $185,947 with its host, charged its 10
-kW rating, and the H100 server at $247,500 with measured board power plus a 0.15 kW per-GPU host allowance. `brae` is
-an open-source GPU build of OpenFOAM's incompressible solvers; the GPU column is its fastest setup we measured
-(GPU-tuned `fvSolution`, three cases per GPU). All 16 Galaxy cases share one pre-lowered image; lowering a new mesh
-takes about 10 minutes on the host. Method, every other system and all caveats:
-[docs/performance.md](docs/performance.md).
+Same case, same accuracy, timed the same way on both sides. Method and all results: [docs/performance.md](docs/performance.md).
 
 ## Quickstart
 
@@ -115,13 +102,11 @@ directly from those images. See [docs/architecture.md](docs/architecture.md).
 Graded results are compared against OpenFOAM v2412 in fp64. TT-Fluid computes in fp32; on `HPC_motorbike Small` its mean drag over nine
 runs is 7.7 counts (0.00077) below OpenFOAM's, inside the 12.5-count pass band ([method](docs/accuracy.md)). The stock
 tutorials, the 1 M to 8 M cell cases and per-solver results are in [docs/coverage.md](docs/coverage.md), and the
-65 M-cell `occDrivAer` drag grade is in [docs/accuracy.md](docs/accuracy.md). Of the 182 stock
-OpenFOAM tutorials for the supported solvers, 25 pass a 10-step screen on a chip today and 114 use a feature that is
-refused by name. For small cases a CPU server is cheaper: on the 12,225-cell `pitzDaily` tutorial a 32-core EPYC
+65 M-cell `occDrivAer` drag grade is in [docs/accuracy.md](docs/accuracy.md). For small cases a CPU server is cheaper: on the 12,225-cell `pitzDaily` tutorial a 32-core EPYC
 server costs less than a third as much per case as a Galaxy with its host ([details](docs/performance.md#a-small-case-the-pitzdaily-tutorial)).
 
-Any unsupported dictionary entry stops the run immediately with the exact file, key, and value, so a case that loads
-solves what its dictionaries state. See [docs/capabilities.md](docs/capabilities.md) for the supported solvers,
+Any unsupported dictionary entry stops the run immediately with the exact file, key, and value, so no key is silently
+ignored. See [docs/capabilities.md](docs/capabilities.md) for the supported solvers,
 schemes, boundary conditions, `fvOptions`, function objects, and fp32 precision notes.
 
 ## Tests
@@ -141,7 +126,7 @@ device emulator on one and two chips. CI runs on Python 3.10 and 3.12 with `ruff
 |---|---|
 | [Getting started](docs/getting-started.md) | install, first emulator and device runs, `ttfluid_runs.jsonl`, troubleshooting |
 | [Tutorial](docs/tutorial.md) | end-to-end walkthrough from `pitzDaily` to `HPC_motorbike Small` on QuietBox 2 |
-| [Performance](docs/performance.md) | cost-per-case formula, Galaxy vs packed H100/B200/CPU baselines, reproduction |
+| [Performance](docs/performance.md) | QuietBox 2 and Galaxy against CPU and GPU servers: method, cost formula, caveats, reproduction |
 | [Accuracy](docs/accuracy.md) | fp64 OpenFOAM v2412 parity across every solver, turbulence model, and benchmark |
 | [Coverage](docs/coverage.md) | every unmodified OpenFOAM tutorial and HPC-size case we ran, with clock and accuracy grade |
 | [Capabilities](docs/capabilities.md) | supported solvers, schemes, boundary conditions, `fvOptions`, and fp32 notes |
@@ -151,9 +136,8 @@ device emulator on one and two chips. CI runs on Python 3.10 and 3.12 with `ruff
 
 ## Roadmap
 
-- Raise `HPC_motorbike Small` throughput past the 8x H100 server (0.85x today) and take the final field write off the
-  critical path.
-- Measure both boards of a QuietBox 2 running concurrently on the current program.
+- Raise Galaxy throughput past the fastest 8x H100 setup we measured, and take the final field write off the critical
+  path.
 - Close the first-iteration `kOmegaSST` gap on `pitzDaily`.
 - Broaden device coverage for remaining OpenFOAM boundary conditions.
 

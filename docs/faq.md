@@ -31,11 +31,11 @@ The chip's vector unit works in fp32. On the benchmark case the mean drag coeffi
 below OpenFOAM's fp64 result, inside the 12.5-count band; nine GPU runs in OpenFOAM's mixed precision (SPUMA SPDP) pool to +8.4 counts
 ([accuracy.md](accuracy.md)). Mixed-precision OpenFOAM (SPDP) on GPUs makes the same trade.
 
-**Why is a single H100 faster per case but a QuietBox 2 can be cheaper per case?**
-Price. One H100 SXM running `brae` finishes one 8.66 M-cell case in 277 s wall (151 s in the solver) and three packed
-cases in 555 to 560 s; under SPUMA it takes about 770 s. One p300c board finishes the case in 335 s (an earlier
-program, no field write), while a QuietBox 2 with two boards costs $9,999, host included, and an 8-GPU H100 server
-costs $247,500. The full calculation and its caveats are in [performance.md](performance.md).
+**Is a single H100 faster than a QuietBox 2?**
+Yes, per case. One H100 SXM running `brae` finishes one 8.66 M-cell case in 277 s with the final write (151 s in the
+solver); one p300c board of a QuietBox 2 takes @QW@ s, also with the final write. A QuietBox 2 costs $9,999 with its
+host, an 8-GPU H100 server $247,500, and per case the two come out @QVB@ against the fastest GPU setup we measured.
+The calculation and its caveats are in [performance.md](performance.md).
 
 **How does it compare with Ansys Fluent or STAR-CCM+?**
 We make no speed claim against commercial solvers. They are different solvers, and their licences restrict publishing
