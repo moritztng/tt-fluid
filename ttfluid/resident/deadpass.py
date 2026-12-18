@@ -1612,8 +1612,12 @@ def analyze_deadpass(m, cores, consts, arena, home, skip_mir=(), skip_gtile=(), 
             if ck not in core_cache and ck not in todo:
                 todo[ck] = r
     if todo:
-        job = (comp, const_uni, ro_rs, map_counts, dense_mids, dense_gather_j)
-        done = _run_cores(job, list(todo.values()))
+        from .. import _native
+        rs = list(todo.values())
+        done = _native.deadpass_analyze_cores(comp, const_uni, ro_rs, map_counts, dense_mids, dense_gather_j, rs)
+        if done is None:
+            job = (comp, const_uni, ro_rs, map_counts, dense_mids, dense_gather_j)
+            done = _run_cores(job, rs)
         with lock:
             for ck, ms in zip(todo, done):
                 core_cache.setdefault(ck, ms)

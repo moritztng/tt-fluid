@@ -80,7 +80,7 @@ def _configure(lib):
     ]
     lib.amg_galerkin_off_csr.restype = _C_I64
     lib.amg_ell_to_csr.argtypes = [
-        _C_I64, _C_I64, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
+        _C_I64, _C_I64, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_INT, _C_VP, _C_VP,
         ctypes.POINTER(_C_VP), ctypes.POINTER(_C_VP),
     ]
     lib.amg_ell_to_csr.restype = _C_I64
@@ -89,6 +89,8 @@ def _configure(lib):
     for fn in (lib.trace_extract_cols_f32_from_f32, lib.trace_extract_cols_f32_from_f64,
                lib.trace_extract_cols_f32_from_u8):
         fn.argtypes = [_C_I64, _C_I64, _C_VP, _C_VP, _C_VP, _C_VP]
+    lib.trace_const_scan_f32.argtypes = [_C_VP, _C_I64, _C_VP]
+    lib.trace_const_scan_f32.restype = _C_INT
     lib.bytes_equal.argtypes = [_C_VP, _C_VP, _C_I64]
     lib.bytes_equal.restype = _C_INT
     _PV = ctypes.POINTER(_C_VP)
@@ -96,6 +98,7 @@ def _configure(lib):
         fn.argtypes = [
             _C_I64, _C_I64, _C_I64,
             _C_VP, _C_VP, _C_VP, _C_VP,
+            _C_VP, _C_VP, _C_INT,
             _C_I64, _C_VP, _C_I64, _C_VP, _C_INT,
             _C_VP, _C_VP, _C_VP, _C_VP,
             _PV, _PV, _PV, _PV, _PV,
@@ -152,6 +155,26 @@ def _configure(lib):
         _C_VP, _C_VP, _C_VP,
     ]
     lib.used_pages_4k.argtypes = [_C_VP, _C_I64, _C_VP]
+    lib.deadpass_analyze_cores.argtypes = [
+        _C_I64, _C_I64, _C_I64, _C_I64, _C_I64, _C_I64, _C_I64,
+        _C_VP, _C_I64, _C_VP,
+        _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
+        _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
+        _C_I64, _C_VP, _C_I64, _C_VP,
+    ]
+    lib.box_rank_native.argtypes = [
+        _C_I64, _C_I64, _C_I64, _C_I64, _C_INT,
+        _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
+    ]
+    lib.sliced_lanes_native.argtypes = [_C_I64, _C_I64, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP]
+    lib.layout_cell_cnt.argtypes = [_C_I64, _C_I64, _C_VP, _C_VP, _C_VP]
+    lib.layout_space_lanes.argtypes = [_C_I64, _C_I64, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP]
+    lib.split_gather_mode.argtypes = [_C_I64, _C_I64, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_I64, _C_VP]
+    lib.wall_point_cell_rank.argtypes = [
+        _C_I64, _C_I64, _C_I64, _C_I64, _C_I64,
+        _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
+    ]
+    lib.group_fmin_f64.argtypes = [_C_I64, _C_I64, _C_VP, _C_VP, _C_VP]
     return lib
 
 
@@ -514,12 +537,32 @@ def amg_ell_to_csr(nbr, mask, w, core):
     n, S = nbr.shape
     nb = np.ascontiguousarray(nbr, np.int32)
     mk = np.ascontiguousarray(mask, np.uint8)
-    ww = np.ascontiguousarray(w, np.float64)
     cc = np.ascontiguousarray(core, np.int64)
+    if isinstance(w, tuple):
+        ms_raw, dc_raw = w
+        if ms_raw.dtype == np.float32 and dc_raw.dtype == np.float32:
+            ms = np.ascontiguousarray(ms_raw, np.float32)
+            dc = np.ascontiguousarray(dc_raw, np.float32)
+            w_is_f32 = 1
+        else:
+            ms = np.ascontiguousarray(ms_raw, np.float64)
+            dc = np.ascontiguousarray(dc_raw, np.float64)
+            w_is_f32 = 0
+        ww = None
+    else:
+        ww = np.ascontiguousarray(w, np.float64)
+        ms = dc = None
+        w_is_f32 = 0
     out_indptr = np.empty(n + 1, np.int32)
     p_idx = ctypes.c_void_p()
     p_dat = ctypes.c_void_p()
-    nnz = lib.amg_ell_to_csr(n, S, _ptr(nb), _ptr(mk), _ptr(ww), _ptr(cc), _ptr(out_indptr), ctypes.byref(p_idx), ctypes.byref(p_dat))
+    nnz = lib.amg_ell_to_csr(
+        n, S, _ptr(nb), _ptr(mk),
+        _ptr(ww) if ww is not None else ctypes.c_void_p(0),
+        _ptr(ms) if ms is not None else ctypes.c_void_p(0),
+        _ptr(dc) if dc is not None else ctypes.c_void_p(0),
+        w_is_f32, _ptr(cc), _ptr(out_indptr), ctypes.byref(p_idx), ctypes.byref(p_dat),
+    )
     out_indices = _copy_and_free(p_idx.value, int(nnz), np.int32)
     out_data = _copy_and_free(p_dat.value, int(nnz), np.float64)
     return out_data, out_indices, out_indptr
@@ -538,12 +581,25 @@ def trace_extract_cols(x2):
         fn = lib.trace_extract_cols_f32_from_u8
     else:
         return None
-    dst = np.empty((K, N), np.float32)
+    cols = [np.empty(N, np.float32) for _ in range(K)]
+    ptrs = (ctypes.c_void_p * K)(*(c.ctypes.data for c in cols))
     is_uni = np.empty(K, np.uint8)
     hashes = np.empty((K, 2), np.uint64)
-    fn(N, K, _ptr(x2), _ptr(dst), _ptr(is_uni), _ptr(hashes))
-    uni_val = dst[:, 0].copy() if N > 0 else np.zeros(K, np.float32)
-    return dst, is_uni, uni_val, hashes
+    fn(N, K, _ptr(x2), ptrs, _ptr(is_uni), _ptr(hashes))
+    uni_val = np.array([cols[k][0] for k in range(K)], np.float32) if N > 0 else np.zeros(K, np.float32)
+    for k in range(K):
+        if is_uni[k]:
+            cols[k] = None
+    return cols, is_uni, uni_val, hashes
+
+
+def trace_const_scan(v):
+    lib = get_lib()
+    if lib is None or v.dtype != np.float32 or not v.flags.c_contiguous:
+        return None
+    h = np.empty(2, np.uint64)
+    uni = lib.trace_const_scan_f32(_ptr(v), v.size, _ptr(h))
+    return bool(uni), h.tobytes()
 
 
 def amg_level_build(nbr, mask, agg, w=None, cap=None, owner=None, fmax=None, chip=None, sort_deg=False):
@@ -560,7 +616,21 @@ def amg_level_build(nbr, mask, agg, w=None, cap=None, owner=None, fmax=None, chi
     mk = np.ascontiguousarray(mask, np.uint8)
     ag = np.ascontiguousarray(agg, np.int64)
     nc = int(ag.max()) + 1 if n > 0 else 0
-    ww = np.ascontiguousarray(w, np.float64) if w is not None else None
+    if isinstance(w, tuple):
+        ms_raw, dc_raw = w
+        if ms_raw.dtype == np.float32 and dc_raw.dtype == np.float32:
+            ms = np.ascontiguousarray(ms_raw, np.float32)
+            dc = np.ascontiguousarray(dc_raw, np.float32)
+            w_is_f32 = 1
+        else:
+            ms = np.ascontiguousarray(ms_raw, np.float64)
+            dc = np.ascontiguousarray(dc_raw, np.float64)
+            w_is_f32 = 0
+        ww = None
+    else:
+        ww = np.ascontiguousarray(w, np.float64) if w is not None else None
+        ms = dc = None
+        w_is_f32 = 0
     ow = np.ascontiguousarray(owner, np.int64) if owner is not None else None
     ch = np.ascontiguousarray(chip, np.int64) if chip is not None else None
     agg_out = np.empty(n, np.int64)
@@ -571,6 +641,9 @@ def amg_level_build(nbr, mask, agg, w=None, cap=None, owner=None, fmax=None, chi
     fn(
         n, S, nc,
         _ptr(nb), _ptr(mk), _ptr(ag), _ptr(ww) if ww is not None else ctypes.c_void_p(0),
+        _ptr(ms) if ms is not None else ctypes.c_void_p(0),
+        _ptr(dc) if dc is not None else ctypes.c_void_p(0),
+        w_is_f32,
         -1 if cap is None else int(cap),
         _ptr(ow) if ow is not None else ctypes.c_void_p(0),
         -1 if fmax is None else int(fmax),
@@ -965,3 +1038,380 @@ def used_pages_4k(b_u8):
     if n_pages:
         lib.used_pages_4k(_ptr(b_u8), nbytes, _ptr(out))
     return out.view(bool)
+
+
+_DP_BIN_OP = {"add": 0, "sub": 1, "mul": 2, "max": 3, "min": 4}
+_DP_TRI_OP = {"where": 0, "mad": 1, "msb": 2}
+_DP_UN_OP = {"neg": 0, "abs": 1, "gtz": 2, "gez": 3, "ltz": 4, "lez": 5, "eqz": 6, "nez": 7}
+_DP_FOLD_BIT = 1 << 32
+
+
+def _dp_flatten_comp(comp, dense_gather_j):
+    key = frozenset(dense_gather_j)
+    cache = comp.setdefault("_native_flat", {})
+    hit = cache.get(key)
+    if hit is not None:
+        return hit
+
+    used_mids = sorted(comp["gather_mids"] | comp["ldr_zero_mids"])
+    mid_to_idx = {mid: i for i, mid in enumerate(used_mids)}
+    is_written = np.asarray(comp["is_written"], np.uint8)
+    state_locs = np.asarray(comp["state_locs"], np.int32)
+    outer_end = comp["outer_end"]
+
+    aop_list = []
+    flush_list = []
+    pinfo_list = []
+    red_list = []
+    bscal_list = []
+    blk_list = []
+    uop_list = []
+    st_list = []
+
+    for j, op_t, fb, fa, is_ex, in_outer in comp["active_ops"]:
+        fb_off = len(flush_list)
+        if fb:
+            flush_list.extend(fb)
+        fb_len = len(flush_list) - fb_off
+        fa_off = len(flush_list)
+        if fa:
+            flush_list.extend(fa)
+        fa_len = len(flush_list) - fa_off
+
+        flags = (1 if is_ex else 0) | (2 if in_outer else 0) | (4 if j == outer_end else 0)
+        kind_s = op_t[0]
+        p0 = p1 = p2 = p3 = p4 = sub_off = sub_len = 0
+        if kind_s == "nop":
+            kind = 0
+        elif kind_s == "fetch":
+            kind = 1
+            _, p0, p1, p2, p3 = op_t
+        elif kind_s == "gather":
+            kind = 2
+            _, dst_lb, sz, mid, p_info, mode, dst_vs = op_t
+            if j in dense_gather_j:
+                flags |= 16
+            p0, p1, p2, p3, p4 = dst_lb, sz, mid_to_idx[mid], mode, dst_vs
+            sub_off = len(pinfo_list) // 3
+            for pk, pb, psz in p_info:
+                pinfo_list.extend((pk, pb, psz))
+            sub_len = (len(pinfo_list) // 3) - sub_off
+        elif kind_s == "halo":
+            kind = 3
+            _, p0, p1 = op_t
+        elif kind_s == "red":
+            kind = 4
+            sub_off = len(red_list) // 2
+            for pl, fl in op_t[1]:
+                red_list.extend((pl, fl))
+            sub_len = (len(red_list) // 2) - sub_off
+        elif kind_s == "read1":
+            kind = 5
+            p0 = op_t[1]
+        elif kind_s == "bscal":
+            kind = 6
+            _, reads, writes = op_t
+            sub_off = len(bscal_list)
+            bscal_list.extend(reads)
+            sub_len = len(bscal_list) - sub_off
+            p0 = len(bscal_list)
+            bscal_list.extend(writes)
+            p1 = len(bscal_list) - p0
+        elif kind_s == "blk_run":
+            kind = 7
+            _, t0, t1, eligible, t_blks, pid_base = op_t
+            if eligible:
+                flags |= 8
+            p0, p1, p2 = t0, t1, pid_base
+            # c_blks is identical across all t in t_blks; read from t_blks[0][3]
+            sub_off = len(blk_list) // 4
+            if t_blks:
+                for cu, cs, _ in t_blks[0][3]:
+                    u_off = len(uop_list) // 10
+                    for u in cu:
+                        uk_s = u[0]
+                        if uk_s == "ld":
+                            _, sl, lb, iv, nar = u
+                            uop_list.extend((0, 0, sl, lb, 1 if iv else 0, 1 if nar else 0, 0, 0, 0, 0))
+                        elif uk_s == "op":
+                            _, nm, dst_s, arg_slots = u
+                            if len(arg_slots) == 2:
+                                uop_list.extend((1, _DP_BIN_OP.get(nm, 5), dst_s, arg_slots[0], arg_slots[1], 0, 0, 0, 0, 0))
+                            else:
+                                uop_list.extend((2, _DP_TRI_OP.get(nm, 3), dst_s, arg_slots[0], arg_slots[1], arg_slots[2], 0, 0, 0, 0))
+                        elif uk_s == "ldr":
+                            _, sl, s_kind, s_base, s_sz, s_nar, sh, mid, p_info = u
+                            pi_off = len(pinfo_list) // 3
+                            for pk, pb, psz in p_info:
+                                pinfo_list.extend((pk, pb, psz))
+                            pi_len = (len(pinfo_list) // 3) - pi_off
+                            m_idx = mid_to_idx.get(mid, -1) if mid is not None else -1
+                            uop_list.extend((3, pi_len, sl, s_kind, s_base, s_sz, 1 if s_nar else 0, sh, m_idx, pi_off))
+                        elif uk_s == "fill":
+                            _, sl, bits = u
+                            bits_i32 = int(np.uint32(bits).view(np.int32))
+                            uop_list.extend((4, 0, sl, bits_i32, 0, 0, 0, 0, 0, 0))
+                        elif uk_s == "cpd":
+                            _, s0, s1 = u
+                            uop_list.extend((5, 0, s0, s1, 0, 0, 0, 0, 0, 0))
+                        elif uk_s == "un":
+                            _, nm, dst_s = u
+                            uop_list.extend((6, _DP_UN_OP.get(nm, 8), dst_s, 0, 0, 0, 0, 0, 0, 0))
+                        elif uk_s == "fold":
+                            _, dst_s = u
+                            uop_list.extend((7, 0, dst_s, 0, 0, 0, 0, 0, 0, 0))
+                        elif uk_s == "rvf":
+                            _, sl, lb = u
+                            uop_list.extend((8, 0, sl, lb, 0, 0, 0, 0, 0, 0))
+                        elif uk_s == "lds":
+                            _, sl, lb, iv, sh, ssz = u
+                            uop_list.extend((9, 0, sl, lb, 1 if iv else 0, sh, ssz, 0, 0, 0))
+                        elif uk_s == "anchor":
+                            _, sl = u
+                            uop_list.extend((10, 0, sl, 0, 0, 0, 0, 0, 0, 0))
+                        else:
+                            return None
+                    u_len = (len(uop_list) // 10) - u_off
+                    s_off = len(st_list) // 5
+                    for s_slot, lb, iv, nar, vs in cs:
+                        st_list.extend((s_slot, lb, 1 if iv else 0, 1 if nar else 0, vs))
+                    s_len = (len(st_list) // 5) - s_off
+                    blk_list.extend((u_off, u_len, s_off, s_len))
+            sub_len = (len(blk_list) // 4) - sub_off
+        else:
+            return None
+        aop_list.extend((kind, flags, fb_off, fb_len, fa_off, fa_len, p0, p1, p2, p3, p4, sub_off, sub_len))
+
+    elig_js = []
+    elig_info_list = []
+    max_t1 = 0
+    for j, (pbase, t0, t1, el) in comp["loop_pid_base"].items():
+        if not el:
+            continue
+        elig_js.append(j)
+        elig_info_list.extend((pbase, t0, t1))
+        if t1 > max_t1:
+            max_t1 = t1
+    nw64 = max(1, (max_t1 + 63) // 64)
+
+    flat = dict(
+        used_mids=used_mids,
+        mid_to_idx=mid_to_idx,
+        is_written=np.ascontiguousarray(is_written, np.uint8),
+        state_locs=np.ascontiguousarray(state_locs, np.int32),
+        n_aops=len(aop_list) // 13,
+        aop_data=np.asarray(aop_list, np.int32),
+        flush_locs=np.asarray(flush_list, np.int32) if flush_list else np.zeros(1, np.int32),
+        pinfo_data=np.asarray(pinfo_list, np.int32) if pinfo_list else np.zeros(1, np.int32),
+        red_pairs=np.asarray(red_list, np.int32) if red_list else np.zeros(1, np.int32),
+        bscal_locs=np.asarray(bscal_list, np.int32) if bscal_list else np.zeros(1, np.int32),
+        blk_data=np.asarray(blk_list, np.int32) if blk_list else np.zeros(1, np.int32),
+        uop_data=np.asarray(uop_list, np.int32) if uop_list else np.zeros(1, np.int32),
+        st_data=np.asarray(st_list, np.int32) if st_list else np.zeros(1, np.int32),
+        elig_js=elig_js,
+        elig_info=np.asarray(elig_info_list, np.int32) if elig_info_list else np.zeros(3, np.int32),
+        nw64=nw64,
+    )
+    cache[key] = flat
+    return flat
+
+
+def deadpass_analyze_cores(comp, const_uni, ro_rs, map_counts, dense_mids, dense_gather_j, rs):
+    lib = get_lib()
+    if lib is None or not rs:
+        return None
+    flat = _dp_flatten_comp(comp, dense_gather_j)
+    if flat is None:
+        return None
+
+    n_todo = len(rs)
+    T = int(comp["T"])
+    nlocs = int(comp["nlocs"])
+    n_pids = int(comp["n_pids"])
+    used_mids = flat["used_mids"]
+    mid_to_idx = flat["mid_to_idx"]
+    n_mids = len(used_mids)
+
+    rs_arr = np.asarray(rs, np.int64)
+    c_uni = np.ascontiguousarray(const_uni[rs_arr], np.int64)
+    n_cuni = c_uni.shape[1]
+
+    ro_off = np.empty(n_todo + 1, np.int64)
+    ro_locs = []
+    ro_vals = []
+    ro_off[0] = 0
+    for idx_c, r in enumerate(rs):
+        ro_r = ro_rs[r]
+        for loc, (b, fld) in ro_r.items():
+            ro_locs.append(loc)
+            ro_vals.append((b | _DP_FOLD_BIT) if fld else b)
+        ro_off[idx_c + 1] = len(ro_locs)
+    ro_loc_arr = np.asarray(ro_locs, np.int32) if ro_locs else np.zeros(1, np.int32)
+    ro_val_arr = np.asarray(ro_vals, np.int64) if ro_vals else np.zeros(1, np.int64)
+
+    if n_mids > 0:
+        mc_lc = np.empty((n_todo, n_mids, T), np.int32)
+        mc_hc = np.empty((n_todo, n_mids, T), np.int32)
+        mc_zc = np.empty((n_todo, n_mids, T), np.int32)
+        for mi, mid in enumerate(used_mids):
+            lc, hc, zc = map_counts[mid]
+            mc_lc[:, mi, :] = lc[rs_arr, :T]
+            mc_hc[:, mi, :] = hc[rs_arr, :T]
+            mc_zc[:, mi, :] = zc[rs_arr, :T]
+        dm_arr = np.zeros((n_todo, n_mids), np.uint8)
+        if dense_mids is not None:
+            for idx_c, r in enumerate(rs):
+                for mid in dense_mids[r]:
+                    mi = mid_to_idx.get(mid)
+                    if mi is not None:
+                        dm_arr[idx_c, mi] = 1
+    else:
+        mc_lc = mc_hc = mc_zc = np.zeros((1, 1, 1), np.int32)
+        dm_arr = np.zeros((1, 1), np.uint8)
+
+    elig_js = flat["elig_js"]
+    n_elig = len(elig_js)
+    nw64 = flat["nw64"]
+    out_masks = np.empty((n_todo, max(n_elig, 1), nw64), np.uint64)
+
+    lib.deadpass_analyze_cores(
+        n_todo, nlocs, T, n_pids, n_cuni, n_mids, flat["n_aops"],
+        _ptr(flat["is_written"]), len(flat["state_locs"]), _ptr(flat["state_locs"]),
+        _ptr(flat["aop_data"]), _ptr(flat["flush_locs"]), _ptr(flat["pinfo_data"]),
+        _ptr(flat["red_pairs"]), _ptr(flat["bscal_locs"]), _ptr(flat["blk_data"]),
+        _ptr(flat["uop_data"]), _ptr(flat["st_data"]),
+        _ptr(c_uni), _ptr(ro_off), _ptr(ro_loc_arr), _ptr(ro_val_arr),
+        _ptr(mc_lc), _ptr(mc_hc), _ptr(mc_zc), _ptr(dm_arr),
+        n_elig, _ptr(flat["elig_info"]), nw64, _ptr(out_masks),
+    )
+
+    out = []
+    if nw64 == 1:
+        om_list = out_masks[:, :n_elig, 0].tolist()
+        for row in om_list:
+            out.append(dict(zip(elig_js, row)))
+    else:
+        om_list = out_masks[:, :n_elig, :].tolist()
+        for row in om_list:
+            d = {}
+            for j, words in zip(elig_js, row):
+                m_val = 0
+                for wi, w in enumerate(words):
+                    if w:
+                        m_val |= int(w) << (64 * wi)
+                d[j] = m_val
+            out.append(d)
+    return out
+
+
+def box_rank(owner, fo, fn, bc_list, Sf_int, Sf_bc_list, P, per_piece, tie):
+    lib = get_lib()
+    if lib is None:
+        return None
+    own = np.ascontiguousarray(owner, np.int64)
+    foa = np.ascontiguousarray(fo, np.int64)
+    fna = np.ascontiguousarray(fn, np.int64)
+    bca = np.ascontiguousarray(np.concatenate(bc_list) if bc_list else np.zeros(0, np.int64), np.int64)
+    sfi = np.ascontiguousarray(Sf_int, np.float64)
+    sfb = np.ascontiguousarray(np.concatenate(Sf_bc_list) if Sf_bc_list else np.zeros((0, 3), np.float64), np.float64)
+    tiea = np.ascontiguousarray(tie, np.int64)
+    out = np.empty(len(own), np.int64)
+    lib.box_rank_native(
+        len(own), len(foa), len(bca), int(P), 1 if per_piece else 0,
+        _ptr(own), _ptr(foa), _ptr(fna), _ptr(bca), _ptr(sfi), _ptr(sfb), _ptr(tiea), _ptr(out),
+    )
+    return out
+
+
+def sliced_lanes(owner, key_cnt, P, hkey=None, tie=None):
+    lib = get_lib()
+    if lib is None:
+        return None
+    own = np.ascontiguousarray(owner, np.int64)
+    kc = np.ascontiguousarray(key_cnt, np.int64)
+    hk = np.ascontiguousarray(hkey, np.int64) if hkey is not None else None
+    ti = np.ascontiguousarray(tie, np.int64) if tie is not None else None
+    out = np.empty(len(own), np.int64)
+    lib.sliced_lanes_native(
+        len(own), int(P), _ptr(own), _ptr(kc),
+        _ptr(hk) if hk is not None else ctypes.c_void_p(0),
+        _ptr(ti) if ti is not None else ctypes.c_void_p(0),
+        _ptr(out),
+    )
+    return out
+
+
+def layout_cell_cnt(own, lane, P):
+    lib = get_lib()
+    if lib is None:
+        return None
+    oa = np.ascontiguousarray(own, np.int64)
+    la = np.ascontiguousarray(lane, np.int64)
+    cnt = np.empty(int(P), np.int64)
+    lib.layout_cell_cnt(len(oa), int(P), _ptr(oa), _ptr(la), _ptr(cnt))
+    return cnt
+
+
+def layout_space_lanes(own, P, cell_lane_of_sp=None, slot_counts=None):
+    lib = get_lib()
+    if lib is None:
+        return None
+    oa = np.ascontiguousarray(own, np.int64)
+    cl = np.ascontiguousarray(cell_lane_of_sp, np.int64) if cell_lane_of_sp is not None else None
+    sc = np.ascontiguousarray(slot_counts, np.int64) if slot_counts is not None else None
+    lane = np.empty(len(oa), np.int64)
+    cnt = np.empty(int(P), np.int64)
+    lib.layout_space_lanes(
+        len(oa), int(P), _ptr(oa),
+        _ptr(cl) if cl is not None else ctypes.c_void_p(0),
+        _ptr(sc) if sc is not None else ctypes.c_void_p(0),
+        _ptr(lane), _ptr(cnt),
+    )
+    return lane, cnt
+
+
+def split_gather_mode(tab, part_is_cells, init_ncov):
+    lib = get_lib()
+    if lib is None:
+        return None
+    kind = np.ascontiguousarray(tab["kind"], np.int8)
+    part = np.ascontiguousarray(tab["part"], np.int16)
+    lane = np.ascontiguousarray(tab["lane"], np.int32)
+    idx = np.ascontiguousarray(tab["idx"], np.int32)
+    pic = np.ascontiguousarray(part_is_cells, np.uint8)
+    out = np.empty(4, np.int64)
+    lib.split_gather_mode(
+        len(kind), len(pic), _ptr(kind), _ptr(part), _ptr(lane), _ptr(idx), _ptr(pic),
+        int(init_ncov), _ptr(out),
+    )
+    best_k, best_sh, best_ncov, nloc_m = (int(x) for x in out)
+    best = (best_k, best_sh) if best_k >= 0 else None
+    return best, best_ncov, nloc_m
+
+
+def wall_point_cell_rank(nPts, nC, wpt, offs, flat, owner, neighbour, nI):
+    lib = get_lib()
+    if lib is None:
+        return None
+    wa = np.ascontiguousarray(wpt, np.int64)
+    oa = np.ascontiguousarray(offs, np.int64)
+    fa = np.ascontiguousarray(flat, np.int64)
+    ow = np.ascontiguousarray(owner, np.int64)
+    nb = np.ascontiguousarray(neighbour, np.int64)
+    cr = np.empty(int(nC), np.int64)
+    lib.wall_point_cell_rank(
+        int(nPts), int(nC), len(oa) - 1, int(nI), len(wa),
+        _ptr(wa), _ptr(oa), _ptr(fa), _ptr(ow), _ptr(nb), _ptr(cr),
+    )
+    return cr
+
+
+def group_fmin(d, grp, ngrp):
+    lib = get_lib()
+    if lib is None:
+        return None
+    da = np.ascontiguousarray(d, np.float64)
+    ga = np.ascontiguousarray(grp, np.int64)
+    res = np.empty(int(ngrp), np.float64)
+    lib.group_fmin_f64(len(da), int(ngrp), _ptr(da), _ptr(ga), _ptr(res))
+    return res

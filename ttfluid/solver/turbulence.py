@@ -479,19 +479,22 @@ class WallDistance:
         # ... then every other cell sharing a point with the wall, once, from the first wall point it is met at
         # (points in order of first use along the wall faces), against that point's wall faces only
         if nW:
-            iswp = np.zeros(len(pts), bool)
-            iswp[wpt] = True
-            useq, first = np.unique(wpt, return_index=True)
-            prank = np.full(len(pts), np.iinfo(np.int64).max, np.int64)
-            prank[useq] = first                    # rank = first position along the wall faces
-            e = np.nonzero(iswp[flat])[0]
-            fe = np.searchsorted(offs, e, side="right") - 1
-            rk = prank[flat[e]]
-            nI = mesh.nInternalFaces
-            cr = np.full(nC, np.iinfo(np.int64).max, np.int64)
-            np.minimum.at(cr, np.asarray(mesh.owner, np.int64)[fe], rk)
-            inn = fe < nI
-            np.minimum.at(cr, np.asarray(mesh.neighbour, np.int64)[fe[inn]], rk[inn])
+            from .. import _native
+            cr = _native.wall_point_cell_rank(len(pts), nC, wpt, offs, flat, mesh.owner, mesh.neighbour, mesh.nInternalFaces)
+            if cr is None:
+                iswp = np.zeros(len(pts), bool)
+                iswp[wpt] = True
+                useq, first = np.unique(wpt, return_index=True)
+                prank = np.full(len(pts), np.iinfo(np.int64).max, np.int64)
+                prank[useq] = first                    # rank = first position along the wall faces
+                e = np.nonzero(iswp[flat])[0]
+                fe = np.searchsorted(offs, e, side="right") - 1
+                rk = prank[flat[e]]
+                nI = mesh.nInternalFaces
+                cr = np.full(nC, np.iinfo(np.int64).max, np.int64)
+                np.minimum.at(cr, np.asarray(mesh.owner, np.int64)[fe], rk)
+                inn = fe < nI
+                np.minimum.at(cr, np.asarray(mesh.neighbour, np.int64)[fe[inn]], rk[inn])
             cells = np.nonzero((cr != np.iinfo(np.int64).max) & ~done)[0]
             v = wpt[cr[cells]]
             ix, pos = _csr_expand(self._pf_off, pidx[v])
@@ -557,10 +560,14 @@ class WallDistance:
 
     def _smallest(self, c, g, grp, ngrp):
         """smallest(): min over each group of the pair distances, starting from GREAT; `h < d` skips NaN (fmin)."""
-        res = np.full(ngrp, GREAT)
         if len(c) == 0:
-            return res
+            return np.full(ngrp, GREAT)
         d = self._face_dist(c, g)
+        from .. import _native
+        res = _native.group_fmin(d, grp, ngrp)
+        if res is not None:
+            return res
+        res = np.full(ngrp, GREAT)
         o = np.argsort(grp, kind="stable")
         gs = grp[o]
         st = np.nonzero(np.r_[True, gs[1:] != gs[:-1]])[0]

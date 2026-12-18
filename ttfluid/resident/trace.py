@@ -136,8 +136,17 @@ class Tracer:
 
     def const(self, values, space):
         from .. import _native
-        v = np.ascontiguousarray(values, self.dtype).ravel()
+        v = np.ascontiguousarray(values, self.dtype)
+        if v.ndim != 1:
+            v = v.reshape(-1)
         assert v.size == space.n, (v.size, space)
+        if v.dtype == np.float32 and v.size >= 65536:
+            res = _native.trace_const_scan(v)
+            if res is not None:
+                uni, h = res
+                if uni:
+                    return self.imm(v[0])
+                return self._const_prehashed(v, space, h)
         if v.size and not np.signbit(v[0]) and (v.size == 1 or (v[0] == v[1] and v[0] == v[-1] and bool(np.all(v == v[0])))):
             return self.imm(v[0])
         h = _native.hash128(v)
@@ -319,28 +328,28 @@ class T:
                         x2 = x.reshape(n0, m)
                     else:
                         x2 = np.moveaxis(x, 0, -1).reshape(m, n0).T
-                    # Fast uniform check on 2D+ arrays (e.g. all-True ell.mask or (N, 6, 1)) avoids transposing uniform columns
+                    from .. import _native
+                    if (type(tr) is Tracer and tr.dtype == np.float32 and n0 * m >= 4096
+                            and x2.flags.c_contiguous and x2.dtype in (np.float32, np.float64, np.bool_)):
+                        res = _native.trace_extract_cols(x2)
+                        if res is not None:
+                            cols, is_uni, uni_val, hashes = res
+                            c_flat = c.ravel()
+                            for k in range(m):
+                                if is_uni[k]:
+                                    c_flat[k] = tr.imm(uni_val[k])
+                                else:
+                                    c_flat[k] = tr._const_prehashed(cols[k], sp, hashes[k].tobytes())
+                            if lkey is not None:
+                                lcache[lkey] = (c, x.base if x.base is not None else x)
+                            return sp, c
+                    # Fast uniform check on 2D+ arrays (non-native fallback)
                     if n0 >= 4096 and bool((x2[0] == x2[1]).all()) and bool((x2[0] == x2[-1]).all()) and bool((x2 == x2[0]).all()):
                         v0 = x2[0].astype(tr.dtype, copy=False)
                         if not np.signbit(v0).any():
                             c_flat = c.ravel()
                             for k in range(m):
                                 c_flat[k] = tr.imm(v0[k])
-                            if lkey is not None:
-                                lcache[lkey] = (c, x.base if x.base is not None else x)
-                            return sp, c
-                    from .. import _native
-                    if (type(tr) is Tracer and tr.dtype == np.float32 and n0 * m >= 4096
-                            and x2.flags.c_contiguous and x2.dtype in (np.float32, np.float64, np.bool_)):
-                        res = _native.trace_extract_cols(x2)
-                        if res is not None:
-                            xt, is_uni, uni_val, hashes = res
-                            c_flat = c.ravel()
-                            for k in range(m):
-                                if is_uni[k]:
-                                    c_flat[k] = tr.imm(uni_val[k])
-                                else:
-                                    c_flat[k] = tr._const_prehashed(xt[k], sp, hashes[k].tobytes())
                             if lkey is not None:
                                 lcache[lkey] = (c, x.base if x.base is not None else x)
                             return sp, c
