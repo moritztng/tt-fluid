@@ -116,12 +116,13 @@ class Tracer:
         return self._imm[key]
 
     def _const_prehashed(self, v, space, crc):
+        from .. import _native
         raw = v.view(np.uint8)
         key = (space.name, crc)
         bucket = self._const_crc.get(key)
         if bucket is not None:
             for r, existing in bucket:
-                if np.array_equal(raw, existing.view(np.uint8)):
+                if _native.array_bytes_equal(raw, existing.view(np.uint8)):
                     return r
         if v.base is not None:
             v = v.copy()
@@ -134,11 +135,13 @@ class Tracer:
         return r
 
     def const(self, values, space):
+        from .. import _native
         v = np.ascontiguousarray(values, self.dtype).ravel()
         assert v.size == space.n, (v.size, space)
         if v.size and not np.signbit(v[0]) and (v.size == 1 or (v[0] == v[1] and v[0] == v[-1] and bool(np.all(v == v[0])))):
             return self.imm(v[0])
-        return self._const_prehashed(v, space, zlib.crc32(v.view(np.uint8)))
+        h = _native.hash128(v)
+        return self._const_prehashed(v, space, h if h is not None else zlib.crc32(v.view(np.uint8)))
 
     def ew(self, op, *args):
         sp = [self.space[a] for a in args]
@@ -326,6 +329,21 @@ class T:
                             if lkey is not None:
                                 lcache[lkey] = (c, x.base if x.base is not None else x)
                             return sp, c
+                    from .. import _native
+                    if (type(tr) is Tracer and tr.dtype == np.float32 and n0 * m >= 4096
+                            and x2.flags.c_contiguous and x2.dtype in (np.float32, np.float64, np.bool_)):
+                        res = _native.trace_extract_cols(x2)
+                        if res is not None:
+                            xt, is_uni, uni_val, hashes = res
+                            c_flat = c.ravel()
+                            for k in range(m):
+                                if is_uni[k]:
+                                    c_flat[k] = tr.imm(uni_val[k])
+                                else:
+                                    c_flat[k] = tr._const_prehashed(xt[k], sp, hashes[k].tobytes())
+                            if lkey is not None:
+                                lcache[lkey] = (c, x.base if x.base is not None else x)
+                            return sp, c
                     nw = max(1, min(4, int(os.environ.get("OMP_NUM_THREADS", 4))))
                     if type(tr) is Tracer and n0 * m >= 65536 and nw > 1:
                         xt = np.empty((m, n0), tr.dtype)
@@ -346,7 +364,7 @@ class T:
                             v = xt[k]
                             if v.size and not np.signbit(v[0]) and (v.size == 1 or (v[0] == v[1] and v[0] == v[-1] and bool(np.all(v == v[0])))):
                                 return True, v[0], 0
-                            return False, None, zlib.crc32(v.view(np.uint8))
+                            return False, None, _native.hash128(v)
 
                         scanned = list(pool.map(_scan_col, range(m)))
                         c_flat = c.ravel()

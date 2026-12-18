@@ -172,11 +172,15 @@ def face_geometry(points, offs, flat):
     """Face centres and area vectors, operation-for-operation as primitiveMeshTools::makeFaceCentresAndAreas
     (so the results are bitwise OpenFOAM's: summation order and constant placement matter for round-off)."""
     nf = len(offs) - 1
+    if not nf:
+        return np.empty((0, 3)), np.empty((0, 3))
+    from .. import _native
+    res = _native.face_geometry(points, offs, flat)
+    if res is not None:
+        return res
     sizes = np.diff(offs)
     Cf = np.empty((nf, 3))
     Sf = np.empty((nf, 3))
-    if not nf:
-        return Cf, Sf
     kmin, kmax = int(sizes.min()), int(sizes.max())
     ks = [kmin] if kmin == kmax else np.unique(sizes)
     chunk = 32768
@@ -223,6 +227,10 @@ def _cell_pyr_chunk(owner, neighbour, Cf, Sf, cEst, wv, wc0, wc1, wc2, nO, nInt,
 def cell_geometry(nCells, owner, neighbour, Cf, Sf):
     """Cell centres and volumes, as primitiveMeshTools::makeCellCentresAndVols (owner pass, then neighbour pass;
     single concatenated np.bincount applies updates sequentially in index order, bitwise identical to np.add.at)."""
+    from .. import _native
+    res = _native.cell_geometry(nCells, owner, neighbour, Cf, Sf)
+    if res is not None:
+        return res
     nInt = len(neighbour)
     nO = len(owner)
     nAll = nO + nInt
@@ -333,54 +341,60 @@ class Mesh:
         o, n = self.owner[:nInt], self.neighbour
         self.Sf, self.Cf = Sf[:nInt], Cf[:nInt]
         # surfaceInterpolation / basicFvGeometryScheme, same operation order
-        nw = max(1, min(4, int(os.environ.get("OMP_NUM_THREADS", 4))))
-        if nInt >= 65536 and nw > 1:
-            self.magSf = np.empty(nInt, np.float64)
-            self.weights = np.empty(nInt, np.float64)
-            self.delta = np.empty((nInt, 3), np.float64)
-            self.deltaCoeffs = np.empty(nInt, np.float64)
-            self.nonOrthDeltaCoeffs = np.empty(nInt, np.float64)
-            self.nonOrthCorrectionVectors = np.empty((nInt, 3), np.float64)
-
-            def _int_chunk(r):
-                lo, hi = r
-                sf = self.Sf[lo:hi]
-                cf = self.Cf[lo:hi]
-                msf = _mag(sf)
-                self.magSf[lo:hi] = msf
-                nHat = sf / msf[:, None]
-                Co = self.C[o[lo:hi]]
-                Cn = self.C[n[lo:hi]]
-                dOwn = np.abs(_dot(sf, cf - Co))
-                dNei = np.abs(_dot(sf, Cn - cf))
-                self.weights[lo:hi] = dNei / (dOwn + dNei)
-                delta = Cn - Co
-                self.delta[lo:hi] = delta
-                magDelta = _mag(delta)
-                self.deltaCoeffs[lo:hi] = 1.0 / magDelta
-                nd = _dot(nHat, delta)
-                nodc = 1.0 / np.maximum(nd, 0.05 * magDelta)
-                self.nonOrthDeltaCoeffs[lo:hi] = nodc
-                self.nonOrthCorrectionVectors[lo:hi] = nHat - delta * nodc[:, None]
-
-            chunk = 32768
-            ranges = [(lo, min(lo + chunk, nInt)) for lo in range(0, nInt, chunk)]
-            list(_mesh_pool(nw).map(_int_chunk, ranges))
+        from .. import _native
+        im = _native.mesh_internal_metrics(self.Sf, self.Cf, self.C, o, n)
+        if im is not None:
+            (self.magSf, self.weights, self.delta, self.deltaCoeffs,
+             self.nonOrthDeltaCoeffs, self.nonOrthCorrectionVectors) = im
         else:
-            self.magSf = _mag(self.Sf)
-            nHat = self.Sf / self.magSf[:, None]
-            Co = self.C[o]
-            Cn = self.C[n]
-            dOwn = np.abs(_dot(self.Sf, self.Cf - Co))
-            dNei = np.abs(_dot(self.Sf, Cn - self.Cf))
-            self.weights = dNei / (dOwn + dNei)
-            delta = Cn - Co
-            self.delta = delta
-            magDelta = _mag(delta)
-            self.deltaCoeffs = 1.0 / magDelta
-            nd = _dot(nHat, delta)
-            self.nonOrthDeltaCoeffs = 1.0 / np.maximum(nd, 0.05 * magDelta)
-            self.nonOrthCorrectionVectors = nHat - delta * self.nonOrthDeltaCoeffs[:, None]
+            nw = max(1, min(4, int(os.environ.get("OMP_NUM_THREADS", 4))))
+            if nInt >= 65536 and nw > 1:
+                self.magSf = np.empty(nInt, np.float64)
+                self.weights = np.empty(nInt, np.float64)
+                self.delta = np.empty((nInt, 3), np.float64)
+                self.deltaCoeffs = np.empty(nInt, np.float64)
+                self.nonOrthDeltaCoeffs = np.empty(nInt, np.float64)
+                self.nonOrthCorrectionVectors = np.empty((nInt, 3), np.float64)
+
+                def _int_chunk(r):
+                    lo, hi = r
+                    sf = self.Sf[lo:hi]
+                    cf = self.Cf[lo:hi]
+                    msf = _mag(sf)
+                    self.magSf[lo:hi] = msf
+                    nHat = sf / msf[:, None]
+                    Co = self.C[o[lo:hi]]
+                    Cn = self.C[n[lo:hi]]
+                    dOwn = np.abs(_dot(sf, cf - Co))
+                    dNei = np.abs(_dot(sf, Cn - cf))
+                    self.weights[lo:hi] = dNei / (dOwn + dNei)
+                    delta = Cn - Co
+                    self.delta[lo:hi] = delta
+                    magDelta = _mag(delta)
+                    self.deltaCoeffs[lo:hi] = 1.0 / magDelta
+                    nd = _dot(nHat, delta)
+                    nodc = 1.0 / np.maximum(nd, 0.05 * magDelta)
+                    self.nonOrthDeltaCoeffs[lo:hi] = nodc
+                    self.nonOrthCorrectionVectors[lo:hi] = nHat - delta * nodc[:, None]
+
+                chunk = 32768
+                ranges = [(lo, min(lo + chunk, nInt)) for lo in range(0, nInt, chunk)]
+                list(_mesh_pool(nw).map(_int_chunk, ranges))
+            else:
+                self.magSf = _mag(self.Sf)
+                nHat = self.Sf / self.magSf[:, None]
+                Co = self.C[o]
+                Cn = self.C[n]
+                dOwn = np.abs(_dot(self.Sf, self.Cf - Co))
+                dNei = np.abs(_dot(self.Sf, Cn - self.Cf))
+                self.weights = dNei / (dOwn + dNei)
+                delta = Cn - Co
+                self.delta = delta
+                magDelta = _mag(delta)
+                self.deltaCoeffs = 1.0 / magDelta
+                nd = _dot(nHat, delta)
+                self.nonOrthDeltaCoeffs = 1.0 / np.maximum(nd, 0.05 * magDelta)
+                self.nonOrthCorrectionVectors = nHat - delta * self.nonOrthDeltaCoeffs[:, None]
 
         # boundary patches (empty patches carry no faces in the finite-volume system)
         self.patches = []

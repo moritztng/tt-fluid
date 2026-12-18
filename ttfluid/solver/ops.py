@@ -581,6 +581,11 @@ class EllOps:
         """Fused host interp + dot(Sf, .) in parallel chunks, avoiding the (N, S, 3) intermediate."""
         e = self.e
         g = self.ghosts(self.cells_on(v) if vb is None else vb, v)
+        if e.cyclic is None and v.ndim == 2 and v.shape[1] == 3 and v.dtype == self.dtype:
+            from .. import _native
+            nat = _native.ell_flux_host(self, v, g)
+            if nat is not None:
+                return nat
         n_rows = e.nCells
         dt = np.result_type(e.Sf, v)
         out = np.empty((n_rows, e.S), dt)
@@ -800,14 +805,19 @@ class EllOps:
         else:
             x = np.asarray(x, self.dtype)
             gh = self._host_ghosts(x, xb)
-            g = np.empty((e.nCells, 3) + x.shape[1:], self.dtype)
-            for r in self._rows():
-                xf = self._interp_host(x, xb, r, gh)
-                if x.ndim == 1:
-                    g[r] = self.rowsum(e.Sf[r] * xf[..., None]) / e.V[r, None]
-                else:
-                    g[r] = self.rowsum(e.Sf[r][..., :, None] * xf[..., None, :]) / e.V[r, None, None]
-            del xf
+            g = None
+            if e.cyclic is None and (x.ndim == 1 or (x.ndim == 2 and x.shape[1] == 3)):
+                from .. import _native
+                g = _native.ell_grad_host(self, x, gh)
+            if g is None:
+                g = np.empty((e.nCells, 3) + x.shape[1:], self.dtype)
+                for r in self._rows():
+                    xf = self._interp_host(x, xb, r, gh)
+                    if x.ndim == 1:
+                        g[r] = self.rowsum(e.Sf[r] * xf[..., None]) / e.V[r, None]
+                    else:
+                        g[r] = self.rowsum(e.Sf[r][..., :, None] * xf[..., None, :]) / e.V[r, None, None]
+                del xf
         k = self.grad_limit.get(getattr(field, "name", None)) if limited is None else limited
         if k:
             g = self._cell_limited(field, g, float(k))
@@ -838,6 +848,11 @@ class EllOps:
         if hasattr(x, "space") or hasattr(g, "space"):
             return self._cell_limited_traced(x, g, bvd, k, comps=getattr(field, "_active_comps", None))
         gh = self.ghosts(bvd, x)
+        if self.e.cyclic is None and (x.ndim == 1 or (x.ndim == 2 and x.shape[1] == 3)):
+            from .. import _native
+            nat = _native.ell_cell_limited(self, np.asarray(x, self.dtype), np.asarray(g, self.dtype), gh, k)
+            if nat is not None:
+                return nat
         out = np.empty(g.shape, g.dtype)
         rows = self._rows()
         pool = _ops_pool() if len(rows) > 1 else None
