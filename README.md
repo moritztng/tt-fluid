@@ -89,11 +89,12 @@ reproduced by `python3 bench/per_dollar.py` from raw logs in `results/`.
 
 ![Cost per case and drag coefficient vs OpenFOAM](docs/figures/headline.svg)
 
-*The figure shows the SPUMA row. The derived `brae` `ef66d0f` row is the bar to compare against. The SPUMA and derived `brae` rows come from single-H100 measurements under NVIDIA MPS scaled to 8 GPUs; the measured 8-GPU server row ran `brae` `cef8739` with the shipped `fvSolution`, which is 1.25x slower per case than the tuned `fvSolution.spuma.mbs` behind the bar. The Galaxy batch loads a pre-lowered image of the case, so its batch wall excludes lowering; the GPU codes read the mesh inside their wall.*
+*GPU walls include the final field write (`writeInterval 800`) and mesh read, so the like-for-like Galaxy row is the one with write; the compute-only row is what the Galaxy does with `write=none`. The figure shows the SPUMA row. The derived `brae` `ef66d0f` row is the bar to compare against. The SPUMA and derived `brae` rows come from single-H100 measurements under NVIDIA MPS scaled to 8 GPUs; the measured 8-GPU server row ran `brae` `cef8739` with the shipped `fvSolution`, which is 1.25x slower per case than the tuned `fvSolution.spuma.mbs` behind the bar. The Galaxy batch loads a pre-lowered image of the case, so its batch wall excludes lowering; the GPU codes read the mesh inside their wall.*
 
 | system | price | cases at once | batch wall | $/case | vs Galaxy ($/case) | vs QuietBox 2 ($/case) | raw data |
 |---|---|---|---|---|---|---|---|
-| Blackhole Galaxy (32 chips) | $160,000 | 16 (2 chips/case) | 338.4 s | **$0.0472** | 1.00x | 0.80x | [logs](results/tenstorrent/galaxy-blackhole) |
+| Blackhole Galaxy (32 chips), compute only (`write=none`) | $160,000 | 16 (2 chips/case) | 338.4 s | **$0.0472** | 1.00x | 0.80x | [logs](results/tenstorrent/galaxy-blackhole) |
+| Blackhole Galaxy (32 chips), with final write to local NVMe | $160,000 | 16 (2 chips/case) | 460.5 s | $0.0643 | 1.00x (vs `brae` 1.07x, SPUMA 1.44x) | n/a | [logs](results/tenstorrent/galaxy-blackhole) |
 | QuietBox 2 (4 chips, 1 board busy) | $9,999 | 1 (other board idle) | 334.9 s | $0.0590 | 1.25x | 1.00x | [logs](results/tenstorrent/quietbox2-p300x4) |
 | 8x H100 SXM, SPUMA SPDP (8/GPU, Richardson) | $247,500 | 64 (MPS, 8x derived) | 2062.2 s | $0.0924 | 1.96x | 1.57x | [cells](results/nvidia/h100-packed) |
 | 8x H100 SXM, `brae` `ef66d0f` (3/GPU), one H100 scaled to 8 | $247,500 | 24 (MPS, 8x derived) | 559.7 s | **$0.0691** | **1.46x** | **1.17x** | [cells](results/nvidia/h100-brae) |
