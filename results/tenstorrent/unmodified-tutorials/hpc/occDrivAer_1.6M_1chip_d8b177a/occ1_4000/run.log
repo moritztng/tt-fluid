@@ -1,0 +1,92 @@
+tt-fluid 0.1.0 | simpleFoam (kOmegaSST) | /home/ttuser/flx/flx3-cover/hpc/occDrivAer_1.6M (1,606,238 cells)
+Plan: profile=dram-amg | arch=bh | chips=1 (110 cores, 14,603 cells/core) | max_iters=4000, endTime=4000
+Output: /home/ttuser/flx/flx3-cover/hpc_runs_occ1/occ1_4000/out | mode=run (device, --no-check) | forces=forceCoeffsAll
+lowering cache: hit /dev/shm/flx3-cover-cache/images-5b68ff26c3926cb026c5341b
+[t     0.0 s] python imports done
+outer-iteration cap 100 -> 4000 (compute word 5643 of sites [5643])
+images lowered with --page 16: code ring raised
+images /dev/shm/flx3-cover-cache/images-5b68ff26c3926cb026c5341b: {"K": 1, "mesh": [1, 1], "place": {"0": [0, 0]}, "T": 15, "hmax": 4204, "nhalo": 7, "shs": 4, "nsh": 2, "cross_pairs": {}, "gateways": {}, "shadow_kb": 0.03125, "gw_load": {}, "cells_per_chip": [1606238], "loc": [32786163, 114517], "ldr_psync": true}
+[t     0.0 s] images set up
+[t     0.0 s] host tables built
+[t     0.0 s] python up, opening the mesh
+2026-12-18 00:36:41.092 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-18 00:36:41.096 | info     |             UMD | Established firmware bundle version: 19.11.0 (topology_discovery.cpp:471)
+2026-12-18 00:36:41.096 | info     |             UMD | Firmware bundle version 19.11.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-18 00:36:41.098 | warning  |             UMD | Board 0x46131934103 has 1 chips, but expected 2 chips for board type p300. (cluster_descriptor.cpp:1229)
+2026-12-18 00:36:41.099 | warning  |          Device | Using CUSTOM cluster type for P300 board with 1 chips (tt_cluster.cpp:198)
+2026-12-18 00:36:41.099 | info     |          Device | Opening user mode device driver (tt_cluster.cpp:224)
+2026-12-18 00:36:41.099 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-18 00:36:41.101 | info     |             UMD | Established firmware bundle version: 19.11.0 (topology_discovery.cpp:471)
+2026-12-18 00:36:41.101 | info     |             UMD | Firmware bundle version 19.11.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-18 00:36:41.104 | warning  |             UMD | Board 0x46131934103 has 1 chips, but expected 2 chips for board type p300. (cluster_descriptor.cpp:1229)
+2026-12-18 00:36:41.104 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-18 00:36:41.107 | info     |             UMD | Established firmware bundle version: 19.11.0 (topology_discovery.cpp:471)
+2026-12-18 00:36:41.107 | info     |             UMD | Firmware bundle version 19.11.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-18 00:36:41.115 | warning  |             UMD | Board 0x46131934103 has 1 chips, but expected 2 chips for board type p300. (cluster_descriptor.cpp:1229)
+2026-12-18 00:36:41.115 | info     |             UMD | Harvesting masks for chip 0 tensix: 0x1001 dram: 0x0 eth: 0x120 pcie: 0x1 l2cpu: 0x0 (cluster.cpp:325)
+2026-12-18 00:36:41.123 | info     |             UMD | Initializing iommu for sysmem (size: 0x40000000). (silicon_sysmem_manager.cpp:275)
+2026-12-18 00:36:41.123 | info     |             UMD | Allocating sysmem without hugepages (size: 0x40000000). (silicon_sysmem_manager.cpp:281)
+2026-12-18 00:36:41.288 | info     |             UMD | Opening local chip ids/PCIe ids: {0}/[2] and remote chip ids {} (cluster.cpp:180)
+2026-12-18 00:36:41.288 | info     |             UMD | IOMMU: enabled (cluster.cpp:155)
+2026-12-18 00:36:41.288 | info     |             UMD | KMD version: 2.11.0 (cluster.cpp:158)
+2026-12-18 00:36:41.288 | warning  |          Device | Using CUSTOM cluster type for P300 board with 1 chips (tt_cluster.cpp:198)
+2026-12-18 00:36:41.288 | info     |             UMD | Starting devices in cluster (cluster.cpp:951)
+2026-12-18 00:36:41.401 | info     |             UMD | Mapped sysmem without hugepages to IOVA 0x3ffffff80000000; NOC address 0x1000000000000000 (silicon_sysmem_manager.cpp:329)
+2026-12-18 00:36:41.474 | info     |     Distributed | Using custom mesh graph descriptor: /home/ttuser/flx/sol/venv/lib/python3.10/site-packages/ttnn/tt_metal/fabric/mesh_graph_descriptors/p150_mesh_graph_descriptor.textproto (metal_env.cpp:326)
+2026-12-18 00:36:41.474 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-18 00:36:41.478 | info     |             UMD | Established firmware bundle version: 19.11.0 (topology_discovery.cpp:471)
+2026-12-18 00:36:41.478 | info     |             UMD | Firmware bundle version 19.11.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-18 00:36:41.480 | warning  |             UMD | Board 0x46131934103 has 1 chips, but expected 2 chips for board type p300. (cluster_descriptor.cpp:1229)
+2026-12-18 00:36:41.481 | info     |          Fabric | TopologyMapper: Logical Multi-Mesh Adjacency Map: (topology_mapper.cpp:1474)
+2026-12-18 00:36:41.481 | info     |          Fabric | 
+=== Logical Mesh-Level Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-12-18 00:36:41.481 | info     |          Fabric | 
+=== Logical Mesh 0 Internal Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-12-18 00:36:41.481 | info     |          Fabric | TopologyMapper: Physical Multi-Mesh Adjacency Map: (topology_mapper.cpp:1485)
+2026-12-18 00:36:41.481 | info     |          Fabric | 
+=== Physical Mesh-Level Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-12-18 00:36:41.481 | info     |          Fabric | 
+=== Physical Mesh 0 Internal Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-12-18 00:36:41.481 | info     |          Fabric | Starting multi-mesh mapping: 1 logical mesh(es) to 1 physical mesh(es) (topology_mapper_utils.cpp:1117)
+2026-12-18 00:36:41.481 | info     |          Fabric | Multi-mesh mapping attempt 1/2: Trying inter-mesh mapping (topology_mapper_utils.cpp:1158)
+2026-12-18 00:36:41.481 | info     |          Fabric | Attempt 1: Inter-mesh mapping succeeded, found 1 mesh pair(s) (topology_mapper_utils.cpp:1187)
+2026-12-18 00:36:41.481 | info     |          Fabric | Multi-mesh mapping succeeded after 1 attempt(s): 1 mesh pair(s) mapped (topology_mapper_utils.cpp:1326)
+2026-12-18 00:36:41.484 | info     |    BuildKernels | Using pre-compiled firmware from: /home/ttuser/flx/sol/venv/lib/python3.10/site-packages/ttnn/tt_metal/pre-compiled/6745986192171285359/ (build_env_manager.cpp:259)
+[t     0.5 s] mesh + fabric up
+--bpatch auto: 286.3 local residue entries per patched map tile (min 64) -> 4
+--bgts / --tgts auto: 6 / 3
+--dshare auto: 11,12,13,14,14
+gcache 0 slots (T 15, ring 8)
+L1 bytes per core 1456704 of 1461760 (sync 10560, shadow 32)
+[t     1.2 s] images uploaded (arena, consts, home, blob, tab)
+run 0: program built, launching
+2026-12-18 00:36:42.258 | critical |          Always | TT_FATAL: Program size (72560) too large for kernel config buffer (70656) on TENSIX (assert.hpp:104)
+config buffer: program 72560 B over 70656 B, rebuilding at --os 2
+2026-12-18 00:36:42.259 | info     |           Metal | Clearing program cache on MeshDevice 0 (mesh_device.cpp:972)
+run 0: enqueued after 0.0 s (compile included), waiting for the device
+run 0 wall 496.214 s core0 ticks [669726976698] aiclk {'min': 1350, 'max': 1350, 'n': 1}
+[t   497.5 s] run 0 done, dump read
+state: 555 of 6247 home pages read, ranges [(90, 105), (330, 345), (630, 660), (1065, 1080), (1245, 1260), (3345, 3360), (3555, 3570), (3810, 4125), (4410, 4425), (4515, 4545), (5760, 5790), (5820, 5865)]
+[t   497.8 s] state downloaded
+{"tabdense": 250, "jointred": 0, "cg1": 0, "fold1": 0, "fusepart": 0, "gsplit": 0, "wplace": 3, "bcast": 0, "ring": 8, "page": 16, "nwin": 2560, "sched": 3, "dedup": 2, "tsort": 1, "bpatch": 4, "bgts": 6, "tgts": 3, "tpat": 0, "dshare": "auto", "pshare": "", "sprefetch": 1, "usolve": "jacobi1", "tsolve": "mr", "ucad": 4, "uomega": 1.0, "gtile": 0, "amg": true, "amg_kind": "matched", "amg_shape": "auto", "amg_depth": null, "amg_min_core": 0, "hoist": 1, "tabstream": true, "state_in": null, "gcache": 0, "icache": 1, "red2": false, "redm": true, "red2_joint": 0, "fuse": true, "what": "case", "n": 4000, "chips": [2], "mesh": [1, 1], "K": 1, "layout": "rcb", "T": 15, "l1_vec": "auto", "ndram": 698, "narrow": 0, "case": "/home/ttuser/flx/flx3-cover/hpc/occDrivAer_1.6M", "plan": {"K": 1, "mesh": [1, 1], "place": {"0": [0, 0]}, "T": 15, "hmax": 4204, "nhalo": 7, "shs": 4, "nsh": 2, "cross_pairs": {}, "gateways": {}, "shadow_kb": 0.03125, "gw_load": {}, "cells_per_chip": [1606238], "loc": [32786163, 114517], "ldr_psync": true}, "sizes": {"page": true, "loop_pages": 15, "c_words": 68608, "b_words": 5654, "n_words": 35132, "tab_words": 45955, "arena_kb": 1028, "home_mb": 2684.2578125, "const_mb": 2711.7578125, "halo": [7, 4204, 12612], "consts": 593}, "l1": 1456704, "cores": 110, "pack": 1, "rows": 4000, "walls": [496.21378779411316], "ticks": [[669726976698]], "ms_device": [496094.05681333336], "aiclk": [{"min": 1350, "max": 1350, "n": 1}], "aiclk_suspect": null, "same_history_all_chips": true, "all_cores_done": true, "abort": {"cores": 0, "brisc": [], "ncrisc": [], "chips": {"0": [{}, {}]}, "gw": {}, "compute": {"unpack": [], "math": [], "pack": []}, "cdone_timeout": 0}, "counts": {"red": 329390, "halo": 1730412, "rows": 4000}, "stage": {"root": [7], "gw": {}}, "mesh_cyc": {"barrier": [110], "xred": [0], "xred_n": [0], "halo_all_max": 0, "halo_all_med": 0.0, "gw": {}}, "last": {"Cd_in": 0.27545031905174255, "Cl_in": 0.13646875321865082, "U": 0.010823187418282032, "p": 0.0015315531054511666, "omega": 1.0823652701219544e-05, "k": 7.78439425630495e-05, "its0": 22.0, "its1": 22.0, "its2": 22.0, "its3": 9.0, "its4": 3.0, "its5": 3.0, "outer": 4000.0}, "diverged": null, "written": "/home/ttuser/flx/flx3-cover/hpc_runs_occ1/occ1_4000/out/4000"}
+[t   502.6 s] state saved
+ttfluid run [ok] occDrivAer_1.6M (n=4000, wall=502.58s)
+  residuals: U=1.082e-02  p=1.532e-03  k=7.784e-05  omega=1.082e-05
+  forces: Cd_in=0.27545  Cl_in=0.13647
+  hardware: device=496.094s  AICLK=1350 MHz
+  paraview: paraview /home/ttuser/flx/flx3-cover/hpc_runs_occ1/occ1_4000/out/occDrivAer_1.6M.foam
+  resume: ttfluid run /home/ttuser/flx/flx3-cover/hpc/occDrivAer_1.6M -n 4000 --profile dram-amg --arch bh --chips 1 --write /home/ttuser/flx/flx3-cover/hpc_runs_occ1/occ1_4000/out --resume
+2026-12-18 00:45:03.769 | info     |          Device | Closing user mode device drivers (tt_cluster.cpp:478)
+2026-12-18 00:45:03.769 | info     |             UMD | Closing devices in cluster (cluster.cpp:962)

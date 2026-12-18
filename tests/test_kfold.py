@@ -34,3 +34,18 @@ def test_folded_constant_pages_keep_the_state_bitwise(tmp_path):
     out, h, s = run(tmp_path / "kx", "--kfold", "1", "--kfold-broken", "1")
     assert "BROKEN" in out
     assert s != state, "a non-uniform page coded as uniform left the state unchanged: the emulator does not read the table"
+
+
+def test_vm_compute_cldk_no_aldr_fallthrough_and_syncs_u_ldr():
+    vm = (ROOT / "ttfluid" / "device" / "kernels" / "vm_compute.cpp").read_text()
+    m_ldk = re.search(r"case\s+C_LDK:(.*?)case\s+C_LDR:", vm, re.S)
+    assert m_ldk, "expected C_LDK directly preceding C_LDR"
+    between = m_ldk.group(1)
+    assert "C_ALDR" not in between and "tile_regs_acquire" not in between, (
+        "C_LDK non-folded path must not fall through into C_ALDR / tile_regs_acquire()"
+    )
+    m_ldr = re.search(r"case\s+C_LDR:(.*?)break;", vm, re.S)
+    assert m_ldr and "U_LDR_SYNC();" in m_ldr.group(1)
+    assert "op != C_LDK" not in m_ldr.group(1), "C_LDK non-folded path must run U_LDR_SYNC()"
+    m_ldrh = re.search(r"case\s+C_LDRH:(.*?)break;", vm, re.S)
+    assert m_ldrh and "U_LDR_SYNC();" in m_ldrh.group(1), "C_LDRH must run U_LDR_SYNC()"

@@ -1,0 +1,22 @@
+# occDrivAer 1.6M 1-chip Blackhole (qb2 card 2 p300c, tt-fluid d8b177a, AICLK 1343-1350 MHz, 4000 it, device 496.094 s, wall 502.58 s)
+# Pre-registered bar (2026-12-17 09:20Z): Cd mean 1001-3999 within 2 sigma of the nearest of serial/p8/p8dev OpenFOAM v2412 fp64 runs.
+# Dict md5: 0/U=8d951d8d393078eb8531c48c1761ea22 fvSolution=651a1687dd2543a9e1ce81129e86e278 fvSchemes=e260aa6740191848e9f4849be0099287
+
+=== vs OpenFOAM v2412 fp64 p8 (1001..3999) ===
+Cd its 1001-3999: run 0.27374 +- 2.7 counts | reference 0.27373 +- 3.1 | diff +0.2 +- 4.2 counts (1 sigma, batch means)
+GRADE Cd: PASS (|+0.2| against a band of 8.3 counts)
+Cl its 1001-3999: run 0.11941 +- 11.4 counts | reference 0.12141 +- 13.1 | diff -20.1 +- 17.3 counts (1 sigma, batch means)
+
+=== vs OpenFOAM v2412 fp64 p8dev (1001..3999) ===
+Cd its 1001-3999: run 0.27374 +- 2.7 counts | reference 0.27358 +- 2.6 | diff +1.7 +- 3.8 counts (1 sigma, batch means)
+GRADE Cd: PASS (|+1.7| against a band of 7.6 counts)
+Cl its 1001-3999: run 0.11941 +- 11.4 counts | reference 0.11832 +- 10.3 | diff +10.9 +- 15.4 counts (1 sigma, batch means)
+
+=== vs OpenFOAM v2412 fp64 serial (1001..3999) ===
+Cd its 1001-3999: run 0.27374 +- 2.7 counts | reference 0.27228 +- 3.7 | diff +14.6 +- 4.6 counts (1 sigma, batch means)
+GRADE Cd: FAIL (|+14.6| against a band of 9.2 counts)
+Cl its 1001-3999: run 0.11941 +- 11.4 counts | reference 0.11938 +- 10.8 | diff +0.3 +- 15.7 counts (1 sigma, batch means)
+
+=== vs published results/tenstorrent/occdrivaer-coarse/dev.hist.json (1001..3999) ===
+Cd its 1001-3999: run 0.27374 +- 2.7 counts | reference 0.27378 +- 2.7 | diff -0.4 +- 3.8 counts (1 sigma, batch means)
+Cl its 1001-3999: run 0.11941 +- 11.4 counts | reference 0.11993 +- 11.5 | diff -5.3 +- 16.2 counts (1 sigma, batch means)

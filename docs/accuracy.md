@@ -21,10 +21,16 @@ every linear solve converged to 1e-13, so the comparison measures the discretisa
 
 With k-omega SST, a step started from OpenFOAM's own state agrees to about 1e-9 to 1e-11 (k, omega, nut); the test
 starts from OpenFOAM's fields after iteration 1 (`tests/data/sst_t1`) and checks iterations 2 and 3.
-The first step from the initial conditions does not agree yet: U and p match to 1e-13, but k differs by up to 2.6e-3
-and nut by up to 8.9e-3 in about 150 of the 12,225 cells. Those cells form a few contiguous runs about 13 mm above the
-lower wall, near where OpenFOAM bounds a negative omega on that step ("bounding omega, min: -3614"). The difference is
-local to the first step and is not yet explained, which is why the SST test starts after it.
+The first step from the uniform initial conditions (`0/k = 0.375`, `0/omega = 440.15`) differs by up to 2.6e-3 in k
+and 8.9e-3 in nut in about 150 of the 12,225 cells, while U and p match to 1e-13. The root cause is the shipped
+`limitedLinear 1` limiter on a uniform initial field: where `grad(omega)` is zero up to ~1e-11 floating-point
+round-off, the TVD limiter flips discontinuously between 0 and 1 depending on summation order. Replacing only
+`div(phi,k)` and `div(phi,omega)` with `upwind` makes iteration 1 from `0/` match OpenFOAM v2412 fp64 across all
+five fields (`U 5.6e-13`, `p 1.0e-13`, `k 1.9e-12`, `omega 2.4e-13`, `nut 1.9e-11`), including the bounded negative
+omega cells (`bound(omega)` agrees to 12 significant digits). With the shipped `limitedLinear 1`, OpenFOAM v2412
+itself run on 2 MPI ranks vs serial differs on iteration 1 by `k 5.3e-2`, `omega 1.3e-3`, and `nut 3.2e-2`, which
+is 20x to 33x larger than the difference between `ttfluid` and serial OpenFOAM. The SST test therefore starts from
+iteration 1 so the discretisation is graded without round-off limiter noise.
 
 ## 2. The device against the emulator
 
@@ -229,10 +235,10 @@ with runs whose image digests are equal, as these are. Changes that leave the fi
 (the later assembly and kernel changes were accepted on that test) carry this grade.
 
 `--usolve jacobi3 --tsolve jacobi` replaces the Krylov solves of U, k and omega with Jacobi sweeps and changes the
-trajectory again. The Galaxy batch behind the cost table (`glx7c`) ran it: sixteen cases, the same eight starts
+trajectory again. An earlier Galaxy batch (`glx7c`, no longer in the cost table) ran it: sixteen cases, the same eight starts
 twice, each start ending in the same final state on both of its chip pairs. One history per start is in the
 repository (`glx7c_*.hist.json`), and the eight pool to -4.2 +- 4.7 counts against the 12.5 bar. The two later batches
-in the cost table (`lock3`, `lock5`) ended every case in the same final state as `glx7c` (the `.sha` files), so they
+(`lock3`, `lock5`) ended every case in the same final state as `glx7c` (the `.sha` files), so they
 carry this grade. So do the two QuietBox 2 runs of the cost table: `qb2a_H1_A.hist.json` and `qb2a_H2_A.hist.json`
 are byte-equal to `glx7c_0-1.hist.json` and `glx7c_20-21.hist.json`, the Galaxy's runs from the same two starts
 (`cmp` shows it). Alone the two read +3.7 and -4.3 counts.

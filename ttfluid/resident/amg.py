@@ -52,23 +52,45 @@ class Level:
             same = np.asarray(chip)[rows] == np.asarray(chip)[cols]
             self.cut = int((off_pair & ~same).sum())
             off_pair &= same
-        # unique (I, J) pairs in lexicographic order via one int64 key (np.unique(axis=0) sorts rows as structs, ~5x slower)
-        ukey, inv = np.unique(I[off_pair].astype(np.int64) * nc + J[off_pair], return_inverse=True)
-        pairs = np.c_[ukey // nc, ukey % nc].astype(I.dtype, copy=False)
-        pw = np.zeros(len(pairs))
-        np.add.at(pw, inv.ravel(), np.abs(np.asarray(w, np.float64).ravel()[off_pair]))
+        # unique (I, J) pairs in lexicographic order via one int64 key + direct edge->pair map (no searchsorted loop)
+        off_idx = np.flatnonzero(off_pair)
+        n_off = len(off_idx)
+        if n_off:
+            key_off = (I[off_idx].astype(np.int64) << 32) | J[off_idx].astype(np.int64)
+            ord_p = np.argsort(key_off)
+            ks = key_off[ord_p]
+            first_p = np.empty(n_off, bool)
+            first_p[0] = True
+            first_p[1:] = ks[1:] != ks[:-1]
+            starts_p = np.flatnonzero(first_p)
+            ukey = ks[starts_p]
+            pairs = np.empty((len(ukey), 2), dtype=I.dtype)
+            pairs[:, 0] = ukey >> 32
+            pairs[:, 1] = ukey & 0xFFFFFFFF
+            w_off = np.abs(np.asarray(w, np.float64).ravel()[off_idx])
+            pw = np.add.reduceat(w_off[ord_p], starts_p)
+            edge_pair = np.empty(n_off, np.int64)
+            edge_pair[ord_p] = np.cumsum(first_p) - 1
+            n_up = len(ukey)
+            old_to_new = np.arange(n_up, dtype=np.int64)
+        else:
+            pairs = np.empty((0, 2), dtype=I.dtype)
+            pw = np.zeros(0, np.float64)
+            edge_pair = np.empty(0, np.int64)
+            old_to_new = np.empty(0, np.int64)
         if cap is not None and len(pairs):
             o = np.lexsort((-pw, pairs[:, 0]))                       # by row, strongest first
-            rank = np.empty(len(pairs), np.int64)
+            rank_c = np.empty(len(pairs), np.int64)
             first = np.r_[0, np.cumsum(np.bincount(pairs[:, 0], minlength=nc))[:-1]]
-            rank[o] = np.arange(len(pairs)) - first[pairs[o, 0]]
-            top = rank < cap
-            key0 = pairs[:, 0].astype(np.int64) * nc + pairs[:, 1]
-            keyT = pairs[:, 1].astype(np.int64) * nc + pairs[:, 0]
-            srt = np.argsort(key0)
-            tpos = srt[np.searchsorted(key0[srt], keyT)]
+            rank_c[o] = np.arange(len(pairs)) - first[pairs[o, 0]]
+            top = rank_c < cap
+            key0 = (pairs[:, 0].astype(np.int64) << 32) | pairs[:, 1].astype(np.int64)
+            keyT = (pairs[:, 1].astype(np.int64) << 32) | pairs[:, 0].astype(np.int64)
+            tpos = np.searchsorted(key0, keyT)
             keep = top & top[tpos]
             self.dropped = int((~keep).sum())
+            old_to_new = np.full(len(pairs), -1, np.int64)
+            old_to_new[keep] = np.arange(int(keep.sum()), dtype=np.int64)
             pairs, pw = pairs[keep], pw[keep]
         ccnt = np.bincount(pairs[:, 0], minlength=nc)
         self.perm = None
@@ -79,8 +101,13 @@ class Level:
             agg = inv_id[agg]
             if len(pairs):
                 pairs = inv_id[pairs]
-                o = np.lexsort((pairs[:, 1], pairs[:, 0]))
+                key_s = (pairs[:, 0].astype(np.int64) << 32) | pairs[:, 1].astype(np.int64)
+                o = np.argsort(key_s)
                 pairs, pw = pairs[o], pw[o]
+                inv_o = np.empty(len(o), np.int64)
+                inv_o[o] = np.arange(len(o), dtype=np.int64)
+                kept_m = old_to_new >= 0
+                old_to_new[kept_m] = inv_o[old_to_new[kept_m]]
             ccnt = ccnt[perm]
             self.perm = perm
         self.ccnt = ccnt
@@ -103,30 +130,6 @@ class Level:
         self.mask[pairs[:, 0], cslot] = True
         self.cw = np.zeros((nc, Sc))
         self.cw[pairs[:, 0], cslot] = pw
-        # target of fine slot s of member j of aggregate I: coarse slot k, Sc for the diagonal, -1 for none
-        pair_key = pairs[:, 0].astype(np.int64) * nc + pairs[:, 1] if len(pairs) else np.zeros(0, np.int64)
-        fallback = DROP if DROP == -1 else Sc
-        tgt = np.full((nc, m, S), -1, np.int32)
-        arange_nc = np.arange(nc)
-        for j in range(m):
-            rows_j = self.M[:, j]
-            live = self.Mw[:, j] > 0
-            for s in range(S):
-                c = nbr[rows_j, s]
-                ok = live & mask[rows_j, s]
-                Jc = agg[c]
-                same = ok & (Jc == arange_nc)
-                tgt[same, j, s] = Sc
-                diff_I = np.nonzero(ok & ~same)[0]
-                if len(diff_I):
-                    if len(pair_key):
-                        q = diff_I.astype(np.int64) * nc + Jc[diff_I]
-                        pos = np.searchsorted(pair_key, q)
-                        pclamp = np.minimum(pos, len(pair_key) - 1)
-                        hit = (pos < len(pair_key)) & (pair_key[pclamp] == q)
-                        tgt[diff_I, j, s] = np.where(hit, cslot[pclamp], fallback)
-                    else:
-                        tgt[diff_I, j, s] = fallback
         self.agg = agg
         # Galerkin without masks (every list below is fixed at setup; per outer iteration only gathers and adds):
         # 1. q = d + the slots that stay inside the aggregate (tgt == Sc): one same-space gather per fine slot s,
@@ -137,20 +140,46 @@ class Level:
         #    coefficient goes into layer t, one multi-source gather per layer (sources off[:, s]), F = sum of layers.
         # 4. slot vector k = F[I * Sc + k]: one gather per coarse slot.
         # Everything stays on one core (aggregates are core-local), so none of it needs a halo.
-        rowJ = np.zeros(n, np.int64)
-        rowJ[self.M[self.Mw > 0]] = np.nonzero(self.Mw > 0)[1]
-        rowI = agg
-        self.inner = []                                     # (s, fine rows) for step 1
-        for s in range(S):
-            r = np.nonzero(tgt[rowI, rowJ, s] == Sc)[0]
-            if len(r):
-                self.inner.append((s, r))
-        self.members = [(np.nonzero(self.Mw[:, j] > 0)[0], self.M[self.Mw[:, j] > 0, j]) for j in range(m)]
-        I, j, s = np.nonzero((tgt >= 0) & (tgt < Sc))
-        f = cstart[I] + tgt[I, j, s]
-        o = np.argsort(f, kind="stable")
-        f, rows, s = f[o], self.M[I[o], j[o]], s[o]
-        first = np.r_[0, np.nonzero(np.diff(f))[0] + 1] if len(f) else np.zeros(0, np.int64)
+        f_edge = old_to_new[edge_pair] if n_off else np.empty(0, np.int64)
+        if DROP == -1:
+            self.inner = []                                     # (s, fine rows) for step 1
+            for s_i in range(S):
+                r = np.flatnonzero(mask[:, s_i] & (agg == agg[nbr[:, s_i]]))
+                if len(r):
+                    self.inner.append((s_i, r))
+        else:
+            inner_m = valid & (I == J)
+            if chip is not None:
+                inner_m |= valid & (I != J) & ~off_pair
+            if n_off:
+                dropped_e = f_edge < 0
+                if dropped_e.any():
+                    inner_m[off_idx[dropped_e]] = True
+            inner_2d = inner_m.reshape(n, S)
+            self.inner = []
+            for s_i in range(S):
+                r = np.flatnonzero(inner_2d[:, s_i])
+                if len(r):
+                    self.inner.append((s_i, r))
+        self.members = [(np.flatnonzero(self.Mw[:, j] > 0), self.M[self.Mw[:, j] > 0, j]) for j in range(m)]
+        if n_off:
+            live_e = f_edge >= 0
+            if live_e.all():
+                f = f_edge
+                e_idx = off_idx
+            else:
+                f = f_edge[live_e]
+                e_idx = off_idx[live_e]
+            o = np.argsort(f, kind="stable")
+            f = f[o]
+            e_ord = e_idx[o]
+            rows = e_ord // S
+            s = e_ord - rows * S
+        else:
+            f = np.empty(0, np.int64)
+            rows = np.empty(0, np.int64)
+            s = np.empty(0, np.int64)
+        first = np.r_[0, np.flatnonzero(np.diff(f)) + 1] if len(f) else np.zeros(0, np.int64)
         rank = np.arange(len(f)) - np.repeat(first, np.diff(np.r_[first, len(f)]))
         # F chunks: slot ranges [fb[c], fb[c + 1]) of the coarse rows, each within fmax lanes on every core, so a flat
         # space is never wider than the cells (the widest vector space sets the machine's tile count and L1 slot size)
@@ -171,14 +200,31 @@ class Level:
         flane = np.zeros(len(pairs), np.int64)
         for c in range(nch):
             flane[fchunk == c] = np.arange(int((fchunk == c).sum()))
-        self.layers = []                                    # per chunk, per layer: [(s, lanes of the chunk, fine rows)]
-        for c in range(nch):
-            lay = []
-            for t in range(int(rank.max()) + 1 if len(f) else 0):
-                sel = (rank == t) & (fchunk[f] == c)
-                if sel.any():
-                    lay.append([(int(q), flane[f[sel][s[sel] == q]], rows[sel][s[sel] == q]) for q in np.unique(s[sel])])
-            self.layers.append(lay)
+        self.layers = [[] for _ in range(nch)]              # per chunk, per layer: [(s, lanes of the chunk, fine rows)]
+        if len(f):
+            rmax1 = int(rank.max()) + 1
+            fc_f = fchunk[f]
+            ck = (fc_f * rmax1 + rank) * S + s
+            co = np.argsort(ck, kind="stable")
+            ck_s = ck[co]
+            fl_s = flane[f[co]]
+            rw_s = rows[co]
+            cuts = np.r_[0, np.flatnonzero(ck_s[1:] != ck_s[:-1]) + 1, len(ck_s)]
+            by_ct = {}
+            for k_c in range(len(cuts) - 1):
+                a_c, b_c = int(cuts[k_c]), int(cuts[k_c + 1])
+                v = int(ck_s[a_c])
+                q_c = v % S
+                v //= S
+                t_c = v % rmax1
+                c_c = v // rmax1
+                by_ct.setdefault((c_c, t_c), []).append((q_c, fl_s[a_c:b_c], rw_s[a_c:b_c]))
+            for c_c in range(nch):
+                lay = self.layers[c_c]
+                for t_c in range(rmax1):
+                    g = by_ct.get((c_c, t_c))
+                    if g:
+                        lay.append(g)
         self.nF = [int((fchunk == c).sum()) for c in range(nch)]
         self.fcells = [pairs[fchunk == c, 0].copy() for c in range(nch)]   # owner aggregate of every lane (attach -> leader cell)
         self.fslot = np.searchsorted(fb, np.arange(Sc), side="right") - 1  # the chunk of slot k
@@ -320,7 +366,7 @@ def _build_csr_np(data, row, col, nc):
     if len(r) == 0:
         return _CSR(d, np.empty(0, np.int32), np.zeros(nc + 1, np.int32), (nc, nc))
     key = (r << 32) | c
-    order = np.argsort(key, kind="mergesort")
+    order = np.argsort(key, kind="quicksort")
     ks = key[order]
     ds = d[order]
     first = np.empty(len(ks), bool)
@@ -348,18 +394,28 @@ def csr_galerkin(A, agg, nc):
     return Ac
 
 
-def coarsen(A, core, passes, extra=2, q=4.0):
+def _csr_galerkin_off(A, agg, nc):
+    """Off-diagonal P^T A P for _CSR (drops i == j; handshake only reads off-diagonal negative edges)."""
+    n = A.shape[0]
+    i = agg[np.repeat(np.arange(n, dtype=np.int32), np.diff(A.indptr))]
+    j = agg[A.indices]
+    m = i != j
+    return _build_csr_np(A.data[m], i[m], j[m], nc)
+
+
+def coarsen(A, core, passes, extra=2, q=4.0, _off_only=False):
     """One level for the SPD matrix A (CSR): `passes` passes of handshake, so aggregates of at most 2**passes rows
     inside a core, and `extra` more that merge what was left over. Returns the aggregate of every row, the Galerkin
     matrix by summation and the core of every aggregate."""
     agg, Ac, cc, size = np.arange(A.shape[0]), A, core, np.ones(A.shape[0], np.int64)
+    gal = _csr_galerkin_off if (_off_only and isinstance(A, _CSR)) else csr_galerkin
     for _ in range(passes + extra):
         a, nc = handshake(Ac, cc, size, 1 << passes, q)
         if nc == len(a):
             break
         first = np.zeros(nc, np.int64)
         first[a] = np.arange(len(a))
-        Ac, cc, agg, size = csr_galerkin(Ac, a, nc), cc[first], a[agg], np.bincount(a, size, nc).astype(np.int64)
+        Ac, cc, agg, size = gal(Ac, a, nc), cc[first], a[agg], np.bincount(a, size, nc).astype(np.int64)
     return agg, Ac, cc
 
 
@@ -368,19 +424,18 @@ def matched(nbr, mask, w, part, passes=3, max_coarse=4000, extra=2, q=4.0, min_r
     never across `part`, levels until max_coarse rows are left, a level shrinks by less than min_ratio or `depth`
     levels exist. tools/mgmodel.py runs the same matching on the captured p systems."""
     n, S = nbr.shape
+    core = np.asarray(part)
     k = np.asarray(mask, bool).ravel()
     r = np.repeat(np.arange(n, dtype=np.int32), S)[k]
-    W = np.abs(np.asarray(w, np.float64).ravel()[k])
-    diag = np.bincount(r, W, n) + 1e-12 * (W.max() if len(W) else 0.0)
-    ar = np.arange(n, dtype=np.int32)
-    A = _build_csr_np(np.concatenate((diag, -W)),
-                      np.concatenate((ar, r)),
-                      np.concatenate((ar, np.asarray(nbr, np.int32).ravel()[k])),
-                      n)
-    core, aggs = np.asarray(part), []
+    c = np.asarray(nbr, np.int32).ravel()[k]
+    keep = (core[r] == core[c]) & (r != c)
+    r, c = r[keep], c[keep]
+    W = np.abs(np.asarray(w, np.float64).ravel()[k])[keep]
+    A = _build_csr_np(-W, r, c, n)
+    aggs = []
     stop = max_coarse if n > max_coarse else max(64, n // 4)
     while A.shape[0] > stop and (depth is None or len(aggs) < depth):
-        agg, Ac, cc = coarsen(A, core, passes, extra, q)
+        agg, Ac, cc = coarsen(A, core, passes, extra, q, _off_only=True)
         if Ac.shape[0] * min_ratio > A.shape[0]:
             break
         aggs.append(agg)

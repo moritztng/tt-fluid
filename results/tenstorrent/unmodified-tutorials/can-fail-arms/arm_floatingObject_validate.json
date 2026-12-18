@@ -1,0 +1,251 @@
+{
+  "ok": false,
+  "schema_version": "1.0",
+  "command": "validate",
+  "exit_code": 3,
+  "data": {
+    "case": "/home/ttuser/flx/flx3-cover/stock/arm_floatingObject",
+    "application": "interFoam",
+    "turbulence_model": "kEpsilon",
+    "mesh": {
+      "exists": true,
+      "cells": 12000,
+      "faces": 37600,
+      "internal_faces": 34400,
+      "points": 13671,
+      "patches": [
+        {
+          "name": "stationaryWalls",
+          "type": "wall",
+          "size": 2800,
+          "start": 34400
+        },
+        {
+          "name": "atmosphere",
+          "type": "patch",
+          "size": 400,
+          "start": 37200
+        },
+        {
+          "name": "floatingObject",
+          "type": "wall",
+          "size": 0,
+          "start": 37600
+        }
+      ],
+      "patch_count": 3
+    },
+    "time_control": {
+      "startFrom": "startTime",
+      "startTime": "0",
+      "endTime": "6",
+      "deltaT": "0.01",
+      "writeControl": "adjustable",
+      "writeInterval": "0.1"
+    },
+    "schemes": {
+      "ddtSchemes": {
+        "default": "CrankNicolson 0.5"
+      },
+      "gradSchemes": {
+        "default": "Gauss linear"
+      },
+      "divSchemes": {
+        "div(rhoPhi,U)": "Gauss vanLeerV",
+        "div(phi,alpha)": "Gauss vanLeer",
+        "div(phirb,alpha)": "Gauss linear",
+        "div(phi,k)": "Gauss upwind",
+        "div(phi,epsilon)": "Gauss upwind",
+        "div(((rho*nuEff)*dev2(T(grad(U)))))": "Gauss linear"
+      },
+      "laplacianSchemes": {
+        "default": "Gauss linear corrected"
+      },
+      "snGradSchemes": {
+        "default": "corrected"
+      },
+      "interpolationSchemes": {
+        "default": "linear"
+      }
+    },
+    "fv_solution_keys": [
+      "PIMPLE",
+      "relaxationFactors",
+      "solvers"
+    ],
+    "fields_0": [
+      "U",
+      "alpha.water",
+      "epsilon",
+      "k",
+      "nut",
+      "p_rgh",
+      "pointDisplacement"
+    ],
+    "bcs": {
+      "U": {
+        "stationaryWalls": "noSlip",
+        "atmosphere": "pressureInletOutletVelocity",
+        "floatingObject": "movingWallVelocity"
+      },
+      "alpha.water": {
+        "stationaryWalls": "zeroGradient",
+        "atmosphere": "inletOutlet",
+        "floatingObject": "zeroGradient"
+      },
+      "epsilon": {
+        "stationaryWalls": "epsilonWallFunction",
+        "atmosphere": "inletOutlet",
+        "floatingObject": "epsilonWallFunction"
+      },
+      "k": {
+        "stationaryWalls": "kqRWallFunction",
+        "atmosphere": "inletOutlet",
+        "floatingObject": "kqRWallFunction"
+      },
+      "nut": {
+        "stationaryWalls": "nutkWallFunction",
+        "atmosphere": "calculated",
+        "floatingObject": "nutkWallFunction"
+      },
+      "p_rgh": {
+        "stationaryWalls": "fixedFluxPressure",
+        "atmosphere": "totalPressure",
+        "floatingObject": "fixedFluxPressure"
+      },
+      "pointDisplacement": {
+        "stationaryWalls": "fixedValue",
+        "atmosphere": "fixedValue",
+        "floatingObject": "calculated"
+      }
+    },
+    "function_objects": {
+      "active": [],
+      "skipped": [],
+      "forces_monitor": null
+    },
+    "unread_keys": [
+      {
+        "code": "W_IGNORED_SOLVER_OPTION",
+        "file": "system/fvSolution",
+        "key": "solvers.(U|k|epsilon).nSweeps",
+        "value": "1",
+        "why": "tt-fluid uses its own device Krylov/AMG linear solver and ignores OpenFOAM option 'nSweeps'.",
+        "fix": "Use --profile or pass --amg-* / --usolve / --tsolve flags after -- to tune the linear solver."
+      },
+      {
+        "code": "W_IGNORED_SOLVER_OPTION",
+        "file": "system/fvSolution",
+        "key": "solvers.(U|k|epsilon)Final.nSweeps",
+        "value": "1",
+        "why": "tt-fluid uses its own device Krylov/AMG linear solver and ignores OpenFOAM option 'nSweeps'.",
+        "fix": "Use --profile or pass --amg-* / --usolve / --tsolve flags after -- to tune the linear solver."
+      },
+      {
+        "code": "W_UNREAD_SOLUTION_KEY",
+        "file": "system/fvSolution",
+        "key": "PIMPLE.moveMeshOuterCorrectors",
+        "value": "yes",
+        "why": "tt-fluid does not consume 'PIMPLE.moveMeshOuterCorrectors' in system/fvSolution.",
+        "fix": "Remove 'moveMeshOuterCorrectors' from PIMPLE or confirm it is not required for your setup."
+      }
+    ],
+    "recommended_profile": {
+      "chips": 1,
+      "arch": "bh",
+      "mode": "sram",
+      "extra_flags": [],
+      "rationale": "12,000 cells fit comfortably in 1 Blackhole chip SRAM (<= 50,000 cells/chip)."
+    },
+    "issues": [
+      {
+        "severity": "error",
+        "file": "system/fvSchemes",
+        "key": "ddtSchemes default",
+        "value": "CrankNicolson 0.5",
+        "implemented": "Euler | localEuler",
+        "hint": "Change 'ddtSchemes default' in system/fvSchemes (currently 'CrankNicolson 0.5') to: Euler | localEuler."
+      },
+      {
+        "severity": "error",
+        "file": "constant/turbulenceProperties",
+        "key": "density",
+        "value": "uniform",
+        "implemented": "variable with kEpsilon",
+        "hint": "Change 'density' in constant/turbulenceProperties (currently 'uniform') to: variable with kEpsilon."
+      },
+      {
+        "severity": "error",
+        "file": "constant/dynamicMeshDict",
+        "key": "dynamicFvMesh",
+        "value": "dynamicMotionSolverFvMesh",
+        "implemented": "staticFvMesh, or no such file",
+        "hint": "Change 'dynamicFvMesh' in constant/dynamicMeshDict (currently 'dynamicMotionSolverFvMesh') to: staticFvMesh, or no such file."
+      }
+    ]
+  },
+  "verdict": {
+    "status": "unsupported",
+    "summary": "Case 'arm_floatingObject' (interFoam, kEpsilon) has 3 unsupported setting(s)."
+  },
+  "next_actions": [
+    "Change 'ddtSchemes default' in system/fvSchemes (currently 'CrankNicolson 0.5') to: Euler | localEuler.",
+    "Resolve all 3 unsupported setting(s) and re-run 'ttfluid validate /home/ttuser/flx/flx3-cover/stock/arm_floatingObject --json'."
+  ],
+  "warnings": [
+    {
+      "code": "W_IGNORED_SOLVER_OPTION",
+      "file": "system/fvSolution",
+      "key": "solvers.(U|k|epsilon).nSweeps",
+      "value": "1",
+      "why": "tt-fluid uses its own device Krylov/AMG linear solver and ignores OpenFOAM option 'nSweeps'.",
+      "fix": "Use --profile or pass --amg-* / --usolve / --tsolve flags after -- to tune the linear solver."
+    },
+    {
+      "code": "W_IGNORED_SOLVER_OPTION",
+      "file": "system/fvSolution",
+      "key": "solvers.(U|k|epsilon)Final.nSweeps",
+      "value": "1",
+      "why": "tt-fluid uses its own device Krylov/AMG linear solver and ignores OpenFOAM option 'nSweeps'.",
+      "fix": "Use --profile or pass --amg-* / --usolve / --tsolve flags after -- to tune the linear solver."
+    },
+    {
+      "code": "W_UNREAD_SOLUTION_KEY",
+      "file": "system/fvSolution",
+      "key": "PIMPLE.moveMeshOuterCorrectors",
+      "value": "yes",
+      "why": "tt-fluid does not consume 'PIMPLE.moveMeshOuterCorrectors' in system/fvSolution.",
+      "fix": "Remove 'moveMeshOuterCorrectors' from PIMPLE or confirm it is not required for your setup."
+    }
+  ],
+  "error": {
+    "code": "UNSUPPORTED_CASE",
+    "message": "3 unsupported setting(s) found in arm_floatingObject",
+    "details": [
+      {
+        "severity": "error",
+        "file": "system/fvSchemes",
+        "key": "ddtSchemes default",
+        "value": "CrankNicolson 0.5",
+        "implemented": "Euler | localEuler",
+        "hint": "Change 'ddtSchemes default' in system/fvSchemes (currently 'CrankNicolson 0.5') to: Euler | localEuler."
+      },
+      {
+        "severity": "error",
+        "file": "constant/turbulenceProperties",
+        "key": "density",
+        "value": "uniform",
+        "implemented": "variable with kEpsilon",
+        "hint": "Change 'density' in constant/turbulenceProperties (currently 'uniform') to: variable with kEpsilon."
+      },
+      {
+        "severity": "error",
+        "file": "constant/dynamicMeshDict",
+        "key": "dynamicFvMesh",
+        "value": "dynamicMotionSolverFvMesh",
+        "implemented": "staticFvMesh, or no such file",
+        "hint": "Change 'dynamicFvMesh' in constant/dynamicMeshDict (currently 'dynamicMotionSolverFvMesh') to: staticFvMesh, or no such file."
+      }
+    ]
+  }
+}

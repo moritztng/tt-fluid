@@ -3,15 +3,15 @@
   "name": "Tenstorrent QuietBox 2 (2x p300c, 4 Blackhole chips)",
   "capex": 9999,
   "kw": 1.3,
-  "cases": 2,
-  "s_batch": 1310.31,
-  "how": "measured: one case per board, both boards at once, slower board's process wall",
+  "cases": 1,
+  "s_batch": 334.895,
+  "how": "measured: one case on one board, the other board idle, whole box charged, mean of 2 runs",
   "price": "Tenstorrent store, host included",
   "usd_h": 0.6339794520547946,
-  "s_case": 655.155,
-  "usd_case": 0.11537633553082192,
+  "s_case": 334.895,
+  "usd_case": 0.058976819054414,
   "tt_advantage": 1.0,
-  "galaxy_advantage": 2.4759858880135326
+  "galaxy_advantage": 1.2656475093165616
  },
  {
   "name": "Tenstorrent Blackhole Galaxy (32 Blackhole chips)",
@@ -24,8 +24,22 @@
   "usd_h": 8.0382800608828,
   "s_case": 20.869302950875,
   "usd_case": 0.04659813938737253,
-  "tt_advantage": 0.4038795232400511,
+  "tt_advantage": 0.7901094045845286,
   "galaxy_advantage": 1.0
+ },
+ {
+  "name": "Tenstorrent QuietBox 2, v0.1.0 program",
+  "capex": 9999,
+  "kw": 1.3,
+  "cases": 2,
+  "s_batch": 1310.31,
+  "how": "measured: one case per board, both boards at once, slower board's process wall",
+  "price": "Tenstorrent store, host included",
+  "usd_h": 0.6339794520547946,
+  "s_case": 655.155,
+  "usd_case": 0.11537633553082192,
+  "tt_advantage": 1.9562997357380674,
+  "galaxy_advantage": 2.4759858880135326
  },
  {
   "name": "8x H100 SXM (HGX)",
@@ -39,7 +53,7 @@
   "usd_h": 10.092852211324855,
   "s_case": 96.4375,
   "usd_case": 0.2703692875360113,
-  "tt_advantage": 2.3433686491436903,
+  "tt_advantage": 4.584331469056672,
   "galaxy_advantage": 5.802147705693111
  },
  {
@@ -54,7 +68,7 @@
   "usd_h": 10.207033394550425,
   "s_case": 55.70625,
   "usd_case": 0.15794320945421517,
-  "tt_advantage": 1.3689393819586324,
+  "tt_advantage": 2.678055751167106,
   "galaxy_advantage": 3.389474591275541
  },
  {
@@ -69,7 +83,7 @@
   "usd_h": 10.308123314626224,
   "s_case": 41.6125,
   "usd_case": 0.11915188373052325,
-  "tt_advantage": 1.032723765946724,
+  "tt_advantage": 2.0203172304119983,
   "galaxy_advantage": 2.557009470700279
  },
  {
@@ -84,7 +98,7 @@
   "usd_h": 10.396152110088073,
   "s_case": 33.1609375,
   "usd_case": 0.09576281954531216,
-  "tt_advantage": 0.8300039960944143,
+  "tt_advantage": 1.6237365982210425,
   "galaxy_advantage": 2.055078181324609
  },
  {
@@ -99,8 +113,23 @@
   "usd_h": 10.3857730972154,
   "s_case": 32.221875,
   "usd_case": 0.0929580784768993,
-  "tt_advantage": 0.8056944957492279,
+  "tt_advantage": 1.57617992911983,
   "galaxy_advantage": 1.9948882015252671
+ },
+ {
+  "name": "8x H100 SXM (HGX), brae, 3 cases per GPU",
+  "capex": 249200,
+  "kw": 6.401343535567952,
+  "cases": 24,
+  "s_batch": 559.7,
+  "board_kw": 0.6111578654292343,
+  "how": "derived: 3 cases at once on one H100 under MPS measured, 8 GPUs assumed to do the same",
+  "price": "cheapest documented HGX H100 listing",
+  "usd_h": 10.730758184260713,
+  "s_case": 23.320833333333336,
+  "usd_case": 0.06951395087651298,
+  "tt_advantage": 1.178665651878869,
+  "galaxy_advantage": 1.4917752466174719
  },
  {
   "name": "8x B200 (HGX)",
@@ -114,7 +143,7 @@
   "usd_h": 15.33900891313591,
   "s_case": 86.3125,
   "usd_case": 0.36776339078195647,
-  "tt_advantage": 3.187511451893107,
+  "tt_advantage": 6.235727811000548,
   "galaxy_advantage": 7.8922333727688585
  },
  {
@@ -232,19 +261,45 @@
   "usd_h": 0.4495228310502283,
   "s_case": 47.13,
   "usd_case": 0.005885003063165905,
-  "galaxy_advantage": 5.970478888796432
+  "galaxy_advantage": 5.810343767405405
  },
  {
   "name": "Tenstorrent Blackhole Galaxy (32 Blackhole chips)",
   "capex": 160000,
   "kw": 10.0,
   "cases": 32,
-  "s_batch": 14.12624948,
-  "how": "derived: one case on one chip measured, 32 chips assumed to run 32 such cases in the same time",
+  "s_batch": 14.515573892777365,
+  "how": "measured: 32 cases at once, one per chip, slowest of 96 runs (3 batches)",
   "case": "rhoSimpleFoam, aerofoilNACA0012 at 1.0 M cells, 100 iterations",
   "usd_h": 8.0382800608828,
-  "s_case": 0.44144529625,
-  "usd_case": 0.0009856835896713543,
+  "s_case": 0.45361168414929265,
+  "usd_case": 0.0010128493766890904,
+  "galaxy_advantage": 1.0
+ },
+ {
+  "name": "1x EPYC 9355P server (32 cores), OpenFOAM v2412 fp64",
+  "capex": 10019.85,
+  "kw": 0.35,
+  "cases": 1,
+  "s_batch": 10.79,
+  "how": "measured on a quiet EPYC 9354P: 1 case on 32 ranks, every rank on its own core, fastest run",
+  "case": "buoyantSimpleFoam, buoyantCavity at 1.0 M cells, 100 iterations",
+  "usd_h": 0.4495228310502283,
+  "s_case": 10.79,
+  "usd_case": 0.0013473198186199895,
+  "galaxy_advantage": 2.923121682201476
+ },
+ {
+  "name": "Tenstorrent Blackhole Galaxy (32 Blackhole chips)",
+  "capex": 160000,
+  "kw": 10.0,
+  "cases": 32,
+  "s_batch": 6.605613354430379,
+  "how": "measured: 32 cases at once, one per chip, slowest of 96 runs (3 batches)",
+  "case": "buoyantSimpleFoam, buoyantCavity at 1.0 M cells, 100 iterations",
+  "usd_h": 8.0382800608828,
+  "s_case": 0.20642541732594935,
+  "usd_case": 0.00046091814337516373,
   "galaxy_advantage": 1.0
  },
  {
@@ -266,7 +321,7 @@
   "kw": 10.0,
   "cases": 16,
   "s_batch": 333.908847214,
-  "how": "measured: 16 cases at once, one per pair of chips, first launch to last exit (startup and lowering included), mean of 3 batches",
+  "how": "measured: 16 cases at once, one per pair of chips, first launch to last exit, loading one pre-lowered image (lowering excluded), mean of 3 batches",
   "case": "simpleFoam, HPC_motorbike Small, 800 iterations from potentialFoam",
   "usd_h": 8.0382800608828,
   "s_case": 20.869302950875,

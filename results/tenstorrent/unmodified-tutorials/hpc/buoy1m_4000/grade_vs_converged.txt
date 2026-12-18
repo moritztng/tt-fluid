@@ -1,0 +1,13 @@
+buoyantCavity 1M (1,004,500 cells), tt-fluid 8c12c66, `ttfluid run -n 4000 --profile dram-amg --chips 1 --no-check`,
+qb1 card 0 (p150a, PCI 0000:01:00.0), 2026-12-17 16:45Z, device 325.366 s at AICLK 1350 MHz (run sample min=max=1350;
+sysfs during the run: 14 x 1343, 1 x 1325, rest 1350), wall 338.8 s, n=1. Final residuals p_rgh 2.6e-4, h 7.5e-5, k 1.5e-4, omega 7.9e-6.
+fieldgrade.py max-norm distance per field as a fraction of the reference field's max.
+
+Bar (pre-registered 2026-12-17 14:45Z, before this run): per field, the distance between OpenFOAM v2412 fp64 stock converged
+state (residualControl met at 2563 it, ref/buoy1m_ship4000/2563) and OpenFOAM continued 2000 more it with residualControl
+10x tighter (ref/buoy1m_conv10x/4500; never met the tighter control: h 7.2e-5, p_rgh 6.3e-5 at 4500), floor 1e-3.
+                                   U       T        p_rgh    k       omega
+bar (OF stock 2563 vs OF conv10x)  0.241   0.0123   0.00158  0.412   0.00791
+tt-fluid 4000 vs OF conv10x 4500   0.0656  0.00455  0.00047  0.0897  0.00659   GRADE PASS
+tt-fluid 4000 vs OF stock 2563     0.231   0.0103   0.00111  0.248   0.00778   GRADE PASS
+Reading: tt-fluid's 4000-it field is closer to OpenFOAM's tightest state than OpenFOAM's own stock converged state is.

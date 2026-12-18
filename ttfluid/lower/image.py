@@ -163,9 +163,10 @@ class Image:
         global lowering); const_state: name/i -> the global array of a state register that stayed a constant
         (default from the Machine's prog_pre)."""
         TBP = -(-E.tab_blob.shape[1] // LANES) if E.tab_stream else 1
+        max_lane = max((int(v.max()) for v in m.lay.lane.values() if len(v)), default=0)
         sc = dict(K=K, P=P, T=int(m.T), ndram=int(m.ndram), hpages=int(m.hpages), cpages=int(m.cpages), ntiles=int(m.ntiles), nhalo=int(m.nhalo),
                   hmax=int(m.maps.hmax), red2=bool(m.red2), redm=bool(m.redm), L0=L0, TBP=TBP,
-                  tab_stream=bool(E.tab_stream), nmaxop=int(E.n_maxop()), loop_pages=int(E.loop_pages))
+                  tab_stream=bool(E.tab_stream), nmaxop=int(E.n_maxop()), loop_pages=int(E.loop_pages), max_lane=max_lane)
         if len(getattr(m.maps, "plans", ())) > 1:      # multigrid halo plans: slot sizes per plan (Machine.hoff)
             sc.update(nplans=len(m.maps.plans), hwords=int(m.hwords))
         if getattr(m, "kfold_tile", None) is not None:      # --kfold: the fold table's arena tile (kernel define CFD_KFOLD)
