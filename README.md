@@ -28,17 +28,17 @@ TT-Fluid runs your OpenFOAM case on Tenstorrent hardware, with the whole solve o
 
 | OpenFOAM `HPC_motorbike Small` (8.7 M cells), against a $26k 192-core CPU server | Speed | Cost per case |
 |---|---|---|
-| $10k QuietBox 2, case already prepared, both boards busy (projected) | 4.3x the cases per hour | 7.9x lower |
-| $10k QuietBox 2, new case including one-time preparation (one board) | 1.7x faster | 3.1x lower |
-| $186k Galaxy, 16 prepared cases at once | 1.4x faster each | 2.8x lower |
+| $10k QuietBox 2, case already prepared, both boards busy (projected) | about 4.3x the cases per hour | about 7.9x lower |
+| $10k QuietBox 2, new case including one-time preparation (one board) | about 1.7x faster | about 3.1x lower |
+| $186k Galaxy, 16 prepared cases at once | about 1.4x faster each | about 2.8x lower |
 
 Same case and accuracy (drag within 0.28 % of OpenFOAM fp64), timed to the final fields on disk, with the CPU timed
-from its first iteration, in OpenFOAM's default fp64 (TT-Fluid runs fp32). Measured on one QuietBox 2 board (2.2x faster, 3.9x lower cost prepared); the second board is assumed equal. QuietBox 2 preparation takes about 128 s once per new mesh or solver setup (about 3.2 s when only boundary values change). Method and all results:
+from its first iteration, in OpenFOAM's default fp64 (TT-Fluid computes in fp32; the QuietBox 2 headline build keeps some streamed constants in bfloat16 in DRAM and widens them to fp32 on load). Measured on one QuietBox 2 board (2.2x faster, 3.9x lower cost prepared); the second board is assumed equal. The CPU server's host has unbalanced memory (10 of 12 channels on one socket), so a fully populated server may be up to about 1.2x faster and every ratio shrinks accordingly. The Galaxy row lags the QuietBox 2 rows because it is an older build with ASCII final write. QuietBox 2 preparation takes about 128 s once per new mesh or solver setup (about 3.2 s when only boundary values change). Method and all results:
 [docs/performance.md](docs/performance.md).
 
 ## Quickstart
 
-Linux x86-64, Python 3.10+. Without a card, `pip install -e .` is enough for the emulator and test suite.
+Linux x86-64, Python 3.10+. A C++17 compiler with OpenMP (`g++`) is recommended: it makes lowering of large cases much faster. Without a card, `pip install -e .` is enough for the emulator and test suite.
 
 ```bash
 git clone https://github.com/moritztng/tt-fluid.git && cd tt-fluid
