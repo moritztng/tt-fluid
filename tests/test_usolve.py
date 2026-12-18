@@ -100,3 +100,20 @@ def test_regrade_solvers_devsim_and_broken_arm(usolve, tsolve, ucad):
     if ucad == 1:
         _, rb, db = _run(usolve, tsolve, ucad=ucad, ubreak=True, n=2)
         assert db != dig, f"{usolve} broken arm matched clean digest"
+
+
+@pytest.mark.parametrize("usolve,tsolve,ucad", [
+    ("jacobi1", "mr", 2),
+    ("rbgs1", "mr", 1),
+    ("rbgs1", "rbgs", 3),
+])
+def test_single_rhs_rbgs_and_jacobi1_devsim(usolve, tsolve, ucad):
+    """Single-component jacobi1 (rD precomputed) and rbgs1 pass MachineEmu + DevSim; broken arm changes digest."""
+    m, rows, dig = _run(usolve, tsolve, ucad=ucad, n=2, devsim=True)
+    for row in rows:
+        for k in ("U", "p", "k", "omega"):
+            assert np.isfinite(row[k]), f"{usolve} non-finite {k}"
+    assert rows[-1]["U"] < rows[0]["U"], f"{usolve} did not reduce U residual"
+    if usolve == "rbgs1" and ucad == 1:
+        _, rb, db = _run(usolve, tsolve, ucad=ucad, ubreak=True, n=2)
+        assert db != dig, "rbgs1 broken arm matched clean digest"
