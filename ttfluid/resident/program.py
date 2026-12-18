@@ -133,7 +133,7 @@ class TracedOps(EllOps):
         elif mode == "bicgstab3s":
             fn = lambda As, xs, bs, c: krylov.pbicgstab_multi(As, xs, bs, c, split_x=True)
         elif mode == "jacobi1":
-            fn = lambda As, xs, bs, c: [krylov.smooth_jacobi_multi([A], [x], [b], c)[0] for A, x, b in zip(As, xs, bs)]
+            fn = krylov.smooth_jacobi1
         elif mode == "jacobi3":
             fn = krylov.smooth_jacobi_multi
         elif mode == "rbgs1":
@@ -143,11 +143,12 @@ class TracedOps(EllOps):
         else:
             raise ValueError(f"unknown USOLVE mode: {mode}")
 
-        def run_multi(As, xs, bs, c):
-            perfs = fn(As, xs, bs, c)
+        def run_multi(As, xs, bs, c, out_nx=None):
+            perfs = fn(As, xs, bs, c, out_nx=out_nx) if mode == "jacobi1" else fn(As, xs, bs, c)
             for p in perfs if self.reported() else ():
                 self.perfs.append((mode, p))
             return perfs
+        run_multi._supports_out_nx = (mode == "jacobi1")
         return run_multi
 
     def patch_flux(self, phi, name):

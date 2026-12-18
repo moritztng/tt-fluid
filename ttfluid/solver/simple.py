@@ -600,7 +600,9 @@ class SimpleFoam:
             UEqn.source -= c[0] * Ui[:, 0:1] + c[1] * Ui[:, 1:2] + c[2] * Ui[:, 2:3]
         self._constrain(UEqn)
         self.solve_momentum(UEqn, res)
-        self._correct_mean_force()
+        if self.mean_force is not None:
+            UEqn._solved_offx = None
+            self._correct_mean_force()
         # --- pressure correction (pEqn.H), SIMPLEC when consistent
         self.correct_pressure(UEqn, res)
         self._correct_mean_force()

@@ -92,9 +92,19 @@ CG1 = False     # pcg, amg_pcg as _pcg_cg1 (one reduction per iteration; needs M
 BJOINT = False  # pbicgstab as _pbicgstab_joint (three cross-core reductions per iteration, not five)
 USOLVE = "bicgstab"  # multi-component asymmetric U solve: bicgstab | bicgstab3 | bicgstab3s | jacobi1 | jacobi3 | rbgs1 | mr3
 TSOLVE = "bicgstab"  # single-component asymmetric k/omega solve: bicgstab | jacobi | rbgs | mr
-UCAD = 1             # exit-test cadence for jacobi3/jacobi (sweeps per residual check; exit always tests true residual)
-UOMEGA = 1.0         # Jacobi relaxation weight for jacobi3/jacobi (1.0 = undamped)
+UCAD = 1             # exit-test cadence for jacobi1/jacobi3/jacobi (sweeps per residual check; exit always tests true residual)
+UOMEGA = 1.0         # Jacobi relaxation weight (float or comma-separated cyclic weights, e.g. "1.6,0.65,1.0")
 UBREAK = False       # broken-arm gate toggle: corrupts Uy slot-0 gather in off_matvec_multi (must FAIL parity/residual)
+
+
+def _uomega_seq(omega):
+    """Parse UOMEGA (float, tuple/list, or comma-separated string like '1.6,0.65,1.0') into a non-empty tuple of floats."""
+    if isinstance(omega, str):
+        ws = tuple(float(s) for s in omega.split(",") if s.strip())
+        return ws or (1.0,)
+    if isinstance(omega, (tuple, list)):
+        return tuple(float(x) for x in omega) or (1.0,)
+    return (float(omega),)
 
 
 def pcg(A, x, b, c):
@@ -699,10 +709,11 @@ def off_matvec_multi(A0, xs):
     return outs
 
 
-def _norm_factor_multi(As, xs, bs, Axs):
+def _norm_factor_multi(As, xs, bs, Axs, rs_off=None):
     """OpenFOAM normFactor for m components sharing off-diagonal A0.off: computes rowsum(off) once and groups the
     component sums adjacently so --jointred 1 sends them in two joint cross-core reductions. Bit-exact vs _norm_factor."""
-    rs_off = As[0].rowsum(As[0].off)
+    if rs_off is None:
+        rs_off = As[0].rowsum(As[0].off)
     xsums = [x.sum() for x in xs]
     means = [s / float(x.size) for s, x in zip(xsums, xs)]
     ts = [(A.d + rs_off) * mu for A, mu in zip(As, means)]
@@ -711,6 +722,26 @@ def _norm_factor_multi(As, xs, bs, Axs):
     sa = [u.sum() for u in da]
     sb = [u.sum() for u in db]
     return [a + b + SMALL for a, b in zip(sa, sb)]
+
+
+def _norm_factor_r0_multi(As, xs, bs, Axs, rs_off=None):
+    """normFactor + initial residuals for m components sharing A0.off, with |Ax-t|, |b-t|, and |b-Ax| sums
+    grouped adjacently so --jointred 1 fuses all three into a single cross-core reduction. Bit-exact."""
+    if rs_off is None:
+        rs_off = As[0].rowsum(As[0].off)
+    xsums = [x.sum() for x in xs]
+    means = [s / float(x.size) for s, x in zip(xsums, xs)]
+    ts = [(A.d + rs_off) * mu for A, mu in zip(As, means)]
+    rs = [b - Ax for b, Ax in zip(bs, Axs)]
+    da = [np.abs(Ax - t) for Ax, t in zip(Axs, ts)]
+    db = [np.abs(b - t) for b, t in zip(bs, ts)]
+    ar = [np.abs(r) for r in rs]
+    sa = [u.sum() for u in da]
+    sb = [u.sum() for u in db]
+    sr = [u.sum() for u in ar]
+    nfs = [a + b + SMALL for a, b in zip(sa, sb)]
+    r0ns = [sr_k / nf_k for sr_k, nf_k in zip(sr, nfs)]
+    return nfs, rs, r0ns
 
 
 def pbicgstab_multi(As, xs, bs, c, split_x=False):
@@ -867,26 +898,43 @@ def pbicgstab_multi(As, xs, bs, c, split_x=False):
     return [Perf(r0ns[k], RES[k].t, IT[k].t) for k in range(m)]
 
 
-def smooth_jacobi_multi(As, xs, bs, c, omega=None, cad=None):
+def smooth_jacobi1(As, xs, bs, c, omega=None, cad=None, out_nx=None):
+    """Sequential single-component Jacobi for multi-component U sharing As[0].rowsum(off) once across Ux, Uy, Uz."""
+    rs_off = As[0].rowsum(As[0].off)
+    return [smooth_jacobi_multi([A], [x], [b], c, omega=omega, cad=cad, rs_off=rs_off, out_nx=out_nx)[0]
+            for A, x, b in zip(As, xs, bs)]
+
+
+def smooth_jacobi_multi(As, xs, bs, c, omega=None, cad=None, rs_off=None, out_nx=None):
     """Coupled multi-component smoothSolver (Jacobi, omega=1.0 undamped default) sharing off-diagonal matrix reads,
     gather tables, and joint reductions. Works for both m=3 (U) and m=1 (k, omega, jacobi1 U).
     Precomputes rD = 1 / A.d once before the loop so every sweep uses FPU mul instead of SFPU div; for m=1
-    omits dead per-component freeze masks (single component exits immediately on convergence)."""
+    supports cyclic weights and cadence-first checks, and when out_nx is a list appends A.off @ x_final so callers
+    like EllMatrix.H() can reuse the exact off-diagonal matvec computed on the exiting residual check."""
     m = len(xs)
     tr = xs[0].tr
-    w = float(UOMEGA if omega is None else omega)
+    w_seq = _uomega_seq(UOMEGA if omega is None else omega)
+    w = w_seq[0]
     cad = max(1, int(UCAD if cad is None else cad))
 
     if m == 1:
         A, x, b = As[0], xs[0], bs[0]
-        Nx = off_matvec_multi(A, [x])[0]
-        Ax = Nx + A.d * x
-        nf = _norm_factor_multi([A], [x], [b], [Ax])[0]
-        r0 = b - Ax
-        r0n = np.abs(r0).sum() / nf
+        want_nx = out_nx is not None
+        cad_first = want_nx or len(w_seq) > 1
+        Nx0 = off_matvec_multi(A, [x])[0]
+        Ax = Nx0 + A.d * x
+        if cad_first:
+            nfs, rs, r0ns = _norm_factor_r0_multi([A], [x], [b], [Ax], rs_off=rs_off)
+            nf, r0, r0n = nfs[0], rs[0], r0ns[0]
+        else:
+            nf = _norm_factor_multi([A], [x], [b], [Ax], rs_off=rs_off)[0]
+            r0 = b - Ax
+            r0n = np.abs(r0).sum() / nf
 
         END, LOOP_END, LOOP = tr.new_label(), tr.new_label(), tr.new_label()
+        CHECK = tr.new_label() if want_nx else None
         OUT = Var(x)
+        NX_OUT = Var(Nx0) if want_nx else None
         IT = Var(_scalar(tr, 0.0))
         RES = Var(r0n)
 
@@ -902,42 +950,88 @@ def smooth_jacobi_multi(As, xs, bs, c, omega=None, cad=None):
         X = Var(x + w_rD * r0)
         IT.set(_scalar(tr, 1.0))
         if c.maxIter <= 1:
-            tr.jump(LOOP_END)
+            tr.jump(CHECK if want_nx else LOOP_END)
 
-        tr.trips[LOOP] = 20
+        if not cad_first:
+            tr.trips[LOOP] = 20
+            tr.label(LOOP)
+            Nx = off_matvec_multi(A, [X.t])[0]
+            t = b - Nx
+            rk = t - A.d * X.t
+            abs_r = np.abs(rk)
+            if w == 1.0:
+                X.set(t * rD)
+            else:
+                X.set(X.t + w_rD * rk)
+            res = abs_r.sum() / nf
+            RES.set(res)
+            it = IT.t + 1.0
+            IT.set(it)
+            gate = (it >= float(c.minIter)) if c.minIter > 0 else None
+            dk = _converged(res, r0n, c)
+            dk = dk if gate is None else dk * gate
+            tr.jumpif((dk + (it >= float(c.maxIter))).c[()], LOOP_END)
+
+            for _ in range(cad - 1):
+                Nx2 = off_matvec_multi(A, [X.t])[0]
+                if w == 1.0:
+                    X.set((b - Nx2) * rD)
+                else:
+                    X.set(X.t + w_rD * ((b - Nx2) - A.d * X.t))
+                it2 = IT.t + 1.0
+                IT.set(it2)
+                tr.jumpif((it2 >= float(c.maxIter)).c[()], LOOP_END)
+
+            tr.jump(LOOP)
+            tr.label(LOOP_END)
+            OUT.set(X.t)
+            tr.label(END)
+            xs[0][...] = OUT.t
+            return [Perf(r0n, RES.t, IT.t)]
+
+        tr.trips[LOOP] = max(2, 20 // cad)
         tr.label(LOOP)
+        for s_idx in range(cad - 1):
+            ws = w_seq[(1 + s_idx) % len(w_seq)]
+            Nx2 = off_matvec_multi(A, [X.t])[0]
+            if ws == 1.0:
+                X.set((b - Nx2) * rD)
+            else:
+                # X + ws * rD * (b - Nx2 - A.d * X) == X + ws * ((b - Nx2) * rD - X): drops A.d DRAM read.
+                X.set(X.t + ws * ((b - Nx2) * rD - X.t))
+            it2 = IT.t + 1.0
+            IT.set(it2)
+            tr.jumpif((it2 >= float(c.maxIter)).c[()], CHECK if want_nx else LOOP_END)
+
+        if want_nx:
+            tr.label(CHECK)
         Nx = off_matvec_multi(A, [X.t])[0]
         t = b - Nx
         rk = t - A.d * X.t
         abs_r = np.abs(rk)
-        if w == 1.0:
-            X.set(t * rD)
-        else:
-            X.set(X.t + w_rD * rk)
         res = abs_r.sum() / nf
         RES.set(res)
-        it = IT.t + 1.0
-        IT.set(it)
-        gate = (it >= float(c.minIter)) if c.minIter > 0 else None
+        gate = (IT.t >= float(c.minIter)) if c.minIter > 0 else None
         dk = _converged(res, r0n, c)
         dk = dk if gate is None else dk * gate
-        tr.jumpif((dk + (it >= float(c.maxIter))).c[()], LOOP_END)
-
-        for _ in range(cad - 1):
-            Nx2 = off_matvec_multi(A, [X.t])[0]
-            if w == 1.0:
-                X.set((b - Nx2) * rD)
-            else:
-                X.set(X.t + w_rD * ((b - Nx2) - A.d * X.t))
-            it2 = IT.t + 1.0
-            IT.set(it2)
-            tr.jumpif((it2 >= float(c.maxIter)).c[()], LOOP_END)
+        tr.jumpif((dk + (IT.t >= float(c.maxIter))).c[()], LOOP_END)
+        wc = w_seq[cad % len(w_seq)]
+        if wc == 1.0:
+            X.set(t * rD)
+        else:
+            X.set(X.t + wc * (rk * rD))
+        IT.set(IT.t + 1.0)
+        tr.jumpif((IT.t >= float(c.maxIter)).c[()], CHECK if want_nx else LOOP_END)
 
         tr.jump(LOOP)
         tr.label(LOOP_END)
         OUT.set(X.t)
+        if want_nx:
+            NX_OUT.set(Nx)
         tr.label(END)
         xs[0][...] = OUT.t
+        if want_nx:
+            out_nx.append(NX_OUT.t)
         return [Perf(r0n, RES.t, IT.t)]
 
     Nxs = off_matvec_multi(As[0], xs)
@@ -1295,7 +1389,7 @@ def smooth_rbgs1(As, xs, bs, c, rb, omega=None, cad=None):
     if rb is None or not rb.valid:
         return [smooth_jacobi_multi([A], [x], [b], c, omega=omega, cad=cad)[0] for A, x, b in zip(As, xs, bs)]
     tr = xs[0].tr
-    w = float(UOMEGA if omega is None else omega)
+    w = _uomega_seq(UOMEGA if omega is None else omega)[0]
     cad = max(1, int(UCAD if cad is None else cad))
     off_r, off_b, rs_off_r, rs_off_b = rb.split_off(tr, As[0])
     perfs = []
