@@ -251,6 +251,15 @@ faster of the two on this case (see Packed GPUs above). The rules we held oursel
 Build and run scripts: `bench/nvidia/spuma_build.sh`, `spdp_build.sh`, `spuma_pack.sh`, `spuma_min.sh`,
 `spuma_run.sh`, `boundfix.sh`.
 
+Reproduce scripts, one per system:
+
+| System | Script | Notes |
+|---|---|---|
+| 8-GPU NVIDIA server | `bench/gpu/run_server.sh --mode timed` | Packed throughput and single-case time to solution. `--mode dev` and `--mode ab` are the discovery and same-box A/B modes. |
+| Dual EPYC CPU | `bench/cpu/run_epyc_baseline.sh` | OpenFOAM v2412 fp64, one rank per physical core, loop wall and process wall. |
+| H100 packed (SPUMA) | `bench/nvidia/pack_plan.sh`, `spuma_pack.sh` | Builds listed above. |
+| Blackhole Galaxy and QuietBox 2 | `ttfluid run <case> --arch bh --chips 2 -n 800 --no-check` | One process per chip pair, pinned with `TT_VISIBLE_DEVICES`. `bench/g35/k48_timed.sh` and `draws.sh` are the drivers we used. They contain site paths, so read them as a recipe and not as a portable script. |
+
 ## Hardware and software
 
 | | Tenstorrent | NVIDIA |
