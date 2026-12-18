@@ -392,16 +392,6 @@ class EllOps:
         return self._ensure_sf_sum()
 
     @property
-    def _closed(self):
-        v = self.__dict__.get("_closed_flag")
-        if v is None:
-            self._ensure_sf_sum()
-            max_abs = self.__dict__["_sf_sum_max_abs"]
-            v = bool(max_abs <= 1e-5 * max(float(np.mean(self.e.magSf)), 1e-30))
-            self.__dict__["_closed_flag"] = v
-        return v
-
-    @property
     def _dc_magSf_int(self):
         e = self.e
         def _build():
@@ -927,7 +917,6 @@ class EllOps:
         form: sum_f Sf_f (T_self + w_nb (T_e - T_self)) = (sum_f Sf_f) T_self + sum_f (w_nb Sf_f) (T_e - T_self)."""
         e = self.e
         ax = self._sf_axes
-        closed = self._closed
         if comps is not None and len(comps) < 3:
             z = np.zeros(e.nCells, self.dtype)
             out_c = []
@@ -945,11 +934,9 @@ class EllOps:
                     te = np.where(e.boundary, bv, xo)
                     tn = self._sf_nb[..., i] * (te - tij[:, None])
                     acc_nb = tn if acc_nb is None else acc_nb + tn
-                    if not closed:
-                        ts = self._sf_sum[:, i] * tij
-                        acc_s = ts if acc_s is None else acc_s + ts
-                rs = self.rowsum(acc_nb)
-                out_c.append(rs if closed else acc_s + rs)
+                    ts = self._sf_sum[:, i] * tij
+                    acc_s = ts if acc_s is None else acc_s + ts
+                out_c.append(acc_s + self.rowsum(acc_nb))
             return np.stack(out_c, -1)
         xo = self.nb(T)
         bv = self.bslots(self.cells_on(T) if Tb is None else Tb, T)
@@ -960,11 +947,9 @@ class EllOps:
         for i in ax:
             tn = self._sf_nb[..., i, None] * dt[:, :, i, :]
             acc_nb = tn if acc_nb is None else acc_nb + tn
-            if not closed:
-                ts = self._sf_sum[:, i, None] * T[:, i, :]
-                acc_s = ts if acc_s is None else acc_s + ts
-        rs = self.rowsum(acc_nb)
-        return rs if closed else acc_s + rs
+            ts = self._sf_sum[:, i, None] * T[:, i, :]
+            acc_s = ts if acc_s is None else acc_s + ts
+        return acc_s + self.rowsum(acc_nb)
 
     def grad(self, field, limited=None, need_b=True):
         """Gauss linear gradient and its patch values (normal part replaced by the patch snGrad, as gaussGrad).
@@ -980,7 +965,6 @@ class EllOps:
         xb = {k: b.value for k, b in field.bc.items()}
         if hasattr(x, "space"):
             comps = getattr(field, "_active_comps", None) if x.ndim == 2 else None
-            closed = self._closed
             if len(self._sf_axes) < 3 and comps is not None and len(comps) < 3:
                 ax = self._sf_axes
                 dx_c = {}
@@ -994,8 +978,7 @@ class EllOps:
                 for i in range(3):
                     if i in ax:
                         rows.append(np.stack([
-                            ((self.rowsum(self._sf_nb[..., i] * dx_c[j]) if closed else
-                              self._sf_sum[:, i] * x[:, j] + self.rowsum(self._sf_nb[..., i] * dx_c[j])) * self._invV) if j in comps else 0.0
+                            (self._sf_sum[:, i] * x[:, j] + self.rowsum(self._sf_nb[..., i] * dx_c[j])) * self._invV if j in comps else 0.0
                             for j in range(x.shape[1])
                         ], -1))
                     else:
@@ -1008,21 +991,20 @@ class EllOps:
                 if len(self._sf_axes) < 3:
                     ax = self._sf_axes
                     if x.ndim == 1:
-                        g = np.stack([((self.rowsum(self._sf_nb[..., i] * dx) if closed else
-                                        self._sf_sum[:, i] * x + self.rowsum(self._sf_nb[..., i] * dx)) * self._invV) if i in ax else 0.0 for i in range(3)], 1)
+                        g = np.stack([(self._sf_sum[:, i] * x + self.rowsum(self._sf_nb[..., i] * dx)) * self._invV if i in ax else 0.0
+                                      for i in range(3)], 1)
                     else:
                         z = np.zeros(x.shape[1], self.dtype)
                         g = np.stack([
-                            ((self.rowsum(self._sf_nb[..., i, None] * dx) if closed else
-                              self._sf_sum[:, i, None] * x + self.rowsum(self._sf_nb[..., i, None] * dx)) * self._invV[:, None]) if i in ax else z
+                            (self._sf_sum[:, i, None] * x + self.rowsum(self._sf_nb[..., i, None] * dx)) * self._invV[:, None] if i in ax else z
                             for i in range(3)
                         ], 1)
                 elif x.ndim == 1:
                     rs = self.rowsum(self._sf_nb * dx[..., None])
-                    g = (rs if closed else self._sf_sum * x[:, None] + rs) * self._invV[:, None]
+                    g = (self._sf_sum * x[:, None] + rs) * self._invV[:, None]
                 else:
                     rs = self.rowsum(self._sf_nb[..., :, None] * dx[..., None, :])
-                    g = (rs if closed else self._sf_sum[:, :, None] * x[:, None, :] + rs) * self._invV[:, None, None]
+                    g = (self._sf_sum[:, :, None] * x[:, None, :] + rs) * self._invV[:, None, None]
         else:
             x = np.asarray(x, self.dtype)
             gh = self._host_ghosts(x, xb)
