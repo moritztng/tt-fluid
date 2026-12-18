@@ -41,7 +41,8 @@ def _tables(E):
 
 
 @pytest.mark.parametrize("k", [1, 0])
-def test_probe_with_the_memo_streams_what_a_fresh_build_does(machine, k):
+def test_probe_with_the_memo_streams_what_a_fresh_build_does(machine, monkeypatch, k):
+    monkeypatch.setattr("ttfluid._native.get_lib", lambda: None)
     m, prog = machine
     _forget(m)
     _enc(m, prog)                      # fills the memo, as the first --l1 auto encode does
@@ -54,7 +55,8 @@ def test_probe_with_the_memo_streams_what_a_fresh_build_does(machine, k):
     assert list(hit[2]) == list(fresh[2])
 
 
-def test_memo_entries_are_read_only(machine):
+def test_memo_entries_are_read_only(machine, monkeypatch):
+    monkeypatch.setattr("ttfluid._native.get_lib", lambda: None)
     m, prog = machine
     _forget(m)
     _enc(m, prog)
