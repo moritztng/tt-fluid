@@ -856,6 +856,10 @@ else:
                     _failed_min[0] = k
                 return ok, Ef, cb
 
+            def _keep():
+                kept = m.keep()
+                return lambda: m.back(kept)
+
             if _can_probe:
                 k, _ = most_slots(at_probe, k, m.T, limit)
                 E = _enc(probe=False)
@@ -863,15 +867,19 @@ else:
                 cb = cb_bytes(E, full_gcache=True)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
                 if cb > limit(k) and k > 0:
-                    k, E = most_slots(at_full, k - 1, m.T, limit)
+                    k, E = most_slots(at_full, k - 1, m.T, limit, keep=_keep)
             else:
-                k, E = most_slots(at_full, k, m.T, limit)
+                k, E = most_slots(at_full, k, m.T, limit, keep=_keep)
             # most_slots stops at the first fit; below 6 slots a placement can shrink non-arena CBs, so climb while the
             # next slot still fits and no larger k already failed (k=2 motorbike Small recovers l1_vec=2 this way).
             while m.ndram > 0 and k + 1 < min(6, _failed_min[0]) and cb_bytes(E, full_gcache=True) + m.T * 4096 <= a.l1_bytes + 65536:
-                up = at_full(k + 1)
+                # one more slot, tried and put back if it does not fit: the probe's CB bytes are a lower bound on the
+                # full encoding's, so a failed probe needs no full encoding, and the kept machine needs no second one
+                kept = m.keep()
+                up = (False,) if _can_probe and not at_probe(k + 1)[0] else at_full(k + 1)
                 if not up[0]:
-                    _, E, _ = at_full(k)
+                    m.back(kept)
+                    print("l1 auto: %d vector slots do not fit, %d kept" % (k + 1, k), flush=True)
                     break
                 k, E = k + 1, up[1]
         elif _can_probe:
