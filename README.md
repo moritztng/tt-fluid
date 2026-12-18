@@ -29,7 +29,7 @@ with local SRAM, linked by an on-chip network and chip-to-chip Ethernet. tt-flui
 that grid: each core owns a block of cells, exchanges halos directly with its neighbours, and never returns to the host
 inside a run. On `HPC_motorbike Small` (8.66 M cells, 800 SIMPLE iterations), a 32-chip Blackhole Galaxy delivers
 **$0.0469 per case**: **1.47x** cheaper than `brae` on an H100 (the faster `ef66d0f` build, scaled to 8 GPUs) and **1.97x** cheaper than packed SPUMA (derived from one H100),
-with mean drag 4 counts (0.1 %) from OpenFOAM fp64.
+with mean drag 4 counts (0.1 %) from OpenFOAM fp64. These are cold process walls; counting only the solver loop the Galaxy lead over `brae` is 1.21x ([performance](docs/performance.md)).
 
 ## Quickstart
 
