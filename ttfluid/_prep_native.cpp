@@ -4,11 +4,13 @@
 // Every floating-point kernel matches the pure-Python/numpy reference bit-for-bit.
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <unordered_map>
 #include <vector>
 
 #ifdef _OPENMP
@@ -1336,10 +1338,7 @@ extern "C" int64_t amg_galerkin_off_csr(
     m_cur.shrink_to_fit();
 
     // 2. Per coarse row: collect off-diagonal (col, val) pairs in parallel!
-    // Each thread writes into thread-local chunks of rows, then we copy into flat arrays.
-    std::vector<std::vector<int32_t>> row_cols(nc);
-    std::vector<std::vector<double>> row_vals(nc);
-    // Actually avoid nc heap allocations! Use a thread-partitioned flat buffer.
+    // Use a thread-partitioned flat buffer to avoid nc heap allocations.
     int nthreads = 1;
     #ifdef _OPENMP
     nthreads = omp_get_max_threads();
@@ -1425,13 +1424,16 @@ extern "C" int64_t amg_galerkin_off_csr(
     return nnz;
 }
 
-// Fast initial fine-level CSR builder from ELL (nbr, mask, w, core) — replaces _build_csr_np in amg.matched!
+// Fast initial fine-level CSR builder from ELL (nbr, mask, w or (magSf, dc), core)
 extern "C" int64_t amg_ell_to_csr(
     int64_t n,
     int64_t S,
     const int32_t* __restrict__ nbr,
     const uint8_t* __restrict__ mask,
     const double* __restrict__ w,
+    const void* __restrict__ magSf_in,
+    const void* __restrict__ dc_in,
+    int w_is_f32,
     const int64_t* __restrict__ core,
     int32_t* __restrict__ out_indptr,
     int32_t** out_indices_ptr,
@@ -1444,6 +1446,16 @@ extern "C" int64_t amg_ell_to_csr(
     std::vector<std::vector<int32_t>> t_cols(nthreads);
     std::vector<std::vector<double>> t_vals(nthreads);
     std::vector<int32_t> row_cnt(n, 0);
+    const float* ms32 = w_is_f32 ? static_cast<const float*>(magSf_in) : nullptr;
+    const float* dc32 = w_is_f32 ? static_cast<const float*>(dc_in) : nullptr;
+    const double* ms64 = (!w_is_f32 && magSf_in) ? static_cast<const double*>(magSf_in) : nullptr;
+    const double* dc64 = (!w_is_f32 && dc_in) ? static_cast<const double*>(dc_in) : nullptr;
+    auto weight_at = [&](int64_t idx) -> double {
+        if (w) return std::abs(w[idx]);
+        if (ms32) return std::abs(static_cast<double>(ms32[idx]) * static_cast<double>(dc32[idx]));
+        if (ms64) return std::abs(ms64[idx] * dc64[idx]);
+        return 1.0;
+    };
 
     #pragma omp parallel num_threads(nthreads)
     {
@@ -1455,8 +1467,9 @@ extern "C" int64_t amg_ell_to_csr(
         const int64_t r1 = (n * (tid + 1)) / nthreads;
         auto& cols = t_cols[tid];
         auto& vals = t_vals[tid];
-        cols.reserve(static_cast<size_t>((r1 - r0) * S));
-        vals.reserve(static_cast<size_t>((r1 - r0) * S));
+        const int64_t est_deg = std::min<int64_t>(S, 8);
+        cols.reserve(static_cast<size_t>((r1 - r0) * est_deg));
+        vals.reserve(static_cast<size_t>((r1 - r0) * est_deg));
         std::pair<int32_t, double> buf[64];
         std::vector<std::pair<int32_t, double>> vbuf;
         for (int64_t i = r0; i < r1; ++i) {
@@ -1469,7 +1482,7 @@ extern "C" int64_t amg_ell_to_csr(
                     if (!mask[idx]) continue;
                     const int32_t j = nbr[idx];
                     if (j != i && core[j] == ci) {
-                        buf[nb++] = {j, -std::abs(w[idx])};
+                        buf[nb++] = {j, -weight_at(idx)};
                     }
                 }
                 if (nb == 0) continue;
@@ -1492,7 +1505,7 @@ extern "C" int64_t amg_ell_to_csr(
                     const int64_t idx = base + s;
                     if (!mask[idx]) continue;
                     const int32_t j = nbr[idx];
-                    if (j != i && core[j] == ci) vbuf.emplace_back(j, -std::abs(w[idx]));
+                    if (j != i && core[j] == ci) vbuf.emplace_back(j, -weight_at(idx));
                 }
                 if (vbuf.empty()) continue;
                 std::sort(vbuf.begin(), vbuf.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -1608,33 +1621,70 @@ extern "C" void hash128_bytes(const uint8_t* __restrict__ data, int64_t nbytes, 
     out2[1] = f2;
 }
 
-// Extract K columns of a C-contiguous (N, K) float32/float64 array into (K, N) float32,
-// while simultaneously checking exact uniformity (non-negative signbit) and computing a 128-bit hash per column!
-extern "C" void trace_extract_cols_f32_from_f32(
+// Cache-blocked OpenMP column extractor: writes K columns of C-contiguous (N, K) into K independent
+// contiguous float32 buffers dst_ptrs[k] (so Python keeps each directly with zero copy in _const_prehashed),
+// while checking exact uniformity (!signbit(v0) && all == v0) and computing 128-bit hash per non-uniform column.
+template <typename SrcT, bool CheckSignbit>
+static void trace_extract_cols_impl(
     int64_t N, int64_t K,
-    const float* __restrict__ src,
-    float* __restrict__ dst,     // (K, N) contiguous
-    uint8_t* __restrict__ is_uni, // (K,) 1 if uniform & !signbit(v0)
-    uint64_t* __restrict__ hashes // (K, 2)
+    const SrcT* __restrict__ src,
+    float* const* __restrict__ dst_ptrs,
+    uint8_t* __restrict__ is_uni,
+    uint64_t* __restrict__ hashes
 ) {
-    // Tile-transpose in parallel over K (or over N chunks if K is small)
+    if (N == 0) {
+        for (int64_t k = 0; k < K; ++k) {
+            is_uni[k] = 0;
+            hashes[2 * k] = hashes[2 * k + 1] = 0;
+        }
+        return;
+    }
+    // Pass 1: cache-blocked transpose reading src sequentially ONCE (eliminates Kx DRAM stride traffic!)
+    constexpr int64_t ROW_BLK = 4096;
+    constexpr int64_t COL_BLK = 32;
+    const int64_t n_rblk = (N + ROW_BLK - 1) / ROW_BLK;
+    #pragma omp parallel for schedule(static) if(N * K >= 32768)
+    for (int64_t rb = 0; rb < n_rblk; ++rb) {
+        const int64_t b0 = rb * ROW_BLK;
+        const int64_t b1 = std::min<int64_t>(b0 + ROW_BLK, N);
+        if (K <= COL_BLK) {
+            for (int64_t i = b0; i < b1; ++i) {
+                const SrcT* __restrict__ row = src + i * K;
+                for (int64_t k = 0; k < K; ++k) {
+                    dst_ptrs[k][i] = static_cast<float>(row[k]);
+                }
+            }
+        } else {
+            for (int64_t k0 = 0; k0 < K; k0 += COL_BLK) {
+                const int64_t k1 = std::min<int64_t>(k0 + COL_BLK, K);
+                for (int64_t i = b0; i < b1; ++i) {
+                    const SrcT* __restrict__ row = src + i * K;
+                    for (int64_t k = k0; k < k1; ++k) {
+                        dst_ptrs[k][i] = static_cast<float>(row[k]);
+                    }
+                }
+            }
+        }
+    }
+    // Pass 2: check uniformity and hash each column in parallel
     if (K >= 4) {
         #pragma omp parallel for schedule(static)
         for (int64_t k = 0; k < K; ++k) {
-            float* out = dst + k * N;
-            for (int64_t i = 0; i < N; ++i) out[i] = src[i * K + k];
-            if (N == 0) {
-                is_uni[k] = 0;
-                hashes[2 * k] = hashes[2 * k + 1] = 0;
-                continue;
-            }
+            const float* __restrict__ out = dst_ptrs[k];
             const float v0 = out[0];
-            uint32_t b0;
-            std::memcpy(&b0, &v0, 4);
-            bool uni = !(b0 & 0x80000000U);
-            if (uni) {
-                for (int64_t i = 1; i < N; ++i) {
-                    if (!(out[i] == v0)) { uni = false; break; }
+            bool uni = true;
+            if (CheckSignbit) {
+                uint32_t b0;
+                std::memcpy(&b0, &v0, 4);
+                uni = !(b0 & 0x80000000U);
+            }
+            if (uni && N > 1) {
+                if (!(out[1] == v0) || !(out[N - 1] == v0)) {
+                    uni = false;
+                } else {
+                    for (int64_t i = 2; i < N - 1; ++i) {
+                        if (!(out[i] == v0)) { uni = false; break; }
+                    }
                 }
             }
             is_uni[k] = uni ? 1 : 0;
@@ -1645,129 +1695,94 @@ extern "C" void trace_extract_cols_f32_from_f32(
             }
         }
     } else {
-        #pragma omp parallel for schedule(static)
-        for (int64_t i = 0; i < N; ++i) {
-            for (int64_t k = 0; k < K; ++k) dst[k * N + i] = src[i * K + k];
-        }
         for (int64_t k = 0; k < K; ++k) {
-            const float* out = dst + k * N;
-            if (N == 0) {
-                is_uni[k] = 0; hashes[2 * k] = hashes[2 * k + 1] = 0; continue;
-            }
+            const float* __restrict__ out = dst_ptrs[k];
             const float v0 = out[0];
-            uint32_t b0; std::memcpy(&b0, &v0, 4);
-            int uni = !(b0 & 0x80000000U) ? 1 : 0;
-            if (uni) {
-                #pragma omp parallel for schedule(static) reduction(&:uni)
-                for (int64_t i = 1; i < N; ++i) {
-                    if (!(out[i] == v0)) uni = 0;
+            int uni = 1;
+            if (CheckSignbit) {
+                uint32_t b0;
+                std::memcpy(&b0, &v0, 4);
+                uni = !(b0 & 0x80000000U) ? 1 : 0;
+            }
+            if (uni && N > 1) {
+                if (!(out[1] == v0) || !(out[N - 1] == v0)) {
+                    uni = 0;
+                } else {
+                    #pragma omp parallel for schedule(static) reduction(&:uni) if(N >= 65536)
+                    for (int64_t i = 2; i < N - 1; ++i) {
+                        if (!(out[i] == v0)) uni = 0;
+                    }
                 }
             }
             is_uni[k] = static_cast<uint8_t>(uni);
-            if (!uni) hash128_bytes(reinterpret_cast<const uint8_t*>(out), N * 4, hashes + 2 * k);
-            else hashes[2 * k] = hashes[2 * k + 1] = 0;
+            if (!uni) {
+                hash128_bytes(reinterpret_cast<const uint8_t*>(out), N * 4, hashes + 2 * k);
+            } else {
+                hashes[2 * k] = hashes[2 * k + 1] = 0;
+            }
         }
     }
+}
+
+extern "C" void trace_extract_cols_f32_from_f32(
+    int64_t N, int64_t K,
+    const float* __restrict__ src,
+    float* const* __restrict__ dst_ptrs,
+    uint8_t* __restrict__ is_uni,
+    uint64_t* __restrict__ hashes
+) {
+    trace_extract_cols_impl<float, true>(N, K, src, dst_ptrs, is_uni, hashes);
 }
 
 extern "C" void trace_extract_cols_f32_from_f64(
     int64_t N, int64_t K,
     const double* __restrict__ src,
-    float* __restrict__ dst,
+    float* const* __restrict__ dst_ptrs,
     uint8_t* __restrict__ is_uni,
     uint64_t* __restrict__ hashes
 ) {
-    if (K >= 4) {
-        #pragma omp parallel for schedule(static)
-        for (int64_t k = 0; k < K; ++k) {
-            float* out = dst + k * N;
-            for (int64_t i = 0; i < N; ++i) out[i] = static_cast<float>(src[i * K + k]);
-            if (N == 0) {
-                is_uni[k] = 0; hashes[2 * k] = hashes[2 * k + 1] = 0; continue;
-            }
-            const float v0 = out[0];
-            uint32_t b0; std::memcpy(&b0, &v0, 4);
-            bool uni = !(b0 & 0x80000000U);
-            if (uni) {
-                for (int64_t i = 1; i < N; ++i) {
-                    if (!(out[i] == v0)) { uni = false; break; }
-                }
-            }
-            is_uni[k] = uni ? 1 : 0;
-            if (!uni) hash128_bytes(reinterpret_cast<const uint8_t*>(out), N * 4, hashes + 2 * k);
-            else hashes[2 * k] = hashes[2 * k + 1] = 0;
-        }
-    } else {
-        #pragma omp parallel for schedule(static)
-        for (int64_t i = 0; i < N; ++i) {
-            for (int64_t k = 0; k < K; ++k) dst[k * N + i] = static_cast<float>(src[i * K + k]);
-        }
-        for (int64_t k = 0; k < K; ++k) {
-            const float* out = dst + k * N;
-            if (N == 0) {
-                is_uni[k] = 0; hashes[2 * k] = hashes[2 * k + 1] = 0; continue;
-            }
-            const float v0 = out[0];
-            uint32_t b0; std::memcpy(&b0, &v0, 4);
-            int uni = !(b0 & 0x80000000U) ? 1 : 0;
-            if (uni) {
-                #pragma omp parallel for schedule(static) reduction(&:uni)
-                for (int64_t i = 1; i < N; ++i) {
-                    if (!(out[i] == v0)) uni = 0;
-                }
-            }
-            is_uni[k] = static_cast<uint8_t>(uni);
-            if (!uni) hash128_bytes(reinterpret_cast<const uint8_t*>(out), N * 4, hashes + 2 * k);
-            else hashes[2 * k] = hashes[2 * k + 1] = 0;
-        }
-    }
+    trace_extract_cols_impl<double, true>(N, K, src, dst_ptrs, is_uni, hashes);
 }
 
 extern "C" void trace_extract_cols_f32_from_u8(
     int64_t N, int64_t K,
     const uint8_t* __restrict__ src,
-    float* __restrict__ dst,
+    float* const* __restrict__ dst_ptrs,
     uint8_t* __restrict__ is_uni,
     uint64_t* __restrict__ hashes
 ) {
-    if (K >= 4) {
-        #pragma omp parallel for schedule(static)
-        for (int64_t k = 0; k < K; ++k) {
-            float* out = dst + k * N;
-            for (int64_t i = 0; i < N; ++i) out[i] = static_cast<float>(src[i * K + k]);
-            if (N == 0) {
-                is_uni[k] = 0; hashes[2 * k] = hashes[2 * k + 1] = 0; continue;
+    trace_extract_cols_impl<uint8_t, false>(N, K, src, dst_ptrs, is_uni, hashes);
+}
+
+extern "C" int trace_const_scan_f32(
+    const float* __restrict__ v,
+    int64_t N,
+    uint64_t* __restrict__ hash_out
+) {
+    if (N <= 0) {
+        hash_out[0] = hash_out[1] = 0;
+        return 0;
+    }
+    const float v0 = v[0];
+    uint32_t b0;
+    std::memcpy(&b0, &v0, 4);
+    int uni = !(b0 & 0x80000000U) ? 1 : 0;
+    if (uni && N > 1) {
+        if (!(v[1] == v0) || !(v[N - 1] == v0)) {
+            uni = 0;
+        } else {
+            #pragma omp parallel for schedule(static) reduction(&:uni) if(N >= 65536)
+            for (int64_t i = 2; i < N - 1; ++i) {
+                if (!(v[i] == v0)) uni = 0;
             }
-            const float v0 = out[0];
-            bool uni = true;
-            for (int64_t i = 1; i < N; ++i) {
-                if (!(out[i] == v0)) { uni = false; break; }
-            }
-            is_uni[k] = uni ? 1 : 0;
-            if (!uni) hash128_bytes(reinterpret_cast<const uint8_t*>(out), N * 4, hashes + 2 * k);
-            else hashes[2 * k] = hashes[2 * k + 1] = 0;
-        }
-    } else {
-        #pragma omp parallel for schedule(static)
-        for (int64_t i = 0; i < N; ++i) {
-            for (int64_t k = 0; k < K; ++k) dst[k * N + i] = static_cast<float>(src[i * K + k]);
-        }
-        for (int64_t k = 0; k < K; ++k) {
-            const float* out = dst + k * N;
-            if (N == 0) {
-                is_uni[k] = 0; hashes[2 * k] = hashes[2 * k + 1] = 0; continue;
-            }
-            const float v0 = out[0];
-            int uni = 1;
-            #pragma omp parallel for schedule(static) reduction(&:uni)
-            for (int64_t i = 1; i < N; ++i) {
-                if (!(out[i] == v0)) uni = 0;
-            }
-            is_uni[k] = static_cast<uint8_t>(uni);
-            if (!uni) hash128_bytes(reinterpret_cast<const uint8_t*>(out), N * 4, hashes + 2 * k);
-            else hashes[2 * k] = hashes[2 * k + 1] = 0;
         }
     }
+    if (!uni) {
+        hash128_bytes(reinterpret_cast<const uint8_t*>(v), N * 4, hash_out);
+    } else {
+        hash_out[0] = hash_out[1] = 0;
+    }
+    return uni;
 }
 
 extern "C" int bytes_equal(const uint8_t* a, const uint8_t* b, int64_t nbytes) {
@@ -1796,6 +1811,9 @@ static void amg_level_build_impl(
     const uint8_t* __restrict__ mask,
     const int64_t* __restrict__ agg_in,
     const double* __restrict__ w_in,
+    const void* __restrict__ magSf_in,
+    const void* __restrict__ dc_in,
+    int w_is_f32,
     int64_t cap,
     const int64_t* __restrict__ owner_in,
     int64_t fmax,
@@ -1869,6 +1887,10 @@ static void amg_level_build_impl(
     }
 
     // 2. Build unique off-diagonal coarse pairs (I, J) and summed weights pw per row I.
+    const float* ms32 = (w_is_f32 && magSf_in) ? static_cast<const float*>(magSf_in) : nullptr;
+    const float* dc32 = (w_is_f32 && dc_in) ? static_cast<const float*>(dc_in) : nullptr;
+    const double* ms64 = (!w_is_f32 && magSf_in) ? static_cast<const double*>(magSf_in) : nullptr;
+    const double* dc64 = (!w_is_f32 && dc_in) ? static_cast<const double*>(dc_in) : nullptr;
     struct Jw { int64_t J; double w; };
     std::vector<int64_t> row_deg(nc, 0);
     std::vector<int64_t> row_off(nc + 1, 0);
@@ -1896,7 +1918,9 @@ static void amg_level_build_impl(
                         cut_total++;
                         continue;
                     }
-                    const double wv = w_in ? std::fabs(w_in[base + s]) : 1.0;
+                    const double wv = w_in ? std::fabs(w_in[base + s])
+                                    : (ms32 ? std::fabs(static_cast<double>(ms32[base + s]) * static_cast<double>(dc32[base + s]))
+                                    : (ms64 ? std::fabs(ms64[base + s] * dc64[base + s]) : 1.0));
                     buf.push_back({J, wv});
                 }
             }
@@ -2428,6 +2452,7 @@ static void amg_level_build_impl(
 extern "C" void amg_level_build_i32(
     int64_t n, int64_t S, int64_t nc,
     const int32_t* nbr, const uint8_t* mask, const int64_t* agg_in, const double* w_in,
+    const void* magSf_in, const void* dc_in, int w_is_f32,
     int64_t cap, const int64_t* owner_in, int64_t fmax, const int64_t* chip_in, int sort_deg,
     int64_t* agg_out, int64_t* ccnt_out, int64_t* perm_out, int64_t* out_stats,
     void** p_M, void** p_Mw, void** p_nbr, void** p_mask, void** p_cw,
@@ -2437,7 +2462,7 @@ extern "C" void amg_level_build_i32(
     void** p_lay_off, void** p_lay_fl, void** p_lay_rw
 ) {
     amg_level_build_impl<int32_t>(
-        n, S, nc, nbr, mask, agg_in, w_in, cap, owner_in, fmax, chip_in, sort_deg,
+        n, S, nc, nbr, mask, agg_in, w_in, magSf_in, dc_in, w_is_f32, cap, owner_in, fmax, chip_in, sort_deg,
         agg_out, ccnt_out, perm_out, out_stats,
         p_M, p_Mw, p_nbr, p_mask, p_cw, p_fb, p_fcells_off, p_fcells,
         p_flat_off, p_flat_rows, p_flat_lanes, p_inner_off, p_inner_rows,
@@ -2448,6 +2473,7 @@ extern "C" void amg_level_build_i32(
 extern "C" void amg_level_build_i64(
     int64_t n, int64_t S, int64_t nc,
     const int64_t* nbr, const uint8_t* mask, const int64_t* agg_in, const double* w_in,
+    const void* magSf_in, const void* dc_in, int w_is_f32,
     int64_t cap, const int64_t* owner_in, int64_t fmax, const int64_t* chip_in, int sort_deg,
     int64_t* agg_out, int64_t* ccnt_out, int64_t* perm_out, int64_t* out_stats,
     void** p_M, void** p_Mw, void** p_nbr, void** p_mask, void** p_cw,
@@ -2457,7 +2483,7 @@ extern "C" void amg_level_build_i64(
     void** p_lay_off, void** p_lay_fl, void** p_lay_rw
 ) {
     amg_level_build_impl<int64_t>(
-        n, S, nc, nbr, mask, agg_in, w_in, cap, owner_in, fmax, chip_in, sort_deg,
+        n, S, nc, nbr, mask, agg_in, w_in, magSf_in, dc_in, w_is_f32, cap, owner_in, fmax, chip_in, sort_deg,
         agg_out, ccnt_out, perm_out, out_stats,
         p_M, p_Mw, p_nbr, p_mask, p_cw, p_fb, p_fcells_off, p_fcells,
         p_flat_off, p_flat_rows, p_flat_lanes, p_inner_off, p_inner_rows,
@@ -2560,8 +2586,167 @@ extern "C" void maps_prep_one(
     int64_t* __restrict__ rem_off,    // (nparts + 1,)
     void** p_e, void** p_loc, void** p_se, void** p_rem
 ) {
-    std::vector<int32_t> which(n, -1);
-    std::vector<int32_t> src(n, 0);
+    int64_t tot_len = 0;
+    for (int64_t k = 0; k < nparts; ++k) tot_len += part_lens[k];
+
+    int nthr = 1;
+#ifdef _OPENMP
+    nthr = std::max(1, omp_get_max_threads());
+#endif
+
+    // Fast path 1: single part with strictly ascending destination indices (covers almost all 1-part maps,
+    // including full-mesh arange(n) gathers — zero 69 MB which/src allocation or scatter!).
+    if (nparts == 1 && tot_len > 0) {
+        const int64_t len = part_lens[0];
+        const int d64 = d_is64[0], p64 = p_is64[0];
+        const int64_t* dp64 = d64 ? static_cast<const int64_t*>(d_ptrs[0]) : nullptr;
+        const int32_t* dp32 = !d64 ? static_cast<const int32_t*>(d_ptrs[0]) : nullptr;
+        const int64_t* pp64 = p64 ? static_cast<const int64_t*>(p_ptrs[0]) : nullptr;
+        const int32_t* pp32 = !p64 ? static_cast<const int32_t*>(p_ptrs[0]) : nullptr;
+        int asc = 1;
+        #pragma omp parallel for schedule(static) reduction(&:asc) if(len >= 65536)
+        for (int64_t j = 1; j < len; ++j) {
+            const int64_t prev = d64 ? dp64[j - 1] : static_cast<int64_t>(dp32[j - 1]);
+            const int64_t cur = d64 ? dp64[j] : static_cast<int64_t>(dp32[j]);
+            if (cur <= prev) asc = 0;
+        }
+        if (asc) {
+            const int64_t* so0 = ssp_owns[0];
+            int32_t* e_out = static_cast<int32_t*>(std::malloc(static_cast<size_t>(len) * sizeof(int32_t)));
+            uint8_t* loc_out = static_cast<uint8_t*>(std::malloc(static_cast<size_t>(len) * sizeof(uint8_t)));
+            int32_t* se_out = static_cast<int32_t*>(std::malloc(static_cast<size_t>(len) * sizeof(int32_t)));
+            const int nt = (len >= 65536) ? nthr : 1;
+            std::vector<int64_t> mcnt(nt + 1, 0);
+            #pragma omp parallel num_threads(nt)
+            {
+                int tid = 0;
+#ifdef _OPENMP
+                tid = omp_get_thread_num();
+#endif
+                const int64_t lo = (len * tid) / nt, hi = (len * (tid + 1)) / nt;
+                int64_t mc = 0;
+                for (int64_t j = lo; j < hi; ++j) {
+                    const int64_t di = d64 ? dp64[j] : static_cast<int64_t>(dp32[j]);
+                    const int32_t si = p64 ? static_cast<int32_t>(pp64[j]) : pp32[j];
+                    e_out[j] = static_cast<int32_t>(di);
+                    se_out[j] = si;
+                    const uint8_t is_loc = (so0[si] == own_d[di]) ? 1 : 0;
+                    loc_out[j] = is_loc;
+                    if (!is_loc) mc++;
+                }
+                mcnt[tid + 1] = mc;
+            }
+            for (int t = 0; t < nt; ++t) mcnt[t + 1] += mcnt[t];
+            const int64_t tot_m = mcnt[nt];
+            int64_t* rem_out = static_cast<int64_t*>(std::malloc(static_cast<size_t>(std::max<int64_t>(tot_m, 1)) * sizeof(int64_t)));
+            if (tot_m > 0) {
+                #pragma omp parallel num_threads(nt)
+                {
+                    int tid = 0;
+#ifdef _OPENMP
+                    tid = omp_get_thread_num();
+#endif
+                    const int64_t lo = (len * tid) / nt, hi = (len * (tid + 1)) / nt;
+                    int64_t pos = mcnt[tid];
+                    for (int64_t j = lo; j < hi; ++j) {
+                        if (!loc_out[j]) {
+                            const int64_t od = own_d[e_out[j]];
+                            rem_out[pos++] = (od << 32) | static_cast<int64_t>(static_cast<uint32_t>(se_out[j]));
+                        }
+                    }
+                }
+            }
+            row_off[0] = 0; row_off[1] = len;
+            rem_off[0] = 0; rem_off[1] = tot_m;
+            *p_e = e_out; *p_loc = loc_out; *p_se = se_out; *p_rem = rem_out;
+            return;
+        }
+    }
+
+    // Fast path 2: sparse map (tot_len << n) — avoid scanning/zeroing n elements!
+    if (tot_len == 0) {
+        for (int64_t k = 0; k <= nparts; ++k) { row_off[k] = 0; rem_off[k] = 0; }
+        *p_e = std::malloc(sizeof(int32_t));
+        *p_loc = std::malloc(sizeof(uint8_t));
+        *p_se = std::malloc(sizeof(int32_t));
+        *p_rem = std::malloc(sizeof(int64_t));
+        return;
+    }
+    if (n >= 65536 && tot_len * 12 < n) {
+        struct Ent { int32_t d; int32_t k; int32_t seq; int32_t s; };
+        std::vector<Ent> ents;
+        ents.reserve(static_cast<size_t>(tot_len));
+        int32_t seq = 0;
+        for (int64_t k = 0; k < nparts; ++k) {
+            const int64_t len = part_lens[k];
+            const int32_t kk = static_cast<int32_t>(k);
+            const int d64 = d_is64[k], p64 = p_is64[k];
+            const int64_t* dp64 = d64 ? static_cast<const int64_t*>(d_ptrs[k]) : nullptr;
+            const int32_t* dp32 = !d64 ? static_cast<const int32_t*>(d_ptrs[k]) : nullptr;
+            const int64_t* pp64 = p64 ? static_cast<const int64_t*>(p_ptrs[k]) : nullptr;
+            const int32_t* pp32 = !p64 ? static_cast<const int32_t*>(p_ptrs[k]) : nullptr;
+            for (int64_t j = 0; j < len; ++j) {
+                const int32_t di = d64 ? static_cast<int32_t>(dp64[j]) : dp32[j];
+                const int32_t si = p64 ? static_cast<int32_t>(pp64[j]) : pp32[j];
+                ents.push_back({di, kk, seq++, si});
+            }
+        }
+        std::sort(ents.begin(), ents.end(), [](const Ent& a, const Ent& b) {
+            if (a.d != b.d) return a.d < b.d;
+            return a.seq < b.seq;
+        });
+        // Keep last write per d (matches sequential which[d]=k; src[d]=p overwrite semantics)
+        size_t w = 0;
+        for (size_t i = 0; i < ents.size(); ++i) {
+            if (i + 1 == ents.size() || ents[i].d != ents[i + 1].d) {
+                ents[w++] = ents[i];
+            }
+        }
+        ents.resize(w);
+        std::vector<int64_t> rcnt(nparts, 0), mcnt(nparts, 0);
+        for (const auto& e : ents) {
+            rcnt[e.k]++;
+            if (ssp_owns[e.k][e.s] != own_d[e.d]) mcnt[e.k]++;
+        }
+        row_off[0] = 0; rem_off[0] = 0;
+        for (int64_t k = 0; k < nparts; ++k) {
+            row_off[k + 1] = row_off[k] + rcnt[k];
+            rem_off[k + 1] = rem_off[k] + mcnt[k];
+        }
+        const int64_t tot_r = row_off[nparts], tot_m = rem_off[nparts];
+        int32_t* e_out = static_cast<int32_t*>(std::malloc(static_cast<size_t>(std::max<int64_t>(tot_r, 1)) * sizeof(int32_t)));
+        uint8_t* loc_out = static_cast<uint8_t*>(std::malloc(static_cast<size_t>(std::max<int64_t>(tot_r, 1)) * sizeof(uint8_t)));
+        int32_t* se_out = static_cast<int32_t*>(std::malloc(static_cast<size_t>(std::max<int64_t>(tot_r, 1)) * sizeof(int32_t)));
+        int64_t* rem_out = static_cast<int64_t*>(std::malloc(static_cast<size_t>(std::max<int64_t>(tot_m, 1)) * sizeof(int64_t)));
+        std::vector<int64_t> rcur(row_off, row_off + nparts);
+        std::vector<int64_t> mcur(rem_off, rem_off + nparts);
+        for (const auto& e : ents) {
+            const int64_t od = own_d[e.d];
+            const uint8_t is_loc = (ssp_owns[e.k][e.s] == od) ? 1 : 0;
+            const int64_t pos = rcur[e.k]++;
+            e_out[pos] = e.d;
+            loc_out[pos] = is_loc;
+            se_out[pos] = e.s;
+            if (!is_loc) {
+                rem_out[mcur[e.k]++] = (od << 32) | static_cast<int64_t>(static_cast<uint32_t>(e.s));
+            }
+        }
+        *p_e = e_out; *p_loc = loc_out; *p_se = se_out; *p_rem = rem_out;
+        return;
+    }
+
+    // General dense path: reuse static scratch buffers across sequential calls (zero mmap/page-fault churn)
+    static std::vector<int32_t> g_which;
+    static std::vector<int32_t> g_src;
+    if (static_cast<int64_t>(g_which.size()) < n) {
+        g_which.resize(n);
+        g_src.resize(n);
+    }
+    int32_t* __restrict__ which = g_which.data();
+    int32_t* __restrict__ src = g_src.data();
+    #pragma omp parallel for schedule(static) if(n >= 65536)
+    for (int64_t i = 0; i < n; ++i) which[i] = -1;
+
     for (int64_t k = 0; k < nparts; ++k) {
         const int64_t len = part_lens[k];
         const int32_t kk = static_cast<int32_t>(k);
@@ -2584,10 +2769,6 @@ extern "C" void maps_prep_one(
         }
     }
 
-    int nthr = 1;
-#ifdef _OPENMP
-    nthr = std::max(1, omp_get_max_threads());
-#endif
     if (n < 65536) nthr = 1;
 
     std::vector<int64_t> rcnt(static_cast<size_t>(nthr) * nparts, 0);
@@ -2678,19 +2859,39 @@ extern "C" void maps_build_tab_one(
     void** p_core, void** p_lane, void** p_kind, void** p_part, void** p_idx,
     void** p_zc, void** p_zl_u32
 ) {
-    std::vector<uint8_t> unw(n, 1);
+    int64_t sum_rows = 0;
+    for (int64_t k = 0; k < nparts; ++k) sum_rows += row_lens[k];
+    const bool all_written = (sum_rows == n);
+
+    static std::vector<uint8_t> g_unw;
+    uint8_t* __restrict__ unw = nullptr;
+    if (!all_written) {
+        if (static_cast<int64_t>(g_unw.size()) < n) g_unw.resize(n);
+        unw = g_unw.data();
+        #pragma omp parallel for schedule(static) if(n >= 65536)
+        for (int64_t i = 0; i < n; ++i) unw[i] = 1;
+    }
+
     std::vector<int64_t> part_off(nparts + 1, 0);
     for (int64_t k = 0; k < nparts; ++k) {
         const int32_t* ek = e_ptrs[k];
         const int64_t len = row_lens[k];
-        int64_t kept = 0;
-        #pragma omp parallel for schedule(static) reduction(+:kept) if(len >= 65536)
-        for (int64_t j = 0; j < len; ++j) {
-            int32_t ei = ek[j];
-            unw[ei] = 0;
-            if (!has_cores || (own_d[ei] >= core_lo && own_d[ei] < core_hi)) kept++;
+        if (!has_cores) {
+            if (unw) {
+                #pragma omp parallel for schedule(static) if(len >= 65536)
+                for (int64_t j = 0; j < len; ++j) unw[ek[j]] = 0;
+            }
+            part_off[k + 1] = part_off[k] + len;
+        } else {
+            int64_t kept = 0;
+            #pragma omp parallel for schedule(static) reduction(+:kept) if(len >= 65536)
+            for (int64_t j = 0; j < len; ++j) {
+                int32_t ei = ek[j];
+                if (unw) unw[ei] = 0;
+                if (own_d[ei] >= core_lo && own_d[ei] < core_hi) kept++;
+            }
+            part_off[k + 1] = part_off[k] + kept;
         }
-        part_off[k + 1] = part_off[k] + kept;
     }
     const int64_t n_wr = part_off[nparts];
     int32_t* core_out = static_cast<int32_t*>(std::malloc(static_cast<size_t>(std::max<int64_t>(n_wr, 1)) * sizeof(int32_t)));
@@ -2749,6 +2950,17 @@ extern "C" void maps_build_tab_one(
                 dst++;
             }
         }
+    }
+
+    if (all_written) {
+        out_counts[0] = n_wr;
+        out_counts[1] = 0;
+        out_counts[2] = 0;
+        *p_core = core_out; *p_lane = lane_out; *p_kind = kind_out;
+        *p_part = part_out; *p_idx = idx_out;
+        *p_zc = std::malloc(sizeof(int16_t));
+        *p_zl_u32 = std::malloc(sizeof(uint32_t));
+        return;
     }
 
     // Collect unwritten z in parallel preserving ascending i order.
@@ -3910,5 +4122,1413 @@ extern "C" void used_pages_4k(
             if (tail[k] != 0) { any = 1; break; }
         }
         out_bool[n_full] = any;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 9. Deadpass whole-pass symbolic liveness analysis (ttfluid/resident/deadpass.py)
+// -----------------------------------------------------------------------------
+
+static constexpr int64_t DP_FOLD_BIT = (1LL << 32);
+static constexpr int64_t DP_U32_MASK = 0xFFFFFFFFLL;
+static constexpr uint32_t DP_ZERO_POS = 0x00000000U;
+static constexpr uint32_t DP_ZERO_NEG = 0x80000000U;
+static constexpr uint32_t DP_ONE_U32  = 0x3F800000U;
+
+static inline bool dp_is_subnormal(uint32_t b) {
+    return (b & 0x7F800000U) == 0U && (b & 0x007FFFFFU) != 0U;
+}
+
+static inline float dp_u32_f32(uint32_t b) {
+    float f;
+    std::memcpy(&f, &b, 4);
+    return f;
+}
+
+static inline uint32_t dp_f32_u32(float f) {
+    uint32_t b;
+    std::memcpy(&b, &f, 4);
+    return b;
+}
+
+static inline int64_t dp_floor_div_1024(int64_t x) {
+    return x >= 0 ? (x >> 10) : -(((-x) + 1023) >> 10);
+}
+
+// Unary op codes: 0=neg, 1=abs, 2=gtz, 3=gez, 4=ltz, 5=lez, 6=eqz, 7=nez, 8=other
+static inline int64_t dp_eval_un(int32_t op, uint32_t b) {
+    if (dp_is_subnormal(b)) return -1;
+    const float x = dp_u32_f32(b);
+    if (std::isnan(x) || std::isinf(x)) return -1;
+    if (op == 0) return static_cast<int64_t>(b ^ 0x80000000U);
+    if (op == 1) return static_cast<int64_t>(b & 0x7FFFFFFFU);
+    if (b == DP_ZERO_NEG) return -1;
+    switch (op) {
+        case 2: return (x >  0.0f) ? DP_ONE_U32 : DP_ZERO_POS;
+        case 3: return (x >= 0.0f) ? DP_ONE_U32 : DP_ZERO_POS;
+        case 4: return (x <  0.0f) ? DP_ONE_U32 : DP_ZERO_POS;
+        case 5: return (x <= 0.0f) ? DP_ONE_U32 : DP_ZERO_POS;
+        case 6: return (x == 0.0f) ? DP_ONE_U32 : DP_ZERO_POS;
+        case 7: return (x != 0.0f) ? DP_ONE_U32 : DP_ZERO_POS;
+        default: return -1;
+    }
+}
+
+// Binary op codes: 0=add, 1=sub, 2=mul, 3=max, 4=min, 5=other
+static inline int64_t dp_eval_bin(int32_t op, uint32_t ba, uint32_t bb) {
+    if (dp_is_subnormal(ba) || dp_is_subnormal(bb) || ba == DP_ZERO_NEG || bb == DP_ZERO_NEG) return -1;
+    const float xa = dp_u32_f32(ba), xb = dp_u32_f32(bb);
+    if (std::isnan(xa) || std::isnan(xb) || std::isinf(xa) || std::isinf(xb)) return -1;
+    if (op == 3) return (xa >= xb) ? static_cast<int64_t>(ba) : static_cast<int64_t>(bb);
+    if (op == 4) return (xa <= xb) ? static_cast<int64_t>(ba) : static_cast<int64_t>(bb);
+    float r;
+    if (op == 0) r = xa + xb;
+    else if (op == 1) r = xa - xb;
+    else if (op == 2) r = xa * xb;
+    else return -1;
+    if (std::isnan(r) || std::isinf(r)) return -1;
+    const uint32_t rb = dp_f32_u32(r);
+    return (dp_is_subnormal(rb) || rb == DP_ZERO_NEG) ? -1 : static_cast<int64_t>(rb);
+}
+
+// Ternary op codes: 0=where, 1=mad, 2=msb, 3=other
+static inline int64_t dp_eval_mad(int32_t op, uint32_t ba, uint32_t bb, uint32_t bc) {
+    if (dp_is_subnormal(ba) || dp_is_subnormal(bb) || dp_is_subnormal(bc) ||
+        ba == DP_ZERO_NEG || bb == DP_ZERO_NEG || bc == DP_ZERO_NEG) return -1;
+    const float fa = dp_u32_f32(ba), fb = dp_u32_f32(bb), fc32 = dp_u32_f32(bc);
+    if (std::isnan(fa) || std::isnan(fb) || std::isnan(fc32) ||
+        std::isinf(fa) || std::isinf(fb) || std::isinf(fc32)) return -1;
+    const bool is_mad = (op == 1);
+    if (!is_mad && op != 2) return -1;
+    const double pr = static_cast<double>(fa) * static_cast<double>(fb);
+    const double fc = static_cast<double>(fc32);
+    const float r = static_cast<float>(is_mad ? (fc + pr) : (fc - pr));
+    const float pr32 = fa * fb;
+    const float r2 = is_mad ? (fc32 + pr32) : (fc32 - pr32);
+    if (std::isnan(r) || std::isinf(r) || std::isnan(r2) || std::isinf(r2)) return -1;
+    const uint32_t rb = dp_f32_u32(r), rb2 = dp_f32_u32(r2);
+    if (rb != rb2 || dp_is_subnormal(rb) || rb == DP_ZERO_NEG) return -1;
+    return static_cast<int64_t>(rb);
+}
+
+static inline int64_t dp_eval_fold(uint32_t b) {
+    if (b == DP_ZERO_POS) return DP_ZERO_POS;
+    if (b == DP_ZERO_NEG || dp_is_subnormal(b)) return -1;
+    const float x = dp_u32_f32(b);
+    if (std::isnan(x) || std::isinf(x)) return -1;
+    const float r = x * 1024.0f;
+    if (std::isnan(r) || std::isinf(r)) return -1;
+    const uint32_t rb = dp_f32_u32(r);
+    return dp_is_subnormal(rb) ? -1 : static_cast<int64_t>(rb);
+}
+
+extern "C" void deadpass_analyze_cores(
+    int64_t n_todo,
+    int64_t nlocs,
+    int64_t T,
+    int64_t n_pids,
+    int64_t n_cuni,
+    int64_t n_mids,
+    int64_t n_aops,
+    const uint8_t* __restrict__ is_written,       // (nlocs,)
+    int64_t n_state_locs,
+    const int32_t* __restrict__ state_locs,       // (n_state_locs,)
+    // Flat active_ops table: 12 int32 per op
+    // [kind, flags, fb_off, fb_len, fa_off, fa_len, p0, p1, p2, p3, p4, sub_off, sub_len] -> 13 int32
+    const int32_t* __restrict__ aop_data,         // (n_aops * 13,)
+    const int32_t* __restrict__ flush_locs,
+    const int32_t* __restrict__ pinfo_data,       // triples (pk, pb, psz)
+    const int32_t* __restrict__ red_pairs,        // pairs (pl, fl)
+    const int32_t* __restrict__ bscal_locs,
+    const int32_t* __restrict__ blk_data,         // quads (uop_off, uop_len, st_off, st_len)
+    const int32_t* __restrict__ uop_data,         // 10 int32 per uop: (uk, opc, a0, a1, a2, a3, a4, a5, a6, a7)
+    const int32_t* __restrict__ st_data,          // 5 int32 per store: (s_slot, lb, iv, nar, vs)
+    // Per-todo-core inputs:
+    const int64_t* __restrict__ const_uni,        // (n_todo, n_cuni)
+    const int64_t* __restrict__ ro_off,           // (n_todo + 1,)
+    const int32_t* __restrict__ ro_loc,
+    const int64_t* __restrict__ ro_val,
+    const int32_t* __restrict__ mc_lc,            // (n_todo, n_mids, T)
+    const int32_t* __restrict__ mc_hc,            // (n_todo, n_mids, T)
+    const int32_t* __restrict__ mc_zc,            // (n_todo, n_mids, T)
+    const uint8_t* __restrict__ dense_mid,        // (n_todo, n_mids)
+    // Eligible loops to pack into bitmasks:
+    int64_t n_elig,
+    const int32_t* __restrict__ elig_info,        // (n_elig * 3): (pid_base, t0, t1)
+    int64_t nw64,                                 // words of uint64 per eligible loop mask
+    uint64_t* __restrict__ out_masks              // (n_todo, n_elig, nw64)
+) {
+    #pragma omp parallel for schedule(dynamic, 1) if(n_todo >= 2)
+    for (int64_t ci = 0; ci < n_todo; ++ci) {
+        const int64_t* c_uni = const_uni + ci * n_cuni;
+        const int32_t* lc_c = mc_lc + ci * n_mids * T;
+        const int32_t* hc_c = mc_hc + ci * n_mids * T;
+        const int32_t* zc_c = mc_zc + ci * n_mids * T;
+        const uint8_t* dm_c = dense_mid + ci * n_mids;
+
+        int64_t vid = nlocs;
+        std::vector<int64_t> mem_val(nlocs);
+        std::vector<int32_t> mem_def(nlocs, -1);
+        std::vector<int32_t> mem_slot(nlocs, -1);
+        for (int64_t i = 0; i < nlocs; ++i) mem_val[i] = -(i + 1);
+        for (int64_t p = ro_off[ci]; p < ro_off[ci + 1]; ++p) {
+            mem_val[ro_loc[p]] = ro_val[p];
+        }
+
+        std::vector<uint8_t> is_rbw(nlocs, 0);
+        std::vector<int32_t> rbw_list;
+        rbw_list.reserve(256);
+
+        std::vector<uint8_t> is_root(n_pids, 0);
+        std::vector<int32_t> dep_off(n_pids + 1, 0);
+        std::vector<int32_t> dep_len(n_pids, 0);
+        std::vector<int32_t> dep_edges;
+        dep_edges.reserve(static_cast<size_t>(n_pids) * 6);
+        std::vector<int32_t> dep_stamp(n_pids, 0);
+        int32_t cur_stamp = 0;
+
+        int64_t Sv[16];
+        std::vector<int32_t> Sd[16];
+        std::vector<int32_t> tmp_d;
+        tmp_d.reserve(32);
+        for (int s = 0; s < 16; ++s) {
+            Sv[s] = 0;
+            Sd[s].reserve(16);
+        }
+
+        auto mark_rbw = [&](int32_t loc) {
+            if (!is_rbw[loc]) {
+                is_rbw[loc] = 1;
+                rbw_list.push_back(loc);
+            }
+        };
+        auto union_sd2 = [&](int dst, int a, int b) {
+            tmp_d.clear();
+            for (int32_t x : Sd[a]) tmp_d.push_back(x);
+            for (int32_t x : Sd[b]) tmp_d.push_back(x);
+            Sd[dst].swap(tmp_d);
+            if (Sd[dst].size() > 8) {
+                std::sort(Sd[dst].begin(), Sd[dst].end());
+                Sd[dst].erase(std::unique(Sd[dst].begin(), Sd[dst].end()), Sd[dst].end());
+            }
+        };
+        auto union_sd3 = [&](int dst, int a, int b, int c) {
+            tmp_d.clear();
+            for (int32_t x : Sd[a]) tmp_d.push_back(x);
+            for (int32_t x : Sd[b]) tmp_d.push_back(x);
+            for (int32_t x : Sd[c]) tmp_d.push_back(x);
+            Sd[dst].swap(tmp_d);
+            if (Sd[dst].size() > 8) {
+                std::sort(Sd[dst].begin(), Sd[dst].end());
+                Sd[dst].erase(std::unique(Sd[dst].begin(), Sd[dst].end()), Sd[dst].end());
+            }
+        };
+
+        for (int64_t ai = 0; ai < n_aops; ++ai) {
+            const int32_t* ao = aop_data + ai * 13;
+            const int32_t kind = ao[0];
+            const int32_t flags = ao[1];
+            const int32_t fb_off = ao[2], fb_len = ao[3];
+            const int32_t fa_off = ao[4], fa_len = ao[5];
+            const bool is_ex = (flags & 1) != 0;
+            const bool in_outer = (flags & 2) != 0;
+            const bool is_oend = (flags & 4) != 0;
+
+            if (fb_len > 0) {
+                for (int32_t k = 0; k < fb_len; ++k) {
+                    const int32_t loc = flush_locs[fb_off + k];
+                    const int32_t d = mem_def[loc];
+                    if (d >= 0) {
+                        is_root[d] = 1;
+                        mem_def[loc] = -1;
+                    }
+                    mem_val[loc] = -(++vid);
+                    mem_slot[loc] = -1;
+                }
+            }
+            if (is_ex) {
+                for (int64_t k = 0; k < n_state_locs; ++k) {
+                    const int32_t d = mem_def[state_locs[k]];
+                    if (d >= 0) is_root[d] = 1;
+                }
+            }
+
+            if (kind == 0) {
+                // nop
+            } else if (kind == 1) {
+                // fetch: p0=dst_lb, p1=coff, p2=sz, p3=dst_vs
+                const int32_t dst_lb = ao[6], coff = ao[7], sz = ao[8], dst_vs = ao[9];
+                for (int32_t t = 0; t < sz; ++t) {
+                    const int64_t g = static_cast<int64_t>(coff) + t;
+                    const int64_t b = (g < n_cuni) ? c_uni[g] : -1;
+                    const int32_t loc = dst_lb + t;
+                    mem_val[loc] = (b >= 0) ? b : -(++vid);
+                    mem_def[loc] = -1;
+                    mem_slot[loc] = dst_vs;
+                }
+            } else if (kind == 2) {
+                // gather: p0=dst_lb, p1=sz, p2=mid_idx, p3=mode, p4=dst_vs, sub_off=pinfo_off, sub_len=pinfo_len
+                const int32_t dst_lb = ao[6], sz = ao[7], mid_idx = ao[8], mode = ao[9], dst_vs = ao[10];
+                const int32_t pi_off = ao[11], pi_len = ao[12];
+                const int32_t* lc = lc_c + mid_idx * T;
+                const int32_t* hc = hc_c + mid_idx * T;
+                const int32_t* zc = zc_c + mid_idx * T;
+                const bool is_d = ((flags & 16) != 0) || (dm_c[mid_idx] != 0);
+                bool p_done = false, p_az = true, p_disjoint = true;
+                for (int32_t k = 0; k < pi_len; ++k) {
+                    const int32_t pk = pinfo_data[(pi_off + k) * 3];
+                    const int32_t pb = pinfo_data[(pi_off + k) * 3 + 1];
+                    const int32_t psz = pinfo_data[(pi_off + k) * 3 + 2];
+                    if (pk == 2 && pb < dst_lb + sz && dst_lb < pb + psz) {
+                        p_disjoint = false;
+                        break;
+                    }
+                }
+                for (int32_t t = 0; t < sz; ++t) {
+                    const int32_t nl = (t < T) ? lc[t] : 0;
+                    const int32_t nh = (t < T) ? hc[t] : 0;
+                    const int32_t nz = (t < T) ? zc[t] : 0;
+                    const int32_t loc = dst_lb + t;
+                    const bool full_ov = is_d || (nl + nh + nz >= 1024 && mode == 0);
+                    if (nl + nh + nz == 0 && !full_ov) continue;
+                    bool pz = true;
+                    if (!full_ov) {
+                        const int64_t pv = mem_val[loc];
+                        const int32_t pd = mem_def[loc];
+                        if (in_outer && pd < 0 && is_written[loc]) mark_rbw(loc);
+                        if (pd >= 0) is_root[pd] = 1;
+                        if (!(pv == static_cast<int64_t>(DP_ZERO_POS) && mem_slot[loc] == dst_vs)) pz = false;
+                    }
+                    bool az = pz && (nh == 0) && (mode == 0) && !is_d;
+                    if (is_d || nl > 0 || nh > 0) {
+                        if (p_disjoint) {
+                            if (!p_done) {
+                                p_done = true;
+                                for (int32_t k = 0; k < pi_len; ++k) {
+                                    const int32_t pk = pinfo_data[(pi_off + k) * 3];
+                                    const int32_t pb = pinfo_data[(pi_off + k) * 3 + 1];
+                                    const int32_t psz = pinfo_data[(pi_off + k) * 3 + 2];
+                                    if (pk == 1) {
+                                        p_az = false;
+                                    } else {
+                                        for (int32_t sloc = pb; sloc < pb + psz; ++sloc) {
+                                            const int32_t sd = mem_def[sloc];
+                                            if (in_outer && sd < 0 && is_written[sloc]) mark_rbw(sloc);
+                                            if (sd >= 0) is_root[sd] = 1;
+                                            if (mem_val[sloc] != static_cast<int64_t>(DP_ZERO_POS)) p_az = false;
+                                        }
+                                    }
+                                }
+                            }
+                            if (!p_az) az = false;
+                        } else {
+                            for (int32_t k = 0; k < pi_len; ++k) {
+                                const int32_t pk = pinfo_data[(pi_off + k) * 3];
+                                const int32_t pb = pinfo_data[(pi_off + k) * 3 + 1];
+                                const int32_t psz = pinfo_data[(pi_off + k) * 3 + 2];
+                                if (pk == 1) {
+                                    az = false;
+                                } else {
+                                    for (int32_t sloc = pb; sloc < pb + psz; ++sloc) {
+                                        const int32_t sd = mem_def[sloc];
+                                        if (in_outer && sd < 0 && is_written[sloc]) mark_rbw(sloc);
+                                        if (sd >= 0) is_root[sd] = 1;
+                                        if (mem_val[sloc] != static_cast<int64_t>(DP_ZERO_POS)) az = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (az) {
+                        mem_val[loc] = static_cast<int64_t>(DP_ZERO_POS);
+                    } else {
+                        mem_val[loc] = -(++vid);
+                    }
+                    mem_def[loc] = -1;
+                    mem_slot[loc] = dst_vs;
+                }
+            } else if (kind == 3) {
+                // halo: p0=sb, p1=ssz
+                const int32_t sb = ao[6], ssz = ao[7];
+                for (int32_t t = 0; t < ssz; ++t) {
+                    const int32_t loc = sb + t;
+                    const int32_t sd = mem_def[loc];
+                    if (in_outer && sd < 0 && is_written[loc]) mark_rbw(loc);
+                    if (sd >= 0) is_root[sd] = 1;
+                }
+            } else if (kind == 4) {
+                // red: sub_off, sub_len into red_pairs
+                const int32_t ro = ao[11], rl = ao[12];
+                for (int32_t k = 0; k < rl; ++k) {
+                    const int32_t pl = red_pairs[(ro + k) * 2];
+                    const int32_t fl = red_pairs[(ro + k) * 2 + 1];
+                    const int32_t sd = mem_def[pl];
+                    if (in_outer && sd < 0 && is_written[pl]) mark_rbw(pl);
+                    if (sd >= 0) is_root[sd] = 1;
+                    mem_val[fl] = -(++vid);
+                    mem_def[fl] = -1;
+                    mem_slot[fl] = -1;
+                }
+            } else if (kind == 5) {
+                // read1: p0=loc
+                const int32_t loc = ao[6];
+                const int32_t sd = mem_def[loc];
+                if (in_outer && sd < 0 && is_written[loc]) mark_rbw(loc);
+                if (sd >= 0) is_root[sd] = 1;
+            } else if (kind == 6) {
+                // bscal: sub_off, sub_len = reads; p0, p1 = writes
+                const int32_t r_off = ao[11], r_len = ao[12];
+                const int32_t w_off = ao[6], w_len = ao[7];
+                for (int32_t k = 0; k < r_len; ++k) {
+                    const int32_t loc = bscal_locs[r_off + k];
+                    const int32_t sd = mem_def[loc];
+                    if (in_outer && sd < 0 && is_written[loc]) mark_rbw(loc);
+                    if (sd >= 0) is_root[sd] = 1;
+                }
+                for (int32_t k = 0; k < w_len; ++k) {
+                    const int32_t loc = bscal_locs[w_off + k];
+                    mem_val[loc] = -(++vid);
+                    mem_def[loc] = -1;
+                    mem_slot[loc] = -1;
+                }
+            } else if (kind == 7) {
+                // blk_run: p0=t0, p1=t1, p2=pid_base, sub_off=blk_off, sub_len=blk_len
+                const int32_t t0 = ao[6], t1 = ao[7], pid_base = ao[8];
+                const bool eligible = (flags & 8) != 0;
+                const int32_t b_off = ao[11], b_len = ao[12];
+                for (int32_t t = t0; t < t1; ++t) {
+                    const int32_t pid_idx = pid_base + (t - t0);
+                    const int32_t d_start = static_cast<int32_t>(dep_edges.size());
+                    ++cur_stamp;
+                    int32_t non_noop = 0;
+                    for (int32_t bi = 0; bi < b_len; ++bi) {
+                        const int32_t* bd = blk_data + (b_off + bi) * 4;
+                        const int32_t u_off = bd[0], u_len = bd[1];
+                        const int32_t s_off = bd[2], s_len = bd[3];
+                        for (int32_t ui = 0; ui < u_len; ++ui) {
+                            const int32_t* u = uop_data + (u_off + ui) * 10;
+                            const int32_t uk = u[0];
+                            if (uk == 0) {
+                                // ld: a0=sl, a1=lb, a2=iv, a3=nar
+                                const int32_t sl = u[2], lb = u[3], iv = u[4], nar = u[5];
+                                const int32_t loc = iv ? (lb + t) : lb;
+                                int64_t v = mem_val[loc];
+                                const int32_t d = mem_def[loc];
+                                if (in_outer && d < 0 && is_written[loc]) mark_rbw(loc);
+                                if (nar) v = -(++vid);
+                                Sv[sl] = v;
+                                Sd[sl].clear();
+                                if (d >= 0) Sd[sl].push_back(d);
+                            } else if (uk == 1) {
+                                // op_bin: opc=nm, a0=dst_s, a1=arg0, a2=arg1
+                                const int32_t nm = u[1], dst_s = u[2], a0 = u[3], a1 = u[4];
+                                const int64_t v0 = Sv[a0], v1 = Sv[a1];
+                                union_sd2(dst_s, a0, a1);
+                                if (v0 < 0 && v1 < 0) {
+                                    if (v0 == v1 && (nm == 3 || nm == 4)) {
+                                        Sv[dst_s] = v0;
+                                        continue;
+                                    }
+                                } else if (v0 >= 0 && v0 < DP_FOLD_BIT && v1 >= 0 && v1 < DP_FOLD_BIT) {
+                                    const int64_t rb = dp_eval_bin(nm, static_cast<uint32_t>(v0), static_cast<uint32_t>(v1));
+                                    if (rb >= 0) {
+                                        Sv[dst_s] = rb;
+                                        continue;
+                                    }
+                                } else if (nm == 2) { // mul
+                                    if (v0 == static_cast<int64_t>(DP_ONE_U32)) { Sv[dst_s] = v1; continue; }
+                                    if (v1 == static_cast<int64_t>(DP_ONE_U32)) { Sv[dst_s] = v0; continue; }
+                                } else if (nm == 1) { // sub
+                                    if (v1 == static_cast<int64_t>(DP_ZERO_POS)) { Sv[dst_s] = v0; continue; }
+                                }
+                                Sv[dst_s] = -(++vid);
+                            } else if (uk == 2) {
+                                // op_tri: opc=nm, a0=dst_s, a1=a0, a2=a1, a3=a2
+                                const int32_t nm = u[1], dst_s = u[2], a0 = u[3], a1 = u[4], a2 = u[5];
+                                const int64_t v0 = Sv[a0], v1 = Sv[a1], v2 = Sv[a2];
+                                if (nm == 0) { // where
+                                    if (v0 >= 0 && v0 < DP_FOLD_BIT && v0 != static_cast<int64_t>(DP_ZERO_NEG)) {
+                                        if (v0 & 0x7FFFFFFFLL) {
+                                            Sv[dst_s] = v1;
+                                            union_sd2(dst_s, a0, a1);
+                                        } else {
+                                            Sv[dst_s] = v2;
+                                            union_sd2(dst_s, a0, a2);
+                                        }
+                                    } else if (v1 == v2 && v1 < DP_FOLD_BIT) {
+                                        Sv[dst_s] = v1;
+                                        union_sd2(dst_s, a1, a2);
+                                    } else {
+                                        Sv[dst_s] = -(++vid);
+                                        union_sd3(dst_s, a0, a1, a2);
+                                    }
+                                } else {
+                                    union_sd3(dst_s, a0, a1, a2);
+                                    if (v0 >= 0 && v0 < DP_FOLD_BIT && v1 >= 0 && v1 < DP_FOLD_BIT && v2 >= 0 && v2 < DP_FOLD_BIT) {
+                                        const int64_t rb = dp_eval_mad(nm, static_cast<uint32_t>(v0), static_cast<uint32_t>(v1), static_cast<uint32_t>(v2));
+                                        if (rb >= 0) {
+                                            Sv[dst_s] = rb;
+                                            continue;
+                                        }
+                                    }
+                                    Sv[dst_s] = -(++vid);
+                                }
+                            } else if (uk == 3) {
+                                // ldr: a0=sl, a1=s_kind, a2=s_base, a3=s_sz, a4=s_nar, a5=sh, a6=mid_idx, a7=pinfo_off, opc=pinfo_len
+                                const int32_t sl = u[2], s_kind = u[3], s_base = u[4], s_sz = u[5];
+                                const int32_t s_nar = u[6], sh = u[7], mid_idx = u[8], pi_off = u[9], pi_len = u[1];
+                                const bool plain = (sh == 0 && mid_idx < 0 && pi_len == 0);
+                                Sd[sl].clear();
+                                if (s_kind == 0) {
+                                    int32_t nl = 0, nh = 0;
+                                    if (mid_idx >= 0 && t < T) {
+                                        nl = lc_c[mid_idx * T + t];
+                                        nh = hc_c[mid_idx * T + t];
+                                    }
+                                    if (nl == 0 && nh == 0) {
+                                        Sv[sl] = static_cast<int64_t>(DP_ZERO_POS);
+                                    } else {
+                                        bool apz = (nh == 0);
+                                        for (int32_t k = 0; k < pi_len; ++k) {
+                                            const int32_t pk = pinfo_data[(pi_off + k) * 3];
+                                            const int32_t pb = pinfo_data[(pi_off + k) * 3 + 1];
+                                            const int32_t psz = pinfo_data[(pi_off + k) * 3 + 2];
+                                            if (pk == 1) {
+                                                apz = false;
+                                            } else {
+                                                for (int32_t sloc = pb; sloc < pb + psz; ++sloc) {
+                                                    const int64_t sv = mem_val[sloc];
+                                                    const int32_t sd = mem_def[sloc];
+                                                    if (in_outer && sd < 0 && is_written[sloc]) mark_rbw(sloc);
+                                                    if (sd >= 0) Sd[sl].push_back(sd);
+                                                    if (sv != static_cast<int64_t>(DP_ZERO_POS)) apz = false;
+                                                }
+                                            }
+                                        }
+                                        Sv[sl] = apz ? static_cast<int64_t>(DP_ZERO_POS) : -(++vid);
+                                    }
+                                } else if (s_kind == 1) {
+                                    const int64_t g = static_cast<int64_t>(s_base) + t;
+                                    const int64_t b = (plain && !s_nar && g < n_cuni) ? c_uni[g] : -1;
+                                    if (b >= 0) {
+                                        Sv[sl] = b;
+                                    } else {
+                                        for (int32_t k = 0; k < pi_len; ++k) {
+                                            const int32_t pk = pinfo_data[(pi_off + k) * 3];
+                                            const int32_t pb = pinfo_data[(pi_off + k) * 3 + 1];
+                                            const int32_t psz = pinfo_data[(pi_off + k) * 3 + 2];
+                                            if (pk == 2) {
+                                                for (int32_t sloc = pb; sloc < pb + psz; ++sloc) {
+                                                    const int32_t sd = mem_def[sloc];
+                                                    if (in_outer && sd < 0 && is_written[sloc]) mark_rbw(sloc);
+                                                    if (sd >= 0) Sd[sl].push_back(sd);
+                                                }
+                                            }
+                                        }
+                                        Sv[sl] = -(++vid);
+                                    }
+                                } else {
+                                    if (plain && !s_nar && t < s_sz) {
+                                        const int32_t sloc = s_base + t;
+                                        const int32_t d = mem_def[sloc];
+                                        if (in_outer && d < 0 && is_written[sloc]) mark_rbw(sloc);
+                                        Sv[sl] = mem_val[sloc];
+                                        if (d >= 0) Sd[sl].push_back(d);
+                                    } else {
+                                        const int64_t lo_t = dp_floor_div_1024(static_cast<int64_t>(t) * 1024 + sh);
+                                        const int64_t hi_t = dp_floor_div_1024(static_cast<int64_t>(t + 1) * 1024 + sh - 1);
+                                        const int64_t tt0 = std::max<int64_t>(0, lo_t);
+                                        const int64_t tt1 = std::min<int64_t>(s_sz, hi_t + 1);
+                                        for (int64_t tt = tt0; tt < tt1; ++tt) {
+                                            const int32_t sloc = s_base + static_cast<int32_t>(tt);
+                                            const int32_t d = mem_def[sloc];
+                                            if (in_outer && d < 0 && is_written[sloc]) mark_rbw(sloc);
+                                            if (d >= 0) Sd[sl].push_back(d);
+                                        }
+                                        for (int32_t k = 0; k < pi_len; ++k) {
+                                            const int32_t pk = pinfo_data[(pi_off + k) * 3];
+                                            const int32_t pb = pinfo_data[(pi_off + k) * 3 + 1];
+                                            const int32_t psz = pinfo_data[(pi_off + k) * 3 + 2];
+                                            if (pk == 2) {
+                                                for (int32_t sloc = pb; sloc < pb + psz; ++sloc) {
+                                                    const int32_t sd = mem_def[sloc];
+                                                    if (in_outer && sd < 0 && is_written[sloc]) mark_rbw(sloc);
+                                                    if (sd >= 0) Sd[sl].push_back(sd);
+                                                }
+                                            }
+                                        }
+                                        Sv[sl] = -(++vid);
+                                    }
+                                }
+                            } else if (uk == 4) {
+                                // fill: a0=sl, a1=u32_bits (cast via uint32_t)
+                                const int32_t sl = u[2];
+                                Sv[sl] = static_cast<int64_t>(static_cast<uint32_t>(u[3]));
+                                Sd[sl].clear();
+                            } else if (uk == 5) {
+                                // cpd: a0=src_s, a1=dst_s
+                                const int32_t s0 = u[2], s1 = u[3];
+                                Sv[s1] = Sv[s0];
+                                Sd[s1] = Sd[s0];
+                            } else if (uk == 6) {
+                                // un: opc=op, a0=dst_s
+                                const int32_t op = u[1], dst_s = u[2];
+                                const int64_t v = Sv[dst_s];
+                                if (v >= 0) {
+                                    const int64_t rb = dp_eval_un(op, static_cast<uint32_t>(v & DP_U32_MASK));
+                                    if (rb >= 0) {
+                                        Sv[dst_s] = (v >= DP_FOLD_BIT) ? (rb | DP_FOLD_BIT) : rb;
+                                        continue;
+                                    }
+                                }
+                                Sv[dst_s] = -(++vid);
+                            } else if (uk == 7) {
+                                // fold: a0=dst_s
+                                const int32_t dst_s = u[2];
+                                const int64_t v = Sv[dst_s];
+                                if (v >= 0 && v < DP_FOLD_BIT) {
+                                    const int64_t rb = dp_eval_fold(static_cast<uint32_t>(v));
+                                    if (rb >= 0) {
+                                        Sv[dst_s] = rb | DP_FOLD_BIT;
+                                        continue;
+                                    }
+                                }
+                                Sv[dst_s] = -(++vid);
+                            } else if (uk == 8) {
+                                // rvf: a0=sl, a1=lb
+                                const int32_t sl = u[2], lb = u[3];
+                                const int64_t v = mem_val[lb];
+                                const int32_t d = mem_def[lb];
+                                if (in_outer && d < 0 && is_written[lb]) mark_rbw(lb);
+                                Sv[sl] = (v >= 0) ? (v & DP_U32_MASK) : -(++vid);
+                                Sd[sl].clear();
+                                if (d >= 0) Sd[sl].push_back(d);
+                            } else if (uk == 9) {
+                                // lds: a0=sl, a1=lb, a2=iv, a3=sh, a4=ssz
+                                const int32_t sl = u[2], lb = u[3], iv = u[4], sh = u[5], ssz = u[6];
+                                const int64_t lo_t = dp_floor_div_1024(static_cast<int64_t>(t) * 1024 + sh);
+                                const int64_t hi_t = dp_floor_div_1024(static_cast<int64_t>(t + 1) * 1024 + sh - 1);
+                                Sd[sl].clear();
+                                bool same_k = (lo_t >= 0 && hi_t < ssz);
+                                bool has_kv = false;
+                                int64_t kv = 0;
+                                const int64_t tt0 = std::max<int64_t>(0, lo_t);
+                                const int64_t tt1 = std::min<int64_t>(ssz, hi_t + 1);
+                                for (int64_t tt = tt0; tt < tt1; ++tt) {
+                                    const int32_t sloc = iv ? (lb + static_cast<int32_t>(tt)) : lb;
+                                    const int64_t v = mem_val[sloc];
+                                    const int32_t d = mem_def[sloc];
+                                    if (in_outer && d < 0 && is_written[sloc]) mark_rbw(sloc);
+                                    if (d >= 0) Sd[sl].push_back(d);
+                                    if (same_k && v >= 0 && v < DP_FOLD_BIT) {
+                                        if (!has_kv) { kv = v; has_kv = true; }
+                                        else if (kv != v) same_k = false;
+                                    } else {
+                                        same_k = false;
+                                    }
+                                }
+                                Sv[sl] = (same_k && has_kv) ? kv : -(++vid);
+                            } else if (uk == 10) {
+                                // anchor: a0=sl
+                                const int32_t sl = u[2];
+                                Sv[sl] = -(++vid);
+                                Sd[sl].clear();
+                            }
+                        }
+                        for (int32_t si = 0; si < s_len; ++si) {
+                            const int32_t* st = st_data + (s_off + si) * 5;
+                            const int32_t s_slot = st[0], lb = st[1], iv = st[2], nar = st[3], vs = st[4];
+                            const int32_t loc = iv ? (lb + t) : lb;
+                            int64_t val = Sv[s_slot];
+                            for (int32_t dp : Sd[s_slot]) {
+                                if (dep_stamp[dp] != cur_stamp) {
+                                    dep_stamp[dp] = cur_stamp;
+                                    dep_edges.push_back(dp);
+                                }
+                            }
+                            if (nar) val = -(++vid);
+                            if (!(!nar && mem_slot[loc] == vs && val == mem_val[loc] && val < DP_FOLD_BIT)) {
+                                non_noop++;
+                                mem_val[loc] = val;
+                                mem_def[loc] = pid_idx;
+                                mem_slot[loc] = vs;
+                            }
+                        }
+                    }
+                    if (non_noop > 0 || !eligible) {
+                        dep_off[pid_idx] = d_start;
+                        dep_len[pid_idx] = static_cast<int32_t>(dep_edges.size()) - d_start;
+                        if (!eligible) is_root[pid_idx] = 1;
+                    } else {
+                        dep_edges.resize(static_cast<size_t>(d_start));
+                    }
+                }
+            }
+
+            if (fa_len > 0) {
+                for (int32_t k = 0; k < fa_len; ++k) {
+                    const int32_t loc = flush_locs[fa_off + k];
+                    const int32_t d = mem_def[loc];
+                    if (d >= 0) {
+                        is_root[d] = 1;
+                        mem_def[loc] = -1;
+                    }
+                    mem_val[loc] = -(++vid);
+                    mem_slot[loc] = -1;
+                }
+            }
+            if (is_oend) {
+                for (int64_t k = 0; k < n_state_locs; ++k) {
+                    const int32_t d = mem_def[state_locs[k]];
+                    if (d >= 0) is_root[d] = 1;
+                }
+                for (int32_t loc : rbw_list) {
+                    const int32_t d = mem_def[loc];
+                    if (d >= 0) is_root[d] = 1;
+                }
+            }
+        }
+
+        for (int64_t k = 0; k < n_state_locs; ++k) {
+            const int32_t d = mem_def[state_locs[k]];
+            if (d >= 0) is_root[d] = 1;
+        }
+        for (int32_t loc : rbw_list) {
+            const int32_t d = mem_def[loc];
+            if (d >= 0) is_root[d] = 1;
+        }
+
+        // Backward reachability BFS from is_root
+        std::vector<uint8_t> live(n_pids, 0);
+        std::vector<int32_t> q;
+        q.reserve(n_pids);
+        for (int64_t p = 0; p < n_pids; ++p) {
+            if (is_root[p]) {
+                live[p] = 1;
+                q.push_back(static_cast<int32_t>(p));
+            }
+        }
+        for (size_t qi = 0; qi < q.size(); ++qi) {
+            const int32_t u = q[qi];
+            const int32_t o = dep_off[u], l = dep_len[u];
+            for (int32_t k = 0; k < l; ++k) {
+                const int32_t v = dep_edges[o + k];
+                if (!live[v]) {
+                    live[v] = 1;
+                    q.push_back(v);
+                }
+            }
+        }
+
+        // Pack bitmasks into out_masks[ci, ei, 0..nw64-1]
+        uint64_t* om = out_masks + ci * n_elig * nw64;
+        std::memset(om, 0, static_cast<size_t>(n_elig * nw64) * sizeof(uint64_t));
+        for (int64_t ei = 0; ei < n_elig; ++ei) {
+            const int32_t pbase = elig_info[ei * 3];
+            const int32_t t0 = elig_info[ei * 3 + 1];
+            const int32_t t1 = elig_info[ei * 3 + 2];
+            uint64_t* mw = om + ei * nw64;
+            for (int32_t t = t0; t < t1; ++t) {
+                if (live[pbase + (t - t0)]) {
+                    mw[t >> 6] |= (1ULL << (t & 63));
+                }
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 10. box_rank, sliced_lanes, Layout, _split_gathers, WallDistance (Phase 4)
+// -----------------------------------------------------------------------------
+
+static inline int8_t face_dir_code(double sx, double sy, double sz) {
+    const double ax0 = std::fabs(sx), ax1 = std::fabs(sy), ax2 = std::fabs(sz);
+    int ax = 0;
+    double v = sx;
+    if (ax1 > ax0 && ax1 >= ax2) { ax = 1; v = sy; }
+    else if (ax2 > ax0 && ax2 > ax1) { ax = 2; v = sz; }
+    return static_cast<int8_t>(2 * ax + (v > 0.0 ? 1 : 0));
+}
+
+extern "C" void box_rank_native(
+    int64_t nC, int64_t nI, int64_t nB, int64_t P, int per_piece,
+    const int64_t* __restrict__ owner,
+    const int64_t* __restrict__ fo,
+    const int64_t* __restrict__ fn,
+    const int64_t* __restrict__ bc,
+    const double* __restrict__ Sf_int,   // (nI, 3)
+    const double* __restrict__ Sf_bc,    // (nB, 3)
+    const int64_t* __restrict__ tie,     // (nC,)
+    int64_t* __restrict__ rank_out       // (nC,)
+) {
+    // 1. Group cells stably by owner
+    std::vector<int64_t> ccnt(P, 0), cstart(P + 1, 0);
+    for (int64_t i = 0; i < nC; ++i) ccnt[owner[i]]++;
+    for (int64_t p = 0; p < P; ++p) cstart[p + 1] = cstart[p] + ccnt[p];
+    std::vector<int64_t> cells(nC);
+    std::vector<int32_t> loc(nC);
+    {
+        std::vector<int64_t> cur(P, 0);
+        for (int64_t i = 0; i < nC; ++i) {
+            const int64_t p = owner[i];
+            const int64_t l = cur[p]++;
+            loc[i] = static_cast<int32_t>(l);
+            cells[cstart[p] + l] = i;
+        }
+    }
+
+    // 2. Bucket edges (fo[0..nI), fn[0..nI), bc[0..nB)) stably by owner[row] in parallel
+    const int64_t nE = 2 * nI + nB;
+    int nthr = 1;
+#ifdef _OPENMP
+    nthr = std::max(1, omp_get_max_threads());
+#endif
+    if (nE < 65536) nthr = 1;
+    std::vector<int64_t> thist(static_cast<size_t>(nthr) * P, 0);
+    #pragma omp parallel num_threads(nthr)
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        const int64_t lo = (nE * tid) / nthr, hi = (nE * (tid + 1)) / nthr;
+        int64_t* h = thist.data() + static_cast<size_t>(tid) * P;
+        for (int64_t idx = lo; idx < hi; ++idx) {
+            int64_t r;
+            if (idx < nI) r = fo[idx];
+            else if (idx < 2 * nI) r = fn[idx - nI];
+            else r = bc[idx - 2 * nI];
+            h[owner[r]]++;
+        }
+    }
+    std::vector<int64_t> estart(P + 1, 0);
+    for (int64_t p = 0; p < P; ++p) {
+        int64_t acc = estart[p];
+        for (int t = 0; t < nthr; ++t) {
+            int64_t v = thist[static_cast<size_t>(t) * P + p];
+            thist[static_cast<size_t>(t) * P + p] = acc;
+            acc += v;
+        }
+        estart[p + 1] = acc;
+    }
+    std::vector<int32_t> e_row(nE);
+    std::vector<int32_t> e_oth(nE);
+    std::vector<int8_t> e_dc(nE);
+    #pragma omp parallel num_threads(nthr)
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        const int64_t lo = (nE * tid) / nthr, hi = (nE * (tid + 1)) / nthr;
+        int64_t* h = thist.data() + static_cast<size_t>(tid) * P;
+        for (int64_t idx = lo; idx < hi; ++idx) {
+            int64_t r, o;
+            int8_t dc;
+            if (idx < nI) {
+                r = fo[idx]; o = fn[idx];
+                dc = face_dir_code(Sf_int[idx * 3], Sf_int[idx * 3 + 1], Sf_int[idx * 3 + 2]);
+            } else if (idx < 2 * nI) {
+                const int64_t f = idx - nI;
+                r = fn[f]; o = fo[f];
+                dc = face_dir_code(-Sf_int[f * 3], -Sf_int[f * 3 + 1], -Sf_int[f * 3 + 2]);
+            } else {
+                const int64_t b = idx - 2 * nI;
+                r = bc[b]; o = -1;
+                dc = face_dir_code(Sf_bc[b * 3], Sf_bc[b * 3 + 1], Sf_bc[b * 3 + 2]);
+            }
+            const int64_t p = owner[r];
+            const int64_t dst = h[p]++;
+            e_row[dst] = loc[r];
+            e_oth[dst] = (o >= 0 && owner[o] == p) ? loc[o] : -1;
+            e_dc[dst] = dc;
+        }
+    }
+
+    // 3. Per-core lattice pieces + rows8
+    struct CoreLat {
+        int32_t nco = 0;
+        std::vector<int32_t> comp;
+        std::vector<int32_t> xyz; // 3 * ni
+        std::vector<int32_t> size;
+        std::vector<int64_t> r8;  // 3 * nco
+    };
+    std::vector<CoreLat> lats(P);
+    static constexpr int32_t STEP[6][3] = {
+        {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}
+    };
+    static constexpr int AX3[3][3] = {{0, 1, 2}, {1, 2, 0}, {2, 0, 1}};
+
+    #pragma omp parallel for schedule(dynamic, 1) if(P > 1 && nC >= 16384)
+    for (int64_t p = 0; p < P; ++p) {
+        const int64_t ni = ccnt[p];
+        const int64_t e0 = estart[p], e1 = estart[p + 1];
+        auto& cl = lats[p];
+        cl.comp.assign(ni, -1);
+        cl.xyz.assign(static_cast<size_t>(ni) * 3, 0);
+        if (ni == 0) continue;
+
+        std::vector<int32_t> fc(ni, 0);
+        std::vector<int32_t> nd(static_cast<size_t>(ni) * 6, 0);
+        for (int64_t e = e0; e < e1; ++e) {
+            const int32_t u = e_row[e];
+            fc[u]++;
+            nd[static_cast<size_t>(u) * 6 + e_dc[e]]++;
+        }
+        std::vector<uint8_t> reg(ni, 0);
+        for (int64_t u = 0; u < ni; ++u) {
+            if (fc[u] == 6) {
+                const int32_t* nu = nd.data() + static_cast<size_t>(u) * 6;
+                if (nu[0] == 1 && nu[1] == 1 && nu[2] == 1 && nu[3] == 1 && nu[4] == 1 && nu[5] == 1) reg[u] = 1;
+            }
+        }
+        struct REdge { int32_t a, b; int8_t d; };
+        std::vector<REdge> redges;
+        redges.reserve(static_cast<size_t>(e1 - e0));
+        std::vector<int32_t> deg(ni, 0);
+        for (int64_t e = e0; e < e1; ++e) {
+            const int32_t v = e_oth[e];
+            if (v >= 0) {
+                const int32_t u = e_row[e];
+                if (reg[u] && reg[v]) {
+                    redges.push_back({u, v, e_dc[e]});
+                    deg[u]++;
+                    deg[v]++;
+                }
+            }
+        }
+        // Undirected CSR for connected components in ascending seed order (matches scipy connected_components)
+        std::vector<int32_t> aoff(ni + 1, 0);
+        for (int64_t u = 0; u < ni; ++u) aoff[u + 1] = aoff[u] + deg[u];
+        std::vector<int32_t> adj(aoff[ni]);
+        {
+            std::vector<int32_t> acur(aoff.begin(), aoff.begin() + ni);
+            for (const auto& re : redges) {
+                adj[acur[re.a]++] = re.b;
+                adj[acur[re.b]++] = re.a;
+            }
+        }
+        std::vector<int32_t> bfs;
+        bfs.reserve(ni);
+        std::vector<uint8_t> known(ni, 0);
+        int32_t nco = 0;
+        for (int64_t seed = 0; seed < ni; ++seed) {
+            if (cl.comp[seed] >= 0) continue;
+            const int32_t cid = nco++;
+            cl.comp[seed] = cid;
+            known[seed] = 1; // smallest index u in component is seed (matches np.unique(comp, return_index=True))
+            bfs.clear();
+            bfs.push_back(static_cast<int32_t>(seed));
+            for (size_t qi = 0; qi < bfs.size(); ++qi) {
+                const int32_t u = bfs[qi];
+                for (int32_t k = aoff[u]; k < aoff[u + 1]; ++k) {
+                    const int32_t v = adj[k];
+                    if (cl.comp[v] < 0) {
+                        cl.comp[v] = cid;
+                        bfs.push_back(v);
+                    }
+                }
+            }
+        }
+        cl.nco = nco;
+        // Exact wave-by-wave coordinate walk matching lattice.pieces `while len(A):`
+        std::vector<REdge> rem = std::move(redges);
+        std::vector<REdge> nxt;
+        nxt.reserve(rem.size());
+        std::vector<int32_t> newly;
+        newly.reserve(ni);
+        while (!rem.empty()) {
+            newly.clear();
+            for (const auto& re : rem) {
+                if (known[re.a] && !known[re.b]) {
+                    cl.xyz[static_cast<size_t>(re.b) * 3 + 0] = cl.xyz[static_cast<size_t>(re.a) * 3 + 0] + STEP[re.d][0];
+                    cl.xyz[static_cast<size_t>(re.b) * 3 + 1] = cl.xyz[static_cast<size_t>(re.a) * 3 + 1] + STEP[re.d][1];
+                    cl.xyz[static_cast<size_t>(re.b) * 3 + 2] = cl.xyz[static_cast<size_t>(re.a) * 3 + 2] + STEP[re.d][2];
+                    newly.push_back(re.b);
+                }
+            }
+            if (newly.empty()) break;
+            for (int32_t b : newly) known[b] = 1;
+            nxt.clear();
+            for (const auto& re : rem) {
+                if (!known[re.b]) nxt.push_back(re);
+            }
+            rem.swap(nxt);
+        }
+        constexpr int32_t BIG_I = (1 << 20);
+        std::vector<int32_t> lo(static_cast<size_t>(nco) * 3, BIG_I);
+        cl.size.assign(nco, 0);
+        for (int64_t u = 0; u < ni; ++u) {
+            const int32_t cid = cl.comp[u];
+            cl.size[cid]++;
+            for (int a = 0; a < 3; ++a) {
+                const int32_t v = cl.xyz[static_cast<size_t>(u) * 3 + a];
+                if (v < lo[static_cast<size_t>(cid) * 3 + a]) lo[static_cast<size_t>(cid) * 3 + a] = v;
+            }
+        }
+        for (int64_t u = 0; u < ni; ++u) {
+            const int32_t cid = cl.comp[u];
+            for (int a = 0; a < 3; ++a) {
+                cl.xyz[static_cast<size_t>(u) * 3 + a] -= lo[static_cast<size_t>(cid) * 3 + a];
+            }
+        }
+        // rows8: per piece and axis, cells in rows of >= 8 along a0
+        cl.r8.assign(static_cast<size_t>(nco) * 3, 0);
+        std::vector<std::pair<int64_t, int32_t>> keys(ni);
+        for (int ax = 0; ax < 3; ++ax) {
+            const int a0 = AX3[ax][0], a1 = AX3[ax][1], a2 = AX3[ax][2];
+            for (int64_t u = 0; u < ni; ++u) {
+                const int64_t cid = cl.comp[u];
+                const int64_t k = (cid * 4096LL + cl.xyz[static_cast<size_t>(u) * 3 + a1]) * 4096LL
+                                  + cl.xyz[static_cast<size_t>(u) * 3 + a2];
+                keys[u] = {k, static_cast<int32_t>(cid)};
+            }
+            std::sort(keys.begin(), keys.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+            int64_t i = 0;
+            while (i < ni) {
+                int64_t j = i + 1;
+                while (j < ni && keys[j].first == keys[i].first) ++j;
+                const int64_t run = j - i;
+                if (run >= 8) {
+                    for (int64_t q = i; q < j; ++q) {
+                        cl.r8[static_cast<size_t>(keys[q].second) * 3 + a0]++;
+                    }
+                }
+                i = j;
+            }
+        }
+    }
+
+    int global_fast = -1;
+    if (!per_piece) {
+        int64_t tot[3] = {0, 0, 0};
+        for (int64_t p = 0; p < P; ++p) {
+            const auto& cl = lats[p];
+            for (int32_t c = 0; c < cl.nco; ++c) {
+                tot[0] += cl.r8[static_cast<size_t>(c) * 3 + 0];
+                tot[1] += cl.r8[static_cast<size_t>(c) * 3 + 1];
+                tot[2] += cl.r8[static_cast<size_t>(c) * 3 + 2];
+            }
+        }
+        global_fast = 0;
+        if (tot[1] > tot[global_fast]) global_fast = 1;
+        if (tot[2] > tot[global_fast]) global_fast = 2;
+    }
+
+    // 4. box_order per core in parallel
+    #pragma omp parallel for schedule(dynamic, 1) if(P > 1 && nC >= 16384)
+    for (int64_t p = 0; p < P; ++p) {
+        const int64_t ni = ccnt[p];
+        if (ni == 0) continue;
+        const int64_t* cs = cells.data() + cstart[p];
+        const auto& cl = lats[p];
+        const int32_t nco = cl.nco;
+        std::vector<int32_t> corder(nco);
+        for (int32_t c = 0; c < nco; ++c) corder[c] = c;
+        std::stable_sort(corder.begin(), corder.end(), [&](int32_t a, int32_t b) {
+            return cl.size[a] > cl.size[b];
+        });
+        std::vector<int32_t> crank_c(nco);
+        for (int32_t r = 0; r < nco; ++r) crank_c[corder[r]] = r;
+        std::vector<int8_t> comp_ax(nco, static_cast<int8_t>(global_fast));
+        if (global_fast < 0) {
+            for (int32_t c = 0; c < nco; ++c) {
+                const int64_t* r8c = cl.r8.data() + static_cast<size_t>(c) * 3;
+                int8_t best = 0;
+                if (r8c[1] > r8c[best]) best = 1;
+                if (r8c[2] > r8c[best]) best = 2;
+                comp_ax[c] = best;
+            }
+        }
+        struct Item {
+            int32_t cr, p2, p1, p0;
+            int64_t tv;
+            int32_t u;
+        };
+        std::vector<Item> items(ni);
+        for (int64_t u = 0; u < ni; ++u) {
+            const int32_t cid = cl.comp[u];
+            const int32_t cr = (cl.size[cid] > 1) ? crank_c[cid] : nco;
+            const int ax = comp_ax[cid];
+            const int32_t* xu = cl.xyz.data() + static_cast<size_t>(u) * 3;
+            items[u] = {cr, xu[AX3[ax][2]], xu[AX3[ax][1]], xu[AX3[ax][0]], tie[cs[u]], static_cast<int32_t>(u)};
+        }
+        std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+            if (a.cr != b.cr) return a.cr < b.cr;
+            if (a.p2 != b.p2) return a.p2 < b.p2;
+            if (a.p1 != b.p1) return a.p1 < b.p1;
+            if (a.p0 != b.p0) return a.p0 < b.p0;
+            return a.tv < b.tv;
+        });
+        for (int64_t pos = 0; pos < ni; ++pos) {
+            rank_out[cs[items[pos].u]] = pos;
+        }
+    }
+}
+
+extern "C" void sliced_lanes_native(
+    int64_t n, int64_t P,
+    const int64_t* __restrict__ owner,
+    const int64_t* __restrict__ key_cnt,   // primary within core (ascending)
+    const int64_t* __restrict__ hkey,      // optional secondary (nullptr if unused)
+    const int64_t* __restrict__ tie,       // tertiary (nullptr -> element index i)
+    int64_t* __restrict__ lane_out
+) {
+    int nthr = 1;
+#ifdef _OPENMP
+    nthr = std::max(1, omp_get_max_threads());
+#endif
+    if (n < 65536) nthr = 1;
+    std::vector<int64_t> thist(static_cast<size_t>(nthr) * P, 0);
+    #pragma omp parallel num_threads(nthr)
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        const int64_t lo = (n * tid) / nthr, hi = (n * (tid + 1)) / nthr;
+        int64_t* h = thist.data() + static_cast<size_t>(tid) * P;
+        for (int64_t i = lo; i < hi; ++i) h[owner[i]]++;
+    }
+    std::vector<int64_t> start(P + 1, 0);
+    for (int64_t p = 0; p < P; ++p) {
+        int64_t acc = start[p];
+        for (int t = 0; t < nthr; ++t) {
+            int64_t v = thist[static_cast<size_t>(t) * P + p];
+            thist[static_cast<size_t>(t) * P + p] = acc;
+            acc += v;
+        }
+        start[p + 1] = acc;
+    }
+    std::vector<int32_t> bucket(n);
+    #pragma omp parallel num_threads(nthr)
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        const int64_t lo = (n * tid) / nthr, hi = (n * (tid + 1)) / nthr;
+        int64_t* h = thist.data() + static_cast<size_t>(tid) * P;
+        for (int64_t i = lo; i < hi; ++i) {
+            bucket[h[owner[i]]++] = static_cast<int32_t>(i);
+        }
+    }
+    #pragma omp parallel for schedule(dynamic, 1) if(P > 1 && n >= 16384)
+    for (int64_t p = 0; p < P; ++p) {
+        const int64_t s0 = start[p], s1 = start[p + 1];
+        const int64_t m = s1 - s0;
+        if (m <= 0) continue;
+        int32_t* bp = bucket.data() + s0;
+        if (hkey == nullptr && tie != nullptr) {
+            struct K2 { int64_t c, t; int32_t i; };
+            std::vector<K2> v(m);
+            for (int64_t j = 0; j < m; ++j) {
+                const int32_t idx = bp[j];
+                v[j] = {key_cnt[idx], tie[idx], idx};
+            }
+            std::sort(v.begin(), v.end(), [](const K2& a, const K2& b) {
+                if (a.c != b.c) return a.c < b.c;
+                if (a.t != b.t) return a.t < b.t;
+                return a.i < b.i;
+            });
+            for (int64_t j = 0; j < m; ++j) lane_out[v[j].i] = j;
+        } else if (hkey == nullptr && tie == nullptr) {
+            struct K1 { int64_t c; int32_t i; };
+            std::vector<K1> v(m);
+            for (int64_t j = 0; j < m; ++j) {
+                const int32_t idx = bp[j];
+                v[j] = {key_cnt[idx], idx};
+            }
+            std::sort(v.begin(), v.end(), [](const K1& a, const K1& b) {
+                if (a.c != b.c) return a.c < b.c;
+                return a.i < b.i;
+            });
+            for (int64_t j = 0; j < m; ++j) lane_out[v[j].i] = j;
+        } else {
+            struct K3 { int64_t c, hk, t; int32_t i; };
+            std::vector<K3> v(m);
+            for (int64_t j = 0; j < m; ++j) {
+                const int32_t idx = bp[j];
+                v[j] = {key_cnt[idx], hkey[idx], tie ? tie[idx] : static_cast<int64_t>(idx), idx};
+            }
+            std::sort(v.begin(), v.end(), [](const K3& a, const K3& b) {
+                if (a.c != b.c) return a.c < b.c;
+                if (a.hk != b.hk) return a.hk < b.hk;
+                if (a.t != b.t) return a.t < b.t;
+                return a.i < b.i;
+            });
+            for (int64_t j = 0; j < m; ++j) lane_out[v[j].i] = j;
+        }
+    }
+}
+
+extern "C" void layout_cell_cnt(
+    int64_t n, int64_t P,
+    const int64_t* __restrict__ own,
+    const int64_t* __restrict__ lane,
+    int64_t* __restrict__ cnt_out
+) {
+    int nthr = 1;
+#ifdef _OPENMP
+    nthr = std::max(1, omp_get_max_threads());
+#endif
+    if (n < 65536) nthr = 1;
+    std::vector<int64_t> tmax(static_cast<size_t>(nthr) * P, -1);
+    #pragma omp parallel num_threads(nthr)
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        const int64_t lo = (n * tid) / nthr, hi = (n * (tid + 1)) / nthr;
+        int64_t* lm = tmax.data() + static_cast<size_t>(tid) * P;
+        for (int64_t i = lo; i < hi; ++i) {
+            const int64_t o = own[i];
+            const int64_t l = lane[i];
+            if (l > lm[o]) lm[o] = l;
+        }
+    }
+    for (int64_t p = 0; p < P; ++p) {
+        int64_t mx = -1;
+        for (int t = 0; t < nthr; ++t) {
+            const int64_t v = tmax[static_cast<size_t>(t) * P + p];
+            if (v > mx) mx = v;
+        }
+        cnt_out[p] = mx + 1;
+    }
+}
+
+extern "C" void layout_space_lanes(
+    int64_t n, int64_t P,
+    const int64_t* __restrict__ own,
+    const int64_t* __restrict__ cell_lane_of_sp, // nullptr if !follow
+    const int64_t* __restrict__ slot_counts,     // nullptr if no slot_counts (sorted descending)
+    int64_t* __restrict__ lane_out,
+    int64_t* __restrict__ cnt_out
+) {
+    int nthr = 1;
+#ifdef _OPENMP
+    nthr = std::max(1, omp_get_max_threads());
+#endif
+    if (n < 65536) nthr = 1;
+    std::vector<int64_t> thist(static_cast<size_t>(nthr) * P, 0);
+    #pragma omp parallel num_threads(nthr)
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        const int64_t lo = (n * tid) / nthr, hi = (n * (tid + 1)) / nthr;
+        int64_t* h = thist.data() + static_cast<size_t>(tid) * P;
+        for (int64_t i = lo; i < hi; ++i) h[own[i]]++;
+    }
+    std::vector<int64_t> start(P + 1, 0);
+    for (int64_t p = 0; p < P; ++p) {
+        int64_t acc = 0;
+        for (int t = 0; t < nthr; ++t) {
+            int64_t v = thist[static_cast<size_t>(t) * P + p];
+            thist[static_cast<size_t>(t) * P + p] = acc;
+            acc += v;
+        }
+        cnt_out[p] = acc;
+        start[p + 1] = start[p] + acc;
+    }
+    if (cell_lane_of_sp == nullptr) {
+        // Stable rank within each core in element order
+        #pragma omp parallel num_threads(nthr)
+        {
+            int tid = 0;
+#ifdef _OPENMP
+            tid = omp_get_thread_num();
+#endif
+            const int64_t lo = (n * tid) / nthr, hi = (n * (tid + 1)) / nthr;
+            int64_t* h = thist.data() + static_cast<size_t>(tid) * P;
+            for (int64_t i = lo; i < hi; ++i) {
+                lane_out[i] = h[own[i]]++;
+            }
+        }
+        return;
+    }
+    // Group into per-core buckets and sort by (-slot_counts if present, cell_lane, i)
+    std::vector<int32_t> bucket(n);
+    #pragma omp parallel num_threads(nthr)
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        const int64_t lo = (n * tid) / nthr, hi = (n * (tid + 1)) / nthr;
+        int64_t* h = thist.data() + static_cast<size_t>(tid) * P;
+        for (int64_t i = lo; i < hi; ++i) {
+            const int64_t o = own[i];
+            bucket[start[o] + (h[o]++)] = static_cast<int32_t>(i);
+        }
+    }
+    #pragma omp parallel for schedule(dynamic, 1) if(P > 1 && n >= 16384)
+    for (int64_t p = 0; p < P; ++p) {
+        const int64_t s0 = start[p], m = cnt_out[p];
+        if (m <= 0) continue;
+        int32_t* bp = bucket.data() + s0;
+        if (slot_counts == nullptr) {
+            struct K1 { int64_t cl; int32_t i; };
+            std::vector<K1> v(m);
+            for (int64_t j = 0; j < m; ++j) {
+                const int32_t idx = bp[j];
+                v[j] = {cell_lane_of_sp[idx], idx};
+            }
+            std::sort(v.begin(), v.end(), [](const K1& a, const K1& b) {
+                if (a.cl != b.cl) return a.cl < b.cl;
+                return a.i < b.i;
+            });
+            for (int64_t j = 0; j < m; ++j) lane_out[v[j].i] = j;
+        } else {
+            struct K2 { int64_t sc, cl; int32_t i; };
+            std::vector<K2> v(m);
+            for (int64_t j = 0; j < m; ++j) {
+                const int32_t idx = bp[j];
+                v[j] = {slot_counts[idx], cell_lane_of_sp[idx], idx};
+            }
+            std::sort(v.begin(), v.end(), [](const K2& a, const K2& b) {
+                if (a.sc != b.sc) return a.sc > b.sc; // -sc ascending
+                if (a.cl != b.cl) return a.cl < b.cl;
+                return a.i < b.i;
+            });
+            for (int64_t j = 0; j < m; ++j) lane_out[v[j].i] = j;
+        }
+    }
+}
+
+extern "C" void split_gather_mode(
+    int64_t n, int64_t nparts,
+    const int8_t* __restrict__ kind,
+    const int16_t* __restrict__ part,
+    const int32_t* __restrict__ lane,
+    const int32_t* __restrict__ idx,
+    const uint8_t* __restrict__ part_is_cells, // (nparts,)
+    int64_t init_ncov,
+    int64_t* __restrict__ out_res // [best_k (-1 if none), best_shift, best_ncov, nloc_m]
+) {
+    int nthr = 1;
+#ifdef _OPENMP
+    nthr = std::max(1, omp_get_max_threads());
+#endif
+    if (n < 65536) nthr = 1;
+
+    // Count local entries and shift histograms per (part, shift) using compact thread-local hash maps
+    // Key = ((uint64_t)part << 32) | (uint32_t)shift
+    std::vector<std::unordered_map<uint64_t, int64_t>> tmaps(nthr);
+    int64_t nloc_total = 0;
+    #pragma omp parallel num_threads(nthr) reduction(+:nloc_total)
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        auto& mp = tmaps[tid];
+        mp.reserve(256);
+        const int64_t lo = (n * tid) / nthr, hi = (n * (tid + 1)) / nthr;
+        for (int64_t i = lo; i < hi; ++i) {
+            if (kind[i] != 0) continue;
+            const int16_t k = part[i];
+            if (!part_is_cells[k]) continue;
+            nloc_total++;
+            const int32_t d = idx[i] - lane[i];
+            if ((d & 3) == 0) {
+                const uint64_t key = (static_cast<uint64_t>(static_cast<uint16_t>(k)) << 32) |
+                                     static_cast<uint64_t>(static_cast<uint32_t>(d));
+                mp[key]++;
+            }
+        }
+    }
+    std::unordered_map<uint64_t, int64_t> merged;
+    merged.reserve(512);
+    for (int t = 0; t < nthr; ++t) {
+        for (const auto& kv : tmaps[t]) merged[kv.first] += kv.second;
+    }
+
+    int64_t best_k = -1, best_shift = 0, best_ncov = init_ncov;
+    // Match Python exact loop order: k = 0..nparts-1, argmax over ascending unique shift values (strict >)
+    for (int64_t k = 0; k < nparts; ++k) {
+        if (!part_is_cells[k]) continue;
+        int64_t k_cnt = 0;
+        int32_t k_shift = 0;
+        bool has = false;
+        const uint64_t hi_k = static_cast<uint64_t>(static_cast<uint16_t>(k)) << 32;
+        for (const auto& kv : merged) {
+            if ((kv.first & 0xFFFF00000000ULL) != hi_k) continue;
+            const int32_t sh = static_cast<int32_t>(static_cast<uint32_t>(kv.first & 0xFFFFFFFFULL));
+            const int64_t c = kv.second;
+            if (!has || c > k_cnt || (c == k_cnt && sh < k_shift)) {
+                has = true;
+                k_cnt = c;
+                k_shift = sh;
+            }
+        }
+        if (has && k_cnt > best_ncov) {
+            best_k = k;
+            best_shift = static_cast<int64_t>(k_shift);
+            best_ncov = k_cnt;
+        }
+    }
+    out_res[0] = best_k;
+    out_res[1] = best_shift;
+    out_res[2] = best_ncov;
+    out_res[3] = nloc_total;
+}
+
+extern "C" void wall_point_cell_rank(
+    int64_t nPts, int64_t nC, int64_t nF, int64_t nI,
+    int64_t nWpt,
+    const int64_t* __restrict__ wpt,
+    const int64_t* __restrict__ offs,
+    const int64_t* __restrict__ flat,
+    const int64_t* __restrict__ owner,
+    const int64_t* __restrict__ neighbour,
+    int64_t* __restrict__ cr_out
+) {
+    constexpr int64_t INF64 = std::numeric_limits<int64_t>::max();
+    std::vector<int64_t> prank(nPts, INF64);
+    for (int64_t k = 0; k < nWpt; ++k) {
+        const int64_t pt = wpt[k];
+        if (prank[pt] == INF64) prank[pt] = k;
+    }
+    std::vector<std::atomic<int64_t>> cr(nC);
+    #pragma omp parallel for schedule(static) if(nC >= 65536)
+    for (int64_t c = 0; c < nC; ++c) cr[c].store(INF64, std::memory_order_relaxed);
+
+    auto atomic_min = [&](int64_t c, int64_t v) {
+        int64_t cur = cr[c].load(std::memory_order_relaxed);
+        while (v < cur && !cr[c].compare_exchange_weak(cur, v, std::memory_order_relaxed)) {}
+    };
+
+    #pragma omp parallel for schedule(static) if(nF >= 65536)
+    for (int64_t f = 0; f < nF; ++f) {
+        int64_t mn = INF64;
+        const int64_t p0 = offs[f], p1 = offs[f + 1];
+        for (int64_t p = p0; p < p1; ++p) {
+            const int64_t rk = prank[flat[p]];
+            if (rk < mn) mn = rk;
+        }
+        if (mn < INF64) {
+            atomic_min(owner[f], mn);
+            if (f < nI) atomic_min(neighbour[f], mn);
+        }
+    }
+    #pragma omp parallel for schedule(static) if(nC >= 65536)
+    for (int64_t c = 0; c < nC; ++c) cr_out[c] = cr[c].load(std::memory_order_relaxed);
+}
+
+extern "C" void group_fmin_f64(
+    int64_t n, int64_t ngrp,
+    const double* __restrict__ d,
+    const int64_t* __restrict__ grp,
+    double* __restrict__ res
+) {
+    #pragma omp parallel for schedule(static) if(ngrp >= 65536)
+    for (int64_t g = 0; g < ngrp; ++g) res[g] = GREAT;
+    for (int64_t i = 0; i < n; ++i) {
+        const int64_t g = grp[i];
+        const double v = d[i];
+        if (!std::isnan(v) && v < res[g]) res[g] = v;
     }
 }

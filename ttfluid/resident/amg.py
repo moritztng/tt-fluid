@@ -71,6 +71,8 @@ class Level:
                     np.any(np.asarray(owner)[self.M] != np.asarray(owner)[self.M[:, :1]])
                 )
                 return
+        if isinstance(w, tuple):
+            w = np.where(mask, np.asarray(w[0], np.float64) * np.asarray(w[1], np.float64), 0.0)
         # coarse graph: for every fine slot (i, s) the aggregate pair (agg[i], agg[nbr[i, s]])
         rows = np.repeat(np.arange(n), S)
         cols = nbr.ravel()
@@ -470,6 +472,8 @@ def matched(nbr, mask, w, part, passes=3, max_coarse=4000, extra=2, q=4.0, min_r
         data, indices, indptr = nat
         A = _CSR(data, indices, indptr, (n, n))
     else:
+        if isinstance(w, tuple):
+            w = np.where(mask, np.asarray(w[0], np.float64) * np.asarray(w[1], np.float64), 0.0)
         k = np.asarray(mask, bool).ravel()
         r = np.repeat(np.arange(n, dtype=np.int32), S)[k]
         c = np.asarray(nbr, np.int32).ravel()[k]

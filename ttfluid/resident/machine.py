@@ -357,29 +357,37 @@ class Layout:
         self.P = P
         self.owner, self.lane, self.count = {}, {}, {}
         spaces = [prog.cells] + list(prog.pspace.values())
+        from .. import _native
         for sp in spaces:
-            own = cell_owner if sp is prog.cells else cell_owner[sp.cells]
-            # lane = rank of the element among its core's elements, in element order
-            order = np.argsort(own, kind="stable")
-            cnt = np.bincount(own, minlength=P).astype(np.int64)
-            lane = np.zeros(sp.n, np.int64)
-            lane[order] = np.arange(sp.n) - (np.cumsum(cnt) - cnt)[own[order]]
-            if sp is prog.cells and cell_lane is not None:
-                lane = np.asarray(cell_lane, np.int64)
-                cnt = np.array([lane[own == i].max(initial=-1) + 1 for i in range(P)])
-            elif follow and sp.cells is not None and getattr(sp, "stack", None) is None:
-                # --order rcm/box/boxu: a patch's entries in the lane order of their owning cells, not face order,
-                # so a boundary gather walks the core's tiles once. A degree-sorted coarse AMG level keeps its widest
-                # rows first (the --sliced lane prefix) and follows its leaders' lanes inside a width.
-                sc = getattr(sp, "slot_counts", None)
-                keys = (np.arange(sp.n), self.lane[prog.cells.name][sp.cells])
-                order = np.lexsort(keys + (own,) if sc is None else keys + (-np.asarray(sc, np.int64), own))
-                lane[order] = np.arange(sp.n) - (np.cumsum(cnt) - cnt)[own[order]]
             if getattr(sp, "stack", None) is not None:   # block k at lanes k w + (lane in base), sa._stack
                 base, S, w = sp.stack
-                own = self.owner[base.name][np.arange(sp.n) % base.n]
-                lane = (np.arange(sp.n) // base.n) * w + self.lane[base.name][np.arange(sp.n) % base.n]
+                idx_sp = np.arange(sp.n)
+                own = self.owner[base.name][idx_sp % base.n]
+                lane = (idx_sp // base.n) * w + self.lane[base.name][idx_sp % base.n]
                 cnt = np.full(P, S * w, np.int64)
+            elif sp is prog.cells and cell_lane is not None:
+                own = cell_owner
+                lane = np.asarray(cell_lane, np.int64)
+                cnt = _native.layout_cell_cnt(own, lane, P)
+                if cnt is None:
+                    cnt = np.array([lane[own == i].max(initial=-1) + 1 for i in range(P)])
+            else:
+                own = cell_owner if sp is prog.cells else cell_owner[sp.cells]
+                cl_sp = (self.lane[prog.cells.name][sp.cells]
+                         if (follow and sp.cells is not None) else None)
+                sc = getattr(sp, "slot_counts", None) if (follow and sp.cells is not None) else None
+                nat = _native.layout_space_lanes(own, P, cl_sp, sc)
+                if nat is not None:
+                    lane, cnt = nat
+                else:
+                    cnt = np.bincount(own, minlength=P).astype(np.int64)
+                    lane = np.zeros(sp.n, np.int64)
+                    if follow and sp.cells is not None:
+                        keys = (np.arange(sp.n), cl_sp)
+                        order = np.lexsort(keys + (own,) if sc is None else keys + (-np.asarray(sc, np.int64), own))
+                    else:
+                        order = np.argsort(own, kind="stable")
+                    lane[order] = np.arange(sp.n) - (np.cumsum(cnt) - cnt)[own[order]]
             self.owner[sp.name], self.lane[sp.name], self.count[sp.name] = own, lane, cnt
         # vector spaces: the cells, and any patch space with more than a tile's elements on one core (motorBike's
         # surface); each takes T tiles per core, T from the widest
@@ -2090,16 +2098,21 @@ def box_rank(owner, mesh, P, per_piece=False):
     per_piece=True (--order boxu, unquartered, for --tabrun run-copy) each piece picks its own fastest axis.
     The cells on no lattice (refinement interfaces, the snapped layer) follow in rcm_rank's order."""
     from .lattice import box_order, pieces, rows8
+    from .. import _native
     nI = mesh.nInternalFaces
     fo, fn = mesh_faces(mesh)
     bc = [p.faceCells for p in mesh.patches]
+    tie = rcm_rank(owner, (fo, fn), P)
+    nat = _native.box_rank(owner, fo, fn, bc, mesh.Sf[:nI], [p.Sf for p in mesh.patches], P, per_piece, tie)
+    if nat is not None:
+        return nat
     row = np.concatenate([fo, fn] + bc).astype(np.int64)
     oth = np.concatenate([fn, fo] + [np.full(len(b), -1) for b in bc]).astype(np.int64)
     out = np.concatenate([mesh.Sf[:nI], -mesh.Sf[:nI]] + [p.Sf for p in mesh.patches])
     ax = np.argmax(np.abs(out), axis=1)
     dc = 2 * ax + (out[np.arange(len(ax)), ax] > 0)
     del out
-    fc, tie = np.bincount(row, minlength=len(owner)), rcm_rank(owner, (fo, fn), P)
+    fc = np.bincount(row, minlength=len(owner))
     by = np.argsort(owner[row], kind="stable")
     row, oth, dc = row[by], oth[by], dc[by]
     estart = np.searchsorted(owner[row], np.arange(P + 1))
@@ -2184,6 +2197,15 @@ def sliced_lanes(owner, counts, P, Q=0, banded=None, hkey=None):
     4-lane shift and the [0, n_k) sets do not change.
     banded = (L, rank), --order rcm/box/boxu: cells by slot class instead (L[count - 1], fewest first), then by rank.
     hkey (export_key): inside a class cells sort by hkey before their index."""
+    if Q == 0:
+        from .. import _native
+        if banded is not None:
+            kc = np.asarray(banded[0])[counts - 1]
+            nat = _native.sliced_lanes(owner, kc, P, hkey=hkey, tie=banded[1])
+        else:
+            nat = _native.sliced_lanes(owner, -np.asarray(counts, np.int64), P, hkey=hkey, tie=None)
+        if nat is not None:
+            return nat
     lane = np.zeros(len(owner), np.int64)
     if banded is not None:
         counts = np.asarray(banded[0])[counts - 1]
@@ -3277,25 +3299,33 @@ class Machine:
         self.base = {}
         thresh = min_per_core * self.P
 
+        from .. import _native
+
         def _one(mid):
             t = self.maps.tab[mid]
             dsp, parts = self.maps.maps[mid]
             best, ncov, nloc_m = None, len(t["zc"]), 0
             if dsp.name == cells:
-                loc = t["kind"] == 0
-                for k, (ssp, _, _) in enumerate(parts):
-                    if ssp.name != cells:
-                        continue
-                    sel = loc & (t["part"] == k) if len(parts) > 1 else loc
-                    nloc_m += int(sel.sum())
-                    if not sel.any():
-                        continue
-                    d = t["idx"][sel] - t["lane"][sel]
-                    vals, cnt = np.unique(d[(d & 3) == 0], return_counts=True)
-                    if len(cnt):
-                        j = int(np.argmax(cnt))
-                        if int(cnt[j]) > ncov:
-                            best, ncov = (k, int(vals[j])), int(cnt[j])
+                pic = [ssp.name == cells for ssp, _, _ in parts]
+                if any(pic):
+                    nat = _native.split_gather_mode(t, pic, ncov)
+                    if nat is not None:
+                        best, ncov, nloc_m = nat
+                    else:
+                        loc = t["kind"] == 0
+                        for k, is_c in enumerate(pic):
+                            if not is_c:
+                                continue
+                            sel = loc & (t["part"] == k) if len(parts) > 1 else loc
+                            nloc_m += int(sel.sum())
+                            if not sel.any():
+                                continue
+                            d = t["idx"][sel] - t["lane"][sel]
+                            vals, cnt = np.unique(d[(d & 3) == 0], return_counts=True)
+                            if len(cnt):
+                                j = int(np.argmax(cnt))
+                                if int(cnt[j]) > ncov:
+                                    best, ncov = (k, int(vals[j])), int(cnt[j])
             if ncov < thresh:
                 return mid, None, None, nloc_m, 0
             # gsmin: the 24 values a core date from a 32-cycle scalar copy. With dense tables and three gather threads
