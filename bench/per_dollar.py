@@ -88,6 +88,7 @@ def systems(r):
     pk = r / "nvidia/h100-packed"
     br = r / "nvidia/h100-brae"
     sv = r / "nvidia/rtx-pro-6000-server"
+    st = r / "nvidia/rtx-pro-6000-tuned"
     hs = r / "nvidia/h100-server"
 
     def packed(k, tag, what="", root=pk, solver=""):
@@ -122,6 +123,12 @@ def systems(r):
              s_batch=mean(cell_wall(sv / "cells.tsv", f"T_brae_mps_k3_cold_r{i}") for i in (1, 2, 3)),
              board_kw=busy_board_kw(str(sv / "gpu_T_brae_mps_k3_cold_r*.csv")),
              how="measured: one full server, 24 cases at once (3 per GPU under MPS), first launch to last exit, mean of 3 batches",
+             price="UpStation, Octoserver 4U-E10G-GENOAX2 (2x EPYC 9654, 768 GB, 8x RTX PRO 6000 SE), 2026-12-17"),
+        dict(name="8x RTX PRO 6000 Server Edition, brae, 3 cases per GPU, tuned fvSolution", capex=163_909.60,
+             kw=8 * (busy_board_kw(str(st / "gpu_T_brae_tuned_mps_k3_cold_r1.csv")) / PSU + GPU_HOST_KW), cases=24,
+             s_batch=cell_wall(st / "cells.tsv", "T_brae_tuned_mps_k3_cold_r1"),
+             board_kw=busy_board_kw(str(st / "gpu_T_brae_tuned_mps_k3_cold_r1.csv")),
+             how="derived: 3 cases at once on one RTX PRO 6000 SE under MPS with fvSolution.spuma.mbs, 8 GPUs assumed to do the same (same-box shipped control took 919.3 s, 1.0045x; loops tied at 835 s)",
              price="UpStation, Octoserver 4U-E10G-GENOAX2 (2x EPYC 9654, 768 GB, 8x RTX PRO 6000 SE), 2026-12-17"),
         dict(name="8x H100 SXM (HGX), brae, 3 cases per GPU, measured server", capex=H100_CAPEX,
              kw=8 * (busy_board_kw(str(hs / "gpu_T_brae_mps_k3_cold_r[12].csv")) / PSU + GPU_HOST_KW), cases=24,
