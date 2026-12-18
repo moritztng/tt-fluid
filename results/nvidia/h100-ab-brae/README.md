@@ -1,4 +1,4 @@
-# One H100 SXM, brae ef66d0f vs cef8739 on one box (RT-28)
+# One H100 SXM, brae ef66d0f vs cef8739 on one box
 
 Why the 8x H100 server (brae `cef8739`, driver 595) ran 1.3x slower per GPU than the one-GPU run of record in
 `../h100-brae/` (brae `ef66d0f`, driver 615.71.09). Answer: neither the build nor the driver. The run of record used
