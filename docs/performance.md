@@ -64,7 +64,8 @@ Notes on this table:
 - **CPU price, clock and power.** $25,800 is a quoted Dell PowerEdge R7625 with two EPYC 9654 (2026-12-17); the run
   used a 345 GiB container on a server of this class, so the priced configuration is not the one timed. The CPU's clock
   was read 5 s into the run, not during the solve. Power is a rating on both sides, not a measurement; the QuietBox 2
-  is charged its full 1.3 kW system rating while its two busy chips drew about 160 W.
+  is charged its full 1.3 kW system rating while its two busy chips drew about 160 W. The timed host's two NUMA nodes hold 193 and 161 GB, consistent with 10 of 12 memory channels on the second socket; a fully populated server may run this memory-bound case up to about 1.2x faster.
+- **CPU precision.** The CPU runs OpenFOAM's default double precision, the build users install. OpenFOAM's mixed SPDP build was not timed on the CPU; on the GPUs it was 1.07 to 1.08x faster.
 - Computed by `python3 bench/per_dollar.py` (table "Headline: QuietBox 2 against a 192-core CPU server") from
   `results/openfoam/motorbike-small-epyc9654x2/`, `results/tenstorrent/quietbox2-p300x4/matched/` and
   `results/tenstorrent/galaxy-blackhole/k2main_write.status`.
@@ -93,7 +94,7 @@ What each side includes:
 - **Solver time.** `brae`'s clock starts after it has read the mesh and built its multigrid (it reads 1 to 2 s at the
   first iteration). The Galaxy device time starts after the case image is loaded. The per-case device times come from
   the run's JSON logs and are summarised in `results/tenstorrent/galaxy-blackhole/k2main_timing_lowering.status`; the
-  the 48 per-case lines are in `results/tenstorrent/galaxy-blackhole/k2main_percase.tsv`. The raw JSON logs are not in this repository.
+  48 per-case lines are in `results/tenstorrent/galaxy-blackhole/k2main_percase.tsv`. The raw JSON logs are not in this repository.
 - **Whole run.** The Galaxy loads a pre-lowered image, and all 16 cases in the batch are the same case sharing one
   image. Lowering a new mesh or dictionary set takes about 10 minutes and 43 GB of host memory once per chip count
   (593 s for 2 chips), so a sweep of 16 different meshes would pay 16 lowerings. `brae` reads the mesh every run and,

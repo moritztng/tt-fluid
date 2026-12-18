@@ -146,7 +146,7 @@ def systems(r):
         dict(name="2x EPYC 9654 server (192 cores), OpenFOAM v2412 fp64", capex=25_799.99, kw=0.87, cases=1,
              s_batch=mean(re.findall(r"^CELL \S+ case=mbs_gamg cases=1 ranks=192 .* rc=0 .*loop_makespan_s=([\d.]+)",
                                      (r / "openfoam/motorbike-small-epyc9654x2/cells.out").read_text(), re.M)),
-             how="measured: one case on all 192 cores, scotch, pinned, p on GAMG, process wall, mean of 3 runs; "
+             how="measured: one case on all 192 cores, scotch, pinned, p on GAMG, first iteration to End, mean of 3 runs; "
                  "power not measured (2x 360 W TDP plus 0.15 kW platform)",
              price="Marigold Systems, Dell PowerEdge R7625 (2x EPYC 9654, 1 TB), 2026-12-17"),
         dict(name="8x B200 (HGX)", capex=384_228, kw=8 * (b200_kw / PSU + GPU_HOST_KW), cases=8,

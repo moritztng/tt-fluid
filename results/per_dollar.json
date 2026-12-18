@@ -196,7 +196,7 @@
   "kw": 0.87,
   "cases": 1,
   "s_batch": 626.2633333333333,
-  "how": "measured: one case on all 192 cores, scotch, pinned, p on GAMG, process wall, mean of 3 runs; power not measured (2x 360 W TDP plus 0.15 kW platform)",
+  "how": "measured: one case on all 192 cores, scotch, pinned, p on GAMG, first iteration to End, mean of 3 runs; power not measured (2x 360 W TDP plus 0.15 kW platform)",
   "price": "Marigold Systems, Dell PowerEdge R7625 (2x EPYC 9654, 1 TB), 2026-12-17",
   "usd_h": 1.151384779299848,
   "s_case": 626.2633333333333,
