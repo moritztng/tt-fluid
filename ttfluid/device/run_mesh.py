@@ -843,6 +843,7 @@ else:
                 k = min(5, max(0, int((a.l1_bytes - _cb_non_arena) // 4096 - m.nsmall) // m.T))
             limit = lambda k: _l1_tgt if k >= 6 else a.l1_bytes
             _failed_min = [1 << 30]
+            _said = [None]   # the slot count of the last "vector slots in L1" line: the search ends on its answer
 
             def at_probe(k):
                 m.place(k, print)
@@ -857,6 +858,7 @@ else:
                 fit_page(Ef)
                 cb = cb_bytes(Ef, full_gcache=True)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
+                _said[0] = k
                 ok = cb <= limit(k) or k == 0
                 if not ok and k < _failed_min[0]:
                     _failed_min[0] = k
@@ -872,6 +874,7 @@ else:
                 fit_page(E)
                 cb = cb_bytes(E, full_gcache=True)
                 print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb), flush=True)
+                _said[0] = k
                 if cb > limit(k) and k > 0:
                     k, E = most_slots(at_full, k - 1, m.T, limit, keep=_keep)
             else:
@@ -888,6 +891,8 @@ else:
                     print("l1 auto: %d vector slots do not fit, %d kept" % (k + 1, k), flush=True)
                     break
                 k, E = k + 1, up[1]
+            if _said[0] != k:   # a step up that did not fit was put back (keep/back): name the kept count last
+                print("l1 auto: %d vector slots in L1, CB bytes %d" % (k, cb_bytes(E, full_gcache=True)), flush=True)
         elif _can_probe:
             E = _enc(probe=False)
             fit_page(E)
