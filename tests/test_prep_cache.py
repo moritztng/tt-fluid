@@ -253,3 +253,29 @@ def test_a_start_state_keeps_stdout_clean(tmp_path, capsys):
     capsys.readouterr()
     assert start.start_state(img, b, tmp_path / "mesh", tmp_path / "b.npz") is not None
     assert capsys.readouterr().out == ""
+
+
+def test_binary_write_round_trips_the_bits(tmp_path):
+    """writeFormat binary in the case's controlDict writes the fields as OpenFOAM does (format binary, arch LSB
+    label=32 scalar=64, raw doubles): reading them back gives every value's bits; ascii stays the default."""
+    from ttfluid.solver import foamio
+    a = tmp_path / "a"
+    shutil.copytree(ROOT / "cases" / "pitzDaily", a)
+    edit(a, "system/controlDict", "writeFormat     ascii;", "writeFormat     binary;")
+    s = SimpleFoam(a, backend="ell", dtype=np.float64, log=lambda *x: None)
+    rng = np.random.default_rng(1)
+    s.U.internal = rng.standard_normal(s.U.internal.shape)
+    s.p.internal = rng.standard_normal(s.p.internal.shape)
+    s.time = 7
+    s.write(tmp_path / "out")
+    for f in s.fields():
+        raw = (tmp_path / "out" / "7" / f.name).read_bytes()
+        assert b"format      binary;" in raw[:300] and b'arch        "LSB;label=32;scalar=64";' in raw[:300]
+        back = foamio.read_field(tmp_path / "out" / "7" / f.name)
+        assert np.array_equal(np.asarray(back["internal"], np.float64).view(np.uint64),
+                              np.broadcast_to(np.asarray(f.internal, np.float64), np.shape(back["internal"])).view(np.uint64)), f.name
+    edit(a, "system/controlDict", "writeFormat     binary;", "writeFormat     ascii;")
+    s2 = SimpleFoam(a, backend="ell", dtype=np.float64, log=lambda *x: None)
+    s2.time = 7
+    s2.write(tmp_path / "asc")
+    assert b"format      ascii;" in (tmp_path / "asc" / "7" / "U").read_bytes()[:200]
