@@ -12,10 +12,13 @@ from ttfluid import cli
 
 # initial residuals of iteration 3 with the stock tutorial dictionaries (U and turbulence by the Jacobi smoother,
 # since the tutorial asks for smoothSolver). Each chip count partitions the mesh
-# differently, so their fp32 reductions run in a different order and the residuals differ by ~1 %.
-LAST = {1: {"U": 0.24124042689800262, "p": 0.14316007494926453, "omega": 0.05181966722011566, "k": 0.1692391037940979},
-        2: {"U": 0.24077826738357544, "p": 0.14128988981246948, "omega": 0.052425481379032135, "k": 0.16894172132015228},
-        4: {"U": 0.239742249250412, "p": 0.1410687416791916, "omega": 0.052125200629234314, "k": 0.1684732735157013}}
+# differently, so their fp32 reductions run in a different order and the residuals differ by ~1 %. Re-baselined when
+# grad/div_tensor stopped dropping the (sum Sf) T_self term: the same program run in float64 then reads omega 0.0908,
+# k 0.1679, p 0.1935 at iteration 3 against the float64 host solver's 0.0893, 0.1668, 0.1937 (with the term dropped:
+# 0.0742, 0.1908, 0.1906).
+LAST = {1: {"U": 0.24130675196647644, "p": 0.1439218521118164, "omega": 0.05188392847776413, "k": 0.17086628079414368},
+        2: {"U": 0.24087555706501007, "p": 0.14196982979774475, "omega": 0.05285682901740074, "k": 0.17191405594348907},
+        4: {"U": 0.23969565331935883, "p": 0.14179633557796478, "omega": 0.05237331986427307, "k": 0.17074136435985565}}
 
 
 @pytest.mark.parametrize("chips", [1, 2, 4])
@@ -141,13 +144,13 @@ def test_emulator_adjustable_time_step(tmp_path, monkeypatch):
 
 # initial residuals of the last iteration on one chip: 2 iterations from OpenFOAM's iteration-1 fields for the RAS
 # models, 3 from the tutorial's 0/ for laminar
-LAST_MODEL = {"kEpsilon": (2, {"U": 0.19483348727226257, "p": 0.15343032777309418, "epsilon": 0.10399657487869263,
-                               "k": 0.1721484512090683}),
-              "realizableKE": (2, {"U": 0.24783913791179657, "p": 0.17631325125694275, "epsilon": 0.06686322391033173,
-                                   "k": 0.1582762598991394}),
-              "SpalartAllmaras": (2, {"U": 0.27400144934654236, "p": 0.12953810393810272,
-                                      "nuTilda": 0.16518531739711761}),
-              "laminar": (3, {"U": 0.3003644049167633, "p": 0.24236032366752625})}
+LAST_MODEL = {"kEpsilon": (2, {"U": 0.194822296500206, "p": 0.15341904759407043, "epsilon": 0.10401719808578491,
+                               "k": 0.17226079106330872}),
+              "realizableKE": (2, {"U": 0.24785156548023224, "p": 0.1762046366930008, "epsilon": 0.06685812026262283,
+                                   "k": 0.15814842283725739}),
+              "SpalartAllmaras": (2, {"U": 0.2740030288696289, "p": 0.1295517086982727,
+                                      "nuTilda": 0.16518466174602509}),
+              "laminar": (3, {"U": 0.3003188371658325, "p": 0.24218115210533142})}
 
 
 @pytest.mark.parametrize("model", list(LAST_MODEL))
