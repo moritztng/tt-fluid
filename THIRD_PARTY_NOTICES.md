@@ -9,8 +9,11 @@ TT-Fluid is an independent implementation of OpenFOAM's algorithms and discretis
 case directories and is tested against OpenFOAM v2412 results. These files come from or are derived from OpenFOAM and
 are distributed under the GNU General Public License v3.0 or later (https://www.gnu.org/licenses/gpl-3.0.html):
 
-- `cases/pitzDaily/` and `cases/damBreak/`: OpenFOAM v2412 tutorials (see [cases/README.md](cases/README.md)).
-- `tests/data/`: OpenFOAM tutorial cases, case dictionaries and reference results written by OpenFOAM v2412.
+- `cases/pitzDaily/`, `cases/damBreak/` and `cases/cavity/` (`icoFoam/cavity`): OpenFOAM v2412 tutorials (see
+  [cases/README.md](cases/README.md)).
+- `tests/data/` except `tests/data/case_dicts/occ/`: OpenFOAM tutorial cases, case dictionaries and reference results
+  written by OpenFOAM v2412. `tests/data/case_dicts/small/` holds the `HPC_motorbike` dictionaries (see below).
+- `results/`: the benchmark case dictionaries (`controlDict`, `fvSchemes`, `fvSolution`) recorded beside the run logs.
 - `bench/nvidia/boundfix/boundFix.C`: derived from OpenFOAM's `bound.C`.
 - `bench/nvidia/fvSolution.spuma.*`: OpenFOAM case dictionaries for the SPUMA GPU runs.
 
@@ -20,7 +23,9 @@ OpenFOAM Foundation.
 ## Benchmark cases
 
 Both come from the OpenFOAM HPC Technical Committee repository (https://develop.openfoam.com/committees/hpc). The
-scripts download them; they are not stored here.
+scripts download the full meshes and geometry. Only test-fixture dictionaries are stored here, under
+`tests/data/case_dicts/small/` (`HPC_motorbike`, GPL-3.0-or-later) and `tests/data/case_dicts/occ/` (`occDrivAer`,
+CC BY-SA 4.0, same credits as below).
 
 - `HPC_motorbike`: by Roberto Da Vià (ENEA) and Raffaele Ponzini (CINECA), built on OpenFOAM's `motorBike` tutorial
   (GPL-3.0-or-later).

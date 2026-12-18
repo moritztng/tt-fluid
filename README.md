@@ -149,7 +149,7 @@ device emulator on one and two chips. CI runs on Python 3.10 and 3.12 with `ruff
 | path | what |
 |---|---|
 | `ttfluid/` | package: `solver` (numpy reference), `resident` (program, partition, lowering, emulator), `lower` (large-case images), `device` (runner and kernels), `cli.py`, `ux.py`, `ax.py` |
-| `cases/` | `pitzDaily`, ready to run |
+| `cases/` | `pitzDaily`, `damBreak`, `cavity` ready to run, `occDrivAer` build scripts |
 | `tests/` | CPU tests against OpenFOAM v2412 references and CLI/AX end-to-end tests |
 | `bench/` | `per_dollar.py`, `cdgrade.py`, `tutorials.py`, and GPU baseline scripts under `bench/nvidia/` |
 | `results/` | raw device logs, per-iteration histories, and OpenFOAM references behind every number above |

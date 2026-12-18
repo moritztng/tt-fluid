@@ -1,12 +1,12 @@
 cff-version: 1.2.0
 message: "If you use tt-fluid, please cite it as below."
-title: "tt-fluid: steady RANS (OpenFOAM simpleFoam, k-omega SST) on Tenstorrent chips"
+title: "tt-fluid: OpenFOAM solvers (steady and transient RANS, LES, VOF, compressible) on Tenstorrent chips"
 type: software
 authors:
   - family-names: "Thüning"
     given-names: "Moritz"
 version: 0.1.0
-date-released: 2026-10-19
+date-released: 2026-12-18
 license: MIT
 repository-code: "https://github.com/moritztng/tt-fluid"
 keywords:
