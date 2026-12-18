@@ -13,6 +13,7 @@ dictionaries and every other boundary entry, is keyed by content as before.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -55,18 +56,19 @@ def split_digest(case):
     are split; every other file of the case, includes under 0/ among them, is keyed by its bytes."""
     case = Path(case)
     free, values = [], []
-    files = sorted(p for p in case.rglob("*") if p.is_file() and not any(
-        q in lcache.SKIP or q.startswith(("processor", "log")) for q in p.relative_to(case).parts))
-    files += sorted(p for p in (case / "constant" / "polyMesh").resolve().glob("*") if p.is_file()) \
-        if (case / "constant" / "polyMesh").is_symlink() else []   # rglob does not enter a linked mesh
-    for p in files:
-        rel = str(p.relative_to(case)) if p.is_relative_to(case) else "constant/polyMesh/" + p.name
-        parts = _field_parts(p) if p.parent == case / "0" else None
+    files = []
+    for d, dirs, names in os.walk(case, followlinks=True):   # a mesh linked in from another case is read through
+        rel = Path(d).relative_to(case)
+        dirs[:] = [x for x in dirs if not (x in lcache.SKIP or x.startswith(("processor", "log")))]
+        files += [rel / x for x in names if not x.startswith("log")]
+    for rel in sorted(files):
+        p = case / rel
+        parts = _field_parts(p) if rel.parent == Path("0") else None
         if parts is None:
-            free.append([rel, lcache._file_digest(p)])
+            free.append([str(rel), lcache._file_digest(p)])
         else:
-            free.append([rel, parts[0]])
-            values.append([rel, parts[1]])
+            free.append([str(rel), parts[0]])
+            values.append([str(rel), parts[1]])
     h = lambda x: hashlib.blake2b(json.dumps(x, sort_keys=True).encode(), digest_size=16).hexdigest()
     return h(free), h(values)
 
