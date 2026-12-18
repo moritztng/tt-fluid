@@ -126,6 +126,72 @@ static __attribute__((noinline, optimize("Os"))) bool cfd_nwait_cb(
     }
 }
 
+static __attribute__((noinline, optimize("Os"))) void cfd_ninit_halo(
+    const uint32_t* T, uint32_t tab_halo, uint32_t hdir, uint32_t hmax,
+    uint32_t* hcnt, uint32_t* nsend, uint32_t* hoff, const uint32_t** senders) {
+    for (uint32_t s = 0; s < NH; ++s) {
+        hcnt[s] = 0;
+        const uint32_t dw = hdir ? T[tab_halo - 1 - s] : 0, q = dw & 0xff;
+        hoff[s] = hdir ? dw >> 8 : s * hmax;
+        uint32_t p = tab_halo + (q ? T[tab_halo - NH - q] : 0);
+        const uint32_t nrecv = T[p++];
+        for (uint32_t r = 0; r < nrecv; ++r) p += 3 + T[p + 2];
+        nsend[s] = T[p];
+        senders[s] = T + p + 1;
+    }
+}
+
+static __attribute__((noinline, optimize("Os"))) void cfd_nhalo_cred(
+    const CfdNCtx* c, const uint32_t* xy_tab, const uint32_t* snd, uint32_t ns, uint32_t s) {
+    for (uint32_t j = 0; j < ns; ++j) {
+        const uint32_t sj = snd[j];
+        const uint32_t id = sj & 0x7fffu;
+        const uint32_t xy = id < 128u ? xy_tab[id] : get_common_arg_val<uint32_t>(c->xy0 + id);
+#ifdef CFD_MESH
+        const uint32_t at = sj & 0x8000u ? CFD_CONS : 512u;
+#else
+        constexpr uint32_t at = 512u;
+#endif
+        noc_semaphore_inc(get_noc_addr(xy & 0xffffu, xy >> 16, c->sync + at + 16u * s), 1);
+    }
+}
+
+template <typename TA>
+static __attribute__((noinline, optimize("Os"))) bool cfd_ncode(
+    const CfdNCtx* c, const TA& t_code, uint32_t cb_ccode, uint32_t CR, uint32_t ccode1,
+    uint32_t chi, uint32_t want, uint32_t& ccur, uint32_t& cpushed) {
+    while (ccur < want) {
+        invalidate_l1_cache();
+        uint32_t avail = CR - (cpushed - c->S[1012]);
+        if (avail == 0 || !cb_pages_reservable_at_back(cb_ccode, 1)) {
+            if (ccur >= chi) break;
+            const uint32_t s_ = get_timestamp_32b();
+            while (!(cpushed - c->S[1012] < CR && cb_pages_reservable_at_back(cb_ccode, 1))) {
+                invalidate_l1_cache();
+                if (c->S[W_ABORT] || get_timestamp_32b() - s_ > c->limit) {
+                    cfd_nfail(c, 20);
+                    return false;
+                }
+            }
+            avail = CR - (cpushed - c->S[1012]);
+        }
+        const uint32_t wp = get_write_ptr(cb_ccode);
+        uint32_t k = want - ccur;
+        if (k > avail) k = avail;
+        const uint32_t to_end = (ccode1 - wp) >> 10;
+        if (k > to_end) k = to_end;
+        if (k > 16u) k = 16u;
+        while (k > 1u && !cb_pages_reservable_at_back(cb_ccode, k)) --k;
+        cb_reserve_back(cb_ccode, k);
+        noc_async_read_one_packet(t_code.get_noc_addr(0, ccur * 1024), wp, k * 1024);
+        noc_async_read_barrier();
+        cb_push_back(cb_ccode, k);
+        ccur += k;
+        cpushed += k;
+    }
+    return true;
+}
+
 static __attribute__((noinline, optimize("Os"), cold)) void cfd_nabort_drain(
     volatile uint32_t* S, uint32_t limit, uint32_t cb_cn, uint32_t cb_nc, uint32_t cb_bn, uint32_t cb_nb, uint32_t cb_in, uint32_t cb_ccode, uint32_t CR) {
     const uint32_t s0 = get_timestamp_32b();
@@ -248,7 +314,7 @@ void kernel_main() {
     uint32_t gld = 0xffffffffu, glt = 0;
     const volatile uint32_t* glp = nullptr;
     uint32_t gc_full_d = 0xffffffffu, gc_d = 0xffffffffu, gc_cnt = 0;
-    auto ginv = [&]() {
+    auto ginv = [&]() __attribute__((noinline, optimize("Os"))) {
         for (uint32_t j = 0; j < NGC; ++j) gcd[j] = 0xffffffffu;
         gld = 0xffffffffu;
         gc_full_d = 0xffffffffu;
@@ -1229,16 +1295,7 @@ void kernel_main() {
     // and its receive buffer's word offset in the halo CB (slots sized per plan; one plan: s * hmax)
     uint32_t hcnt[NH], nsend[NH], hoff[NH];
     const uint32_t* senders[NH];
-    for (uint32_t s = 0; s < NH; ++s) {
-        hcnt[s] = 0;
-        const uint32_t dw = hdir ? T[tab_halo - 1 - s] : 0, q = dw & 0xff;
-        hoff[s] = hdir ? dw >> 8 : s * hmax;
-        uint32_t p = tab_halo + (q ? T[tab_halo - NH - q] : 0);
-        const uint32_t nrecv = T[p++];
-        for (uint32_t r = 0; r < nrecv; ++r) p += 3 + T[p + 2];   // one word per lane (encode.py runs())
-        nsend[s] = T[p];
-        senders[s] = T + p + 1;
-    }
+    cfd_ninit_halo(T, tab_halo, hdir, hmax, hcnt, nsend, hoff, senders);
     // a part's halo buffer (NONE16: the part reads no halo, the pointer is never read)
     auto hbuf = [&](uint32_t s) -> const uint32_t* { return H + (s < NH ? hoff[s] : 0); };
     uint32_t nops = 0, ngather = 0, nvals = 0, npages = 0;
@@ -1270,7 +1327,7 @@ void kernel_main() {
 #if defined(CFD_TABSTREAM) && !defined(CFD_TRID) && !defined(CFD_DEFER)
     uint32_t pf_op_pc = 0;
     bool pf_op_dram = false;
-    auto peek_prefetch = [&]() {
+    auto peek_prefetch = [&]() __attribute__((noinline, optimize("Os"))) {
         if constexpr (NWIN != 0) return;
         if (pf_op_pc) return;
         uint32_t q = pc;
@@ -2300,17 +2357,7 @@ void kernel_main() {
                 const uint32_t s = N[pc], tile = N[pc + 1];
                 pc += 2;
                 ++hcnt[s];
-                for (uint32_t j = 0; j < nsend[s]; ++j) {
-                    const uint32_t sj = senders[s][j];
-                    const uint32_t xy = get_xy(sj & 0x7fff);
-#ifdef CFD_MESH
-                    // a sender on another chip: credit the gateway that relays it (cons[s], vm_brisc.cpp)
-                    const uint32_t at = sj & 0x8000 ? CFD_CONS : 512;
-#else
-                    constexpr uint32_t at = 512;
-#endif
-                    noc_semaphore_inc(get_noc_addr(xy & 0xffff, xy >> 16, sync + at + 16 * s), 1);
-                }
+                cfd_nhalo_cred(&nctx, xy_tab, senders[s], nsend[s], s);
 #ifdef CFD_HSPLIT
                 // hsplit: the receivers from hsplit_at() on are ours (L1 sources only; BRISC keeps DRAM-sourced halos):
                 // copy into the stage after BRISC's part, write, then signal those receivers
@@ -2372,30 +2419,8 @@ void kernel_main() {
             case N_CODE: {
                 const uint32_t chi = N[pc], want = N[pc + 1];
                 pc += 2;
-                while (run && ccur < want) {
-                    invalidate_l1_cache();
-                    uint32_t avail = CR - (cpushed - S[W_CREL]);
-                    if (avail == 0 || !cb_pages_reservable_at_back(cb_ccode, 1)) {
-                        if (ccur >= chi) break;
-                        if (!WAIT_UNTIL(cpushed - S[W_CREL] < CR && cb_pages_reservable_at_back(cb_ccode, 1), 20)) {
-                            run = false;
-                            break;
-                        }
-                        avail = CR - (cpushed - S[W_CREL]);
-                    }
-                    const uint32_t wp = get_write_ptr(cb_ccode);
-                    uint32_t k = want - ccur;
-                    if (k > avail) k = avail;
-                    const uint32_t to_end = (ccode1 - wp) >> 10;
-                    if (k > to_end) k = to_end;
-                    if (k > 16u) k = 16u;
-                    while (k > 1u && !cb_pages_reservable_at_back(cb_ccode, k)) --k;
-                    cb_reserve_back(cb_ccode, k);
-                    noc_async_read_one_packet(t_code.get_noc_addr(0, ccur * 1024), wp, k * 1024);
-                    noc_async_read_barrier();
-                    cb_push_back(cb_ccode, k);
-                    ccur += k;
-                    cpushed += k;
+                if (run && ccur < want) {
+                    if (!cfd_ncode(&nctx, t_code, cb_ccode, CR, ccode1, chi, want, ccur, cpushed)) run = false;
                 }
                 break;
             }
