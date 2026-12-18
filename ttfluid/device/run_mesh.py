@@ -145,8 +145,8 @@ ap.add_argument("--usolve", default="bicgstab", choices=["auto", "bicgstab", "bi
 ap.add_argument("--reuse-gu", type=int, default=0, help="1: reuse KOmegaSST grad(U) in next iteration momentum() (bit-exact, DRAM mode)")
 ap.add_argument("--tsolve", default="bicgstab", choices=["bicgstab", "jacobi", "rbgs", "mr"],
                 help="single-component asymmetric k/omega solve: bicgstab (default), jacobi (smoothSolver), mr (GMRES(1))")
-ap.add_argument("--ucad", type=int, default=1, help="exit-test cadence for --usolve jacobi3 / --tsolve jacobi (sweeps per true-residual check)")
-ap.add_argument("--uomega", type=float, default=1.0, help="Jacobi relaxation weight for --usolve jacobi3 / --tsolve jacobi (1.0 = undamped)")
+ap.add_argument("--ucad", type=int, default=1, help="exit-test cadence for --usolve jacobi1/jacobi3 / --tsolve jacobi (sweeps per true-residual check)")
+ap.add_argument("--uomega", type=str, default="1.0", help="Jacobi relaxation weight or comma-separated cyclic weights (e.g. 1.6,0.65,1.0) for --usolve jacobi1/jacobi3 / --tsolve jacobi (1.0 = undamped)")
 ap.add_argument("--floor", type=int, default=1, choices=[0, 1],
                 help="1: a Krylov solve ends at the rounding floor of its system and on a zero denominator (docs/accuracy.md); "
                      "0: the solvers without it, for an image lowered before the flag")

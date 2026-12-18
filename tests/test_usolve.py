@@ -117,3 +117,30 @@ def test_single_rhs_rbgs_and_jacobi1_devsim(usolve, tsolve, ucad):
     if usolve == "rbgs1" and ucad == 1:
         _, rb, db = _run(usolve, tsolve, ucad=ucad, ubreak=True, n=2)
         assert db != dig, "rbgs1 broken arm matched clean digest"
+
+
+def test_jacobi1_cyclic_uomega_and_H_offx_reuse_bitexact(monkeypatch):
+    """Cyclic --uomega + cadence-first jacobi1 passes DevSim and UEqn.H() offx reuse is bit-exact."""
+    m, rows, dig = _run("jacobi1", "mr", ucad=6, uomega="1.6,0.65,1.0", n=3, devsim=True)
+    for row in rows:
+        for k in ("U", "p", "k", "omega"):
+            assert np.isfinite(row[k]), f"cyclic jacobi1 non-finite {k}"
+    assert rows[-1]["U"] < rows[0]["U"], "cyclic jacobi1 did not reduce U residual"
+
+    # Verify UEqn.H() offx reuse is bit-exact against recomputing EllMatrix.offx(x) after solve().
+    from ttfluid.solver.ops import EllMatrix
+    orig_H = EllMatrix.H
+    def _H_no_cache(self):
+        self._solved_offx = None
+        return orig_H(self)
+    monkeypatch.setattr(EllMatrix, "H", _H_no_cache)
+    _, rows_nc, dig_nc = _run("jacobi1", "mr", ucad=6, uomega="1.6,0.65,1.0", n=3, devsim=False)
+    assert dig == dig_nc, f"UEqn.H() offx reuse changed state digest: {dig} != {dig_nc}"
+    assert rows == rows_nc, "UEqn.H() offx reuse changed solver history"
+    # Verify H() reuse actually dropped the 3 fine off-diagonal matvecs (fewer MIR instructions).
+    monkeypatch.setattr(EllMatrix, "H", orig_H)
+    m_nc, _, _ = _run("jacobi1", "mr", ucad=6, uomega="1.6,0.65,1.0", n=3, devsim=False)
+    assert len(m.mir) == len(m_nc.mir)
+    monkeypatch.setattr(EllMatrix, "H", _H_no_cache)
+    m_off, _, _ = _run("jacobi1", "mr", ucad=6, uomega="1.6,0.65,1.0", n=3, devsim=False)
+    assert len(m.mir) < len(m_off.mir), f"H() reuse did not reduce MIR: {len(m.mir)} vs {len(m_off.mir)}"

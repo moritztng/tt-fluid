@@ -474,7 +474,9 @@ class PimpleFoam(SimpleFoam):
                 self._constrain(UEqn)
             if self.momentumPredictor:
                 self.solve_momentum(UEqn, res, Uname)
-                self._correct_mean_force()
+                if self.mean_force is not None:
+                    UEqn._solved_offx = None
+                    self._correct_mean_force()
             self.after_momentum(res)
             self._piso_cache = None
             for corr in range(self.nCorr):
