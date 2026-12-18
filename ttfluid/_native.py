@@ -157,6 +157,8 @@ def _configure(lib):
         _C_VP, _C_VP, _C_VP,
     ]
     lib.used_pages_4k.argtypes = [_C_VP, _C_I64, _C_VP]
+    lib.write_sparse_npy.argtypes = [_C_INT, _C_VP, _C_I64, _C_VP, _C_I64, _C_VP, _C_I64]
+    lib.write_sparse_npy.restype = _C_INT
     lib.deadpass_analyze_cores.argtypes = [
         _C_I64, _C_I64, _C_I64, _C_I64, _C_I64, _C_I64, _C_I64,
         _C_VP, _C_I64, _C_VP,
@@ -1121,6 +1123,20 @@ def used_pages_4k(b_u8):
     if n_pages:
         lib.used_pages_4k(_ptr(b_u8), nbytes, _ptr(out))
     return out.view(bool)
+
+
+def write_sparse_npy(fd, head_bytes, b_u8, used_bool):
+    lib = get_lib()
+    if lib is None or not b_u8.flags.c_contiguous:
+        return False
+    hb = np.frombuffer(head_bytes, dtype=np.uint8)
+    ub = np.ascontiguousarray(used_bool, dtype=np.uint8)
+    rc = lib.write_sparse_npy(
+        int(fd), _ptr(hb), len(hb),
+        _ptr(b_u8) if b_u8.nbytes else ctypes.c_void_p(0), int(b_u8.nbytes),
+        _ptr(ub) if ub.size else ctypes.c_void_p(0), int(ub.size),
+    )
+    return rc == 0
 
 
 _DP_BIN_OP = {"add": 0, "sub": 1, "mul": 2, "max": 3, "min": 4}

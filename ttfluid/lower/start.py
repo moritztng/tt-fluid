@@ -132,14 +132,14 @@ def image_state(img):
                      lambda k: np.asarray(img.chip(k)["home"]).reshape(P, -1, 1024).view(np.float32))
 
 
-def record(images, case, mesh_root):
+def record(images, case, mesh_root, values=None):
     """start.json beside freshly lowered images: their values digest, zero registers, and whether the solver's start
     state of the case is bit-equal to the one the images carry (only then may another case's state replace it)."""
     img, st, layout, _ = solver_state(images, case, mesh_root)
     have = image_state(img)
     ok = set(have) == set(layout) and all(
         np.array_equal(np.asarray(st[n], np.float32).reshape(have[n].shape).view(np.uint32), have[n].view(np.uint32)) for n in layout)
-    rec = dict(values=split_digest(case)[1], zeros=zeros(st, layout), state_ok=bool(ok))
+    rec = dict(values=split_digest(case)[1] if values is None else values, zeros=zeros(st, layout), state_ok=bool(ok))
     (Path(images) / "start.json").write_text(json.dumps(rec))
     return rec
 
