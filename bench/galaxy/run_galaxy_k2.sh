@@ -234,6 +234,24 @@ for fn in sorted(glob.glob(rdir + "/g*.json")):
         ms_dev.append(d["data"]["ms_device"][0] / 1000.0)
 if ms_dev:
     print(f"ms_device s: n={len(ms_dev)} min={min(ms_dev):.2f} med={st.median(ms_dev):.2f} mean={st.mean(ms_dev):.2f} max={max(ms_dev):.2f}")
+digests = {}
+for fn in sorted(glob.glob(rdir + "/g*.json")):
+    if fn.endswith(".hist.json"):
+        continue
+    d = json.load(open(fn))
+    if not d.get("ok"):
+        continue
+    data = d.get("data", {})
+    payload = json.dumps({"residuals": data.get("residuals"), "forces": data.get("forces")}, sort_keys=True)
+    digests[os.path.basename(fn)[:-5]] = hashlib.sha256(payload.encode()).hexdigest()[:16]
+if digests:
+    by_h = {}
+    for g, h in digests.items():
+        by_h.setdefault(h, []).append(g)
+    summary_d = "; ".join(f"{h} x{len(gs)} ({','.join(gs)})" for h, gs in sorted(by_h.items(), key=lambda kv: -len(kv[1])))
+    print(f"digests: {len(by_h)} distinct over {len(digests)} groups: {summary_d}")
+    if len(by_h) > 1:
+        print("WARNING: cross-group digest mismatch detected; inspect outlier chip slot before trusting batch")
 if psu_on and os.path.exists(rdir + "/psu.tsv"):
     L = open(rdir + "/summary.txt").read().splitlines()
     ts = lambda l: dt.datetime.strptime(l.split()[0], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
