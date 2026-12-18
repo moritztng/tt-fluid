@@ -13,9 +13,7 @@ import per_dollar  # noqa: E402
 
 R = ROOT / "results"
 HI = 800
-TT = [["quietbox2-p300x4/qb2k2_D1A.hist.json:0", "quietbox2-p300x4/qb2k2_D2A.hist.json:800"],
-      ["galaxy-blackhole/hC_1.hist.json:0", "galaxy-blackhole/hC_2.hist.json:500"],
-      *([f"galaxy-blackhole/{f.name}:0"] for f in sorted((R / "tenstorrent/galaxy-blackhole").glob("[dg]*.hist.json")))]
+TT = [[f"galaxy-blackhole/{f.name}:0"] for f in sorted((R / "tenstorrent/galaxy-blackhole").glob("k2main_*.hist.json"))]
 
 
 def data():
@@ -31,7 +29,10 @@ def data():
 
     h100 = [cd(f"nvidia/dgx-h100/A_SPDP_g{g}/coefficient.dat") for g in range(8)]
     return rows, dict(band=h100[0]["band"], tt=[cd(*(f"tenstorrent/{leg}" for leg in run))["diff"] for run in TT],
-                      h100=[c["diff"] for c in h100], b200=cd("nvidia/b200/A_SPDP_g0/coefficient.dat")["diff"])
+                      h100=[c["diff"] for c in h100], b200=cd("nvidia/b200/A_SPDP_g0/coefficient.dat")["diff"],
+                      brae_h100=[cd("nvidia/h100-brae/B_mps_k3_bin_c0/coefficient.dat")["diff"]],
+                      brae_pro=[cd(f"nvidia/rtx-pro-6000-tuned/T_brae_tuned_mps_k3_cold_r1_c{c}/coefficient.dat")["diff"]
+                                for c in (0,)])
 
 
 STYLE = """<style>
@@ -55,6 +56,7 @@ def bar_path(x0, y, w, h, r=4):
 def svg(rows, cd):
     # left: $/case, one bar per system named here (per_dollar.py prices more rows than the figure shows)
     names = {"Tenstorrent Blackhole Galaxy (32 Blackhole chips)": "Blackhole Galaxy (write=none)",
+             "Tenstorrent Blackhole Galaxy (32 Blackhole chips), with final write": "Blackhole Galaxy (with final write)",
              "Tenstorrent QuietBox 2 (2x p300c, 4 Blackhole chips)": "QuietBox 2 (1 of 2 boards used)",
              "8x H100 SXM (HGX), brae, 3 cases per GPU": "8x H100 brae, tuned (derived)",
              "8x H100 SXM (HGX), brae, 3 cases per GPU, measured server": "8x H100 brae, shipped (measured)",
@@ -99,9 +101,11 @@ def svg(rows, cd):
         o.append(f'<text class="ax" x="{sx(t):.1f}" y="{ye + 16}" text-anchor="middle">{t:+d}</text>'.replace("+0", "0"))
     o.append(f'<line x1="{sx(0):.1f}" y1="{yb}" x2="{sx(0):.1f}" y2="{ye}" stroke="var(--t3)" stroke-width="1.5"/>')
     o.append(f'<text class="ax" x="{sx(0) + 4:.1f}" y="{yb + 12}">OpenFOAM</text>')
-    for j, (lab, vals, c) in enumerate(((f"tt-fluid, {len(cd['tt'])} runs", cd["tt"], "c1"),
-                                        ("8x H100, 8 runs", cd["h100"], "c2"), ("B200", [cd["b200"]], "c2"))):
-        y = yb + 34 + j * 46
+    for j, (lab, vals, c) in enumerate(((f"tt-fluid Galaxy, {len(cd['tt'])} runs", cd["tt"], "c1"),
+                                        ("8x H100 SPUMA, 8 runs", cd["h100"], "c2"),
+                                        ("H100 brae (tuned)", cd["brae_h100"], "c2"),
+                                        ("RTX PRO 6000 brae (tuned)", cd["brae_pro"], "c2"), ("B200", [cd["b200"]], "c2"))):
+        y = yb + 30 + j * 30
         o.append(f'<text class="l" x="{X0 - 10}" y="{y + 4}" text-anchor="end">{lab}</text>')
         for v in vals:
             o.append(f'<circle cx="{sx(v):.1f}" cy="{y}" r="5" fill="var(--{c})" stroke="var(--bg)" stroke-width="2"/>')

@@ -27,7 +27,7 @@ Run `ttfluid schema --json` for live capability discovery, and see [AGENTS.md](.
 [skills/tt-fluid/SKILL.md](../skills/tt-fluid/SKILL.md).
 
 **Why fp32? OpenFOAM runs in fp64.**
-The chip's vector unit works in fp32. On the benchmark case the mean drag coefficient is 4 counts (0.1 %) below OpenFOAM's
+The chip's vector unit works in fp32. On the benchmark case the mean drag coefficient is 8 counts (0.2 %) below OpenFOAM's
 fp64 result, well inside the 12.5-count band; GPU runs in OpenFOAM's mixed precision average +8 counts across 9 runs
 ([accuracy.md](accuracy.md)). Mixed-precision OpenFOAM (SPDP) on GPUs makes the same trade.
 
@@ -39,7 +39,7 @@ $247,500. The full calculation is in [performance.md](performance.md).
 **How do I know the numbers are real?**
 The `HPC_motorbike Small` scoreboard comes out of `bench/per_dollar.py` run on files in `results/`: the raw device logs with
 clocks, the GPU runs with their per-second power and clock samples, and the OpenFOAM reference. Run them and check.
-`results/` holds GPU logs for `HPC_motorbike Small` only. The GPU times behind every other per-$ ratio in the multi-solver table (`Medium`, `cavity3D`, `kEpsilon`, `diffuser3M`, `conicalDiffuser`, `damBreak`, NACA, `SA-DDES`) are not in this release, and neither are the `occDrivAer` 65 M-cell numbers. The `buoyantCavity` GPU ratio is a literature figure and is not in the table. The README column header says so.
+`results/` holds GPU logs for `HPC_motorbike Small` only. The GPU times behind every other per-$ ratio in the multi-solver table (`Medium`, `cavity3D`, `kEpsilon`, `diffuser3M`, `conicalDiffuser`, `damBreak`, NACA, `SA-DDES`) are not in this release, and neither are the `occDrivAer` 65 M-cell numbers. The README column header says so.
 
 **Can I run on a Wormhole n150/n300 or a Galaxy?**
 Use `--arch wh`. `--chips` 4 to 32 map to the 2x2 to 4x8 meshes of multi-card systems and Galaxies. This release was
