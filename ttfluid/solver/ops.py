@@ -319,6 +319,100 @@ class EllOps:
             self.__dict__["_side_pos_arr"] = sp
         return sp
 
+    def _const_prop(self, key, build):
+        v = self.__dict__.get(key)
+        if v is None:
+            v = build().astype(self.dtype, copy=False)
+            v.flags.writeable = False
+            self.__dict__[key] = v
+        return v
+
+    @property
+    def _wself(self):
+        return self._const_prop("_wself_arr", lambda: np.where(self._side_pos, self.e.wown, 1.0 - self.e.wown))
+
+    @property
+    def _wnbr(self):
+        return self._const_prop("_wnbr_arr", lambda: np.where(self._side_pos, 1.0 - self.e.wown, self.e.wown))
+
+    @property
+    def _neg_wself(self):
+        return self._const_prop("_neg_wself_arr", lambda: -self._wself)
+
+    @property
+    def _invV(self):
+        return self._const_prop("_invV_arr", lambda: 1.0 / np.asarray(self.e.V, dtype=np.float64))
+
+    @property
+    def _sf_nb(self):
+        e = self.e
+        return self._const_prop("_sf_nb_arr", lambda: np.where(
+            e.internal[..., None],
+            np.asarray(e.Sf, dtype=np.float64) * np.where(self._side_pos, 1.0 - np.asarray(e.wown, dtype=np.float64), np.asarray(e.wown, dtype=np.float64))[..., None],
+            np.where(e.boundary[..., None], np.asarray(e.Sf, dtype=np.float64), 0.0),
+        ))
+
+    @property
+    def _sf_sum(self):
+        e = self.e
+        return self._const_prop("_sf_sum_arr", lambda: np.sum(np.where(e.mask[..., None], np.asarray(e.Sf, dtype=np.float64), 0.0), axis=1))
+
+    @property
+    def _closed(self):
+        v = self.__dict__.get("_closed_flag")
+        if v is None:
+            e = self.e
+            s = np.sum(np.where(e.mask[..., None], np.asarray(e.Sf, dtype=np.float64), 0.0), axis=1)
+            v = bool(np.max(np.abs(s)) <= 1e-5 * max(float(np.mean(e.magSf)), 1e-30))
+            self.__dict__["_closed_flag"] = v
+        return v
+
+    @property
+    def _dc_magSf_int(self):
+        e = self.e
+        return self._const_prop("_dc_magSf_int_arr", lambda: np.where(e.internal, np.asarray(e.dc, dtype=np.float64) * np.asarray(e.magSf, dtype=np.float64), 0.0))
+
+    @property
+    def _magSf_bnd(self):
+        e = self.e
+        return self._const_prop("_magSf_bnd_arr", lambda: np.where(e.boundary, np.asarray(e.magSf, dtype=np.float64), 0.0))
+
+    @property
+    def _corr_self(self):
+        e = self.e
+        return self._const_prop("_corr_self_arr", lambda: np.where(
+            e.internal[..., None],
+            np.where(self._side_pos, np.asarray(e.wown, dtype=np.float64), 1.0 - np.asarray(e.wown, dtype=np.float64))[..., None] * np.asarray(e.corr, dtype=np.float64),
+            0.0,
+        ))
+
+    @property
+    def _corr_nb(self):
+        e = self.e
+        return self._const_prop("_corr_nb_arr", lambda: np.where(
+            e.internal[..., None],
+            np.where(self._side_pos, 1.0 - np.asarray(e.wown, dtype=np.float64), np.asarray(e.wown, dtype=np.float64))[..., None] * np.asarray(e.corr, dtype=np.float64),
+            0.0,
+        ))
+
+    @property
+    def _corr_self_m(self):
+        e = self.e
+        return self._const_prop("_corr_self_m_arr", lambda: np.where(
+            e.internal[..., None],
+            (np.asarray(e.magSf, dtype=np.float64) * np.where(self._side_pos, np.asarray(e.wown, dtype=np.float64), 1.0 - np.asarray(e.wown, dtype=np.float64)))[..., None] * np.asarray(e.corr, dtype=np.float64),
+            0.0,
+        ))
+
+    @property
+    def _corr_nb_m(self):
+        e = self.e
+        return self._const_prop("_corr_nb_m_arr", lambda: np.where(
+            e.internal[..., None],
+            (np.asarray(e.magSf, dtype=np.float64) * np.where(self._side_pos, 1.0 - np.asarray(e.wown, dtype=np.float64), np.asarray(e.wown, dtype=np.float64)))[..., None] * np.asarray(e.corr, dtype=np.float64),
+            0.0,
+        ))
+
     @property
     def _orth(self):
         v = self.__dict__.get("_orth_flag")
@@ -487,17 +581,20 @@ class EllOps:
                 xo = np.where(_b(on, xo), _rotate(R.astype(self.dtype), xo), xo)
         return xo
 
-    def interp(self, x, xb=None, internal_only=False):
-        """Linear interpolate per slot as OpenFOAM orders it: w_own (x_own - x_nei) + x_nei, the same operands from
-        both sides of a face; boundary slots carry the patch value (default: the cell value)."""
+    def interp(self, x, xb=None, internal_only=False, sym=True):
+        """Linear interpolate per slot; sym=True keeps OpenFOAM's owner-ordered w_own (x_own - x_nei) + x_nei for
+        bit-exact owner/neighbour flux conservation; sym=False uses cell-local w_self (x_self - x_nbr) + x_nbr."""
         e = self.e
         if not hasattr(x, "space"):     # a traced array passes through
             return self._interp_host(np.asarray(x, self.dtype), xb, slice(0, self.e.nCells))
         xo = self.nb(x)
         xs = np.broadcast_to(x[:, None], xo.shape)
-        own = _b(self._side_pos, xo)
-        xP, xN = np.where(own, xs, xo), np.where(own, xo, xs)
-        f = _b(e.wown, xo) * (xP - xN) + xN
+        if sym:
+            own = _b(self._side_pos, xo)
+            xP, xN = np.where(own, xs, xo), np.where(own, xo, xs)
+            f = _b(e.wown, xo) * (xP - xN) + xN
+        else:
+            f = _b(self._wself, xo) * (xs - xo) + xo
         if internal_only:
             return f
         xbd = self.cells_on(x) if xb is None else xb
@@ -649,10 +746,10 @@ class EllOps:
             acc = None
             for i in self._sf_axes:
                 vbi = None if vb is None else {k: arr[..., i] for k, arr in vb.items()}
-                term = self.e.Sf[..., i] * self.interp(v[:, i], vbi)
+                term = self.e.Sf[..., i] * self.interp(v[:, i], vbi, sym=True)
                 acc = term if acc is None else acc + term
             return acc
-        return _dot(self.e.Sf, self.interp(v, vb))
+        return _dot(self.e.Sf, self.interp(v, vb, sym=True))
 
     def face_scalar(self, i, b):
         return np.where(self.e.internal, self.e.side, 1) * self.surface(i, b)
@@ -753,6 +850,50 @@ class EllOps:
             out[r] = _vdot(self.e.Sf[r], self._interp_host(T, Tb, r, g))
         return out
 
+    def div_tensor(self, T, Tb, comps=None):
+        """V * surface_integrate(flux_tensor(T, Tb)) == rowsum(Sf & interp(T, Tb)) using the cancellation-free delta
+        form: sum_f Sf_f (T_self + w_nb (T_e - T_self)) = (sum_f Sf_f) T_self + sum_f (w_nb Sf_f) (T_e - T_self)."""
+        e = self.e
+        ax = self._sf_axes
+        closed = self._closed
+        if comps is not None and len(comps) < 3:
+            z = np.zeros(e.nCells, self.dtype)
+            out_c = []
+            for j in range(3):
+                if j not in comps:
+                    out_c.append(z)
+                    continue
+                acc_s = None
+                acc_nb = None
+                for i in ax:
+                    tij = T[:, i, j]
+                    xo = self.nb(tij)
+                    tbi = None if Tb is None else {k: arr[..., i, j] for k, arr in Tb.items()}
+                    bv = self.bslots(self.cells_on(tij) if tbi is None else tbi, tij)
+                    te = np.where(e.boundary, bv, xo)
+                    tn = self._sf_nb[..., i] * (te - tij[:, None])
+                    acc_nb = tn if acc_nb is None else acc_nb + tn
+                    if not closed:
+                        ts = self._sf_sum[:, i] * tij
+                        acc_s = ts if acc_s is None else acc_s + ts
+                rs = self.rowsum(acc_nb)
+                out_c.append(rs if closed else acc_s + rs)
+            return np.stack(out_c, -1)
+        xo = self.nb(T)
+        bv = self.bslots(self.cells_on(T) if Tb is None else Tb, T)
+        te = np.where(_b(e.boundary, xo), bv, xo)
+        dt = te - T[:, None]
+        acc_s = None
+        acc_nb = None
+        for i in ax:
+            tn = self._sf_nb[..., i, None] * dt[:, :, i, :]
+            acc_nb = tn if acc_nb is None else acc_nb + tn
+            if not closed:
+                ts = self._sf_sum[:, i, None] * T[:, i, :]
+                acc_s = ts if acc_s is None else acc_s + ts
+        rs = self.rowsum(acc_nb)
+        return rs if closed else acc_s + rs
+
     def grad(self, field, limited=None, need_b=True):
         """Gauss linear gradient and its patch values (normal part replaced by the patch snGrad, as gaussGrad).
         limited: the k of cellLimited, 0 for none; by default as gradSchemes says for the field."""
@@ -767,36 +908,49 @@ class EllOps:
         xb = {k: b.value for k, b in field.bc.items()}
         if hasattr(x, "space"):
             comps = getattr(field, "_active_comps", None) if x.ndim == 2 else None
+            closed = self._closed
             if len(self._sf_axes) < 3 and comps is not None and len(comps) < 3:
                 ax = self._sf_axes
-                xf_c = {j: self.interp(x[:, j], {k: v[:, j] for k, v in xb.items()}) for j in comps}
+                dx_c = {}
+                for j in comps:
+                    xj = x[:, j]
+                    xo = self.nb(xj)
+                    bv = self.bslots({k: v[:, j] for k, v in xb.items()}, xj)
+                    dx_c[j] = np.where(e.boundary, bv, xo) - xj[:, None]
                 z = np.zeros(x.shape[1], self.dtype)
                 rows = []
                 for i in range(3):
                     if i in ax:
                         rows.append(np.stack([
-                            self.rowsum(e.Sf[..., i] * xf_c[j]) / e.V if j in comps else 0.0
+                            ((self.rowsum(self._sf_nb[..., i] * dx_c[j]) if closed else
+                              self._sf_sum[:, i] * x[:, j] + self.rowsum(self._sf_nb[..., i] * dx_c[j])) * self._invV) if j in comps else 0.0
                             for j in range(x.shape[1])
                         ], -1))
                     else:
                         rows.append(z)
                 g = np.stack(rows, 1)
             else:
-                xf = self.interp(x, xb)
+                xo = self.nb(x)
+                bv = self.bslots(xb, x)
+                dx = np.where(_b(e.boundary, xo), bv, xo) - x[:, None]
                 if len(self._sf_axes) < 3:
                     ax = self._sf_axes
                     if x.ndim == 1:
-                        g = np.stack([self.rowsum(e.Sf[..., i] * xf) / e.V if i in ax else 0.0 for i in range(3)], 1)
+                        g = np.stack([((self.rowsum(self._sf_nb[..., i] * dx) if closed else
+                                        self._sf_sum[:, i] * x + self.rowsum(self._sf_nb[..., i] * dx)) * self._invV) if i in ax else 0.0 for i in range(3)], 1)
                     else:
                         z = np.zeros(x.shape[1], self.dtype)
                         g = np.stack([
-                            self.rowsum(e.Sf[..., i][..., None] * xf) / e.V[:, None] if i in ax else z
+                            ((self.rowsum(self._sf_nb[..., i, None] * dx) if closed else
+                              self._sf_sum[:, i, None] * x + self.rowsum(self._sf_nb[..., i, None] * dx)) * self._invV[:, None]) if i in ax else z
                             for i in range(3)
                         ], 1)
                 elif x.ndim == 1:
-                    g = self.rowsum(e.Sf * xf[..., None]) / e.V[:, None]
+                    rs = self.rowsum(self._sf_nb * dx[..., None])
+                    g = (rs if closed else self._sf_sum * x[:, None] + rs) * self._invV[:, None]
                 else:
-                    g = self.rowsum(e.Sf[..., :, None] * xf[..., None, :]) / e.V[:, None, None]
+                    rs = self.rowsum(self._sf_nb[..., :, None] * dx[..., None, :])
+                    g = (rs if closed else self._sf_sum[:, :, None] * x[:, None, :] + rs) * self._invV[:, None, None]
         else:
             x = np.asarray(x, self.dtype)
             gh = self._host_ghosts(x, xb)
@@ -949,6 +1103,20 @@ class EllOps:
         if hasattr(g, "space"):
             if self._orth:
                 return np.zeros((e.nCells, e.S) + g.shape[2:], self.dtype)
+            if limit is None:
+                if len(self._geom_axes) < 3:
+                    acc = None
+                    for i in self._geom_axes:
+                        gi = g[:, i]
+                        gi_nb = self.nb(gi)
+                        cs = self._corr_self[..., i] if g.ndim == 2 else self._corr_self[..., i, None]
+                        cn = self._corr_nb[..., i] if g.ndim == 2 else self._corr_nb[..., i, None]
+                        term = cs * gi[:, None] + cn * gi_nb
+                        acc = term if acc is None else acc + term
+                    return acc
+                g_nb = self.nb(g)
+                return (_dot(self._corr_self, g[:, None]) + _dot(self._corr_nb, g_nb)) if g.ndim == 2 else (
+                    _vdot(self._corr_self, g[:, None]) + _vdot(self._corr_nb, g_nb))
             if len(self._geom_axes) < 3:
                 acc = None
                 for i in self._geom_axes:
@@ -959,8 +1127,7 @@ class EllOps:
             else:
                 gf = self.interp(g, internal_only=True)
                 c = _dot(e.corr, gf) if g.ndim == 2 else _vdot(e.corr, gf)
-            if limit is not None:
-                c = fvm.limit_correction(_b(e.dc, c) * (self.nb(x) - x[:, None]), c, limit, vector=g.ndim == 3)
+            c = fvm.limit_correction(_b(e.dc, c) * (self.nb(x) - x[:, None]), c, limit, vector=g.ndim == 3)
             return np.where(_b(e.internal, c), c, 0)
         g = np.asarray(g, self.dtype)
         gh = self._host_ghosts(g, None)
@@ -1011,6 +1178,8 @@ class EllOps:
         return s / np.where(_b(self.e.mask, f), f, 1)
 
     def surface_integrate(self, s):
+        if hasattr(s, "space"):
+            return self.rowsum(s) * _b(self._invV, s[:, 0])
         return self.rowsum(s) / _b(self.e.V, s[:, 0])
 
     def face_average(self, s):
@@ -1145,6 +1314,31 @@ class EllOps:
         e = self.e
         M = EllMatrix(self, field)
         dc, limit = self._sn_scheme(self.lap_limit, field)
+        if (hasattr(gamma, "space") or hasattr(field.internal, "space")) and limit is None and not self._orth and dc is e.dc:
+            M.off = gamma * self._dc_magSf_int
+            M.diag = -self.rowsum(M.off)
+            ic, bc = self._bc_coeffs(field, "gradient")
+            gms_b = gamma * self._magSf_bnd
+            M.bdiag, M.bsrc = self._scale_bc(gms_b, ic, bc)
+            g, _ = self.grad(field, need_b=False) if getattr(field, 'grad_held', None) is not None else self.grad(field)
+            if len(self._geom_axes) < 3:
+                acc = None
+                for i in self._geom_axes:
+                    gi = g[:, i]
+                    gi_nb = self.nb(gi)
+                    cs = self._corr_self_m[..., i] if g.ndim == 2 else self._corr_self_m[..., i, None]
+                    cn = self._corr_nb_m[..., i] if g.ndim == 2 else self._corr_nb_m[..., i, None]
+                    term = cs * gi[:, None] + cn * gi_nb
+                    acc = term if acc is None else acc + term
+                c_m = acc
+            else:
+                g_nb = self.nb(g)
+                c_m = (_dot(self._corr_self_m, g[:, None]) + _dot(self._corr_nb_m, g_nb)) if g.ndim == 2 else (
+                    _vdot(self._corr_self_m, g[:, None]) + _vdot(self._corr_nb_m, g_nb))
+            fc = _b(gamma, c_m) * c_m
+            M.fluxCorr = fc
+            M.source = M.source - self.rowsum(fc)
+            return M
         gms, M.off, M.diag = self._lap_gms_off_diag(gamma, dc)
         ic, bc = self._bc_coeffs(field, "gradient")
         M.bdiag, M.bsrc = self._scale_bc(gms, ic, bc)
@@ -1208,6 +1402,25 @@ class EllOps:
         update_coeffs(field)
         x = field.internal
         M = EllMatrix(self, field)
+        if hasattr(phi, "space") and scheme in ("upwind", "linearUpwind", "linearUpwindV"):
+            neg_phi = np.minimum(phi, 0.0)
+            M.off = np.where(e.internal, neg_phi, 0.0)
+            pf = np.where(e.boundary, phi, 0.0)
+            if bounded:
+                M.diag = -self.rowsum(np.where(e.internal, neg_phi, pf))
+            else:
+                M.diag = self.rowsum(np.where(e.internal, np.maximum(phi, 0.0), 0.0))
+            ic, bc = self._bc_coeffs(field, "value")
+            M.bdiag, M.bsrc = self._scale_bc(pf, ic, bc)
+            if scheme in fvm.LINEAR_UPWIND:
+                g, _ = self.grad(field, self.lu_limit.get(getattr(field, "name", None)))
+                own = self._side_pos
+                phiO = np.where(own, phi, -phi)
+                up_self = np.where(own, phiO > 0, phiO <= 0)
+                ff = self._lu_flux(x, g, phi, phiO, own, up_self, scheme, None, e.dother, e.dself,
+                                   comps=getattr(field, "_active_comps", None))
+                M.source = M.source - self.rowsum(ff)
+            return M
         own = self._side_pos
         phiO = np.where(own, phi, -phi)              # owner-oriented flux of each slot's face
         corr = None
@@ -1332,9 +1545,13 @@ class EllOps:
         if scheme == "linearUpwindV" and x.ndim > 1:
             # linearUpwindV::correction: the correction may not pass the linear-interpolate's own difference
             xs = np.broadcast_to(x[r, None], xo.shape)
-            xP, xN = np.where(_b(own, xo), xs, xo), np.where(_b(own, xo), xo, xs)
-            wl = _b(e.wown[r], xo)
-            maxCorr = np.where(_b(phiO > 0, xo), (1.0 - wl) * (xN - xP), wl * (xP - xN))
+            if hasattr(xo, "space") and r == slice(None):
+                wm = np.where(up_self, self._wnbr, self._neg_wself)
+                maxCorr = _b(wm, xo) * (xo - xs)
+            else:
+                xP, xN = np.where(_b(own, xo), xs, xo), np.where(_b(own, xo), xo, xs)
+                wl = _b(e.wown[r], xo)
+                maxCorr = np.where(_b(phiO > 0, xo), (1.0 - wl) * (xN - xP), wl * (xP - xN))
             sfCorrs = _dot(corr, corr)
             maxCorrs = _dot(corr, maxCorr)
             vsmall = 1e-300 if np.dtype(self.dtype) == np.float64 else 1e-37
