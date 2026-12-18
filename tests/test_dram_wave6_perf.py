@@ -104,7 +104,8 @@ def test_mr_multi_m1_fast_path_accuracy():
 def test_upload_placed_overlaps_next_part_host_shards():
     """upload_placed prefetches the next staged part host_shards while current part runs place.cpp."""
     src = _read("ttfluid/lower/image_dev.py")
-    assert "prep_ex = ThreadPoolExecutor(1) if len(parts) > 1 else None" in src
+    assert "prep_ex = ThreadPoolExecutor(1) if (len(parts) > 1 and not is_shm) else None" in src
+    assert "next_fut = prep_ex.submit(lambda _p=p_nxt: host_shards(" in src
 
 
 def test_reuse_gp_and_inlet_outlet_grad_reuse_wired():
