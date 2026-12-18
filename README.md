@@ -28,7 +28,7 @@ Finite-volume CFD on GPUs is bound by memory bandwidth. A Tenstorrent chip is a 
 with local SRAM, linked by an on-chip network and chip-to-chip Ethernet. tt-fluid keeps the full iteration resident on
 that grid: each core owns a block of cells, exchanges halos directly with its neighbours, and never returns to the host
 inside a run. On `HPC_motorbike Small` (8.66 M cells, 800 SIMPLE iterations), a 32-chip Blackhole Galaxy delivers
-**$0.0472 per case**: **1.46x** cheaper than `brae` on an H100 (tuned `fvSolution.spuma.mbs` on the `ef66d0f` build, scaled to 8 GPUs) and **1.96x** cheaper than packed SPUMA (derived from one H100),
+**$0.0472 per case**: **1.46x** cheaper than `brae` on an H100 (tuned `fvSolution.spuma.mbs` on the `ef66d0f` build, scaled to 8 GPUs) **1.90x** cheaper than a measured 8x H100 server (`brae`, shipped dictionary) and **1.66x** cheaper than a measured 8x RTX PRO 6000 server,
 with mean drag 8 counts (0.2 %) from OpenFOAM fp64. The Galaxy wall starts from a pre-lowered image (no lowering time), while the GPU walls include mesh read. Counting only the solver loop it is about 1.19x per dollar and 0.90x raw throughput against `brae` ([performance](docs/performance.md)). With real-disk `--write` of the final fields the Galaxy batch takes 460.5 s ($0.0643 per case, 1.07x vs `brae`).
 
 ## Quickstart
