@@ -113,7 +113,8 @@ class FixedGradient(BC):
         super().__init__(field, patch, entry)
         g = entry.get("gradient", 0.0)
         self.gradient = np.broadcast_to(np.asarray(g, float), self.value.shape).copy()
-        self.evaluate()
+        if patch.faceCells is not None:
+            self.evaluate()
 
     def evaluate(self):
         self.value = self.internal() + self.gradient / self._dc()
@@ -143,7 +144,9 @@ class FixedFluxPressure(FixedGradient):
         BC.__init__(self, field, patch, entry)
         g = entry.get("gradient")
         if g is None or entry.get("value") is None:
-            g, self.value = 0.0, self.internal().copy()
+            g = 0.0
+            if patch.faceCells is not None:
+                self.value = self.internal().copy()
         self.gradient = np.broadcast_to(np.asarray(g, float), self.value.shape).copy()
         self.constrained = False
 
@@ -177,7 +180,8 @@ class NormalFixedValue(FixedValue):
             if t[0] != "constant":
                 raise NotImplementedError(f"{entry['type']} {t[0]} on {patch.name}")
             t = t[1:]
-        self.value = np.asarray(t, float).reshape(-1, 1) * patch.nf
+        if patch.nf is not None:
+            self.value = np.asarray(t, float).reshape(-1, 1) * patch.nf
 
 
 class ZeroGradient(FixedGradient):
@@ -196,6 +200,8 @@ def symmetry_normal(patch):
     """The normal a slip or symmetry condition reflects in: the face normals, and on a symmetryPlane patch the one
     normal of the plane (symmetryPlanePolyPatch::n, the normalised sum of the face area vectors). A merged run of
     symmetryPlane patches keeps each member's own plane."""
+    if patch.nf is None:
+        return None
     if patch.type != "symmetryPlane":
         return patch.nf
     parts = patch.parts or [patch]
@@ -228,8 +234,9 @@ class SlipVector(BC):
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
         self.n = symmetry_normal(patch)
-        self.diag = np.abs(self.n)
-        self.evaluate()
+        self.diag = None if self.n is None else np.abs(self.n)
+        if self.n is not None and patch.faceCells is not None:
+            self.evaluate()
 
     def _normal(self):
         iF = self.internal()
@@ -467,7 +474,7 @@ class OutletInlet(InletOutlet):
 
     def __init__(self, field, patch, entry):
         super().__init__(field, patch, entry)
-        if entry.get("value") is None:
+        if entry.get("value") is None and patch.faceCells is not None:
             self.value = self.internal().copy()
 
     def _fraction(self):
@@ -499,7 +506,7 @@ class FlowRateInletVelocity(FixedValue):
             from .supported import Refused
             raise Refused(patch.name, [("0/U", f"{patch.name} {key}", str(v), "a constant volumetricFlowRate or "
                                         "massFlowRate (of the field rho) with the uniform profile")])
-        self.target = -patch.nf * (float(q[0]) / patch.magSf.sum())
+        self.target = None if patch.nf is None else -patch.nf * (float(q[0]) / patch.magSf.sum())
         self.rho = None           # massFlowRate: a function giving the density on this patch
         self.times = None         # and the operators' patch_times for this patch, both set by the solver
         self.updated = False
@@ -672,7 +679,7 @@ class PressureInletOutletVelocity(BC):
         if "tangentialVelocity" in entry:
             raise NotImplementedError(f"pressureInletOutletVelocity patch {patch.name}: tangentialVelocity")
         self.n = patch.nf
-        self.sq = np.sqrt(np.abs(1.0 - patch.nf ** 2))
+        self.sq = None if patch.nf is None else np.sqrt(np.abs(1.0 - patch.nf ** 2))
 
     def _w(self):
         w = _inflow(self)
@@ -886,7 +893,7 @@ class VolField:
     def boundary_items(self):
         return self.bc.items()
 
-    def write(self, case, time, name=None):
+    def write(self, case, time, name=None, binary=False):
         from . import foamio
         boundary = {}
         for p in self.mesh.patches:
@@ -910,4 +917,4 @@ class VolField:
                 off += k
         n = name or self.name
         foamio.write_field(f"{case}/{time}/{n}", n, self.cls, self.dims or [0] * 7, self.internal, boundary,
-                           location=str(time))
+                           location=str(time), binary=binary)
