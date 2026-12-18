@@ -85,10 +85,12 @@ def _configure(lib):
     ]
     lib.amg_ell_to_csr.restype = _C_I64
     lib.native_free.argtypes = [_C_VP]
+    lib.native_copy_and_free.argtypes = [_C_VP, _C_VP, _C_I64]
     lib.hash128_bytes.argtypes = [_C_VP, _C_I64, _C_VP]
-    for fn in (lib.trace_extract_cols_f32_from_f32, lib.trace_extract_cols_f32_from_f64,
-               lib.trace_extract_cols_f32_from_u8):
-        fn.argtypes = [_C_I64, _C_I64, _C_VP, _C_VP, _C_VP, _C_VP]
+    for fn in (lib.trace_check_uni_strided_f32, lib.trace_check_uni_strided_f64, lib.trace_check_uni_strided_u8):
+        fn.argtypes = [_C_I64, _C_I64, _C_I64, _C_I64, _C_VP, _C_VP, _C_VP]
+    for fn in (lib.trace_extract_cols_strided_f32, lib.trace_extract_cols_strided_f64, lib.trace_extract_cols_strided_u8):
+        fn.argtypes = [_C_I64, _C_I64, _C_I64, _C_I64, _C_VP, _C_I64, _C_VP, _C_VP, _C_VP]
     lib.trace_const_scan_f32.argtypes = [_C_VP, _C_I64, _C_VP]
     lib.trace_const_scan_f32.restype = _C_INT
     lib.bytes_equal.argtypes = [_C_VP, _C_VP, _C_I64]
@@ -498,14 +500,14 @@ def amg_handshake(A, core, size, cap, q=4.0, rounds=40):
 
 
 def _copy_and_free(ptr_val, n, dtype):
+    lib = get_lib()
     if n == 0 or not ptr_val:
         if ptr_val:
-            get_lib().native_free(ctypes.c_void_p(ptr_val))
+            lib.native_free(ctypes.c_void_p(ptr_val))
         return np.empty(0, dtype)
     itemsize = np.dtype(dtype).itemsize
     arr = np.empty(n, dtype)
-    ctypes.memmove(arr.ctypes.data, ptr_val, n * itemsize)
-    get_lib().native_free(ctypes.c_void_p(ptr_val))
+    lib.native_copy_and_free(_ptr(arr), ctypes.c_void_p(ptr_val), n * itemsize)
     return arr
 
 
@@ -570,26 +572,41 @@ def amg_ell_to_csr(nbr, mask, w, core):
 
 def trace_extract_cols(x2):
     lib = get_lib()
-    if lib is None or x2.ndim != 2 or not x2.flags.c_contiguous:
+    if lib is None or x2.ndim != 2:
         return None
+    itemsize = x2.dtype.itemsize
+    st0, st1 = x2.strides
+    if st0 % itemsize != 0 or st1 % itemsize != 0:
+        return None
+    s0, s1 = st0 // itemsize, st1 // itemsize
     N, K = x2.shape
     if x2.dtype == np.float32:
-        fn = lib.trace_extract_cols_f32_from_f32
+        fn_uni = lib.trace_check_uni_strided_f32
+        fn_ext = lib.trace_extract_cols_strided_f32
     elif x2.dtype == np.float64:
-        fn = lib.trace_extract_cols_f32_from_f64
+        fn_uni = lib.trace_check_uni_strided_f64
+        fn_ext = lib.trace_extract_cols_strided_f64
     elif x2.dtype == np.bool_:
-        fn = lib.trace_extract_cols_f32_from_u8
+        fn_uni = lib.trace_check_uni_strided_u8
+        fn_ext = lib.trace_extract_cols_strided_u8
     else:
         return None
-    cols = [np.empty(N, np.float32) for _ in range(K)]
-    ptrs = (ctypes.c_void_p * K)(*(c.ctypes.data for c in cols))
     is_uni = np.empty(K, np.uint8)
-    hashes = np.empty((K, 2), np.uint64)
-    fn(N, K, _ptr(x2), ptrs, _ptr(is_uni), _ptr(hashes))
-    uni_val = np.array([cols[k][0] for k in range(K)], np.float32) if N > 0 else np.zeros(K, np.float32)
-    for k in range(K):
-        if is_uni[k]:
-            cols[k] = None
+    uni_val = np.empty(K, np.float32)
+    fn_uni(N, K, s0, s1, _ptr(x2), _ptr(is_uni), _ptr(uni_val))
+    cols = [None] * K
+    hashes = np.zeros((K, 2), np.uint64)
+    nu_idx = [k for k in range(K) if not is_uni[k]]
+    n_nu = len(nu_idx)
+    if n_nu > 0 and N > 0:
+        nu_cols = np.array(nu_idx, np.int64)
+        nu_arrs = [np.empty(N, np.float32) for _ in range(n_nu)]
+        nu_ptrs = (ctypes.c_void_p * n_nu)(*(a.ctypes.data for a in nu_arrs))
+        nu_hashes = np.empty((n_nu, 2), np.uint64)
+        fn_ext(N, K, s0, s1, _ptr(x2), n_nu, _ptr(nu_cols), nu_ptrs, _ptr(nu_hashes))
+        for j, k in enumerate(nu_idx):
+            cols[k] = nu_arrs[j]
+            hashes[k] = nu_hashes[j]
     return cols, is_uni, uni_val, hashes
 
 

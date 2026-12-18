@@ -401,6 +401,7 @@ class Ell:
         I, m = self.inner[r], self.mesh
         return self._cyc(self._vslots(r, I, m.Cf[self.face[r][I]] - m.C[self.nbr[r][I]]), r, "dNinO", "dOinN")
 
+    @_rows_memo
     def slot_dlim(self, r):
         """cellLimited extrapolation: face centre minus the row cell's centre, boundary faces too."""
         if self.cyclic is None and self.face.dtype == np.int32 and r.step in (None, 1):

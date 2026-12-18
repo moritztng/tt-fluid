@@ -229,7 +229,7 @@ class Encoded:
 
     def __init__(self, m, page=False, pdev=None, tab_stream=False, look=False, cores=None, tab_sort=False, phase=None,
                  gtile=False, tab_dense=0, tab_break=0, arena=True, kfold_broken=0, evict=None, workers=1, tab_pin=0,
-                 probe=False):
+                 probe=False, defer_stream=False):
         """page: the compute stream is paged from DRAM through a ring NCRISC fills (vm_ncrisc N_CODE): every basic
         block starts on a PW-word page, the padding is C_JMP (in paged mode JMP and BRT end a block and compute moves
         on to the next delivered page), and NCRISC pushes the pages of a MIR instruction before any of its own ops
@@ -522,7 +522,8 @@ class Encoded:
                         finally:
                             del A_k, H_k, C_k
 
-                    if self.workers > 1 and len(slices) > 1:
+                    from .. import _native as _nat_cw
+                    if self.workers > 1 and len(slices) > 1 and _nat_cw.get_lib() is None:
                         with ThreadPoolExecutor(min(self.workers, len(slices))) as ex:
                             chunk_res = list(ex.map(_chip_work, slices))
                     else:
@@ -1221,10 +1222,11 @@ class Encoded:
             from . import tabstream as _ts
             self.tab_cursor, self.tab_halo_cursor = self.tab, self.tab_halo
             dense_spec = [(o, sh, tab_dense, dense_ftm.get((o, sh), 0), zw) for o, sh, zw in twin]
-            if probe and not tab_pin and _ts.RUNSTATS is None:
+            self._tab_stream_args = (tab_sort, dense_spec, tab_break)
+            if (probe or defer_stream) and not tab_pin and _ts.RUNSTATS is None:
                 l1_w = self._stream_tables_l1_words(dense=dense_spec)
-                self.tab_stream = {"l1_words": l1_w, "dense": list(dense_spec), "probe": True}
-                self.tab = np.empty((0, l1_w), np.uint32)
+                self.tab_stream = {"l1_words": l1_w, "dense": list(dense_spec), "probe": bool(probe), "deferred": bool(defer_stream and not probe)}
+                self.tab = np.empty((0, -(-l1_w // 16) * 16), np.uint32)
                 self.tab_blob = None
                 self.tab_halo = None
             else:
@@ -1239,6 +1241,20 @@ class Encoded:
                 self.tab_halo = np.array(S["halo_off"], np.uint32)
         else:
             self.tab_stream = None
+
+    def finalize_stream(self, pin_words=0):
+        if self.tab_stream is None:
+            return
+        if not self.tab_stream.get("deferred") and pin_words == 0:
+            return
+        tab_sort, dense_spec, tab_break = self._tab_stream_args
+        self.tab = self.tab_cursor
+        self.tab_halo = self.tab_halo_cursor
+        S = self._stream_tables(sort=tab_sort, dense=dense_spec, brk=tab_break, pin_words=pin_words)
+        self.tab_stream = S
+        self.tab = _pad(S["l1"])
+        self.tab_blob = _pad(S["blob"])
+        self.tab_halo = np.array(S["halo_off"], np.uint32)
 
     def _stream_tables_l1_words(self, dense=()):
         """Exact max per-core L1 word count of _stream_tables(pin_words=0) without sorting or packing blobs."""
@@ -1839,11 +1855,17 @@ class Encoded:
 
         from .. import _native
         if not hrun and _native.get_lib() is not None:
-            map_bufs, map_offs = [], []
-            for mid in range(nm):
-                buf_m, off_m = _native.encode_tables_map(maps.tab[mid], cores, XS, WIDE)
-                map_bufs.append(buf_m)
-                map_offs.append(off_m)
+            _mb_key = (cores.tobytes(), XS, bool(WIDE), nm)
+            _mb_hit = getattr(m, "_enc_map_bufs_cache", None)
+            if _mb_hit is not None and _mb_hit[0] == _mb_key:
+                map_bufs, map_offs = _mb_hit[1], _mb_hit[2]
+            else:
+                map_bufs, map_offs = [], []
+                for mid in range(nm):
+                    buf_m, off_m = _native.encode_tables_map(maps.tab[mid], cores, XS, WIDE)
+                    map_bufs.append(buf_m)
+                    map_offs.append(off_m)
+                m._enc_map_bufs_cache = (_mb_key, map_bufs, map_offs)
             nq = len(maps.plans)
             cores_list = cores.tolist()
             hw_arrs = []

@@ -293,9 +293,11 @@ class T:
                     hit = lcache.get(lkey)
                     if hit is not None:
                         return sp, hit[0]
-                    # Also match same-buffer reshaped views (e.g. (N, 6, 1) vs (N, 6))
-                    if x.ndim >= 2 and x.shape[-1] == 1:
-                        alt_key = (x.__array_interface__["data"][0], x.shape[:-1], x.strides[:-1], x.dtype, sp.name)
+                    # Also match same-buffer reshaped views with trailing size-1 axes (e.g. (N, 6, 1) or (N, 6, 1, 1) vs (N, 6))
+                    sh, st = x.shape, x.strides
+                    while len(sh) >= 2 and sh[-1] == 1:
+                        sh, st = sh[:-1], st[:-1]
+                        alt_key = (x.__array_interface__["data"][0], sh, st, x.dtype, sp.name)
                         hit = lcache.get(alt_key)
                         if hit is not None:
                             c_r = hit[0].reshape(x.shape[1:])
@@ -314,23 +316,23 @@ class T:
                             lcache[lkey] = (c, x.base if x.base is not None else x)
                         return sp, c
                 # one transposing pass, then a contiguous column per constant (const() copies only on a miss)
-                if x.ndim == 2 and x.shape[1] == 1:
-                    c[0] = tr.const(x[:, 0], sp)
-                elif x.ndim == 1:
-                    c[()] = tr.const(x, sp)
+                sq = tuple(slice(None) if (ax == 0 or d != 1) else 0 for ax, d in enumerate(x.shape))
+                xs = x[sq] if any(d == 1 for d in x.shape[1:]) else x
+                if xs.ndim == 1:
+                    c.ravel()[0] = tr.const(xs, sp)
                 else:
-                    n0 = x.shape[0]
-                    tail = x.shape[1:]
+                    n0 = xs.shape[0]
+                    tail = xs.shape[1:]
                     m = int(np.prod(tail))
-                    if x.ndim == 2:
-                        x2 = x
-                    elif x.flags.c_contiguous:
-                        x2 = x.reshape(n0, m)
+                    if xs.ndim == 2:
+                        x2 = xs
+                    elif xs.flags.c_contiguous:
+                        x2 = xs.reshape(n0, m)
                     else:
-                        x2 = np.moveaxis(x, 0, -1).reshape(m, n0).T
+                        x2 = np.moveaxis(xs, 0, -1).reshape(m, n0).T
                     from .. import _native
                     if (type(tr) is Tracer and tr.dtype == np.float32 and n0 * m >= 4096
-                            and x2.flags.c_contiguous and x2.dtype in (np.float32, np.float64, np.bool_)):
+                            and x2.ndim == 2 and x2.dtype in (np.float32, np.float64, np.bool_)):
                         res = _native.trace_extract_cols(x2)
                         if res is not None:
                             cols, is_uni, uni_val, hashes = res

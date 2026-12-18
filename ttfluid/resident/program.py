@@ -33,10 +33,12 @@ class TracedOps(EllOps):
         # Mark already-materialized read-only ELL arrays non-writeable so Tracer._lift_cache hits across ops/views.
         # Inspect e.__dict__ directly so lazy properties (dself, dother, delta) are never forced.
         ed = self.e.__dict__
-        for attr in ("Sf", "magSf", "internal", "boundary", "mask", "wown", "side"):
+        for attr in ("Sf", "magSf", "dc", "V", "internal", "boundary", "mask", "wown", "side"):
             arr = ed.get(attr)
             if type(arr) is np.ndarray and arr.flags.writeable:
                 arr.flags.writeable = False
+        if type(self.V) is np.ndarray and self.V.flags.writeable:
+            self.V.flags.writeable = False
 
     def ddt(self, field, rDeltaT, old, c=1.0):
         if isinstance(rDeltaT, T):
