@@ -104,6 +104,8 @@ def test_images_of_one_case_run_another_from_its_start_state(tmp_path):
     shutil.copytree(a, b)
     shutil.copytree(a, c)
     edit(b, "0/U", "uniform (10 0 0)", "uniform (13 0 0)")                       # inlet speed: same zero registers
+    edit(b, "system/controlDict", "endTime         2000;", "endTime         500;")   # and a shorter, sparser run
+    edit(b, "system/controlDict", "writeInterval   100;", "writeInterval   250;")
     edit(c, "0/U", "internalField   uniform (0 0 0)", "internalField   uniform (3 0.5 0)")   # U starts non-zero
     assert start.split_digest(a)[0] == start.split_digest(b)[0] == start.split_digest(c)[0]
     assert start.split_digest(a)[1] != start.split_digest(b)[1]
@@ -117,3 +119,33 @@ def test_images_of_one_case_run_another_from_its_start_state(tmp_path):
     own = start.start_state(img, a, mesh, tmp_path / "a.npz")
     d = start.differences(img, own, tmp_path / "img_b")
     assert d and {x.split("/")[1] for x in d} <= {"arena", "home"}
+
+
+def test_the_key_misses_on_what_shapes_the_program_and_hits_on_values(tmp_path):
+    """Every change that reaches the program is a new key: mesh, schemes, solver settings, a dictionary value, a
+    boundary type, the start time. Values in 0/ and a steady run's length are not."""
+    from ttfluid.lower import start
+    base = tmp_path / "base"
+    shutil.copytree(ROOT / "cases" / "pitzDaily", base)
+    free0, values0 = start.split_digest(base)
+    misses = [("constant/polyMesh/points", "(-0.0206 0 -0.0005)", "(-0.0207 0 -0.0005)"),
+              ("system/fvSchemes", "bounded Gauss linearUpwind grad(U)", "bounded Gauss upwind"),
+              ("system/fvSolution", "tolerance       1e-06;", "tolerance       1e-07;"),
+              ("constant/transportProperties", "1e-05", "2e-05"),
+              ("0/U", "type            noSlip;", "type            slip;"),
+              ("system/controlDict", "deltaT          1;", "deltaT          2;")]
+    hits = [("0/U", "uniform (10 0 0)", "uniform (20 0 0)"),
+            ("0/k", "internalField   uniform 0.375;", "internalField   uniform 0.5;"),
+            ("system/controlDict", "endTime         2000;", "endTime         300;"),
+            ("system/controlDict", "writeInterval   100;", "writeInterval   7;")]
+    for i, (f, old, new) in enumerate(misses + hits):
+        c = tmp_path / str(i)
+        shutil.copytree(base, c)
+        edit(c, f, old, new)
+        free, values = start.split_digest(c)
+        assert (free == free0) == (i >= len(misses)), (f, old, new)
+    cav = tmp_path / "cavity"   # a transient solver reads endTime into its time loop: a miss
+    shutil.copytree(ROOT / "cases" / "cavity", cav)
+    f0 = start.split_digest(cav)[0]
+    edit(cav, "system/controlDict", "endTime         0.5;", "endTime         0.6;")
+    assert start.split_digest(cav)[0] != f0
