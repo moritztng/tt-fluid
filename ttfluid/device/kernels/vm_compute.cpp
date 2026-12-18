@@ -34,7 +34,7 @@
 #include "vm_gather.h"
 #endif
 
-#if defined(CFD_OS) && (CFD_OS >= 2 || (CFD_OS == 1 && defined(TRISC_MATH) && defined(CFD_NARROW)))   // run_mesh --os 2: compute built for size (hot gather/wait helpers stay -O3); --os 3 adds NCRISC; --os 1 + --narrow 1 sizes only TRISC_MATH so UNPACK/PACK/NCRISC stay -O3
+#if defined(CFD_OS) && (CFD_OS >= 2 || (CFD_OS == 1 && (defined(TRISC_MATH) || defined(TRISC_UNPACK))))   // run_mesh --os 1: MATH+UNPACK cold paths -Os so NCRISC+PACK stay -O3 and fit 70656 B; --os 2 adds PACK; --os 3 adds NCRISC
 #pragma GCC optimize("Os")
 #endif
 
@@ -270,6 +270,15 @@ static __attribute__((noinline, optimize("Os"))) void cfd_u_copy_exit() {
     cfg_reg_rmw_tensix<THCON_SEC0_REG5_Dest_cntx1_address_RMW>(4 * 16);
     TTI_SETC16(SRCA_SET_Base_ADDR32, 0x4);
 }
+
+#if defined(CFD_NARROW)
+static __attribute__((noinline, optimize("Os"))) void cfd_u_reconfig_a(uint32_t df, uint32_t tile_size_16b) {
+    TTI_STALLWAIT(p_stall::STALL_CFG, p_stall::UNPACK0);
+    cfg_reg_rmw_tensix<THCON_SEC0_REG0_TileDescriptor_ADDR32, 0, 0x0f>(df);
+    cfg_reg_rmw_tensix<THCON_SEC0_REG2_Out_data_format_RMW>(df);
+    TT_SETDMAREG(0, LOWER_HALFWORD(tile_size_16b), 0, LO_16(p_gpr_unpack::TILE_SIZE_A));
+}
+#endif
 
 static __attribute__((noinline, optimize("O3"))) void cfd_u_copy_tile_raw(const uint32_t addr, const uint32_t dst_idx, const uint32_t dest_off) {
     const uint32_t dst_byte_addr = 16u * (4u + dest_off + (dst_idx << 6));
@@ -927,10 +936,21 @@ static __attribute__((noinline, optimize("Os"))) void cfd_sfpu_cold(
 
 #if defined(CFD_NARROW) && defined(CFD_ICACHE)
 static __attribute__((noinline, optimize("Os"))) void cfd_enter_ldrh(uint32_t cb_in) {
+#if defined(CFD_FAST_COPY)
+    (void)cb_in;
+    UNPACK((cfd_u_reconfig_a(static_cast<uint32_t>(DataFormat::Float16_b), 2048u >> 4)));
+    copy_tile_to_dst_init_short(CFD_NARROW);
+#else
     copy_tile_to_dst_init_short_with_dt(cb_in, CFD_NARROW);
+#endif
 }
 static __attribute__((noinline, optimize("Os"))) void cfd_exit_ldrh(uint32_t cb_v) {
+#if defined(CFD_FAST_COPY)
+    UNPACK((cfd_u_reconfig_a(static_cast<uint32_t>(DataFormat::Float32), 4096u >> 4)));
+    copy_tile_to_dst_init_short(cb_v);
+#else
     copy_tile_to_dst_init_short_with_dt(CFD_NARROW, cb_v);
+#endif
 }
 #endif
 #ifdef CFD_NARROW_OUT
@@ -1159,8 +1179,8 @@ void kernel_main() {
     PACK(const uint32_t v_wr_base = get_local_cb_interface(cb_v).fifo_wr_ptr - 1u;)
     PACK(TTI_SEMINIT(15, 0, p_stall::SEMAPHORE_6);)
 #ifdef CFD_NARROW
-#define LDI(cb) do { if (ci != 1u) { if (ci == 2u) { cfd_exit_ldrh(cb_v); MATH((si = 0xffffffffu)); } else { copy_tile_to_dst_init_short(cb_v); } UNPACK((cfd_u_copy_enter())); ci = 1u; } } while (0)
-#define LDX() do { if (ci == 1u) { UNPACK((cfd_u_copy_exit())); } else if (ci == 2u) { cfd_exit_ldrh(cb_v); MATH((si = 0xffffffffu)); } ci = 0xffffffffu; } while (0)
+#define LDI(cb) do { if (ci != 1u) { if (ci == 2u) { cfd_exit_ldrh(cb_v); } else { copy_tile_to_dst_init_short(cb_v); } UNPACK((cfd_u_copy_enter())); ci = 1u; } } while (0)
+#define LDX() do { if (ci == 1u) { UNPACK((cfd_u_copy_exit())); } else if (ci == 2u) { cfd_exit_ldrh(cb_v); } ci = 0xffffffffu; } while (0)
 #else
 #define LDI(cb) do { if (ci != 1u) { copy_tile_to_dst_init_short(cb_v); UNPACK((cfd_u_copy_enter())); ci = 1u; } } while (0)
 #define LDX() do { if (ci == 1u) { UNPACK((cfd_u_copy_exit())); } ci = 0xffffffffu; } while (0)
@@ -1549,7 +1569,6 @@ void kernel_main() {
                     if (ci == 1u) { UNPACK((cfd_u_copy_exit())); }
 #endif
                     cfd_enter_ldrh(cb_in);
-                    MATH((si = 0xffffffffu));
                     ci = 2u;
                 }
                 UNPACK((get_local_cb_interface(CFD_NARROW).fifo_rd_ptr = get_local_cb_interface(cb_in).fifo_rd_ptr + b));
