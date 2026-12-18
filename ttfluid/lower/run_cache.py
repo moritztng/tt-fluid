@@ -28,7 +28,7 @@ import numpy as np
 FORMAT = 2   # 2: keyed without the start values (lower/start.py)
 # flags of the run, not the lowering (--cases / --legs / --overlap: how many cases or legs one process runs from the images)
 RUN_ONLY = {"--out": 1, "--write": 1, "--case": 1, "--runs": 1, "--noemu": 0, "--emu-rows": 1, "--cases": 1, "--legs": 1,
-            "--overlap": 1, "--mesh-cache": 1, "--cache-keep-gb": 1}
+            "--overlap": 1, "--mesh-cache": 1, "--cache-keep-gb": 1, "--state-in": 1}   # --state-in: read only by a run from images
 
 
 def lowering_flags(flags):
@@ -144,12 +144,17 @@ class RunCache:
         rec = e.start()
         if rec is not None and rec["values"] == values:
             return e
-        if rec is not None and rec["state_ok"] and "--state-in" not in flags and start.steady(case):
+        if rec is not None and rec["state_ok"] and start.steady(case):
             out = self.root / (".state-%s-%s.%d.npz" % (k, values[:8], os.getpid()))
             try:
-                e.state = start.start_state(e.path, case, self.meshes, out)
+                st = start.start_state(e.path, case, self.meshes, out)
             except Exception as exc:
+                st = None
                 print("lowering cache: no start state for %s (%s: %s)" % (case, type(exc).__name__, exc), flush=True)
-            if e.state is not None:
+            if st is not None and "--state-in" in flags:   # the run's own start state replaces the images' anyway
+                os.unlink(st)
+                return e
+            if st is not None:
+                e.state = st
                 return e
         return Entry(self.root, "%s-%s" % (k, values[:8]), self.keep_gb)   # lowered from these values themselves
