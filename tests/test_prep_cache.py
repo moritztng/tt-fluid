@@ -279,3 +279,11 @@ def test_binary_write_round_trips_the_bits(tmp_path):
     s2.time = 7
     s2.write(tmp_path / "asc")
     assert b"format      ascii;" in (tmp_path / "asc" / "7" / "U").read_bytes()[:200]
+
+
+def test_run_cache_stages_flag_ignored(tmp_path):
+    from ttfluid.lower import run_cache
+    c = ROOT / "cases" / "pitzDaily"
+    k0 = run_cache.key(c, ["case", "--arch", "bh", "--cores", "4"])
+    k1 = run_cache.key(c, ["case", "--arch", "bh", "--cores", "4", "--stages", str(tmp_path / "s.jsonl")])
+    assert k0 == k1

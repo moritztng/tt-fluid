@@ -119,7 +119,7 @@ def solver_state(images, case, mesh_root):
     img = Image.load(images)
     fl = img.shared["flags"]
     of_state.G["ell_order"] = ell_mod.slot_order(fl.get("layout"), fl.get("order"))
-    with mesh_cache.cached(lcache.Cache(mesh_root, log=lambda *a, **k: None)):
+    with mesh_cache.cached(lcache.Cache(mesh_root, log=lambda *a, **k: None, omit=("hashseed",))):
         st = of_state.solver_state(Path(case))
     layout, n_of = _layout(img)
     return img, st, layout, n_of

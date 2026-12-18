@@ -68,7 +68,35 @@ def test_native_dram_amg_tabstream_bit_identical(tmp_path):
         "--pseg", "4", "--dedup", "2", "--tdefer", "1", "--deadpass", "1", "--kfold", "1",
         "--gcache", "-1", "--page", "32", "--nwin", "2560", "--tabdense", "200",
         "--amg", "--amg-kind", "matched", "--amg-stack", "--amg-shape", "auto",
+        "--ptiles", "--narrow", "1", "--amg-global",
     ]
     p_py = _lower_digests(tmp_path, "dram_py", no_native=True, extra_flags=flags)
     p_nat = _lower_digests(tmp_path, "dram_nat", no_native=False, extra_flags=flags)
     _assert_same_dir(p_py, p_nat)
+
+
+def test_native_bf16_bits_finite_bit_exact():
+    import numpy as np
+    from ttfluid import _native
+    from ttfluid.resident.machine import bf16_rne
+    if _native.get_lib() is None:
+        pytest.skip("g++ not available for native prep accelerator")
+    rng = np.random.default_rng(7)
+    x = rng.standard_normal(100_000).astype(np.float32)
+    edge = np.array([
+        0.0, -0.0, 1.0, -1.0, 1e-38, -1e-38, 1e-40, -1e-40,
+        np.finfo(np.float32).tiny, -np.finfo(np.float32).tiny,
+        np.float32(3.3e38), np.float32(-3.3e38),
+    ], dtype=np.float32)
+    arr = np.concatenate([x, edge])
+    ref = (bf16_rne(arr).view(np.uint32) >> 16).astype(np.uint16)
+    got, nonfin = _native.bf16_bits_finite(arr)
+    assert not nonfin
+    assert np.array_equal(got, ref)
+    bad = np.array([1.0, np.inf, -2.0], dtype=np.float32)
+    got_b, nonfin_b = _native.bf16_bits_finite(bad)
+    assert nonfin_b
+    assert np.array_equal(got_b, (bf16_rne(bad).view(np.uint32) >> 16).astype(np.uint16))
+    bad_nan = np.array([1.0, np.nan, -2.0], dtype=np.float32)
+    _, nonfin_n = _native.bf16_bits_finite(bad_nan)
+    assert nonfin_n

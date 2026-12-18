@@ -56,6 +56,10 @@ def bf16_rne(x):
 
 def bf16_bits(x):
     """bf16_rne(x) as its upper 16 bits (uint16): half the bytes, widen_bf16 gives the fp32 values back exactly."""
+    from .. import _native
+    res = _native.bf16_bits_finite(x)
+    if res is not None:
+        return res[0]
     return (bf16_rne(x).view(np.uint32) >> 16).astype(np.uint16)
 
 
@@ -5408,10 +5412,16 @@ class Machine:
         for r in sorted(self.narrow):
             self.narrow_slot[r], self.cpages = self.cpages, self.cpages + self.size(r)
         self.cpages = _dram_stride(self.cpages)
+        from .. import _native
         self.pre_h = {}
         for r in self.narrow:
-            self.pre_h[r] = bf16_bits(self.pre[r])   # uint16 bits, not an fp32 copy of every narrowed constant
-            assert not np.any((self.pre_h[r] & 0x7F80) == 0x7F80)   # finite
+            res = _native.bf16_bits_finite(self.pre[r])
+            if res is not None:
+                self.pre_h[r], nonfin = res
+                assert not nonfin   # finite
+            else:
+                self.pre_h[r] = bf16_bits(self.pre[r])   # uint16 bits, not an fp32 copy of every narrowed constant
+                assert not np.any((self.pre_h[r] & 0x7F80) == 0x7F80)   # finite
         cnt = Counter(k for r in set(why) & set(src.values()) for k in why[r])
         self._log(f"narrow: {len(self.narrow)} of {len(set(src.values()))} in-place constants bf16 in DRAM, excluded by "
                   + (", ".join(f"{k} {n}" for k, n in sorted(cnt.items())) or "nothing"))
