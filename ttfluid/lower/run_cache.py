@@ -98,13 +98,14 @@ def _drop(d):
 
 
 class Entry:
-    def __init__(self, root, k, keep_gb):
+    def __init__(self, root, k, keep_gb, values=None):
         self.root, self.keep_gb = root, keep_gb
         self.path = root / f"images-{k}"
         self.tmp = root / f".images-{k}.{os.getpid()}"
         self._pin = pin(self.path)
         self.hit = self._pin is not None
         self.state = None   # the start state to run the images from, when they were lowered from other start values
+        self._values = values
         if self.hit:
             os.utime(self.path)   # last use, for prune
 
@@ -118,10 +119,10 @@ class Entry:
         """start.json for the images just stored (lower/start.py record). Without it the entry serves only its own values."""
         from ttfluid.lower import start
         try:
-            return start.record(self.path, case, mesh_root)
+            return start.record(self.path, case, mesh_root, values=self._values)
         except Exception as exc:   # the entry stays usable for its own case and no other
             print("lowering cache: start state not checked (%s: %s)" % (type(exc).__name__, exc), flush=True)
-            rec = dict(values=start.split_digest(case)[1], state_ok=False)
+            rec = dict(values=start.split_digest(case)[1] if self._values is None else self._values, state_ok=False)
             (self.path / "start.json").write_text(json.dumps(rec))
             return rec
 
@@ -175,7 +176,7 @@ class RunCache:
         from ttfluid.lower import start
         free, values = start.split_digest(case)
         k = key(case, flags, free)
-        e = Entry(self.root, k, self.keep_gb)
+        e = Entry(self.root, k, self.keep_gb, values=values)
         if not e.hit:
             return e
         rec = e.start()

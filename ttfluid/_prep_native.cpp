@@ -5,11 +5,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <unistd.h>
 #include <unordered_map>
 #include <vector>
 
@@ -1327,98 +1329,164 @@ extern "C" int64_t amg_handshake_parallel(
     std::vector<uint8_t> last(n, 0);
     std::vector<int32_t> best(n, -1);
 
-    // Track active rows (those with >0 remaining edges)
-    std::vector<int32_t> active;
-    active.reserve(n);
-    for (int64_t i = 0; i < n; ++i) {
-        if (row_end[i] > eoff[i]) active.push_back(static_cast<int32_t>(i));
+    int nthr = 1;
+#ifdef _OPENMP
+    nthr = std::max(1, omp_get_max_threads());
+#endif
+    if (n < 16384) nthr = 1;
+
+    // Build initial active list in parallel preserving ascending row order.
+    std::vector<int32_t> cur_active;
+    std::vector<int32_t> next_active;
+    std::vector<int64_t> thr_cnt(nthr + 1, 0);
+    #pragma omp parallel num_threads(nthr)
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        const int64_t lo = (n * tid) / nthr, hi = (n * (tid + 1)) / nthr;
+        int64_t c = 0;
+        for (int64_t i = lo; i < hi; ++i) {
+            if (row_end[i] > eoff[i]) ++c;
+        }
+        thr_cnt[tid + 1] = c;
+    }
+    for (int t = 0; t < nthr; ++t) thr_cnt[t + 1] += thr_cnt[t];
+    int64_t na = thr_cnt[nthr];
+    cur_active.resize(na);
+    next_active.resize(na);
+    if (na > 0) {
+        #pragma omp parallel num_threads(nthr)
+        {
+            int tid = 0;
+#ifdef _OPENMP
+            tid = omp_get_thread_num();
+#endif
+            const int64_t lo = (n * tid) / nthr, hi = (n * (tid + 1)) / nthr;
+            int64_t pos = thr_cnt[tid];
+            for (int64_t i = lo; i < hi; ++i) {
+                if (row_end[i] > eoff[i]) cur_active[pos++] = static_cast<int32_t>(i);
+            }
+        }
     }
 
-    for (int rd = 0; rd < rounds; ++rd) {
-        const int64_t na = static_cast<int64_t>(active.size());
-        if (na == 0) break;
+    // Run all rounds inside a single persistent OpenMP parallel region to eliminate per-round team launch overhead.
+    std::vector<int64_t> thr_mutual(nthr, 0);
+    int stop_flag = 0;
+    if (na > 0 && rounds > 0) {
+        #pragma omp parallel num_threads(nthr)
+        {
+            int tid = 0;
+#ifdef _OPENMP
+            tid = omp_get_thread_num();
+#endif
+            for (int rd = 0; rd < rounds; ++rd) {
+                const int64_t na_cur = na;
+                if (na_cur == 0) break;
+                const int64_t lo = (na_cur * tid) / nthr;
+                const int64_t hi = (na_cur * (tid + 1)) / nthr;
 
-        // Pass 1: mark degree-1 rows
-        #pragma omp parallel for schedule(static)
-        for (int64_t idx = 0; idx < na; ++idx) {
-            const int32_t i = active[idx];
-            last[i] = (row_end[i] - eoff[i] == 1) ? 1 : 0;
-        }
+                // Pass 1: mark degree-1 rows
+                for (int64_t idx = lo; idx < hi; ++idx) {
+                    const int32_t i = cur_active[idx];
+                    last[i] = (row_end[i] - eoff[i] == 1) ? 1 : 0;
+                }
+                #pragma omp barrier
 
-        // Pass 2: each active row picks its highest-priority candidate (first tie wins, exact match)
-        #pragma omp parallel for schedule(static)
-        for (int64_t idx = 0; idx < na; ++idx) {
-            const int32_t i = active[idx];
-            const int32_t p0 = eoff[i], p1 = row_end[i];
-            const uint8_t li = last[i];
-            int32_t bj = -1;
-            double bv = -1e300;
-            for (int32_t p = p0; p < p1; ++p) {
-                const int32_t j = ej[p];
-                const double v = ew[p] + ((li | last[j]) ? 1e6 : 0.0);
-                if (bj < 0 || v > bv) {
-                    bv = v;
-                    bj = j;
+                // Pass 2: each active row picks its highest-priority candidate (first tie wins, exact match)
+                for (int64_t idx = lo; idx < hi; ++idx) {
+                    const int32_t i = cur_active[idx];
+                    const int32_t p0 = eoff[i], p1 = row_end[i];
+                    const uint8_t li = last[i];
+                    int32_t bj = -1;
+                    double bv = -1e300;
+                    for (int32_t p = p0; p < p1; ++p) {
+                        const int32_t j = ej[p];
+                        const double v = ew[p] + ((li | last[j]) ? 1e6 : 0.0);
+                        if (bj < 0 || v > bv) {
+                            bv = v;
+                            bj = j;
+                        }
+                    }
+                    best[i] = bj;
+                }
+                #pragma omp barrier
+
+                // Pass 3: count mutual matches
+                int64_t local_mutual = 0;
+                for (int64_t idx = lo; idx < hi; ++idx) {
+                    const int32_t i = cur_active[idx];
+                    const int32_t j = best[i];
+                    if (j >= 0 && best[j] == i) ++local_mutual;
+                }
+                thr_mutual[tid] = local_mutual;
+                #pragma omp barrier
+
+                #pragma omp single
+                {
+                    int64_t tot_m = 0;
+                    for (int t = 0; t < nthr; ++t) tot_m += thr_mutual[t];
+                    stop_flag = (2000 * tot_m < na_cur) ? 1 : 0;
+                }
+                if (stop_flag) break;
+
+                // Pass 4: commit mates
+                for (int64_t idx = lo; idx < hi; ++idx) {
+                    const int32_t i = cur_active[idx];
+                    const int32_t j = best[i];
+                    if (j >= 0 && best[j] == i) {
+                        mate[i] = j;
+                    }
+                }
+                #pragma omp barrier
+
+                // Pass 5: clear last/best, compact remaining edges per active row, count surviving active rows
+                int64_t surv = 0;
+                for (int64_t idx = lo; idx < hi; ++idx) {
+                    const int32_t i = cur_active[idx];
+                    last[i] = 0;
+                    best[i] = -1;
+                    if (mate[i] >= 0) {
+                        row_end[i] = eoff[i];
+                        continue;
+                    }
+                    const int32_t p0 = eoff[i], p1 = row_end[i];
+                    int32_t wpos = p0;
+                    for (int32_t p = p0; p < p1; ++p) {
+                        const int32_t j = ej[p];
+                        if (mate[j] < 0) {
+                            ej[wpos] = j;
+                            ew[wpos] = ew[p];
+                            ++wpos;
+                        }
+                    }
+                    row_end[i] = wpos;
+                    if (wpos > p0) ++surv;
+                }
+                thr_cnt[tid + 1] = surv;
+                #pragma omp barrier
+
+                #pragma omp single
+                {
+                    thr_cnt[0] = 0;
+                    for (int t = 0; t < nthr; ++t) thr_cnt[t + 1] += thr_cnt[t];
+                }
+
+                int64_t pos = thr_cnt[tid];
+                for (int64_t idx = lo; idx < hi; ++idx) {
+                    const int32_t i = cur_active[idx];
+                    if (row_end[i] > eoff[i]) next_active[pos++] = i;
+                }
+                #pragma omp barrier
+
+                #pragma omp single
+                {
+                    cur_active.swap(next_active);
+                    na = thr_cnt[nthr];
                 }
             }
-            best[i] = bj;
         }
-
-        // Pass 3: count mutual matches
-        int64_t n_mutual = 0;
-        #pragma omp parallel for schedule(static) reduction(+:n_mutual)
-        for (int64_t idx = 0; idx < na; ++idx) {
-            const int32_t i = active[idx];
-            const int32_t j = best[i];
-            if (j >= 0 && best[j] == i) ++n_mutual;
-        }
-        if (2000 * n_mutual < na) break;
-
-        // Pass 4: commit mates & clear last/best for matched
-        #pragma omp parallel for schedule(static)
-        for (int64_t idx = 0; idx < na; ++idx) {
-            const int32_t i = active[idx];
-            const int32_t j = best[i];
-            if (j >= 0 && best[j] == i) {
-                mate[i] = j;
-            }
-        }
-        // Clear last/best on all active rows for safety
-        #pragma omp parallel for schedule(static)
-        for (int64_t idx = 0; idx < na; ++idx) {
-            const int32_t i = active[idx];
-            last[i] = 0;
-            best[i] = -1;
-        }
-
-        // Pass 5: compact remaining edges per active row in parallel
-        #pragma omp parallel for schedule(static)
-        for (int64_t idx = 0; idx < na; ++idx) {
-            const int32_t i = active[idx];
-            if (mate[i] >= 0) {
-                row_end[i] = eoff[i];
-                continue;
-            }
-            const int32_t p0 = eoff[i], p1 = row_end[i];
-            int32_t wpos = p0;
-            for (int32_t p = p0; p < p1; ++p) {
-                const int32_t j = ej[p];
-                if (mate[j] < 0) {
-                    ej[wpos] = j;
-                    ew[wpos] = ew[p];
-                    ++wpos;
-                }
-            }
-            row_end[i] = wpos;
-        }
-
-        // Compact active list (fast sequential scan over remaining active rows)
-        size_t w = 0;
-        for (size_t idx = 0; idx < active.size(); ++idx) {
-            const int32_t i = active[idx];
-            if (row_end[i] > eoff[i]) active[w++] = i;
-        }
-        active.resize(w);
     }
 
     // Compute exact global aggregate IDs: head[i] = (mate[i] < 0 || i < mate[i]) ? i : mate[i]
@@ -2108,7 +2176,8 @@ static void amg_level_build_impl(
         }
     }
 
-    // 2. Build unique off-diagonal coarse pairs (I, J) and summed weights pw per row I.
+    // 2. Build unique off-diagonal coarse pairs (I, J) and summed weights pw per row I
+    //    using per-thread flat buffers (zero per-row malloc contention).
     const float* ms32 = (w_is_f32 && magSf_in) ? static_cast<const float*>(magSf_in) : nullptr;
     const float* dc32 = (w_is_f32 && dc_in) ? static_cast<const float*>(dc_in) : nullptr;
     const double* ms64 = (!w_is_f32 && magSf_in) ? static_cast<const double*>(magSf_in) : nullptr;
@@ -2116,15 +2185,30 @@ static void amg_level_build_impl(
     struct Jw { int64_t J; double w; };
     std::vector<int64_t> row_deg(nc, 0);
     std::vector<int64_t> row_off(nc + 1, 0);
-    std::vector<std::vector<Jw>> tmp_rows(nc);
+    int p2thr = 1;
+#ifdef _OPENMP
+    p2thr = std::max(1, omp_get_max_threads());
+#endif
+    if (nc < 1024) p2thr = 1;
+    std::vector<std::vector<int64_t>> t_J(p2thr);
+    std::vector<std::vector<double>> t_pw(p2thr);
     int64_t cut_total = 0;
 
-    #pragma omp parallel reduction(+:cut_total) if(nc >= 1024)
+    #pragma omp parallel num_threads(p2thr) reduction(+:cut_total)
     {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        const int64_t I0 = (nc * tid) / p2thr;
+        const int64_t I1 = (nc * (tid + 1)) / p2thr;
+        auto& oJ = t_J[tid];
+        auto& oW = t_pw[tid];
+        oJ.reserve(static_cast<size_t>((I1 - I0) * 16));
+        oW.reserve(static_cast<size_t>((I1 - I0) * 16));
         std::vector<Jw> buf;
         buf.reserve(64);
-        #pragma omp for schedule(dynamic, 512)
-        for (int64_t I = 0; I < nc; ++I) {
+        for (int64_t I = I0; I < I1; ++I) {
             buf.clear();
             const int64_t p0 = start[I], p1 = start[I + 1];
             for (int64_t p = p0; p < p1; ++p) {
@@ -2148,21 +2232,24 @@ static void amg_level_build_impl(
             }
             if (buf.empty()) continue;
             std::stable_sort(buf.begin(), buf.end(), [](const Jw& a, const Jw& b) { return a.J < b.J; });
-            std::vector<Jw>& out = tmp_rows[I];
-            out.reserve(buf.size());
             int64_t curJ = buf[0].J;
             double curW = buf[0].w;
+            int64_t deg = 0;
             for (size_t k = 1; k < buf.size(); ++k) {
                 if (buf[k].J == curJ) {
                     curW += buf[k].w;
                 } else {
-                    out.push_back({curJ, curW});
+                    oJ.push_back(curJ);
+                    oW.push_back(curW);
+                    deg++;
                     curJ = buf[k].J;
                     curW = buf[k].w;
                 }
             }
-            out.push_back({curJ, curW});
-            row_deg[I] = static_cast<int64_t>(out.size());
+            oJ.push_back(curJ);
+            oW.push_back(curW);
+            deg++;
+            row_deg[I] = deg;
         }
     }
 
@@ -2170,17 +2257,21 @@ static void amg_level_build_impl(
     const int64_t n_up = row_off[nc];
     std::vector<int64_t> pairs_J(n_up);
     std::vector<double> pairs_pw(n_up);
-    #pragma omp parallel for schedule(static) if(nc >= 4096)
-    for (int64_t I = 0; I < nc; ++I) {
-        const auto& r = tmp_rows[I];
-        int64_t off = row_off[I];
-        for (size_t k = 0; k < r.size(); ++k) {
-            pairs_J[off + k] = r[k].J;
-            pairs_pw[off + k] = r[k].w;
+    #pragma omp parallel num_threads(p2thr)
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        const int64_t I0 = (nc * tid) / p2thr;
+        const int64_t off = row_off[I0];
+        if (!t_J[tid].empty()) {
+            std::memcpy(pairs_J.data() + off, t_J[tid].data(), t_J[tid].size() * sizeof(int64_t));
+            std::memcpy(pairs_pw.data() + off, t_pw[tid].data(), t_pw[tid].size() * sizeof(double));
         }
     }
-    tmp_rows.clear();
-    tmp_rows.shrink_to_fit();
+    t_J.clear();
+    t_pw.clear();
 
     // 3. Optional symmetric top-cap pruning.
     int64_t dropped = 0;
@@ -2263,10 +2354,29 @@ static void amg_level_build_impl(
     const bool do_sort = (sort_deg != 0 && nc > 1);
     if (do_sort) {
         perm_v.resize(nc);
-        for (int64_t I = 0; I < nc; ++I) perm_v[I] = I;
-        std::stable_sort(perm_v.begin(), perm_v.end(), [&](int64_t a, int64_t b) {
-            return kept_deg[a] > kept_deg[b];
-        });
+        int64_t max_deg = 0;
+        for (int64_t I = 0; I < nc; ++I) {
+            if (kept_deg[I] > max_deg) max_deg = kept_deg[I];
+        }
+        if (max_deg <= 65536) {
+            // Exact O(nc) stable descending counting sort by kept_deg.
+            std::vector<int64_t> bcnt(static_cast<size_t>(max_deg + 1), 0);
+            for (int64_t I = 0; I < nc; ++I) bcnt[kept_deg[I]]++;
+            std::vector<int64_t> bpos(static_cast<size_t>(max_deg + 1), 0);
+            int64_t acc = 0;
+            for (int64_t d = max_deg; d >= 0; --d) {
+                bpos[d] = acc;
+                acc += bcnt[d];
+            }
+            for (int64_t I = 0; I < nc; ++I) {
+                perm_v[bpos[kept_deg[I]]++] = I;
+            }
+        } else {
+            for (int64_t I = 0; I < nc; ++I) perm_v[I] = I;
+            std::stable_sort(perm_v.begin(), perm_v.end(), [&](int64_t a, int64_t b) {
+                return kept_deg[a] > kept_deg[b];
+            });
+        }
         inv_id.resize(nc);
         #pragma omp parallel for schedule(static) if(nc >= 4096)
         for (int64_t r = 0; r < nc; ++r) {
@@ -2478,7 +2588,9 @@ static void amg_level_build_impl(
     inner_cols.clear();
 
     // 8. Build layers: group live off-edges by (chunk c, rank t, fine slot s) in exact ascending f=(r, k) order.
+    //    Single graph walk per coarse row (was 3 redundant passes with lower_bound), followed by linear scatter.
     struct Contrib { int32_t k; int32_t s; int64_t i; };
+    struct LayRec { int64_t fl; int64_t rw; int32_t c; int32_t rk; int32_t s; };
     int64_t rmax1 = 0;
     int64_t total_live = 0;
     int64_t* lay_off_out = nullptr;
@@ -2491,11 +2603,10 @@ static void amg_level_build_impl(
         lthr = std::max(1, omp_get_max_threads());
 #endif
         if (nc < 4096) lthr = 1;
-        // Pass 8a: compute max rank per chunk of rows and store per-row sorted contribs? Even better:
-        // Two passes over coarse rows in lthr contiguous chunks [r0, r1) so ascending r order is exact!
-        // Pass 8a finds rmax1 and exact per-chunk-of-rows histogram.
         std::vector<int64_t> thr_rmax(lthr, 0);
-        // First find global rmax1 (usually <= 12) + count live edges.
+        std::vector<std::vector<LayRec>> t_recs(lthr);
+
+        // Pass 8a: single parallel graph walk over contiguous coarse row slices [r0, r1).
         #pragma omp parallel num_threads(lthr)
         {
             int tid = 0;
@@ -2504,107 +2615,11 @@ static void amg_level_build_impl(
 #endif
             const int64_t r0 = (nc * tid) / lthr;
             const int64_t r1 = (nc * (tid + 1)) / lthr;
-            std::vector<int32_t> rk(Sc);
-            int64_t local_rmax = 0;
-            for (int64_t r = r0; r < r1; ++r) {
-                const int64_t deg = ccnt_out[r];
-                if (deg == 0) continue;
-                const int64_t flo = final_off[r], fhi = final_off[r + 1];
-                const int64_t I = do_sort ? perm_v[r] : r;
-                const int64_t p0 = start[I], p1 = start[I + 1];
-                std::fill(rk.begin(), rk.begin() + deg, 0);
-                for (int64_t p = p0; p < p1; ++p) {
-                    const int64_t i = order[p];
-                    const int64_t base = i * S;
-                    const int64_t ci = chip_in ? chip_in[i] : 0;
-                    for (int64_t s = 0; s < S; ++s) {
-                        if (!mask[base + s]) continue;
-                        const int64_t nb = static_cast<int64_t>(nbr[base + s]);
-                        const int64_t J = agg_out[nb];
-                        if (J == r) continue;
-                        if (chip_in && chip_in[nb] != ci) continue;
-                        const int64_t* it = std::lower_bound(final_J.data() + flo, final_J.data() + fhi, J);
-                        if (it < final_J.data() + fhi && *it == J) {
-                            int32_t k = static_cast<int32_t>(it - (final_J.data() + flo));
-                            int32_t c_rk = ++rk[k];
-                            if (c_rk > local_rmax) local_rmax = c_rk;
-                        }
-                    }
-                }
-            }
-            thr_rmax[tid] = local_rmax;
-        }
-        for (int t = 0; t < lthr; ++t) if (thr_rmax[t] > rmax1) rmax1 = thr_rmax[t];
-
-        const int64_t nbuck = nch * rmax1 * S;
-        std::vector<int64_t> bhist(static_cast<size_t>(lthr) * nbuck, 0);
-        // Pass 8b: fill per-thread bucket histogram (exact counts for each (c, rk, s)).
-        #pragma omp parallel num_threads(lthr)
-        {
-            int tid = 0;
-#ifdef _OPENMP
-            tid = omp_get_thread_num();
-#endif
-            const int64_t r0 = (nc * tid) / lthr;
-            const int64_t r1 = (nc * (tid + 1)) / lthr;
-            int64_t* h = bhist.data() + static_cast<size_t>(tid) * nbuck;
-            std::vector<int32_t> rk(Sc);
-            for (int64_t r = r0; r < r1; ++r) {
-                const int64_t deg = ccnt_out[r];
-                if (deg == 0) continue;
-                const int64_t flo = final_off[r], fhi = final_off[r + 1];
-                const int64_t I = do_sort ? perm_v[r] : r;
-                const int64_t p0 = start[I], p1 = start[I + 1];
-                std::fill(rk.begin(), rk.begin() + deg, 0);
-                for (int64_t p = p0; p < p1; ++p) {
-                    const int64_t i = order[p];
-                    const int64_t base = i * S;
-                    const int64_t ci = chip_in ? chip_in[i] : 0;
-                    for (int64_t s = 0; s < S; ++s) {
-                        if (!mask[base + s]) continue;
-                        const int64_t nb = static_cast<int64_t>(nbr[base + s]);
-                        const int64_t J = agg_out[nb];
-                        if (J == r) continue;
-                        if (chip_in && chip_in[nb] != ci) continue;
-                        const int64_t* it = std::lower_bound(final_J.data() + flo, final_J.data() + fhi, J);
-                        if (it < final_J.data() + fhi && *it == J) {
-                            const int32_t k = static_cast<int32_t>(it - (final_J.data() + flo));
-                            const int32_t t_rk = rk[k]++;
-                            const int64_t c = slot_chunk[k];
-                            h[(c * rmax1 + t_rk) * S + s]++;
-                        }
-                    }
-                }
-            }
-        }
-
-        lay_off_out = static_cast<int64_t*>(std::malloc(static_cast<size_t>(nbuck + 1) * sizeof(int64_t)));
-        lay_off_out[0] = 0;
-        for (int64_t b = 0; b < nbuck; ++b) {
-            int64_t acc = lay_off_out[b];
-            for (int t = 0; t < lthr; ++t) {
-                int64_t v = bhist[static_cast<size_t>(t) * nbuck + b];
-                bhist[static_cast<size_t>(t) * nbuck + b] = acc;
-                acc += v;
-            }
-            lay_off_out[b + 1] = acc;
-        }
-        total_live = lay_off_out[nbuck];
-        lay_fl_out = static_cast<int64_t*>(std::malloc(static_cast<size_t>(std::max<int64_t>(total_live, 1)) * sizeof(int64_t)));
-        lay_rw_out = static_cast<int64_t*>(std::malloc(static_cast<size_t>(std::max<int64_t>(total_live, 1)) * sizeof(int64_t)));
-
-        // Pass 8c: scatter (flane, row) into buckets in exact ascending f = (r, k) order!
-        #pragma omp parallel num_threads(lthr)
-        {
-            int tid = 0;
-#ifdef _OPENMP
-            tid = omp_get_thread_num();
-#endif
-            const int64_t r0 = (nc * tid) / lthr;
-            const int64_t r1 = (nc * (tid + 1)) / lthr;
-            int64_t* h = bhist.data() + static_cast<size_t>(tid) * nbuck;
+            auto& recs = t_recs[tid];
+            recs.reserve(static_cast<size_t>((r1 - r0) * 16));
             std::vector<Contrib> rbuf;
             rbuf.reserve(64);
+            int64_t local_rmax = 0;
             for (int64_t r = r0; r < r1; ++r) {
                 const int64_t deg = ccnt_out[r];
                 if (deg == 0) continue;
@@ -2629,7 +2644,6 @@ static void amg_level_build_impl(
                     }
                 }
                 if (rbuf.empty()) continue;
-                // Stable sort by coarse slot k preserves ascending (i, s) within each k and gives ascending f!
                 std::stable_sort(rbuf.begin(), rbuf.end(), [](const Contrib& a, const Contrib& b) {
                     return a.k < b.k;
                 });
@@ -2638,12 +2652,58 @@ static void amg_level_build_impl(
                 for (const auto& e : rbuf) {
                     if (e.k == prev_k) cur_rk++;
                     else { prev_k = e.k; cur_rk = 0; }
+                    if (cur_rk + 1 > local_rmax) local_rmax = cur_rk + 1;
                     const int64_t c = slot_chunk[e.k];
                     const int64_t fl = chunk_row_off[c * (nc + 1) + r] + (e.k - fb[c]);
-                    const int64_t pos = h[(c * rmax1 + cur_rk) * S + e.s]++;
-                    lay_fl_out[pos] = fl;
-                    lay_rw_out[pos] = e.i;
+                    recs.push_back({fl, e.i, static_cast<int32_t>(c), cur_rk, e.s});
                 }
+            }
+            thr_rmax[tid] = local_rmax;
+        }
+        for (int t = 0; t < lthr; ++t) if (thr_rmax[t] > rmax1) rmax1 = thr_rmax[t];
+
+        const int64_t nbuck = nch * rmax1 * S;
+        std::vector<int64_t> bhist(static_cast<size_t>(lthr) * nbuck, 0);
+        // Pass 8b: linear histogram over thread-local records.
+        #pragma omp parallel num_threads(lthr)
+        {
+            int tid = 0;
+#ifdef _OPENMP
+            tid = omp_get_thread_num();
+#endif
+            int64_t* h = bhist.data() + static_cast<size_t>(tid) * nbuck;
+            for (const auto& e : t_recs[tid]) {
+                h[(static_cast<int64_t>(e.c) * rmax1 + e.rk) * S + e.s]++;
+            }
+        }
+
+        lay_off_out = static_cast<int64_t*>(std::malloc(static_cast<size_t>(nbuck + 1) * sizeof(int64_t)));
+        lay_off_out[0] = 0;
+        for (int64_t b = 0; b < nbuck; ++b) {
+            int64_t acc = lay_off_out[b];
+            for (int t = 0; t < lthr; ++t) {
+                int64_t v = bhist[static_cast<size_t>(t) * nbuck + b];
+                bhist[static_cast<size_t>(t) * nbuck + b] = acc;
+                acc += v;
+            }
+            lay_off_out[b + 1] = acc;
+        }
+        total_live = lay_off_out[nbuck];
+        lay_fl_out = static_cast<int64_t*>(std::malloc(static_cast<size_t>(std::max<int64_t>(total_live, 1)) * sizeof(int64_t)));
+        lay_rw_out = static_cast<int64_t*>(std::malloc(static_cast<size_t>(std::max<int64_t>(total_live, 1)) * sizeof(int64_t)));
+
+        // Pass 8c: linear scatter into final buckets preserving exact ascending f = (r, k) order.
+        #pragma omp parallel num_threads(lthr)
+        {
+            int tid = 0;
+#ifdef _OPENMP
+            tid = omp_get_thread_num();
+#endif
+            int64_t* h = bhist.data() + static_cast<size_t>(tid) * nbuck;
+            for (const auto& e : t_recs[tid]) {
+                const int64_t pos = h[(static_cast<int64_t>(e.c) * rmax1 + e.rk) * S + e.s]++;
+                lay_fl_out[pos] = e.fl;
+                lay_rw_out[pos] = e.rw;
             }
         }
     } else {
@@ -4481,6 +4541,55 @@ extern "C" void used_pages_4k(
         }
         out_bool[n_full] = any;
     }
+}
+
+static int pwrite_all_c(int fd, const uint8_t* buf, int64_t len, int64_t off) {
+    constexpr int64_t MAX_CHUNK = 128LL << 20;
+    int64_t pos = 0;
+    while (pos < len) {
+        int64_t step = std::min<int64_t>(len - pos, MAX_CHUNK);
+        ssize_t w = ::pwrite(fd, buf + pos, static_cast<size_t>(step), static_cast<off_t>(off + pos));
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (w == 0) return -1;
+        pos += static_cast<int64_t>(w);
+    }
+    return 0;
+}
+
+extern "C" int write_sparse_npy(
+    int fd,
+    const uint8_t* __restrict__ head,
+    int64_t hlen,
+    const uint8_t* __restrict__ data,
+    int64_t nbytes,
+    const uint8_t* __restrict__ used,
+    int64_t n_used
+) {
+    constexpr int64_t PAGE_SZ = 4096;
+    if (::ftruncate(fd, static_cast<off_t>(hlen + nbytes)) != 0) return -1;
+    if (hlen > 0 && pwrite_all_c(fd, head, hlen, 0) != 0) return -1;
+    const int64_t p0 = PAGE_SZ - hlen;
+    if (p0 > 0 && nbytes > 0) {
+        const int64_t w0 = std::min<int64_t>(p0, nbytes);
+        if (pwrite_all_c(fd, data, w0, hlen) != 0) return -1;
+    }
+    int64_t i = 0;
+    while (i < n_used) {
+        if (!used[i]) { ++i; continue; }
+        int64_t lo = i;
+        while (i < n_used && used[i]) ++i;
+        int64_t hi = i;
+        int64_t src_off = lo * PAGE_SZ + p0;
+        if (src_off >= nbytes) break;
+        int64_t src_end = std::min<int64_t>(hi * PAGE_SZ + p0, nbytes);
+        if (src_end > src_off) {
+            if (pwrite_all_c(fd, data + src_off, src_end - src_off, (1 + lo) * PAGE_SZ) != 0) return -1;
+        }
+    }
+    return 0;
 }
 
 // -----------------------------------------------------------------------------

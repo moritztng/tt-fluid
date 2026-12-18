@@ -920,12 +920,15 @@ def _save_sparse(f, arr, used=None):
     arr = np.ascontiguousarray(arr)
     b = arr.reshape(-1).view(np.uint8)
     used = _used_pages(arr) if used is None else used
-    edge = np.flatnonzero(np.diff(np.r_[False, used, False]))   # runs of used blocks: [start, end) pairs
     head = _npy_head(arr)
     hlen = len(head)
-    mv = memoryview(b)
     with open(f, "wb", buffering=0) as fp:
         fd = fp.fileno()
+        from ttfluid import _native
+        if _native.write_sparse_npy(fd, head, b, used):
+            return
+        edge = np.flatnonzero(np.diff(np.r_[False, used, False]))   # runs of used blocks: [start, end) pairs
+        mv = memoryview(b)
         os.pwrite(fd, head, 0)
         p0 = PAGE - hlen
         if p0 > 0 and len(b) > 0:

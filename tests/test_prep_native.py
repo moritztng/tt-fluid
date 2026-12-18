@@ -198,3 +198,87 @@ def test_native_chip_arena_cores_bit_exact():
     assert _native.chip_arena_scatter_bf16(ref_bf16[:, 1:1 + n_tiles], idx, oc, ln, vals_u16, n_tiles)
     assert _native.chip_arena_scatter_bf16_cores(got_bf16[:, 1:1 + n_tiles], grp[0], grp[1], grp[2], vals_u16, n_tiles)
     assert np.array_equal(got_bf16.view(np.uint32), ref_bf16.view(np.uint32))
+
+
+def test_native_write_sparse_npy_bit_exact(tmp_path):
+    """Verify native write_sparse_npy produces exact byte-for-byte identical sparse .npy files as Python fallback."""
+    import numpy as np
+    from ttfluid import _native
+    from ttfluid.lower.image import _save_sparse, _used_pages
+    if _native.get_lib() is None:
+        pytest.skip("g++ not available for native prep accelerator")
+    # Mix of zero holes, single-page runs, multi-page runs, non-page-aligned tail
+    arr = np.zeros((37, 1024), dtype=np.float32)
+    arr[0, :5] = 1.25
+    arr[3, 17] = -2.5
+    arr[10:15, :] = 3.0
+    arr[36, -1] = 7.0
+    used = _used_pages(arr)
+
+    p_nat = tmp_path / "nat.npy"
+    p_py = tmp_path / "py.npy"
+    _save_sparse(p_nat, arr, used)
+
+    orig_get = _native.get_lib
+    try:
+        _native.get_lib = lambda: None
+        _save_sparse(p_py, arr, used)
+    finally:
+        _native.get_lib = orig_get
+
+    assert p_nat.read_bytes() == p_py.read_bytes()
+    assert np.array_equal(np.load(p_nat), arr)
+
+
+def test_native_amg_matched_build_bit_exact():
+    """Verify native amg_handshake_parallel + amg_level_build match pure-Python reference bit-for-bit."""
+    import numpy as np
+    from ttfluid import _native
+    from ttfluid.resident import amg
+    if _native.get_lib() is None:
+        pytest.skip("g++ not available for native prep accelerator")
+    nx = ny = nz = 12
+    n = nx * ny * nz
+    idx = np.arange(n, dtype=np.int32).reshape(nx, ny, nz)
+    nbr = np.repeat(np.arange(n, dtype=np.int32)[:, None], 6, axis=1)
+    mask = np.zeros((n, 6), dtype=bool)
+    for s, (ax, sh) in enumerate([(0, -1), (0, 1), (1, -1), (1, 1), (2, -1), (2, 1)]):
+        nb = np.roll(idx, -sh, axis=ax)
+        sl = [slice(None)] * 3
+        sl[ax] = slice(1, None) if sh < 0 else slice(0, -1)
+        m = np.zeros((nx, ny, nz), bool)
+        m[tuple(sl)] = True
+        mask[:, s] = m.ravel()
+        nbr[m.ravel(), s] = nb[m]
+    c0 = np.arange(n, dtype=np.float64)
+    w = np.where(mask, 1.0 + 0.5 * np.sin((c0[:, None] + nbr) * 0.01), 0.0)
+    part = np.zeros(n, dtype=np.int64)
+    owner = np.repeat(np.arange(12, dtype=np.int64), n // 12)
+
+    aggs_nat = amg.matched(nbr, mask, w, part, passes=3, max_coarse=36)
+    lvls_nat = amg.build(nbr, mask, aggs_nat, w, owner=owner, chip_cores=6)
+
+    orig_get = _native.get_lib
+    try:
+        _native.get_lib = lambda: None
+        aggs_py = amg.matched(nbr, mask, w, part, passes=3, max_coarse=36)
+        lvls_py = amg.build(nbr, mask, aggs_py, w, owner=owner, chip_cores=6)
+    finally:
+        _native.get_lib = orig_get
+
+    assert len(aggs_nat) == len(aggs_py)
+    for a1, a2 in zip(aggs_nat, aggs_py):
+        assert np.array_equal(a1, a2)
+    assert len(lvls_nat) == len(lvls_py)
+    for L1, L2 in zip(lvls_nat, lvls_py):
+        for attr in ("perm", "ccnt", "M", "Mw", "nbr", "mask", "agg", "fslot"):
+            assert np.array_equal(getattr(L1, attr), getattr(L2, attr)), attr
+        # Python fallback uses unstable quicksort before reduceat on float64 weights -> up to ~3 ULP
+        assert np.allclose(L1.cw, L2.cw, rtol=1e-14, atol=1e-14)
+        assert len(L1.layers) == len(L2.layers)
+        for ch1, ch2 in zip(L1.layers, L2.layers):
+            assert len(ch1) == len(ch2)
+            for lay1, lay2 in zip(ch1, ch2):
+                assert len(lay1) == len(lay2)
+                for (q1, fl1, rw1), (q2, fl2, rw2) in zip(lay1, lay2):
+                    assert q1 == q2 and np.array_equal(fl1, fl2) and np.array_equal(rw1, rw2)
