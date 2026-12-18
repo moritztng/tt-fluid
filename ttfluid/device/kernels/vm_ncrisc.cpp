@@ -1965,7 +1965,7 @@ void kernel_main() {
                             // this very page in TWAIT(cb_in) and copies from inside that wait, vm_compute.cpp tsvc)
                             uint32_t nt = 0;
 #endif
-#if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && ((defined(CFD_DENSE) && defined(CFD_PSHARE) && !defined(CFD_WIDE)) || defined(CFD_WIDE))
+#if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && ((defined(CFD_DENSE) && defined(CFD_PSHARE) && (CFD_PM > 0) && (CFD_PP > 0) && !defined(CFD_WIDE)) || defined(CFD_WIDE))
                             constexpr bool use_s5_stream = true;
 #else
                             constexpr bool use_s5_stream = false;
@@ -2065,7 +2065,7 @@ void kernel_main() {
                                     }
                                 } else
 #endif
-#if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && ((defined(CFD_DENSE) && defined(CFD_PSHARE) && !defined(CFD_WIDE)) || defined(CFD_WIDE))
+#if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && ((defined(CFD_DENSE) && defined(CFD_PSHARE) && (CFD_PM > 0) && (CFD_PP > 0) && !defined(CFD_WIDE)) || defined(CFD_WIDE))
                                 if (!patch_s5(sd, sp[2 * k], sn[2 * k], const_cast<uint32_t*>(pl))) { run = false; break; }
 #elif defined(CFD_BPATCH)
                                 patch(sd, sp[2 * k], nkeep[k], const_cast<uint32_t*>(pl));
@@ -2081,7 +2081,7 @@ void kernel_main() {
                                 if (dn) {
                                     const uint32_t nh = sn[2 * k + 1];
                                     if (nh >= 32) {
-#if defined(CFD_TMBOX) && defined(CFD_PSHARE) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && !defined(CFD_WIDE)
+#if defined(CFD_TMBOX) && defined(CFD_PSHARE) && (CFD_PM > 0) && (CFD_PP > 0) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && !defined(CFD_WIDE)
                                         if (!scatter5(h, sp[2 * k + 1], nh, const_cast<uint32_t*>(pl))) { run = false; break; }
 #elif defined(CFD_TMBOX) && defined(CFD_PSHARE)
                                         const uint32_t q3 = nh / 3;
@@ -2119,7 +2119,7 @@ void kernel_main() {
                                         scatter(h, sp[2 * k + 1], nh, const_cast<uint32_t*>(pl));
                                     }
                                 } else {
-#if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && ((defined(CFD_DENSE) && defined(CFD_PSHARE) && !defined(CFD_WIDE)) || defined(CFD_WIDE))
+#if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && ((defined(CFD_DENSE) && defined(CFD_PSHARE) && (CFD_PM > 0) && (CFD_PP > 0) && !defined(CFD_WIDE)) || defined(CFD_WIDE))
                                     if (!scatter5(h, sp[2 * k + 1], sn[2 * k + 1], const_cast<uint32_t*>(pl))) { run = false; break; }
 #else
                                     scatter(h, sp[2 * k + 1], hkeep[k], const_cast<uint32_t*>(pl));
