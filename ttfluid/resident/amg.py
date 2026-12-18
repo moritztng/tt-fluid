@@ -315,6 +315,10 @@ def handshake(A, core, size, cap, q=4.0, rounds=40):
     An edge to a node with no other candidate comes first: such a node (a cell on a ragged core boundary) otherwise
     loses every handshake and is carried down the levels as a row of its own.
     Returns the aggregate of every node and their count."""
+    from .. import _native
+    res = _native.amg_handshake(A, core, size, cap, q=q, rounds=rounds)
+    if res is not None:
+        return res
     n = A.shape[0]
     i = np.repeat(np.arange(n, dtype=np.int32), np.diff(A.indptr))
     j = A.indices
@@ -396,6 +400,11 @@ def csr_galerkin(A, agg, nc):
 
 def _csr_galerkin_off(A, agg, nc):
     """Off-diagonal P^T A P for _CSR (drops i == j; handshake only reads off-diagonal negative edges)."""
+    from .. import _native
+    res = _native.amg_galerkin_off(A, agg, nc)
+    if res is not None:
+        data, indices, indptr = res
+        return _CSR(data, indices, indptr, (nc, nc))
     n = A.shape[0]
     i = agg[np.repeat(np.arange(n, dtype=np.int32), np.diff(A.indptr))]
     j = agg[A.indices]
@@ -425,13 +434,19 @@ def matched(nbr, mask, w, part, passes=3, max_coarse=4000, extra=2, q=4.0, min_r
     levels exist. tools/mgmodel.py runs the same matching on the captured p systems."""
     n, S = nbr.shape
     core = np.asarray(part)
-    k = np.asarray(mask, bool).ravel()
-    r = np.repeat(np.arange(n, dtype=np.int32), S)[k]
-    c = np.asarray(nbr, np.int32).ravel()[k]
-    keep = (core[r] == core[c]) & (r != c)
-    r, c = r[keep], c[keep]
-    W = np.abs(np.asarray(w, np.float64).ravel()[k])[keep]
-    A = _build_csr_np(-W, r, c, n)
+    from .. import _native
+    nat = _native.amg_ell_to_csr(nbr, mask, w, core)
+    if nat is not None:
+        data, indices, indptr = nat
+        A = _CSR(data, indices, indptr, (n, n))
+    else:
+        k = np.asarray(mask, bool).ravel()
+        r = np.repeat(np.arange(n, dtype=np.int32), S)[k]
+        c = np.asarray(nbr, np.int32).ravel()[k]
+        keep = (core[r] == core[c]) & (r != c)
+        r, c = r[keep], c[keep]
+        W = np.abs(np.asarray(w, np.float64).ravel()[k])[keep]
+        A = _build_csr_np(-W, r, c, n)
     aggs = []
     stop = max_coarse if n > max_coarse else max(64, n // 4)
     while A.shape[0] > stop and (depth is None or len(aggs) < depth):

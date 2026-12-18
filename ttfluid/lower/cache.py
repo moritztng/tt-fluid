@@ -31,12 +31,60 @@ FORMAT = 1   # bump when the entry layout changes: older entries are then never 
 SKIP = ("postProcessing", "dynamicCode")   # case sub-directories no solver input lives in
 
 
-def _file_digest(p):
+def _file_digest_uncached(p):
     h = hashlib.blake2b(digest_size=16)
     with open(p, "rb") as f:
         while b := f.read(1 << 24):
             h.update(b)
     return h.hexdigest()
+
+
+def _file_digest_cache_path():
+    base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "tt-fluid"
+    return base / "file_digests.json"
+
+
+_FILE_DIGEST_MEM = {}
+
+
+def _file_digest(p):
+    p = Path(p)
+    try:
+        st = p.stat()
+    except OSError:
+        return _file_digest_uncached(p)
+    # Only cache files >= 1 MB that have not changed in the last 2 seconds (avoids coarse mtime race).
+    if st.st_size < (1 << 20) or (time.time() - st.st_mtime) < 2.0:
+        return _file_digest_uncached(p)
+    key = str(p.resolve())
+    sig = [st.st_size, st.st_mtime_ns, st.st_ino]
+    hit = _FILE_DIGEST_MEM.get(key)
+    if hit is not None and hit[0] == sig:
+        return hit[1]
+    cp = _file_digest_cache_path()
+    disk = {}
+    if cp.exists():
+        try:
+            disk = json.loads(cp.read_text())
+            dhit = disk.get(key)
+            if isinstance(dhit, list) and len(dhit) == 2 and dhit[0] == sig:
+                _FILE_DIGEST_MEM[key] = (sig, dhit[1])
+                return dhit[1]
+        except Exception:
+            disk = {}
+    dig = _file_digest_uncached(p)
+    _FILE_DIGEST_MEM[key] = (sig, dig)
+    try:
+        cp.parent.mkdir(parents=True, exist_ok=True)
+        disk[key] = [sig, dig]
+        if len(disk) > 4096:
+            disk = dict(list(disk.items())[-2048:])
+        tmp = cp.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(disk))
+        os.replace(tmp, cp)
+    except Exception:
+        pass
+    return dig
 
 
 def array_digest(a):

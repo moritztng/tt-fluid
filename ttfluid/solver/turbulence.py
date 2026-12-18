@@ -517,6 +517,10 @@ class WallDistance:
     def _face_dist(self, c, g):
         """_face_nearest_dist(wall face g, cell centre of c) for pair arrays. Blocks of pairs are independent and every
         pair's distance is the same expressions lane by lane, so the blocks run on threads (numpy drops the GIL)."""
+        from .. import _native
+        res = _native.wall_face_dist(self.mesh.points, self.mesh.C, self._woff, self._wpt, self._wn, self._wctr, c, g)
+        if res is not None:
+            return res
         from concurrent.futures import ThreadPoolExecutor
         C = self.mesh.C
         pts = self.mesh.points
@@ -571,6 +575,10 @@ class WallDistance:
         independent, so candidate k of every target is applied in round k. The next changed list is ordered by
         each target's first successful update in the loop, as the scalar code appends it."""
         m = self.mesh
+        from .. import _native
+        res = _native.wall_mesh_wave(m.nCells, m.owner, m.neighbour, m.allCf, m.C, wf, tol)
+        if res is not None:
+            return res
         nC, nF, nI = m.nCells, m.nFaces, m.nInternalFaces
         own = np.asarray(m.owner, np.int64)
         nei = np.asarray(m.neighbour, np.int64)

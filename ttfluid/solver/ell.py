@@ -87,6 +87,36 @@ class Ell:
         # face id >= 0 for internal faces, -1 - k for ghost k
         # index arrays in int32 while every index fits (memory: (nC, S) of them, S the widest row)
         it = np.int32 if 2 * nInt + nC + self.nGhost < 2 ** 31 else np.int64
+        self.mesh, self.nCells = m, nC
+        self._gS, self._gCf = (np.concatenate([getattr(p, k) for p in m.patches]) if self.nGhost else np.zeros((0, 3))
+                               for k in ("Sf", "Cf"))
+        self._weights = cat("weights", m.weights) if cyc else m.weights
+        g_dc_full = np.concatenate([p.deltaCoeffs for p in m.patches]) if self.nGhost else np.zeros(0, np.float64)
+        from .. import _native
+        nat = None
+        if not cyc and it is np.int32 and np.dtype(dtype) in (np.float32, np.float64):
+            nat = _native.ell_build(
+                nC, o, n, bcells, m.Sf[:nInt], self._gS, m.magSf, m.nonOrthDeltaCoeffs,
+                g_dc_full, self._weights, dtype=dtype, dir_order=(order == "dir"),
+            )
+        if nat is not None:
+            (self.S, self.nbr, self.face, self.side, self.mask,
+             Sf, magSf, dc, wown, self.padding) = nat
+            self.boundary = self.mask & (self.face < 0)
+            self.internal = self.mask & (self.face >= 0)
+            self.cyclic = None
+            self.inner = self.internal
+            self.cy = {}
+            self.rot = []
+            self.Sf = Sf
+            self.magSf = magSf
+            self.dc = dc
+            self.wown = wown
+            self.ghost_nf = self._f(np.concatenate([p.nf for p in m.patches]) if self.nGhost else np.zeros((0, 3)))
+            self.V = self._f(m.V)
+            for arr in (self.Sf, self.magSf, self.dc, self.wown, self.mask, self.internal, self.boundary, self.V, self.ghost_nf):
+                arr.flags.writeable = False
+            return
         nTot = 2 * nInt + self.nGhost
         rows = np.empty(nTot, it)
         rows[:nInt] = o
@@ -340,6 +370,11 @@ class Ell:
     @_rows_memo
     def slot_corr(self, r):
         """nonOrthCorrectionVectors, oriented from the row cell."""
+        if self.cyclic is None and self.face.dtype == np.int32 and r.step in (None, 1):
+            from .. import _native
+            out = _native.ell_slot_vec(self, r.start or 0, r.stop or self.nCells, 2)
+            if out is not None:
+                return out
         I = self.inner[r]
         return self._cyc(self._vslots(r, I, self.mesh.nonOrthCorrectionVectors[self.face[r][I]]
                                       * self.side[r][I][:, None]), r, "corrO", "corrN", signed=True)
@@ -347,17 +382,32 @@ class Ell:
     @_rows_memo
     def slot_dself(self, r):
         """linearUpwind displacement from the face centre to the row cell's centre."""
+        if self.cyclic is None and self.face.dtype == np.int32 and r.step in (None, 1):
+            from .. import _native
+            out = _native.ell_slot_vec(self, r.start or 0, r.stop or self.nCells, 0)
+            if out is not None:
+                return out
         I, m = self.inner[r], self.mesh
         return self._cyc(self._vslots(r, I, m.Cf[self.face[r][I]] - m.C[self._rowcells(r, I)]), r, "dO", "dN")
 
     @_rows_memo
     def slot_dother(self, r):
         """... and to the other side's cell centre (across a cyclic pair: in the row cell's frame)."""
+        if self.cyclic is None and self.face.dtype == np.int32 and r.step in (None, 1):
+            from .. import _native
+            out = _native.ell_slot_vec(self, r.start or 0, r.stop or self.nCells, 1)
+            if out is not None:
+                return out
         I, m = self.inner[r], self.mesh
         return self._cyc(self._vslots(r, I, m.Cf[self.face[r][I]] - m.C[self.nbr[r][I]]), r, "dNinO", "dOinN")
 
     def slot_dlim(self, r):
         """cellLimited extrapolation: face centre minus the row cell's centre, boundary faces too."""
+        if self.cyclic is None and self.face.dtype == np.int32 and r.step in (None, 1):
+            from .. import _native
+            out = _native.ell_slot_vec(self, r.start or 0, r.stop or self.nCells, 3)
+            if out is not None:
+                return out
         d = self.slot_dself(r).copy()
         B = self.boundary[r]
         d[B] = self._gCf[-1 - self.face[r][B]] - self.mesh.C[self._rowcells(r, B)]
