@@ -2092,9 +2092,15 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
             out.mkdir(parents=True)
             for d in ("0", "constant", "system"):
                 shutil.copytree(Path(a.case) / d, out / d)
-        s2 = _WRITER.result()   # apply_state replaces all it writes, so every --pack copy shares it
-        apply_state(s2, {kk: np.asarray(v, np.float64) for kk, v in dev_state.items()}, nrow)
-        s2.write(out)
+        fields = {kk: np.asarray(v, np.float64) for kk, v in dev_state.items()}
+
+        def _write(out=out, fields=fields, nrow=nrow):   # one writer thread: apply_state + write of a --pack copy in turn
+            s2 = _WRITER.result()   # apply_state replaces all it writes, so every --pack copy shares it
+            apply_state(s2, fields, nrow)
+            s2.write(out)
+            stamp("fields written")
+        # host only: it finishes after the mesh is closed (see the end), so the chips are free for the next case
+        _WRITES.append(_WRITE_POOL.submit(_write))
         res["written"] = f"{out}/{nrow}"
     print(json.dumps(res), flush=True)
     with open(a.out, "a") as f:
@@ -2110,6 +2116,8 @@ def report(o, walls, ticks, clks, rows_legs, tag, hist=None, home_pages=None, ho
 
 _SAVER = ThreadPoolExecutor(1)
 _SAVES = []
+_WRITE_POOL = ThreadPoolExecutor(1)   # --write's final fields, waited for after the mesh is closed
+_WRITES = []
 
 
 def _save_state(path, state_dict, hist_json):
@@ -2137,11 +2145,15 @@ finally:   # a failed build or run must still release the mesh, or the interpret
     ttnn.close_mesh_device(md)
     if FAB:
         ttnn.set_fabric_config(ttnn.FabricConfig.DISABLED)
+    stamp("mesh closed")
     try:
         while _SAVES:
             _SAVES.pop(0).result()
+        while _WRITES:
+            _WRITES.pop(0).result()
     finally:
         _SAVER.shutdown(wait=True)
+        _WRITE_POOL.shutdown(wait=True)
 if _exit_ok:
     sys.stdout.flush()
     sys.stderr.flush()
