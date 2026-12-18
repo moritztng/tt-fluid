@@ -1640,6 +1640,35 @@ nfaces_eff = _auto_nfaces()
 nrows_eff = _auto_nrows(nfaces_eff)
 
 
+def _used_c_ops(c_arr, paged):
+    """Walk the compute instruction stream to find which opcodes are actually emitted."""
+    c = c_arr.ravel()
+    n, pc, used = len(c), 0, set()
+    PW = ttfluid.resident.encode.PW
+    EXTRA1 = {6, 36, 47, 48, 55, 56, 57, 58}  # C_FILL, C_LDS, C_TBEGM, C_BSUM, C_AFILL, C_ABSUM, C_LD2, C_ALD2
+    while pc < n:
+        op = int(c[pc]) & 0x7f
+        pc += 1
+        used.add(op)
+        if op == 0:  # C_END
+            break
+        elif op == 34:  # C_JMP
+            pc = ((pc + PW - 1) // PW) * PW if paged else pc + 1
+        elif op == 35:  # C_BRT (tile, target)
+            pc += 2
+        elif op in EXTRA1:
+            pc += 1
+    return used
+
+
+_c_ops = _used_c_ops(code["c"], bool(a.page))
+_c_no_defs = [
+    (d, "1") for op, d in (
+        (18, "CFD_NO_SQRT"), (19, "CFD_NO_TANH"), (20, "CFD_NO_LOG"), (21, "CFD_NO_EXP")
+    ) if op not in _c_ops
+]
+
+
 def kd(src, ct, cfg, rt=None, crt=None, rng=None):
     k = ttnn.KernelDescriptor(kernel_source=str(DEV / src), source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
                               core_ranges=ttnn.CoreRangeSet([rng or TILES[0]["grid"]]), compile_time_args=list(ct), config=cfg)
@@ -1648,6 +1677,8 @@ def kd(src, ct, cfg, rt=None, crt=None, rng=None):
     if crt is not None:
         k.common_runtime_args = list(crt)
     k.defines = defs + ([("CFD_ICACHE", "1")] if a.icache and src == "vm_compute.cpp" else []) + \
+        (_c_no_defs if src == "vm_compute.cpp" else []) + \
+        ([("CFD_NO_BGATHER", "1")] if not a.bgather and src == "vm_brisc.cpp" else []) + \
         ([("CFD_PHASE", "1")] if a.phase and src in ("vm_compute.cpp", "vm_brisc.cpp") else []) + \
         ([("CFD_TSORT", "1")] if a.tsort and src == "vm_ncrisc.cpp" else []) + \
         ([("CFD_SPREFETCH", "1")] if a.sprefetch and a.tabstream and src == "vm_ncrisc.cpp" else []) + \

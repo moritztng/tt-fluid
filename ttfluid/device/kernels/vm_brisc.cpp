@@ -343,6 +343,10 @@ static __attribute__((noinline)) void cfd_fab_shut(CfdBCtx& c, WorkerToFabricEdm
 #endif
 
 #if !defined(CFD_MESH) || defined(CFD_BSCAL)
+static inline int32_t forder(uint32_t u) {
+    return (u & 0x80000000u) ? static_cast<int32_t>(~(u & 0x7fffffffu) + 1u) : static_cast<int32_t>(u);
+}
+
 static __attribute__((noinline, optimize("Os"))) bool cfd_bscal(
         const uint32_t* B, uint32_t& pc, volatile tt_l1_ptr uint32_t* A, volatile tt_l1_ptr uint32_t* hdr) {
     const uint32_t end = pc + 1 + B[pc];
@@ -356,23 +360,23 @@ static __attribute__((noinline, optimize("Os"))) bool cfd_bscal(
             case S_FILL: D[a] = fbits(B[pc++]); break;
             case S_ST: A[B[pc++] * 1024] = ubits(D[a]); break;
             case S_ADD: D[a] = D[b] + D[c]; break;
-            case S_SUB: D[a] = D[b] - D[c]; break;
+            case S_SUB: D[a] = D[b] + fbits(ubits(D[c]) ^ 0x80000000u); break;
             case S_MUL: D[a] = D[b] * D[c]; break;
             case S_DIV: D[a] = D[b] / D[c]; break;
-            case S_MAX: D[a] = D[b] > D[c] ? D[b] : D[c]; break;
-            case S_MIN: D[a] = D[b] < D[c] ? D[b] : D[c]; break;
-            case S_WHERE: D[a] = D[b] != 0.f ? D[c] : D[d]; break;
+            case S_MAX: D[a] = forder(ubits(D[b])) > forder(ubits(D[c])) ? D[b] : D[c]; break;
+            case S_MIN: D[a] = forder(ubits(D[b])) < forder(ubits(D[c])) ? D[b] : D[c]; break;
+            case S_WHERE: D[a] = (ubits(D[b]) & 0x7fffffffu) != 0 ? D[c] : D[d]; break;
             case S_CPD: D[b] = D[a]; break;
-            case S_NEG: D[a] = -D[a]; break;
-            case S_ABS: D[a] = D[a] < 0.f ? -D[a] : D[a]; break;
-            case S_GTZ: D[a] = D[a] > 0.f ? 1.f : 0.f; break;
-            case S_GEZ: D[a] = D[a] >= 0.f ? 1.f : 0.f; break;
-            case S_LTZ: D[a] = D[a] < 0.f ? 1.f : 0.f; break;
-            case S_LEZ: D[a] = D[a] <= 0.f ? 1.f : 0.f; break;
-            case S_EQZ: D[a] = D[a] == 0.f ? 1.f : 0.f; break;
-            case S_NEZ: D[a] = D[a] != 0.f ? 1.f : 0.f; break;
+            case S_NEG: D[a] = fbits(ubits(D[a]) ^ 0x80000000u); break;
+            case S_ABS: D[a] = fbits(ubits(D[a]) & 0x7fffffffu); break;
+            case S_GTZ: D[a] = forder(ubits(D[a])) > 0 ? 1.f : 0.f; break;
+            case S_GEZ: D[a] = forder(ubits(D[a])) >= 0 ? 1.f : 0.f; break;
+            case S_LTZ: D[a] = forder(ubits(D[a])) < 0 ? 1.f : 0.f; break;
+            case S_LEZ: D[a] = forder(ubits(D[a])) <= 0 ? 1.f : 0.f; break;
+            case S_EQZ: D[a] = (ubits(D[a]) & 0x7fffffffu) == 0 ? 1.f : 0.f; break;
+            case S_NEZ: D[a] = (ubits(D[a]) & 0x7fffffffu) != 0 ? 1.f : 0.f; break;
             case S_MAD: D[a] = D[d] + D[b] * D[c]; break;
-            case S_MSB: D[a] = D[d] - D[b] * D[c]; break;
+            case S_MSB: D[a] = D[d] + fbits(ubits(D[b] * D[c]) ^ 0x80000000u); break;
             default: hdr[20] = 0xBAD10000u | u; pc = end; return false;
         }
     }
@@ -1357,6 +1361,7 @@ void kernel_main() {
                 }
                 break;
             }
+#ifndef CFD_NO_BGATHER
             case B_GATHER: {
                 // bgather: a gather with no halo entries (local L1 sources), off NCRISC; per part n_loc, n_halo = 0,
                 // (lane << 16 | idx) entries, then the zero lanes (ttres/encode.py table layout)
@@ -1376,6 +1381,7 @@ void kernel_main() {
                 asm volatile("" ::: "memory");   // compute reads the tile after the next signal
                 break;
             }
+#endif
             case B_OUT: {
                 const uint32_t tile = B[pc], idx = B[pc + 1];
                 pc += 2;
