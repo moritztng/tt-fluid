@@ -121,7 +121,7 @@ iterations per outer step at iteration 400); U, k and omega run DILU-PBiCGStab a
 (`bench/nvidia/fvSolution.spuma.mbs.richardson`) cost $0.0924 per case (1.97x on the Galaxy, 1.57x on the QuietBox 2's
 one measured board). These rows are derived from one GPU. Whole 8-GPU servers with packed GPUs were measured too
 (`results/nvidia/h100-server/`, `results/nvidia/rtx-pro-6000-server/`): 24 cases at once took 741.3 s on the 8x H100
-(116.5 cases/h, n=2) and 959.0 s on the 8x RTX PRO 6000 (90.1 cases/h, n=3), all graded PASS. A SPUMA cell
+(116.5 cases/h, n=2) and 959.0 s on the 8x RTX PRO 6000 (90.1 cases/h, n=3), all graded PASS. The tuned dictionary does not help the PRO 6000: three cases per GPU took 915.2 s tuned against 919.3 s shipped (loops tied at 835 s), so its scaled 8-GPU price is $0.0750 per case and the H100 stays the bar (`results/nvidia/rtx-pro-6000-tuned/`). One PRO 6000 alone solves a single case in 364.5 s tuned (436.8 s shipped), still slower than one H100's 276.9 s. A SPUMA cell
 of twelve cases per GPU (73 GiB of the 80) ran 300 iterations only
 and is not priced. Two things the packed number does not show: a packed batch returns its first result later
 (2,122 s for eight cases against 681 s for one case alone on that GPU), and each packed case holds one host core, 64
