@@ -42,6 +42,11 @@ def _rows_memo(fn):
     times, 4.4 s); one entry per vector keeps the row blocks' memory bound on meshes cut into several blocks."""
     @functools.wraps(fn)
     def get(self, r):
+        full = self.__dict__.get("_rows_full", {}).get(fn.__name__)   # every row's, kept beside a cached layout
+        if full is not None:
+            v = full[r]
+            v.flags.writeable = False
+            return v
         memo = self.__dict__.setdefault("_rows_memo", {})
         key = (r.start, r.stop, r.step)
         hit = memo.get(fn.__name__)
