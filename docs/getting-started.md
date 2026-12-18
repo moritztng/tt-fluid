@@ -103,8 +103,8 @@ Other options:
   (the `check:` line). `--no-check` skips that (on large cases even 3 emulated iterations take minutes).
 - With `--no-check`, `ttfluid run` keeps the lowered per-chip images in a disk cache (`~/.cache/tt-fluid`, or
   `--cache DIR` / `$TTFLUID_CACHE`), keyed on the case tree, the lowering flags and the tt-fluid source. A repeat run of
-  the same case skips lowering and launches straight from the images; any change to the mesh, dictionaries, flags or
-  code is a miss. The cache is pruned to 20 GB and is skipped when the disk has less than 20 GB free. `--no-cache`
+  the same case skips lowering and launches straight from the images; a value-only change to `0/` (inlet velocity, patch values on an unchanged mesh) is a warm hit, and any change to the mesh,
+  dictionaries, flags or code is a miss. Install `g++` (C++17 with OpenMP) first so the first lowering uses the fast native path. The cache is pruned to 20 GB and is skipped when the disk has less than 20 GB free. `--no-cache`
   turns it off.
 - Everything after `--` goes to the underlying runner, `python -m ttfluid.device.run_mesh --help`.
 
