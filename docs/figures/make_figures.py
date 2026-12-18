@@ -86,8 +86,11 @@ def svg(rows, cd):
         o.append(f'<path d="{bar_path(x0, y, w, 22)}" fill="var(--{"c1" if s["name"].startswith("Tenstorrent") else "c2"})"/>')
         lab = f'${s["usd_case"]:.3f}' + ("" if i == 0 else f'  ({s["usd_case"] / bars[0][0]["usd_case"]:.2f}x the cost)')
         o.append(f'<text class="v" x="{x0 + w + 8:.1f}" y="{y + 15}">{lab}</text>')
-    o.append(f'<text class="ax" x="24" y="{H - 40}">bench/per_dollar.py on results/: batch wall x $/h / cases per batch.</text>')
-    o.append(f'<text class="ax" x="24" y="{H - 24}">Blue: Tenstorrent, fp32. Orange: NVIDIA GPUs and the EPYC CPU server. GPU walls include the final write.</text>')
+    for k, line in enumerate(("bench/per_dollar.py on results/: batch wall x $/h / cases per batch.",
+                              "Blue: Tenstorrent, fp32. Orange: NVIDIA GPUs and the EPYC CPU server.",
+                              "GPU walls include the final write; the top bar is compute only (write=none).",
+                              "Each ratio is the cost relative to that top bar.")):
+        o.append(f'<text class="ax" x="24" y="{H - 66 + 16 * k}">{line}</text>')
     # right: Cd vs OpenFOAM
     X0, X1, lo, hi = 700, 900, -40, 40
     sx = lambda v: X0 + (X1 - X0) * (v - lo) / (hi - lo)
