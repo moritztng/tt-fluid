@@ -2389,6 +2389,23 @@ class Machine:
                 dict(self.hphys), dict(self.halo_plan), list(self.hoff), self.hwords, self.hwords_plan,
                 self.nhalo, set(self.live_entry), self.halo_peak, self.halo_peak_readers)
 
+    def keep(self):
+        """The whole machine as placed and encoded now, for back(): an --l1 auto search that tries one more slot and
+        drops it puts this back instead of placing and encoding the kept slot count again (a minute on motorbike Small).
+        Containers are copied one level deep because place() and encoding refill some of them in place."""
+        return {k: (v, (v.copy() if isinstance(v, (list, dict, set)) else None)) for k, v in self.__dict__.items()}
+
+    def back(self, kept):
+        self.__dict__.clear()
+        for k, (v, c) in kept.items():
+            if c is not None:
+                if isinstance(v, list):
+                    v[:] = c
+                else:
+                    v.clear()
+                    v.update(c)
+            self.__dict__[k] = v
+
     def _restore(self, snap):
         (mir, phys, self.ntiles, self.nvec, self.nsmall, nsp, ext,
          self._adj_bits, self._reg_id, self._reg_list, vsize0, vslots, hphys, halo_plan, hoff,
