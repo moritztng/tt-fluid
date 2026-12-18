@@ -16,13 +16,13 @@ server").
 | `HPC_motorbike Small`, one case | QuietBox 2 | Blackhole Galaxy with host | 2x EPYC 9654 server |
 |---|---|---|---|
 | hardware used | one p300c board (2 of 4 chips), the whole box charged | 16 cases at once, 2 chips each | 192 MPI ranks, one per core |
-| wall | 372.3 s (351.8, 389.2, 376.0) | 460.5 s for 16 cases (one batch) | 626.3 s (626.0, 626.7, 626.1) |
-| the wall includes | process start, loading the lowered image, 800 iterations, writing the final fields (ASCII) | same | 800 iterations and writing the final fields (binary), first `Time =` line to `End` |
-| once per new case, outside the wall | lowering on the host, 467 s | lowering on the host, 593 s | `decomposePar`, 80 s |
+| wall | {{QB2_WALL_MEAN_S}} s ({{QB2_WALL_REPS}}) | 460.5 s for 16 cases (one batch) | 626.3 s (626.0, 626.7, 626.1) |
+| the wall includes | process start, loading the lowered image, 800 iterations, writing the final fields ({{QB2_WRITE_FMT}}) | process start, loading the lowered image, 800 iterations, writing the final fields (ASCII) | 800 iterations and writing the final fields (binary), first `Time =` line to `End` |
+| once per new case, outside the wall | lowering on the host, {{QB2_PREP_S_INT}} s | lowering on the host, 593 s | `decomposePar`, 80 s |
 | capex | $9,999 (host included) | $185,947 ($160,000 plus a $25,947 host) | $25,800 |
 | wall kW charged | 1.30 (system rating) | 10.00 (rating; supplies read 8.0 kW) | 0.87 (2x 360 W TDP plus 0.15 kW platform; rated, not measured) |
-| $/case | 0.0656 (one board busy); 0.0328 with both boards busy, projected | 0.0722 | 0.2003 |
-| against the CPU server | one board: 1.68x faster, 3.05x lower cost per case; both boards, projected: 3.36x the cases per hour (19.3 against 5.75), 6.11x lower cost per case | 1.36x faster per case with 16 at once (125.1 cases per hour against 5.75), 2.78x lower cost per case | |
+| $/case | {{QB2_1B_USD}} (one board busy); {{QB2_2B_USD}} with both boards busy, projected | 0.0722 | 0.2003 |
+| against the CPU server | one board: {{QB2_1B_SPEED}}x faster, {{QB2_1B_COST}}x lower cost per case; both boards, projected: {{QB2_2B_SPEED}}x the cases per hour ({{QB2_2B_CASES_H}} against 5.75), {{QB2_2B_COST}}x lower cost per case | 1.36x faster per case with 16 at once (125.1 cases per hour against 5.75), 2.78x lower cost per case | |
 
 Notes on this table:
 
@@ -30,28 +30,24 @@ Notes on this table:
   more than its loop. In our setup that start-up costs about the same whatever the mesh: a 1 M-cell cavity takes 88 to
   96 s of process wall for a 0.4 s loop (`cells.out`, `cav1M`). A well-configured cluster would not pay it, so the
   headline leaves it, the mesh read and the solver set-up out. With the process wall instead, the ratios would be
-  1.94x, 3.88x and 7.05x.
-- **Clock and accuracy.** All three QuietBox 2 runs ran at 1350 MHz AICLK and spent 317.8 s on the device; the rest of
-  the wall (34 to 71 s) is host work: loading the image and formatting the ASCII fields, which varied with other load
-  on the host. The device writes `U`, `p`, `k`, `omega` and `nut` in ASCII; the CPU writes those and `phi` in binary.
-  The drag, lift and residuals of the last iteration are bit-identical to the Galaxy's run from the same start (last
-  row of `results/tenstorrent/galaxy-blackhole/k2main_0-1.hist.json`). Mean drag over iterations 201 to 799 is 5.6
-  counts (0.13 %) below OpenFOAM's fp64 mean, inside the 17.8-count band; the device computes in fp32 and the linear
+  {{QB2_PROC_1B_SPEED}}x, {{QB2_PROC_2B_SPEED}}x and {{QB2_PROC_2B_COST}}x.
+- **Clock and accuracy.** All three QuietBox 2 runs ran at 1350 MHz AICLK (min {{QB2_AICLK_MIN}} MHz, zero busy samples below 1300 MHz) and spent {{QB2_DEV_S}} s on the device; the rest of
+  the wall ({{QB2_OVH_RANGE_S}}, mean {{QB2_OVH_MEAN_S}} s) is host work: loading the image and writing the {{QB2_WRITE_FMT}} fields ({{QB2_WRITE_DESC}}).
+  The device writes `U`, `p`, `k`, `omega` and `nut` in {{QB2_WRITE_FMT}}; the CPU writes those and `phi` in binary.
+  All three reps end on the same digest (`{{QB2_DIGEST}}`, commit `{{QB2_SHA}}`, flags `{{QB2_FLAGS}}`). Mean drag over iterations 201 to 799 is {{QB2_CD_COUNTS}}
+  counts ({{QB2_DRAG_PCT_EXACT}}) below OpenFOAM's fp64 mean, inside the 17.8-count band; the device computes in fp32 and the linear
   solvers differ (multigrid on the device, OpenFOAM's GAMG on the CPU)
-  (`results/tenstorrent/quietbox2-p300x4/matched/qb2A_write/cdgrade.txt`).
-- **A new case.** Lowering is the Tenstorrent equivalent of `decomposePar`, and it is slower: 467 s on the QuietBox 2
-  host (Ryzen 7 9700X, 43.8 GB peak, measured while other jobs loaded the host) against 80 s. It is needed again after
-  any change to the mesh, dictionaries or boundary conditions, so every point of a parameter sweep is a new case today;
-  the CPU re-decomposes only for a new mesh. The starting field is also converted to the device's order outside the
-  wall. A first run including lowering takes 839.7 s against 706.3 s: 0.84x the CPU's speed and 1.53x lower cost per
+  (`results/tenstorrent/quietbox2-p300x4/matched/{{QB2_TAG}}/cdgrade.txt`).
+- **A new case.** Lowering is the Tenstorrent equivalent of `decomposePar`, and it takes {{QB2_PREP_S_INT}} s on the QuietBox 2
+  host ({{QB2_PREP_NOTE}}) against 80 s on the CPU. {{QB2_PREP_REUSE_NOTE}} The starting field is also converted to the device's order outside the
+  wall. A first run including lowering takes {{QB2_FIRST_S}} s against 706.3 s: {{QB2_FIRST_SPEED}}x the CPU's speed and {{QB2_FIRST_COST}}x lower cost per
   case (one board; two lowerings at once on the host are not measured). Repeat runs of an unchanged case (restarts,
-  repeated benchmarks, the same case on several boards) get the prepared-case figures. Making preparation faster and
-  reusable is ongoing work.
+  repeated benchmarks, the same case on several boards) get the prepared-case figures.
 - **Both boards (the README's first row).** The QuietBox 2 runs above used one of its two boards and are charged the
   whole box. The second board (chips 2 and 3) was out of service on the day for a clock fault on one chip, so two cases
   at once on the current program were not timed. The both-boards figures assume the second board runs a second case
-  in the same 372.3 s: 2 cases per 372.3 s against 1 per 626.3 s is 3.36x the cases per hour, and $0.0328 against
-  $0.2003 is 6.11x lower cost per case. Evidence: on this same QuietBox 2, both boards ran one case each at once on
+  in the same {{QB2_WALL_MEAN_S}} s: 2 cases per {{QB2_WALL_MEAN_S}} s against 1 per 626.3 s is {{QB2_2B_SPEED}}x the cases per hour, and ${{QB2_2B_USD}} against
+  $0.2003 is {{QB2_2B_COST}}x lower cost per case. Evidence: on this same QuietBox 2, both boards ran one case each at once on
   2026-10-17 with an older program and finished within 0.7 % of each other (1301.3 and 1310.3 s, 1350 MHz,
   `results/tenstorrent/quietbox2-p300x4/vq3.status`); on the Galaxy, 16 two-chip pairs side by side each spend 318.0
   to 321.4 s on the device (48 runs, build `c305a9f`, `k2main_timing_lowering.status`) against 317.8 s for one pair
@@ -146,7 +142,7 @@ it is busy.
 | $/case | 0.0590 | 0.1154 | 0.2686 | 0.3678 |
 | QuietBox 2 advantage per $ (GPU columns: SPUMA, one case per GPU, not the GPU at its best; against the fastest `brae` cell, $0.0691, it is 1.17x) | | 1.96x | 4.55x | 6.24x |
 
-This table predates the matched run in the headline section (372.3 s with the final write, current program).
+This table predates the matched run in the headline section ({{QB2_WALL_MEAN_S}} s with the final write, current program).
 The QuietBox 2 column is one case on board A (chips 0 and 1), run twice (`qb2a_H1_A`, `qb2a_H2_A` in
 `results/tenstorrent/quietbox2-p300x4/`, one record per run in `qb2a_runs.jsonl`) with the earlier `glx7c` program, not the `c305a9f` program of the Galaxy batches below. Process walls 338.4 and 331.4 s, device walls 310.7 s both. AICLK read 1343 to 1350 MHz on
 both chips during the runs (`.clk`, sampled through each run). Other jobs kept the 16-thread host at a load of 11 to 54, which is
@@ -296,7 +292,7 @@ Runs that do converge to a target are graded separately: `pitzDaily` reaches its
 
 The 722.5 s is the process wall of one case strong-scaled over 192 ranks (`mpirun` start to exit, mean of 721.3, 722.3 and 723.8 s). The 800 iterations, including the final write of the fields in binary into `processor0..191/` (`writeInterval 800`, `writeFormat binary`), take 626.3 s (first `Time =` line to `End`); the headline uses this. The other 96 s are MPI start-up, reading the decomposed mesh and fields, and solver set-up. `decomposePar` (192 parts, scotch) ran once beforehand and took 80 s; it is not in the 722.5 s. Packing several smaller cases on the 192 cores was not cheaper on the 1 M-cell cases we measured (`db1m`: 25.1 s per case alone on 192 ranks, mean of 3, 45.2 s per case as eight 24-rank cases at once), so one case on every core is the CPU's best setting here; packing was not measured on `HPC_motorbike Small`. The 32-core 9355P row in the multi-solver tables is a solver-loop time, so the two CPU rows do not share a basis.
 
-The headline CPU row is a two-socket EPYC 9654 server (192 cores, $25,800, charged 0.87 kW: two 360 W TDP ratings plus a 0.15 kW platform allowance; its power was rated, not measured), running OpenFOAM v2412 fp64 on all cores for one case: 626.3 s from its first iteration, `$0.2003` per case, `2.78x` the Galaxy's cost per case with its host and `3.05x` the QuietBox 2's with one board busy (see the headline section). The 32-core 9354P/9355P figures elsewhere in this document are the cheaper one-case-per-32-cores setting used for the 1 M to 8 M cell solver comparisons and the `pitzDaily` tutorial, not the best CPU for one large case. Run log: `results/openfoam/motorbike-small-epyc9654x2/`.
+The headline CPU row is a two-socket EPYC 9654 server (192 cores, $25,800, charged 0.87 kW: two 360 W TDP ratings plus a 0.15 kW platform allowance; its power was rated, not measured), running OpenFOAM v2412 fp64 on all cores for one case: 626.3 s from its first iteration, `$0.2003` per case, `2.78x` the Galaxy's cost per case with its host and `{{QB2_1B_COST}}x` the QuietBox 2's with one board busy (see the headline section). The 32-core 9354P/9355P figures elsewhere in this document are the cheaper one-case-per-32-cores setting used for the 1 M to 8 M cell solver comparisons and the `pitzDaily` tutorial, not the best CPU for one large case. Run log: `results/openfoam/motorbike-small-epyc9654x2/`.
 
 ## A small case: the pitzDaily tutorial
 
@@ -411,7 +407,7 @@ Reproduce scripts, one per system:
 ## What the number is not
 
 - It is not a speed record. One H100 alone finishes a case in 277 s under `brae` (151 s in the solver; about 770 s
-  under SPUMA), a pair of Blackhole chips in about 330 s on the current program, and one p300c board took about 1300 s on the v0.1.0 one. On the like-for-like GPU basis the
+  under SPUMA), a pair of Blackhole chips in {{QB2_WALL_ROUND_S}} s on the current program, and one p300c board took about 1300 s on the v0.1.0 one. On the like-for-like GPU basis the
   Galaxy costs about the same per case as the best 8x H100 setup and has 0.80x to 0.85x of its throughput.
 - It is not a claim against commercial solvers. We make no speed claim against Ansys Fluent or Simcenter STAR-CCM+: they are
   different solvers, and their licences restrict publishing benchmarks.

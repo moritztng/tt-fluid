@@ -190,13 +190,13 @@ EPYC_CAPEX, EPYC_KW = 25_799.99, 0.87      # Dell PowerEdge R7625 2x EPYC 9654; 
 def cpu_headline(r):
     """The README headline: a QuietBox 2 against a 2x EPYC 9654 server running OpenFOAM v2412 fp64 on all 192 cores.
     800 iterations from the same potentialFoam field to the final fields on disk (CPU binary per rank, Tenstorrent
-    ASCII). Tenstorrent: process wall from the lowered image, so loading it counts. CPU: first iteration to `End`, so
+    {{QB2_WRITE_FMT}}). Tenstorrent: process wall from the lowered image, so loading it counts. CPU: first iteration to `End`, so
     its mesh read and set-up are free; our MPI launch costs it about 92 s whatever the mesh (a 1 M-cell cavity takes
     88 to 96 s of process wall for a 0.4 s loop), which a well-configured cluster would not pay.
     QuietBox 2: one case on board A, the whole box charged to it; if both boards ran at once, that row is added.
     Until it is measured, a projected row assumes board B runs a second case in the same wall as board A: on the Galaxy,
     16 such pairs at once each spend 318 to 321 s on the device against 317.8 s for one pair alone on the QuietBox 2
-    (k2main_timing_lowering.status). Host work for two cases at once (image load, ASCII write) is not measured."""
+    (k2main_timing_lowering.status). Host work for two cases at once (image load, {{QB2_WRITE_FMT}} write) is not measured."""
     r = Path(r)
     q = r / "tenstorrent/quietbox2-p300x4/matched"
     cpu_log = (r / "openfoam/motorbike-small-epyc9654x2/cells.out").read_text()
@@ -204,7 +204,7 @@ def cpu_headline(r):
     lower = float(re.search(r"cold_lowering_wall_s=([\d.]+)", (q / "lower_k2.wall").read_text()).group(1))
     out = [dict(name="2x EPYC 9654 server (192 cores), OpenFOAM v2412 fp64", capex=EPYC_CAPEX, kw=EPYC_KW, cases=1,
                 s_batch=c_wall, prep_s=80.0, prep="decomposePar np=192, scotch (epyc_baseline.log)")]
-    for tag, cases in (("qb2A_write", 1), ("qb2AB_write", 2)):
+    for tag, cases in (("{{QB2_TAG}}", 1), ("qb2AB_write", 2)):
         reps = sorted(glob.glob(str(q / tag / "r*/summary.txt")))
         if not reps:
             continue

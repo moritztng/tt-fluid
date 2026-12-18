@@ -28,13 +28,12 @@ TT-Fluid runs your OpenFOAM case on Tenstorrent hardware, with the whole solve o
 
 | OpenFOAM `HPC_motorbike Small` (8.7 M cells), against a $26k 192-core CPU server | Speed | Cost per case |
 |---|---|---|
-| $10k QuietBox 2, case already prepared, both boards busy | about 3x the cases per hour | about 6x lower |
-| $10k QuietBox 2, new case including its one-time preparation | 0.84x | 1.5x lower |
+| $10k QuietBox 2, case already prepared, both boards busy | {{QB2_2B_SPEED_README}} | {{QB2_2B_COST_README}} |
+| $10k QuietBox 2, new case including its one-time preparation | {{QB2_NEW_SPEED_README}} | {{QB2_NEW_COST_README}} |
 | $186k Galaxy, 16 prepared cases at once | 1.4x faster each | 2.8x lower |
 
-Same case and accuracy (drag within 0.13 % of OpenFOAM fp64), timed to the final fields on disk, with the CPU timed
-from its first iteration, in OpenFOAM's default fp64 (TT-Fluid runs fp32). Measured on one QuietBox 2 board, the second assumed equal. Preparation (about 8 minutes,
-repeated after any change to the mesh or dictionaries) is being made faster. Method and all results:
+Same case and accuracy (drag within {{QB2_DRAG_PCT}} of OpenFOAM fp64), timed to the final fields on disk, with the CPU timed
+from its first iteration, in OpenFOAM's default fp64 (TT-Fluid runs fp32). Measured on one QuietBox 2 board, the second assumed equal. {{QB2_PREP_FOOTNOTE}} Method and all results:
 [docs/performance.md](docs/performance.md).
 
 ## Quickstart

@@ -32,9 +32,9 @@ below OpenFOAM's fp64 result, inside the 12.5-count band; nine GPU runs in OpenF
 ([accuracy.md](accuracy.md)). Mixed-precision OpenFOAM (SPDP) on GPUs makes the same trade.
 
 **Is a single H100 faster than a QuietBox 2?**
-Yes, per case. One H100 SXM running `brae` finishes one 8.66 M-cell case in 277 s with the final write (151 s in the
-solver); one p300c board of a QuietBox 2 takes 372 s, also with the final write. A QuietBox 2 costs $9,999 with its
-host, an 8-GPU H100 server $247,500, and per case the two come out about even against the fastest GPU setup we measured ($0.066 against $0.069).
+Yes, slightly per case. One H100 SXM running `brae` finishes one 8.66 M-cell case in 277 s with the final write (151 s in the
+solver); one p300c board of a QuietBox 2 takes {{QB2_WALL_ROUND_S}} s, also with the final write ({{QB2_WRITE_FMT}} on the QuietBox 2, ASCII on `brae`). A QuietBox 2 costs $9,999 with its
+host, an 8-GPU H100 server $247,500, and per case the QuietBox 2 costs ${{QB2_1B_USD_3DP}} on one board (${{QB2_2B_USD_3DP}} projected with both boards busy) against $0.069 on the fastest GPU setup we measured.
 The calculation and its caveats are in [performance.md](performance.md).
 
 **How does it compare with Ansys Fluent or STAR-CCM+?**
