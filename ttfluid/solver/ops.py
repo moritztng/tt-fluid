@@ -329,15 +329,27 @@ class EllOps:
 
     @property
     def _wself(self):
-        return self._const_prop("_wself_arr", lambda: np.where(self._side_pos, self.e.wown, 1.0 - self.e.wown))
+        def _build():
+            from .. import _native
+            r = _native.ops_wself_wnbr(self._side_pos, self.e.wown, self.dtype, mode=0)
+            return r if r is not None else np.where(self._side_pos, self.e.wown, 1.0 - self.e.wown)
+        return self._const_prop("_wself_arr", _build)
 
     @property
     def _wnbr(self):
-        return self._const_prop("_wnbr_arr", lambda: np.where(self._side_pos, 1.0 - self.e.wown, self.e.wown))
+        def _build():
+            from .. import _native
+            r = _native.ops_wself_wnbr(self._side_pos, self.e.wown, self.dtype, mode=1)
+            return r if r is not None else np.where(self._side_pos, 1.0 - self.e.wown, self.e.wown)
+        return self._const_prop("_wnbr_arr", _build)
 
     @property
     def _neg_wself(self):
-        return self._const_prop("_neg_wself_arr", lambda: -self._wself)
+        def _build():
+            from .. import _native
+            r = _native.ops_wself_wnbr(self._side_pos, self.e.wown, self.dtype, mode=2)
+            return r if r is not None else -self._wself
+        return self._const_prop("_neg_wself_arr", _build)
 
     @property
     def _invV(self):
@@ -346,72 +358,126 @@ class EllOps:
     @property
     def _sf_nb(self):
         e = self.e
-        return self._const_prop("_sf_nb_arr", lambda: np.where(
-            e.internal[..., None],
-            np.asarray(e.Sf, dtype=np.float64) * np.where(self._side_pos, 1.0 - np.asarray(e.wown, dtype=np.float64), np.asarray(e.wown, dtype=np.float64))[..., None],
-            np.where(e.boundary[..., None], np.asarray(e.Sf, dtype=np.float64), 0.0),
-        ))
+        def _build():
+            from .. import _native
+            r = _native.ops_sf_nb(e.internal, e.boundary, self._side_pos, e.wown, e.Sf, self.dtype)
+            if r is not None:
+                return r
+            return np.where(
+                e.internal[..., None],
+                np.asarray(e.Sf, dtype=np.float64) * np.where(self._side_pos, 1.0 - np.asarray(e.wown, dtype=np.float64), np.asarray(e.wown, dtype=np.float64))[..., None],
+                np.where(e.boundary[..., None], np.asarray(e.Sf, dtype=np.float64), 0.0),
+            )
+        return self._const_prop("_sf_nb_arr", _build)
+
+    def _ensure_sf_sum(self):
+        v = self.__dict__.get("_sf_sum_arr")
+        if v is None:
+            e = self.e
+            from .. import _native
+            res = _native.ops_sf_sum(e.mask, e.Sf, self.dtype)
+            if res is not None:
+                v, max_abs = res
+            else:
+                s = np.sum(np.where(e.mask[..., None], np.asarray(e.Sf, dtype=np.float64), 0.0), axis=1)
+                max_abs = float(np.max(np.abs(s))) if s.size else 0.0
+                v = s.astype(self.dtype, copy=False)
+            v.flags.writeable = False
+            self.__dict__["_sf_sum_arr"] = v
+            self.__dict__["_sf_sum_max_abs"] = max_abs
+        return v
 
     @property
     def _sf_sum(self):
-        e = self.e
-        return self._const_prop("_sf_sum_arr", lambda: np.sum(np.where(e.mask[..., None], np.asarray(e.Sf, dtype=np.float64), 0.0), axis=1))
+        return self._ensure_sf_sum()
 
     @property
     def _closed(self):
         v = self.__dict__.get("_closed_flag")
         if v is None:
-            e = self.e
-            s = np.sum(np.where(e.mask[..., None], np.asarray(e.Sf, dtype=np.float64), 0.0), axis=1)
-            v = bool(np.max(np.abs(s)) <= 1e-5 * max(float(np.mean(e.magSf)), 1e-30))
+            self._ensure_sf_sum()
+            max_abs = self.__dict__["_sf_sum_max_abs"]
+            v = bool(max_abs <= 1e-5 * max(float(np.mean(self.e.magSf)), 1e-30))
             self.__dict__["_closed_flag"] = v
         return v
 
     @property
     def _dc_magSf_int(self):
         e = self.e
-        return self._const_prop("_dc_magSf_int_arr", lambda: np.where(e.internal, np.asarray(e.dc, dtype=np.float64) * np.asarray(e.magSf, dtype=np.float64), 0.0))
+        def _build():
+            from .. import _native
+            r = _native.ops_mask_scale(e.internal, e.dc, e.magSf, self.dtype)
+            return r if r is not None else np.where(e.internal, np.asarray(e.dc, dtype=np.float64) * np.asarray(e.magSf, dtype=np.float64), 0.0)
+        return self._const_prop("_dc_magSf_int_arr", _build)
 
     @property
     def _magSf_bnd(self):
         e = self.e
-        return self._const_prop("_magSf_bnd_arr", lambda: np.where(e.boundary, np.asarray(e.magSf, dtype=np.float64), 0.0))
+        def _build():
+            from .. import _native
+            r = _native.ops_mask_scale(e.boundary, e.magSf, None, self.dtype)
+            return r if r is not None else np.where(e.boundary, np.asarray(e.magSf, dtype=np.float64), 0.0)
+        return self._const_prop("_magSf_bnd_arr", _build)
 
     @property
     def _corr_self(self):
         e = self.e
-        return self._const_prop("_corr_self_arr", lambda: np.where(
-            e.internal[..., None],
-            np.where(self._side_pos, np.asarray(e.wown, dtype=np.float64), 1.0 - np.asarray(e.wown, dtype=np.float64))[..., None] * np.asarray(e.corr, dtype=np.float64),
-            0.0,
-        ))
+        def _build():
+            from .. import _native
+            r = _native.ops_corr_weighted(e.internal, self._side_pos, e.wown, None, e.corr, self.dtype, use_nb=False, scale_m=False)
+            if r is not None:
+                return r
+            return np.where(
+                e.internal[..., None],
+                np.where(self._side_pos, np.asarray(e.wown, dtype=np.float64), 1.0 - np.asarray(e.wown, dtype=np.float64))[..., None] * np.asarray(e.corr, dtype=np.float64),
+                0.0,
+            )
+        return self._const_prop("_corr_self_arr", _build)
 
     @property
     def _corr_nb(self):
         e = self.e
-        return self._const_prop("_corr_nb_arr", lambda: np.where(
-            e.internal[..., None],
-            np.where(self._side_pos, 1.0 - np.asarray(e.wown, dtype=np.float64), np.asarray(e.wown, dtype=np.float64))[..., None] * np.asarray(e.corr, dtype=np.float64),
-            0.0,
-        ))
+        def _build():
+            from .. import _native
+            r = _native.ops_corr_weighted(e.internal, self._side_pos, e.wown, None, e.corr, self.dtype, use_nb=True, scale_m=False)
+            if r is not None:
+                return r
+            return np.where(
+                e.internal[..., None],
+                np.where(self._side_pos, 1.0 - np.asarray(e.wown, dtype=np.float64), np.asarray(e.wown, dtype=np.float64))[..., None] * np.asarray(e.corr, dtype=np.float64),
+                0.0,
+            )
+        return self._const_prop("_corr_nb_arr", _build)
 
     @property
     def _corr_self_m(self):
         e = self.e
-        return self._const_prop("_corr_self_m_arr", lambda: np.where(
-            e.internal[..., None],
-            (np.asarray(e.magSf, dtype=np.float64) * np.where(self._side_pos, np.asarray(e.wown, dtype=np.float64), 1.0 - np.asarray(e.wown, dtype=np.float64)))[..., None] * np.asarray(e.corr, dtype=np.float64),
-            0.0,
-        ))
+        def _build():
+            from .. import _native
+            r = _native.ops_corr_weighted(e.internal, self._side_pos, e.wown, e.magSf, e.corr, self.dtype, use_nb=False, scale_m=True)
+            if r is not None:
+                return r
+            return np.where(
+                e.internal[..., None],
+                (np.asarray(e.magSf, dtype=np.float64) * np.where(self._side_pos, np.asarray(e.wown, dtype=np.float64), 1.0 - np.asarray(e.wown, dtype=np.float64)))[..., None] * np.asarray(e.corr, dtype=np.float64),
+                0.0,
+            )
+        return self._const_prop("_corr_self_m_arr", _build)
 
     @property
     def _corr_nb_m(self):
         e = self.e
-        return self._const_prop("_corr_nb_m_arr", lambda: np.where(
-            e.internal[..., None],
-            (np.asarray(e.magSf, dtype=np.float64) * np.where(self._side_pos, 1.0 - np.asarray(e.wown, dtype=np.float64), np.asarray(e.wown, dtype=np.float64)))[..., None] * np.asarray(e.corr, dtype=np.float64),
-            0.0,
-        ))
+        def _build():
+            from .. import _native
+            r = _native.ops_corr_weighted(e.internal, self._side_pos, e.wown, e.magSf, e.corr, self.dtype, use_nb=True, scale_m=True)
+            if r is not None:
+                return r
+            return np.where(
+                e.internal[..., None],
+                (np.asarray(e.magSf, dtype=np.float64) * np.where(self._side_pos, 1.0 - np.asarray(e.wown, dtype=np.float64), np.asarray(e.wown, dtype=np.float64)))[..., None] * np.asarray(e.corr, dtype=np.float64),
+                0.0,
+            )
+        return self._const_prop("_corr_nb_m_arr", _build)
 
     @property
     def _orth(self):

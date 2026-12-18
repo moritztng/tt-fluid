@@ -558,7 +558,7 @@ else:
                 print("BROKEN ARM no-ddes: this run is a control and must fail its accuracy gate", flush=True)
             from ttfluid.lower import mesh_cache
             from ttfluid.lower.cache import Cache as _MeshCache
-            meshes = CACHE if CACHE is not None else a.mesh_cache and _MeshCache(a.mesh_cache, a.min_free_gb, keep_gb=a.cache_keep_gb)
+            meshes = CACHE if CACHE is not None else a.mesh_cache and _MeshCache(a.mesh_cache, a.min_free_gb, omit=("hashseed",), keep_gb=a.cache_keep_gb)
             with ST("case"), (mesh_cache.cached(meshes) if meshes else _nullcontext()):
                 s = SimpleFoam(a.case, backend="ell", dtype=np.float32, log=lambda *x: None,
                                ell_order=ELL_ORDER, **H_REF)

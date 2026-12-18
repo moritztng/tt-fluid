@@ -177,6 +177,19 @@ def _configure(lib):
         _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
     ]
     lib.group_fmin_f64.argtypes = [_C_I64, _C_I64, _C_VP, _C_VP, _C_VP]
+    lib.bf16_bits_finite_f32.argtypes = [_C_VP, _C_I64, _C_VP]
+    lib.bf16_bits_finite_f32.restype = _C_INT
+    for fn in (lib.ops_sf_nb_f32, lib.ops_sf_nb_f64):
+        fn.argtypes = [_C_I64, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP]
+    for fn in (lib.ops_sf_sum_f32, lib.ops_sf_sum_f64):
+        fn.argtypes = [_C_I64, _C_I64, _C_VP, _C_VP, _C_VP]
+        fn.restype = _C_F64
+    for fn in (lib.ops_corr_weighted_f32, lib.ops_corr_weighted_f64):
+        fn.argtypes = [_C_I64, _C_INT, _C_INT, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP]
+    for fn in (lib.ops_mask_scale_f32, lib.ops_mask_scale_f64):
+        fn.argtypes = [_C_I64, _C_VP, _C_VP, _C_VP, _C_VP]
+    for fn in (lib.ops_wself_wnbr_f32, lib.ops_wself_wnbr_f64):
+        fn.argtypes = [_C_I64, _C_INT, _C_VP, _C_VP, _C_VP]
     return lib
 
 
@@ -1435,3 +1448,88 @@ def group_fmin(d, grp, ngrp):
     res = np.empty(int(ngrp), np.float64)
     lib.group_fmin_f64(len(da), int(ngrp), _ptr(da), _ptr(ga), _ptr(res))
     return res
+
+
+def bf16_bits_finite(x):
+    """Convert array x to bf16_rne uint16 bits and report whether any entry is non-finite. Returns (u16, nonfinite)."""
+    lib = get_lib()
+    if lib is None:
+        return None
+    xf = np.ascontiguousarray(x, np.float32)
+    out = np.empty(xf.shape, np.uint16)
+    nonfin = int(lib.bf16_bits_finite_f32(_ptr(xf), xf.size, _ptr(out)))
+    return out, bool(nonfin)
+
+
+def ops_sf_nb(internal, boundary, side_pos, wown, Sf, dtype):
+    lib = get_lib()
+    dt = np.dtype(dtype)
+    if lib is None or dt not in (np.float32, np.float64):
+        return None
+    ia = np.ascontiguousarray(internal, np.uint8)
+    ba = np.ascontiguousarray(boundary, np.uint8)
+    sa = np.ascontiguousarray(side_pos, np.uint8)
+    wa = np.ascontiguousarray(wown, dt)
+    sfa = np.ascontiguousarray(Sf, dt)
+    out = np.empty(sfa.shape, dt)
+    fn = lib.ops_sf_nb_f32 if dt == np.float32 else lib.ops_sf_nb_f64
+    fn(ia.size, _ptr(ia), _ptr(ba), _ptr(sa), _ptr(wa), _ptr(sfa), _ptr(out))
+    return out
+
+
+def ops_sf_sum(mask, Sf, dtype):
+    lib = get_lib()
+    dt = np.dtype(dtype)
+    if lib is None or dt not in (np.float32, np.float64):
+        return None
+    ma = np.ascontiguousarray(mask, np.uint8)
+    sfa = np.ascontiguousarray(Sf, dt)
+    nCells, S = ma.shape
+    out = np.empty((nCells, 3), dt)
+    fn = lib.ops_sf_sum_f32 if dt == np.float32 else lib.ops_sf_sum_f64
+    max_abs = float(fn(nCells, S, _ptr(ma), _ptr(sfa), _ptr(out)))
+    return out, max_abs
+
+
+def ops_corr_weighted(internal, side_pos, wown, magSf, corr, dtype, use_nb=False, scale_m=False):
+    lib = get_lib()
+    dt = np.dtype(dtype)
+    if lib is None or dt not in (np.float32, np.float64):
+        return None
+    ia = np.ascontiguousarray(internal, np.uint8)
+    sa = np.ascontiguousarray(side_pos, np.uint8)
+    wa = np.ascontiguousarray(wown, dt)
+    ma = np.ascontiguousarray(magSf, dt) if scale_m else None
+    ca = np.ascontiguousarray(corr, dt)
+    out = np.empty(ca.shape, dt)
+    fn = lib.ops_corr_weighted_f32 if dt == np.float32 else lib.ops_corr_weighted_f64
+    fn(ia.size, int(bool(use_nb)), int(bool(scale_m)), _ptr(ia), _ptr(sa), _ptr(wa),
+       _ptr(ma) if ma is not None else ctypes.c_void_p(0), _ptr(ca), _ptr(out))
+    return out
+
+
+def ops_mask_scale(mask, a, b, dtype):
+    lib = get_lib()
+    dt = np.dtype(dtype)
+    if lib is None or dt not in (np.float32, np.float64):
+        return None
+    ma = np.ascontiguousarray(mask, np.uint8)
+    aa = np.ascontiguousarray(a, dt)
+    ba = np.ascontiguousarray(b, dt) if b is not None else None
+    out = np.empty(aa.shape, dt)
+    fn = lib.ops_mask_scale_f32 if dt == np.float32 else lib.ops_mask_scale_f64
+    fn(ma.size, _ptr(ma), _ptr(aa), _ptr(ba) if ba is not None else ctypes.c_void_p(0), _ptr(out))
+    return out
+
+
+def ops_wself_wnbr(side_pos, wown, dtype, mode=0):
+    lib = get_lib()
+    dt = np.dtype(dtype)
+    if lib is None or dt not in (np.float32, np.float64):
+        return None
+    sa = np.ascontiguousarray(side_pos, np.uint8)
+    wa = np.ascontiguousarray(wown, dt)
+    out = np.empty(wa.shape, dt)
+    fn = lib.ops_wself_wnbr_f32 if dt == np.float32 else lib.ops_wself_wnbr_f64
+    fn(sa.size, int(mode), _ptr(sa), _ptr(wa), _ptr(out))
+    return out

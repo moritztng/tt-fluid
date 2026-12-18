@@ -5632,3 +5632,219 @@ extern "C" void group_fmin_f64(
         if (!std::isnan(v) && v < res[g]) res[g] = v;
     }
 }
+
+extern "C" int bf16_bits_finite_f32(
+    const float* __restrict__ src,
+    int64_t n,
+    uint16_t* __restrict__ dst
+) {
+    int nonfinite = 0;
+    #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (n >= 65536)
+    for (int64_t i = 0; i < n; ++i) {
+        uint32_t u;
+        std::memcpy(&u, &src[i], 4);
+        uint64_t w64 = ((uint64_t)u + 0x7FFFULL + (((uint64_t)u >> 16) & 1ULL)) & 0xFFFF0000ULL;
+        uint32_t w = (uint32_t)w64;
+        if ((w & 0x7FFFFFFFU) < 0x00800000U) {
+            w = 0U;
+        }
+        uint16_t h = (uint16_t)(w >> 16);
+        dst[i] = h;
+        if ((h & 0x7F80U) == 0x7F80U) {
+            nonfinite = 1;
+        }
+    }
+    return nonfinite;
+}
+
+template <typename T>
+static void ops_sf_nb_impl(
+    int64_t n,
+    const uint8_t* __restrict__ internal,
+    const uint8_t* __restrict__ boundary,
+    const uint8_t* __restrict__ side_pos,
+    const T* __restrict__ wown,
+    const T* __restrict__ Sf,
+    T* __restrict__ out
+) {
+    #pragma omp parallel for schedule(static) if (n >= 65536)
+    for (int64_t k = 0; k < n; ++k) {
+        if (internal[k]) {
+            const double w = side_pos[k] ? (1.0 - (double)wown[k]) : (double)wown[k];
+            out[3 * k + 0] = (T)((double)Sf[3 * k + 0] * w);
+            out[3 * k + 1] = (T)((double)Sf[3 * k + 1] * w);
+            out[3 * k + 2] = (T)((double)Sf[3 * k + 2] * w);
+        } else if (boundary[k]) {
+            out[3 * k + 0] = (T)((double)Sf[3 * k + 0]);
+            out[3 * k + 1] = (T)((double)Sf[3 * k + 1]);
+            out[3 * k + 2] = (T)((double)Sf[3 * k + 2]);
+        } else {
+            out[3 * k + 0] = (T)0;
+            out[3 * k + 1] = (T)0;
+            out[3 * k + 2] = (T)0;
+        }
+    }
+}
+
+extern "C" void ops_sf_nb_f32(
+    int64_t n, const uint8_t* internal, const uint8_t* boundary, const uint8_t* side_pos,
+    const float* wown, const float* Sf, float* out
+) {
+    ops_sf_nb_impl<float>(n, internal, boundary, side_pos, wown, Sf, out);
+}
+
+extern "C" void ops_sf_nb_f64(
+    int64_t n, const uint8_t* internal, const uint8_t* boundary, const uint8_t* side_pos,
+    const double* wown, const double* Sf, double* out
+) {
+    ops_sf_nb_impl<double>(n, internal, boundary, side_pos, wown, Sf, out);
+}
+
+template <typename T>
+static double ops_sf_sum_impl(
+    int64_t nCells, int64_t S,
+    const uint8_t* __restrict__ mask,
+    const T* __restrict__ Sf,
+    T* __restrict__ out
+) {
+    double max_abs = 0.0;
+    #pragma omp parallel for schedule(static) reduction(max:max_abs) if (nCells >= 16384)
+    for (int64_t i = 0; i < nCells; ++i) {
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+        const int64_t base = i * S;
+        for (int64_t s = 0; s < S; ++s) {
+            const int64_t k = base + s;
+            if (mask[k]) {
+                s0 += (double)Sf[3 * k + 0];
+                s1 += (double)Sf[3 * k + 1];
+                s2 += (double)Sf[3 * k + 2];
+            }
+        }
+        out[3 * i + 0] = (T)s0;
+        out[3 * i + 1] = (T)s1;
+        out[3 * i + 2] = (T)s2;
+        double a0 = std::fabs(s0), a1 = std::fabs(s1), a2 = std::fabs(s2);
+        if (a0 > max_abs) max_abs = a0;
+        if (a1 > max_abs) max_abs = a1;
+        if (a2 > max_abs) max_abs = a2;
+    }
+    return max_abs;
+}
+
+extern "C" double ops_sf_sum_f32(
+    int64_t nCells, int64_t S, const uint8_t* mask, const float* Sf, float* out
+) {
+    return ops_sf_sum_impl<float>(nCells, S, mask, Sf, out);
+}
+
+extern "C" double ops_sf_sum_f64(
+    int64_t nCells, int64_t S, const uint8_t* mask, const double* Sf, double* out
+) {
+    return ops_sf_sum_impl<double>(nCells, S, mask, Sf, out);
+}
+
+template <typename T>
+static void ops_corr_weighted_impl(
+    int64_t n, int use_nb, int scale_m,
+    const uint8_t* __restrict__ internal,
+    const uint8_t* __restrict__ side_pos,
+    const T* __restrict__ wown,
+    const T* __restrict__ magSf,
+    const T* __restrict__ corr,
+    T* __restrict__ out
+) {
+    #pragma omp parallel for schedule(static) if (n >= 65536)
+    for (int64_t k = 0; k < n; ++k) {
+        if (internal[k]) {
+            const double w = use_nb
+                ? (side_pos[k] ? (1.0 - (double)wown[k]) : (double)wown[k])
+                : (side_pos[k] ? (double)wown[k] : (1.0 - (double)wown[k]));
+            const double s = scale_m ? ((double)magSf[k] * w) : w;
+            out[3 * k + 0] = (T)(s * (double)corr[3 * k + 0]);
+            out[3 * k + 1] = (T)(s * (double)corr[3 * k + 1]);
+            out[3 * k + 2] = (T)(s * (double)corr[3 * k + 2]);
+        } else {
+            out[3 * k + 0] = (T)0;
+            out[3 * k + 1] = (T)0;
+            out[3 * k + 2] = (T)0;
+        }
+    }
+}
+
+extern "C" void ops_corr_weighted_f32(
+    int64_t n, int use_nb, int scale_m,
+    const uint8_t* internal, const uint8_t* side_pos,
+    const float* wown, const float* magSf, const float* corr, float* out
+) {
+    ops_corr_weighted_impl<float>(n, use_nb, scale_m, internal, side_pos, wown, magSf, corr, out);
+}
+
+extern "C" void ops_corr_weighted_f64(
+    int64_t n, int use_nb, int scale_m,
+    const uint8_t* internal, const uint8_t* side_pos,
+    const double* wown, const double* magSf, const double* corr, double* out
+) {
+    ops_corr_weighted_impl<double>(n, use_nb, scale_m, internal, side_pos, wown, magSf, corr, out);
+}
+
+template <typename T>
+static void ops_mask_scale_impl(
+    int64_t n,
+    const uint8_t* __restrict__ mask,
+    const T* __restrict__ a,
+    const T* __restrict__ b,
+    T* __restrict__ out
+) {
+    #pragma omp parallel for schedule(static) if (n >= 65536)
+    for (int64_t k = 0; k < n; ++k) {
+        if (mask[k]) {
+            out[k] = b ? (T)((double)a[k] * (double)b[k]) : (T)((double)a[k]);
+        } else {
+            out[k] = (T)0;
+        }
+    }
+}
+
+extern "C" void ops_mask_scale_f32(
+    int64_t n, const uint8_t* mask, const float* a, const float* b, float* out
+) {
+    ops_mask_scale_impl<float>(n, mask, a, b, out);
+}
+
+extern "C" void ops_mask_scale_f64(
+    int64_t n, const uint8_t* mask, const double* a, const double* b, double* out
+) {
+    ops_mask_scale_impl<double>(n, mask, a, b, out);
+}
+
+template <typename T>
+static void ops_wself_wnbr_impl(
+    int64_t n, int mode,
+    const uint8_t* __restrict__ side_pos,
+    const T* __restrict__ wown,
+    T* __restrict__ out
+) {
+    #pragma omp parallel for schedule(static) if (n >= 65536)
+    for (int64_t k = 0; k < n; ++k) {
+        const T w = wown[k];
+        if (mode == 0) {
+            out[k] = side_pos[k] ? w : ((T)1 - w);
+        } else if (mode == 1) {
+            out[k] = side_pos[k] ? ((T)1 - w) : w;
+        } else {
+            out[k] = -(side_pos[k] ? w : ((T)1 - w));
+        }
+    }
+}
+
+extern "C" void ops_wself_wnbr_f32(
+    int64_t n, int mode, const uint8_t* side_pos, const float* wown, float* out
+) {
+    ops_wself_wnbr_impl<float>(n, mode, side_pos, wown, out);
+}
+
+extern "C" void ops_wself_wnbr_f64(
+    int64_t n, int mode, const uint8_t* side_pos, const double* wown, double* out
+) {
+    ops_wself_wnbr_impl<double>(n, mode, side_pos, wown, out);
+}

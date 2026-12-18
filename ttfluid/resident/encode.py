@@ -1226,7 +1226,7 @@ class Encoded:
             if (probe or defer_stream) and not tab_pin and _ts.RUNSTATS is None:
                 l1_w = self._stream_tables_l1_words(dense=dense_spec)
                 self.tab_stream = {"l1_words": l1_w, "dense": list(dense_spec), "probe": bool(probe), "deferred": bool(defer_stream and not probe)}
-                self.tab = np.empty((0, -(-l1_w // 16) * 16), np.uint32)
+                self.tab = np.empty((0, l1_w), np.uint32)
                 self.tab_blob = None
                 self.tab_halo = None
             else:

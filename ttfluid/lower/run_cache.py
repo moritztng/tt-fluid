@@ -28,7 +28,7 @@ import numpy as np
 FORMAT = 2   # 2: keyed without the start values (lower/start.py)
 # flags of the run, not the lowering (--cases / --legs / --overlap: how many cases or legs one process runs from the images)
 RUN_ONLY = {"--out": 1, "--write": 1, "--case": 1, "--runs": 1, "--noemu": 0, "--emu-rows": 1, "--cases": 1, "--legs": 1,
-            "--overlap": 1, "--mesh-cache": 1, "--cache-keep-gb": 1, "--state-in": 1}   # --state-in: read only by a run from images
+            "--overlap": 1, "--mesh-cache": 1, "--cache-keep-gb": 1, "--state-in": 1, "--stages": 1}   # --state-in: read only by a run from images
 
 
 def lowering_flags(flags):
