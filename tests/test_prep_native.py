@@ -10,7 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 CASE = ROOT / "cases" / "pitzDaily"
 
 
-def _lower_digests(tmp_path, tag, no_native):
+def _lower_digests(tmp_path, tag, no_native, extra_flags=None):
     out = tmp_path / f"img_{tag}"
     env = os.environ.copy()
     env["PYTHONPATH"] = str(ROOT)
@@ -19,14 +19,17 @@ def _lower_digests(tmp_path, tag, no_native):
         env["CFD_NO_NATIVE"] = "1"
     else:
         env.pop("CFD_NO_NATIVE", None)
+    flags = extra_flags if extra_flags is not None else [
+        "--layout", "rcb", "--cores", "4", "--arch", "bh", "--order", "rcm",
+        "--amg", "--amg-kind", "matched", "--l1", "auto", "--wplace", "1",
+        "--kfold", "1", "--deadpass", "1", "--sliced",
+    ]
     subprocess.run(
         [
             sys.executable, "-m", "ttfluid.device.run_mesh",
             "case", "--case", str(CASE),
             "--images", str(out), "--min-free-gb", "0",
-            "--layout", "rcb", "--cores", "4", "--arch", "bh", "--order", "rcm",
-            "--amg", "--amg-kind", "matched", "--l1", "auto", "--wplace", "1",
-            "--kfold", "1", "--deadpass", "1", "--sliced",
+            *flags,
         ],
         env=env,
         check=True,
@@ -36,14 +39,36 @@ def _lower_digests(tmp_path, tag, no_native):
     return out
 
 
+def _assert_same_dir(p_py, p_nat):
+    fa = sorted(str(f.relative_to(p_py)) for f in p_py.rglob("*") if f.is_file())
+    fb = sorted(str(f.relative_to(p_nat)) for f in p_nat.rglob("*") if f.is_file())
+    assert fa == fb
+    for rel in fa:
+        assert (p_py / rel).read_bytes() == (p_nat / rel).read_bytes(), f"byte mismatch in {rel}"
+
+
 def test_native_compiled_and_bit_identical(tmp_path):
     from ttfluid import _native
     if _native.get_lib() is None:
         pytest.skip("g++ not available for native prep accelerator")
     p_py = _lower_digests(tmp_path, "py", no_native=True)
     p_nat = _lower_digests(tmp_path, "nat", no_native=False)
-    fa = sorted(str(f.relative_to(p_py)) for f in p_py.rglob("*") if f.is_file())
-    fb = sorted(str(f.relative_to(p_nat)) for f in p_nat.rglob("*") if f.is_file())
-    assert fa == fb
-    for rel in fa:
-        assert (p_py / rel).read_bytes() == (p_nat / rel).read_bytes(), f"byte mismatch in {rel}"
+    _assert_same_dir(p_py, p_nat)
+
+
+def test_native_dram_amg_tabstream_bit_identical(tmp_path):
+    from ttfluid import _native
+    if _native.get_lib() is None:
+        pytest.skip("g++ not available for native prep accelerator")
+    flags = [
+        "--layout", "rcb", "--mesh", "1,2", "--cores", "4", "--arch", "bh",
+        "--order", "boxu", "--wplace", "3", "--tabstream", "--lsched", "--sliced", "--fuse",
+        "--cse", "4", "--gbatch", "1", "--hlate", "1", "--tsort", "1",
+        "--l1", "40", "--lsplit", "1", "--span", "3", "--span-homes", "1",
+        "--pseg", "4", "--dedup", "2", "--tdefer", "1", "--deadpass", "1", "--kfold", "1",
+        "--gcache", "-1", "--page", "32", "--nwin", "2560", "--tabdense", "200",
+        "--amg", "--amg-kind", "matched", "--amg-stack", "--amg-shape", "auto",
+    ]
+    p_py = _lower_digests(tmp_path, "dram_py", no_native=True, extra_flags=flags)
+    p_nat = _lower_digests(tmp_path, "dram_nat", no_native=False, extra_flags=flags)
+    _assert_same_dir(p_py, p_nat)

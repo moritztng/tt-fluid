@@ -91,6 +91,67 @@ def _configure(lib):
         fn.argtypes = [_C_I64, _C_I64, _C_VP, _C_VP, _C_VP, _C_VP]
     lib.bytes_equal.argtypes = [_C_VP, _C_VP, _C_I64]
     lib.bytes_equal.restype = _C_INT
+    _PV = ctypes.POINTER(_C_VP)
+    for fn in (lib.amg_level_build_i32, lib.amg_level_build_i64):
+        fn.argtypes = [
+            _C_I64, _C_I64, _C_I64,
+            _C_VP, _C_VP, _C_VP, _C_VP,
+            _C_I64, _C_VP, _C_I64, _C_VP, _C_INT,
+            _C_VP, _C_VP, _C_VP, _C_VP,
+            _PV, _PV, _PV, _PV, _PV,
+            _PV, _PV, _PV,
+            _PV, _PV, _PV,
+            _PV, _PV,
+            _PV, _PV, _PV,
+        ]
+    lib.rcm_group_edges.argtypes = [
+        _C_I64, _C_I64, _C_I64,
+        _C_VP, _C_VP, _C_VP,
+        _C_VP, _C_VP, _C_VP,
+        _PV, _PV,
+    ]
+    lib.maps_prep_one.argtypes = [
+        _C_I64, _C_I64,
+        _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
+        _C_VP, _C_VP,
+        _PV, _PV, _PV, _PV,
+    ]
+    lib.maps_build_tab_one.argtypes = [
+        _C_I64, _C_I64,
+        _C_VP, _C_VP,
+        _C_INT, _C_I64, _C_I64, _C_I64,
+        _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
+        _C_VP,
+        _PV, _PV, _PV, _PV, _PV, _PV, _PV,
+    ]
+    for fn in (lib.encode_tables_map_u32, lib.encode_tables_map_i64):
+        fn.argtypes = [
+            _C_I64, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
+            _C_I64, _C_VP, _C_VP, _C_INT,
+            _C_I64, _C_I64, _C_VP, _C_INT, _C_VP, _PV,
+        ]
+    for fn in (lib.encode_tables_assemble_u32, lib.encode_tables_assemble_i64):
+        fn.argtypes = [_C_I64, _C_I64, _C_I64, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP]
+    for fn in (lib.encode_stream_tables_u32, lib.encode_stream_tables_i64):
+        fn.argtypes = [
+            _C_I64, _C_I64, _C_I64, _C_I64,
+            _C_I64, _C_I64, _C_I64, _C_I64, _C_INT, _C_INT,
+            _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
+            _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
+            _C_VP, _C_VP, _C_VP, _C_VP, _PV, _PV,
+        ]
+        fn.restype = _C_INT
+    lib.chip_arena_scatter_f32.argtypes = [_C_I64, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_I64, _C_I64]
+    lib.chip_arena_scatter_bf16.argtypes = [_C_I64, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_I64, _C_I64]
+    lib.kfold_batch_u32.argtypes = [_C_I64, _C_I64, _C_I64, _C_I64, _C_VP, _C_VP, _C_I64]
+    lib.uniform_pages_u32.argtypes = [_C_I64, _C_I64, _C_I64, _C_VP, _C_VP, _C_VP]
+    lib.map_tile_counts.argtypes = [
+        _C_I64, _C_I64, _C_I64, _C_INT, _C_VP,
+        _C_I64, _C_VP, _C_VP, _C_VP,
+        _C_I64, _C_VP, _C_VP, _C_INT,
+        _C_VP, _C_VP, _C_VP,
+    ]
+    lib.used_pages_4k.argtypes = [_C_VP, _C_I64, _C_VP]
     return lib
 
 
@@ -483,3 +544,424 @@ def trace_extract_cols(x2):
     fn(N, K, _ptr(x2), _ptr(dst), _ptr(is_uni), _ptr(hashes))
     uni_val = dst[:, 0].copy() if N > 0 else np.zeros(K, np.float32)
     return dst, is_uni, uni_val, hashes
+
+
+def amg_level_build(nbr, mask, agg, w=None, cap=None, owner=None, fmax=None, chip=None, sort_deg=False):
+    lib = get_lib()
+    if lib is None:
+        return None
+    n, S = nbr.shape
+    if nbr.dtype == np.int32:
+        nb = np.ascontiguousarray(nbr, np.int32)
+        fn = lib.amg_level_build_i32
+    else:
+        nb = np.ascontiguousarray(nbr, np.int64)
+        fn = lib.amg_level_build_i64
+    mk = np.ascontiguousarray(mask, np.uint8)
+    ag = np.ascontiguousarray(agg, np.int64)
+    nc = int(ag.max()) + 1 if n > 0 else 0
+    ww = np.ascontiguousarray(w, np.float64) if w is not None else None
+    ow = np.ascontiguousarray(owner, np.int64) if owner is not None else None
+    ch = np.ascontiguousarray(chip, np.int64) if chip is not None else None
+    agg_out = np.empty(n, np.int64)
+    ccnt_out = np.empty(nc, np.int64)
+    perm_out = np.empty(nc, np.int64)
+    stats = np.empty(9, np.int64)
+    ptrs = [ctypes.c_void_p() for _ in range(16)]
+    fn(
+        n, S, nc,
+        _ptr(nb), _ptr(mk), _ptr(ag), _ptr(ww) if ww is not None else ctypes.c_void_p(0),
+        -1 if cap is None else int(cap),
+        _ptr(ow) if ow is not None else ctypes.c_void_p(0),
+        -1 if fmax is None else int(fmax),
+        _ptr(ch) if ch is not None else ctypes.c_void_p(0),
+        1 if sort_deg else 0,
+        _ptr(agg_out), _ptr(ccnt_out), _ptr(perm_out), _ptr(stats),
+        *(ctypes.byref(p) for p in ptrs),
+    )
+    cut, dropped, m_max, Sc, nch, rmax1, n_pairs, total_inner, total_live = (int(x) for x in stats)
+    M = _copy_and_free(ptrs[0].value, nc * m_max, np.int64).reshape(nc, m_max)
+    Mw = _copy_and_free(ptrs[1].value, nc * m_max, np.float64).reshape(nc, m_max)
+    nbr_o = _copy_and_free(ptrs[2].value, nc * Sc, np.int64).reshape(nc, Sc)
+    mask_o = _copy_and_free(ptrs[3].value, nc * Sc, np.uint8).view(bool).reshape(nc, Sc)
+    cw_o = _copy_and_free(ptrs[4].value, nc * Sc, np.float64).reshape(nc, Sc)
+    fb = _copy_and_free(ptrs[5].value, nch + 1, np.int64)
+    fcells_off = _copy_and_free(ptrs[6].value, nch + 1, np.int64)
+    fcells_flat = _copy_and_free(ptrs[7].value, n_pairs, np.int64)
+    flat_off = _copy_and_free(ptrs[8].value, Sc + 1, np.int64)
+    flat_rows = _copy_and_free(ptrs[9].value, n_pairs, np.int64)
+    flat_lanes = _copy_and_free(ptrs[10].value, n_pairs, np.int64)
+    inner_off = _copy_and_free(ptrs[11].value, S + 1, np.int64)
+    inner_rows = _copy_and_free(ptrs[12].value, total_inner, np.int64)
+    nbuck = nch * rmax1 * S if n_pairs > 0 else 0
+    lay_off = _copy_and_free(ptrs[13].value, nbuck + 1, np.int64)
+    lay_fl = _copy_and_free(ptrs[14].value, total_live, np.int64)
+    lay_rw = _copy_and_free(ptrs[15].value, total_live, np.int64)
+
+    fcells = [fcells_flat[int(fcells_off[c]):int(fcells_off[c + 1])].copy() for c in range(nch)]
+    nF = [int(fcells_off[c + 1] - fcells_off[c]) for c in range(nch)]
+    flat = [
+        (flat_rows[int(flat_off[k]):int(flat_off[k + 1])].copy(),
+         flat_lanes[int(flat_off[k]):int(flat_off[k + 1])].copy())
+        for k in range(Sc)
+    ]
+    inner = [
+        (s_i, inner_rows[int(inner_off[s_i]):int(inner_off[s_i + 1])].copy())
+        for s_i in range(S) if inner_off[s_i + 1] > inner_off[s_i]
+    ]
+    layers = [[] for _ in range(nch)]
+    if n_pairs > 0 and rmax1 > 0:
+        lo_list = lay_off.tolist()
+        for c_c in range(nch):
+            lay = layers[c_c]
+            for t_c in range(rmax1):
+                g = []
+                base_b = (c_c * rmax1 + t_c) * S
+                for q_c in range(S):
+                    a_c, b_c = lo_list[base_b + q_c], lo_list[base_b + q_c + 1]
+                    if b_c > a_c:
+                        g.append((q_c, lay_fl[a_c:b_c], lay_rw[a_c:b_c]))
+                if g:
+                    lay.append(g)
+    perm = perm_out if (sort_deg and nc > 1) else None
+    return dict(
+        nc=nc, cut=cut, dropped=dropped, perm=perm, ccnt=ccnt_out, agg=agg_out,
+        M=M, Mw=Mw, S=Sc, nbr=nbr_o, mask=mask_o, cw=cw_o,
+        fb=fb, nF=nF, fcells=fcells, flat=flat, inner=inner, layers=layers,
+    )
+
+
+def rcm_group_edges(owner, fo, fn, P):
+    lib = get_lib()
+    if lib is None:
+        return None
+    ow = np.ascontiguousarray(owner, np.int64)
+    a = np.ascontiguousarray(fo, np.int64)
+    b = np.ascontiguousarray(fn, np.int64)
+    nC = len(ow)
+    nF = len(a)
+    cell_start = np.empty(P + 1, np.int64)
+    cells_out = np.empty(nC, np.int64)
+    edge_start = np.empty(P + 1, np.int64)
+    p_ea = ctypes.c_void_p()
+    p_eb = ctypes.c_void_p()
+    lib.rcm_group_edges(
+        nC, nF, P, _ptr(ow), _ptr(a), _ptr(b),
+        _ptr(cell_start), _ptr(cells_out), _ptr(edge_start),
+        ctypes.byref(p_ea), ctypes.byref(p_eb),
+    )
+    nE = int(edge_start[P])
+    ea = _copy_and_free(p_ea.value, nE, np.int32)
+    eb = _copy_and_free(p_eb.value, nE, np.int32)
+    return cell_start, cells_out, edge_start, ea, eb
+
+
+def maps_prep_one(n, parts, own_d, ssp_owns):
+    lib = get_lib()
+    if lib is None:
+        return None
+    nparts = len(parts)
+    if nparts == 0:
+        return [], []
+    d_arrs, p_arrs, s_arrs = [], [], []
+    d_ptrs = np.empty(nparts, np.uint64)
+    p_ptrs = np.empty(nparts, np.uint64)
+    s_ptrs = np.empty(nparts, np.uint64)
+    d_is64 = np.empty(nparts, np.int32)
+    p_is64 = np.empty(nparts, np.int32)
+    lens = np.empty(nparts, np.int64)
+    for k, (d, p) in enumerate(parts):
+        da = np.ascontiguousarray(d, np.int32 if getattr(d, "dtype", None) == np.int32 else np.int64)
+        pa = np.ascontiguousarray(p, np.int32 if getattr(p, "dtype", None) == np.int32 else np.int64)
+        sa = np.ascontiguousarray(ssp_owns[k], np.int64)
+        d_arrs.append(da); p_arrs.append(pa); s_arrs.append(sa)
+        d_ptrs[k] = da.ctypes.data
+        p_ptrs[k] = pa.ctypes.data
+        s_ptrs[k] = sa.ctypes.data
+        d_is64[k] = 1 if da.dtype == np.int64 else 0
+        p_is64[k] = 1 if pa.dtype == np.int64 else 0
+        lens[k] = len(da)
+    od = np.ascontiguousarray(own_d, np.int64)
+    row_off = np.empty(nparts + 1, np.int64)
+    rem_off = np.empty(nparts + 1, np.int64)
+    p_e, p_loc, p_se, p_rem = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    lib.maps_prep_one(
+        n, nparts, _ptr(d_ptrs), _ptr(d_is64), _ptr(p_ptrs), _ptr(p_is64), _ptr(lens),
+        _ptr(od), _ptr(s_ptrs), _ptr(row_off), _ptr(rem_off),
+        ctypes.byref(p_e), ctypes.byref(p_loc), ctypes.byref(p_se), ctypes.byref(p_rem),
+    )
+    tot_r = int(row_off[nparts])
+    tot_m = int(rem_off[nparts])
+    e_all = _copy_and_free(p_e.value, tot_r, np.int32)
+    loc_all = _copy_and_free(p_loc.value, tot_r, np.uint8).view(bool)
+    se_all = _copy_and_free(p_se.value, tot_r, np.int32)
+    rem_all = _copy_and_free(p_rem.value, tot_m, np.int64)
+    rows = []
+    rems = []
+    for k in range(nparts):
+        a, b = int(row_off[k]), int(row_off[k + 1])
+        rows.append((k, e_all[a:b], loc_all[a:b], se_all[a:b]))
+        ma, mb = int(rem_off[k]), int(rem_off[k + 1])
+        rems.append(rem_all[ma:mb] if mb > ma else None)
+    return rows, rems
+
+
+def maps_build_tab_one(n, own_d, lane_d, cores, lanes_cap, rows, ssp_lanes, lookup_ks, lookup_vs):
+    lib = get_lib()
+    if lib is None:
+        return None
+    nparts = len(rows)
+    od = np.ascontiguousarray(own_d, np.int64)
+    ld = np.ascontiguousarray(lane_d, np.int64)
+    keep_refs = [od, ld]
+    e_ptrs = np.empty(nparts, np.uint64)
+    loc_ptrs = np.empty(nparts, np.uint64)
+    se_ptrs = np.empty(nparts, np.uint64)
+    row_lens = np.empty(nparts, np.int64)
+    sl_ptrs = np.empty(nparts, np.uint64)
+    lk_ptrs = np.empty(nparts, np.uint64)
+    lv_ptrs = np.empty(nparts, np.uint64)
+    lk_lens = np.empty(nparts, np.int64)
+    for k in range(nparts):
+        _, e, loc, se = rows[k]
+        ea = np.ascontiguousarray(e, np.int32)
+        la = np.ascontiguousarray(loc, np.uint8)
+        sa = np.ascontiguousarray(se, np.int32)
+        sl = np.ascontiguousarray(ssp_lanes[k], np.int64)
+        lk = np.ascontiguousarray(lookup_ks[k], np.int64)
+        lv = np.ascontiguousarray(lookup_vs[k], np.int32)
+        keep_refs.extend((ea, la, sa, sl, lk, lv))
+        e_ptrs[k] = ea.ctypes.data
+        loc_ptrs[k] = la.ctypes.data
+        se_ptrs[k] = sa.ctypes.data
+        row_lens[k] = len(ea)
+        sl_ptrs[k] = sl.ctypes.data
+        lk_ptrs[k] = lk.ctypes.data
+        lv_ptrs[k] = lv.ctypes.data
+        lk_lens[k] = len(lk)
+    has_cores = 1 if cores is not None else 0
+    core_lo, core_hi = (int(cores[0]), int(cores[1])) if cores is not None else (0, 0)
+    lcap = -1 if lanes_cap is None else int(lanes_cap)
+    counts = np.empty(3, np.int64)
+    ptrs = [ctypes.c_void_p() for _ in range(7)]
+    lib.maps_build_tab_one(
+        n, nparts, _ptr(od), _ptr(ld), has_cores, core_lo, core_hi, lcap,
+        _ptr(e_ptrs), _ptr(loc_ptrs), _ptr(se_ptrs), _ptr(row_lens),
+        _ptr(sl_ptrs), _ptr(lk_ptrs), _ptr(lv_ptrs), _ptr(lk_lens),
+        _ptr(counts), *(ctypes.byref(p) for p in ptrs),
+    )
+    n_wr, n_z, max_zl = int(counts[0]), int(counts[1]), int(counts[2])
+    core_o = _copy_and_free(ptrs[0].value, n_wr, np.int32)
+    lane_o = _copy_and_free(ptrs[1].value, n_wr, np.int32)
+    kind_o = _copy_and_free(ptrs[2].value, n_wr, np.int8)
+    part_o = _copy_and_free(ptrs[3].value, n_wr, np.int16)
+    idx_o = _copy_and_free(ptrs[4].value, n_wr, np.int32)
+    zc_o = _copy_and_free(ptrs[5].value, n_z, np.int16)
+    zl_u32 = _copy_and_free(ptrs[6].value, n_z, np.uint32)
+    zl_o = zl_u32.astype(np.uint16) if (n_z == 0 or max_zl < (1 << 16)) else zl_u32
+    return dict(core=core_o, lane=lane_o, kind=kind_o, part=part_o, idx=idx_o, zc=zc_o, zl=zl_o, nparts=nparts)
+
+
+def encode_tables_map(t, cores, XS, wide):
+    lib = get_lib()
+    if lib is None:
+        return None
+    P = len(cores)
+    co = np.ascontiguousarray(cores, np.int64)
+    tc = np.ascontiguousarray(t["core"], np.int32)
+    tl = np.ascontiguousarray(t["lane"], np.int32)
+    tk = np.ascontiguousarray(t["kind"], np.int8)
+    tp = np.ascontiguousarray(t["part"], np.int16)
+    ti = np.ascontiguousarray(t["idx"], np.int32)
+    tzc = np.ascontiguousarray(t["zc"], np.int16)
+    tzl_raw = t["zl"]
+    zl_is_u32 = 1 if tzl_raw.dtype == np.uint32 else 0
+    tzl = np.ascontiguousarray(tzl_raw, np.uint32 if zl_is_u32 else np.uint16)
+    out_off = np.empty(P + 1, np.int64)
+    p_buf = ctypes.c_void_p()
+    fn = lib.encode_tables_map_i64 if wide else lib.encode_tables_map_u32
+    fn(
+        len(tc), _ptr(tc), _ptr(tl), _ptr(tk), _ptr(tp), _ptr(ti),
+        len(tzc), _ptr(tzc), _ptr(tzl), zl_is_u32,
+        int(t["nparts"]), P, _ptr(co), int(XS), _ptr(out_off), ctypes.byref(p_buf),
+    )
+    dt = np.int64 if wide else np.uint32
+    buf = _copy_and_free(p_buf.value, int(out_off[P]), dt)
+    return buf, out_off
+
+
+def encode_tables_assemble(P, nm, L, map_bufs, map_offs, hw_arrs, wide):
+    lib = get_lib()
+    if lib is None:
+        return None
+    dt = np.int64 if wide else np.uint32
+    tab = np.zeros((P, L), dt)
+    mb_p = np.array([b.ctypes.data for b in map_bufs], np.uint64)
+    mo_p = np.array([o.ctypes.data for o in map_offs], np.uint64)
+    hw_c = [np.ascontiguousarray(h, dt) for h in hw_arrs]
+    hw_p = np.array([h.ctypes.data for h in hw_c], np.uint64)
+    hw_l = np.array([len(h) for h in hw_c], np.int64)
+    fn = lib.encode_tables_assemble_i64 if wide else lib.encode_tables_assemble_u32
+    fn(P, nm, L, _ptr(mb_p), _ptr(mo_p), _ptr(hw_p), _ptr(hw_l), _ptr(tab))
+    return tab
+
+
+def encode_stream_tables(
+    tab_all, tab_halo_all, halo_dir_all, tab_len_all, nparts, nm, dense_meta,
+    d_dsp_cnt, d_ssp_cnt, T, nplans, NH, TSB_BYTES, sort, wide,
+):
+    lib = get_lib()
+    if lib is None:
+        return None
+    P, L_tab = tab_all.shape
+    n_dense = len(dense_meta)
+    dt = np.int64 if wide else np.uint32
+    ta = np.ascontiguousarray(tab_all, dt)
+    th = np.ascontiguousarray(tab_halo_all, np.uint32)
+    hd = np.ascontiguousarray(halo_dir_all, np.int32)
+    tl = np.ascontiguousarray(tab_len_all, np.int32)
+    np_a = np.ascontiguousarray(nparts, np.int32)
+    d_orig = np.zeros(max(n_dense, 1), np.int32)
+    d_dsh_kind = np.zeros(max(n_dense, 1), np.int32)
+    d_dsh_val = np.zeros(max(n_dense, 1), np.int64)
+    d_dmin = np.zeros(max(n_dense, 1), np.int64)
+    d_ftm = np.zeros(max(n_dense, 1), np.int64)
+    d_zw = np.zeros(max(n_dense, 1), np.int64)
+    for j, (orig, dsh, dmin, ftm, zw) in enumerate(dense_meta):
+        d_orig[j] = int(orig)
+        if dsh is None:
+            d_dsh_kind[j] = 0
+        elif dsh == "zero":
+            d_dsh_kind[j] = 1
+        else:
+            d_dsh_kind[j] = 2
+            d_dsh_val[j] = int(dsh)
+        d_dmin[j] = int(dmin)
+        d_ftm[j] = int(ftm)
+        d_zw[j] = int(zw)
+    dsp_c = np.ascontiguousarray(d_dsp_cnt, np.int64) if n_dense else np.zeros((1, max(P, 1)), np.int64)
+    ssp_c = np.ascontiguousarray(d_ssp_cnt, np.int64) if n_dense else np.zeros((1, max(P, 1)), np.int64)
+    L_off = np.empty(P + 1, np.int64)
+    B_off = np.empty(P + 1, np.int64)
+    halo_off = np.empty(P, np.int64)
+    stats = np.empty(5, np.int64)
+    p_L = ctypes.c_void_p()
+    p_B = ctypes.c_void_p()
+    fn = lib.encode_stream_tables_i64 if wide else lib.encode_stream_tables_u32
+    rc = fn(
+        P, L_tab, nm, n_dense, int(T), int(nplans), int(NH), int(TSB_BYTES),
+        1 if sort else 0, 1 if wide else 0,
+        _ptr(ta), _ptr(th), _ptr(hd), _ptr(tl), _ptr(np_a),
+        _ptr(d_orig), _ptr(d_dsh_kind), _ptr(d_dsh_val), _ptr(d_dmin), _ptr(d_ftm), _ptr(d_zw),
+        _ptr(dsp_c), _ptr(ssp_c),
+        _ptr(L_off), _ptr(B_off), _ptr(halo_off), _ptr(stats),
+        ctypes.byref(p_L), ctypes.byref(p_B),
+    )
+    if rc != 0:
+        return None
+    L_flat = _copy_and_free(p_L.value, int(L_off[P]), np.uint32)
+    B_flat = _copy_and_free(p_B.value, int(B_off[P]), np.uint32)
+    lo = L_off.tolist()
+    bo = B_off.tolist()
+    l1 = [L_flat[lo[i]:lo[i + 1]] for i in range(P)]
+    blob = [B_flat[bo[i]:bo[i + 1]] for i in range(P)]
+    return l1, blob, halo_off.tolist(), tuple(int(x) for x in stats)
+
+
+def chip_arena_scatter_f32(dst, idx, oc, ln, vals, n_tiles):
+    lib = get_lib()
+    if lib is None or dst.dtype != np.float32 or dst.ndim != 3:
+        return False
+    if dst.strides[2] != 4 or dst.strides[1] != 1024 * 4 or dst.strides[0] % 4 != 0:
+        return False
+    va = np.ascontiguousarray(vals, np.float32)
+    oca = np.ascontiguousarray(oc, np.int64)
+    lna = np.ascontiguousarray(ln, np.int64)
+    idxa = np.ascontiguousarray(idx, np.int64) if idx is not None else None
+    lib.chip_arena_scatter_f32(
+        len(oca), _ptr(idxa) if idxa is not None else ctypes.c_void_p(0),
+        _ptr(oca), _ptr(lna), _ptr(va), _ptr(dst), int(n_tiles) * 1024, dst.strides[0] // 4,
+    )
+    return True
+
+
+def chip_arena_scatter_bf16(dst, idx, oc, ln, vals_u16, n_tiles):
+    lib = get_lib()
+    if lib is None or dst.dtype != np.float32 or dst.ndim != 3:
+        return False
+    if dst.strides[2] != 4 or dst.strides[1] != 1024 * 4 or dst.strides[0] % 2 != 0:
+        return False
+    va = np.ascontiguousarray(vals_u16, np.uint16)
+    oca = np.ascontiguousarray(oc, np.int64)
+    lna = np.ascontiguousarray(ln, np.int64)
+    idxa = np.ascontiguousarray(idx, np.int64) if idx is not None else None
+    lib.chip_arena_scatter_bf16(
+        len(oca), _ptr(idxa) if idxa is not None else ctypes.c_void_p(0),
+        _ptr(oca), _ptr(lna), _ptr(va), _ptr(dst), int(n_tiles), dst.strides[0] // 2,
+    )
+    return True
+
+
+def kfold_batch(C_k, cpages, entries, out_buf):
+    lib = get_lib()
+    if lib is None or C_k.ndim != 3 or not C_k.flags.c_contiguous or not out_buf.flags.c_contiguous:
+        return False
+    nP, row_pages, lanes = C_k.shape
+    if lanes != 1024:
+        return False
+    lib.kfold_batch_u32(nP, int(cpages), int(entries), row_pages, _ptr(C_k), _ptr(out_buf), out_buf.shape[1])
+    return True
+
+
+def uniform_pages(arr_f32, cols=None):
+    lib = get_lib()
+    if lib is None or arr_f32.ndim != 3 or arr_f32.shape[2] != 1024 or not arr_f32.flags.c_contiguous:
+        return None
+    nP, N_total, _ = arr_f32.shape
+    if cols is None:
+        n_cols = N_total
+        ca = None
+    else:
+        ca = np.ascontiguousarray(cols, np.int64)
+        n_cols = len(ca)
+    out = np.empty((nP, n_cols), np.int64)
+    if nP == 0 or n_cols == 0:
+        return out
+    lib.uniform_pages_u32(nP, N_total, n_cols, _ptr(ca) if ca is not None else ctypes.c_void_p(0), _ptr(arr_f32), _ptr(out))
+    return out
+
+
+def map_tile_counts(P, T, c0, contiguous, cores, tab):
+    lib = get_lib()
+    if lib is None:
+        return None
+    co = np.ascontiguousarray(cores, np.int64)
+    tc = np.ascontiguousarray(tab["core"], np.int32)
+    tl = np.ascontiguousarray(tab["lane"], np.int32)
+    tk = np.ascontiguousarray(tab["kind"], np.int8)
+    tzc = np.ascontiguousarray(tab["zc"], np.int16)
+    tzl_raw = tab["zl"]
+    zl_is_u32 = 1 if tzl_raw.dtype == np.uint32 else 0
+    tzl = np.ascontiguousarray(tzl_raw, np.uint32 if zl_is_u32 else np.uint16)
+    lc = np.empty((P, T), np.int32)
+    hc = np.empty((P, T), np.int32)
+    zc = np.empty((P, T), np.int32)
+    lib.map_tile_counts(
+        P, T, int(c0), 1 if contiguous else 0, _ptr(co),
+        len(tc), _ptr(tc), _ptr(tl), _ptr(tk),
+        len(tzc), _ptr(tzc), _ptr(tzl), zl_is_u32,
+        _ptr(lc), _ptr(hc), _ptr(zc),
+    )
+    return lc, hc, zc
+
+
+def used_pages_4k(b_u8):
+    lib = get_lib()
+    if lib is None or not b_u8.flags.c_contiguous:
+        return None
+    nbytes = b_u8.nbytes
+    n_pages = (nbytes + 4095) // 4096
+    out = np.empty(n_pages, np.uint8)
+    if n_pages:
+        lib.used_pages_4k(_ptr(b_u8), nbytes, _ptr(out))
+    return out.view(bool)

@@ -41,6 +41,36 @@ class Level:
             w = mask.astype(np.float64)
         nc = int(agg.max()) + 1
         self.n, self.nc = n, nc
+        if DROP == -1 and n > 0:
+            from .. import _native
+            nat = _native.amg_level_build(
+                nbr, mask, agg, w=w, cap=cap, owner=owner, fmax=fmax, chip=chip, sort_deg=sort_deg,
+            )
+            if nat is not None:
+                self.cut = nat["cut"]
+                if cap is not None:
+                    self.dropped = nat["dropped"]
+                self.perm = nat["perm"]
+                self.ccnt = nat["ccnt"]
+                self.M = nat["M"]
+                self.Mw = nat["Mw"]
+                self.S = Sc = nat["S"]
+                self.nbr = nat["nbr"]
+                self.mask = nat["mask"]
+                self.cw = nat["cw"]
+                self.agg = nat["agg"]
+                self.inner = nat["inner"]
+                m = self.M.shape[1]
+                self.members = [(np.flatnonzero(self.Mw[:, j] > 0), self.M[self.Mw[:, j] > 0, j]) for j in range(m)]
+                self.layers = nat["layers"]
+                self.nF = nat["nF"]
+                self.fcells = nat["fcells"]
+                self.fslot = np.searchsorted(nat["fb"], np.arange(Sc), side="right") - 1
+                self.flat = nat["flat"]
+                self.cross_core = owner is not None and bool(
+                    np.any(np.asarray(owner)[self.M] != np.asarray(owner)[self.M[:, :1]])
+                )
+                return
         # coarse graph: for every fine slot (i, s) the aggregate pair (agg[i], agg[nbr[i, s]])
         rows = np.repeat(np.arange(n), S)
         cols = nbr.ravel()
