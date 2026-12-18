@@ -28,7 +28,7 @@ Finite-volume CFD on GPUs is bound by memory bandwidth. A Tenstorrent chip is a 
 with local SRAM, linked by an on-chip network and chip-to-chip Ethernet. tt-fluid keeps the full iteration resident on
 that grid: each core owns a block of cells, exchanges halos directly with its neighbours, and never returns to the host
 inside a run. On `HPC_motorbike Small` (8.66 M cells, 800 SIMPLE iterations), a 32-chip Blackhole Galaxy delivers
-**$0.0472 per case**: **1.46x** cheaper than `brae` on an H100 (tuned `fvSolution.spuma.mbs` on the `ef66d0f` build, scaled to 8 GPUs) **1.90x** cheaper than a measured 8x H100 server (`brae`, shipped dictionary) and **1.66x** cheaper than a measured 8x RTX PRO 6000 server,
+**$0.0472 per case**: **1.46x** cheaper than `brae` on an H100 (tuned `fvSolution.spuma.mbs` on the `ef66d0f` build, scaled to 8 GPUs), **1.90x** cheaper than a measured 8x H100 server (`brae`, shipped dictionary) and **1.66x** cheaper than a measured 8x RTX PRO 6000 server,
 with mean drag 8 counts (0.2 %) from OpenFOAM fp64. The Galaxy wall starts from a pre-lowered image (no lowering time), while the GPU walls include mesh read. Counting only the solver loop it is about 1.17x per dollar and 0.88x raw throughput against `brae` ([performance](docs/performance.md)). With real-disk `--write` of the final fields the Galaxy batch takes 460.5 s ($0.0643 per case, 1.07x vs `brae`).
 
 ## Quickstart
@@ -89,7 +89,7 @@ reproduced by `python3 bench/per_dollar.py` from raw logs in `results/`.
 
 ![Cost per case and drag coefficient vs OpenFOAM](docs/figures/headline.svg)
 
-*GPU walls include the final field write (`writeInterval 800`) and mesh read, so the like-for-like Galaxy row is the one with write; the compute-only row is what the Galaxy does with `write=none`. The figure shows every priced row, with the Galaxy bar at compute only (with final write it is $0.0643). The derived `brae` `ef66d0f` row is the bar to compare against. The SPUMA and derived `brae` rows come from single-H100 measurements under NVIDIA MPS scaled to 8 GPUs; the measured 8-GPU server row ran `brae` `cef8739` with the shipped `fvSolution`, which is 1.25x slower per case than the tuned `fvSolution.spuma.mbs` behind the bar. The Galaxy batch loads a pre-lowered image of the case, so its batch wall excludes lowering; the GPU codes read the mesh inside their wall.*
+*GPU walls include the final field write (`writeInterval 800`) and mesh read, so the like-for-like Galaxy row is the one with write; the compute-only row is what the Galaxy does with `write=none`. The figure shows both Galaxy bars (compute only $0.0472, with final write $0.0643) next to the priced GPU and CPU rows; the right panel plots the 9 `k2main` Galaxy draws, the 8 SPUMA H100 runs and one tuned `brae` run each on H100 and RTX PRO 6000. The derived `brae` `ef66d0f` row is the bar to compare against. The SPUMA and derived `brae` rows come from single-H100 measurements under NVIDIA MPS scaled to 8 GPUs; the measured 8-GPU server row ran `brae` `cef8739` with the shipped `fvSolution`, which is 1.25x slower per case than the tuned `fvSolution.spuma.mbs` behind the bar. The Galaxy batch loads a pre-lowered image of the case, so its batch wall excludes lowering; the GPU codes read the mesh inside their wall.*
 
 | system | price | cases at once | batch wall | $/case | vs Galaxy ($/case) | vs QuietBox 2 ($/case) | raw data |
 |---|---|---|---|---|---|---|---|
@@ -102,7 +102,7 @@ reproduced by `python3 bench/per_dollar.py` from raw logs in `results/`.
 | 8x RTX PRO 6000 Server Edition, `brae` (3/GPU), measured | $163,910 | 24 (MPS) | 959.0 s | $0.0782 | 1.66x | 1.33x | [logs](results/nvidia/rtx-pro-6000-server) |
 | 2x EPYC 9654 server (192 cores), OpenFOAM v2412 fp64 | $25,800 | 1 (all 192 cores) | 722.5 s | $0.2311 | 4.89x | 3.92x | [logs](results/openfoam/motorbike-small-epyc9654x2) |
 
-Ratios above `1.00x` mean the Tenstorrent system is cheaper per case. Unpacked one-case-per-GPU rows (H100 `5.69x`, B200 `7.79x`) and the v0.1.0 QuietBox 2 row are in [performance.md](docs/performance.md); they are not the GPU at its best. At tutorial sizes, CPUs remain cheaper:
+Ratios above `1.00x` mean the Tenstorrent system is cheaper per case. Against the with-write Galaxy row ($0.0643, like-for-like because the GPU walls include the write): `brae` tuned 1.07x, RTX PRO 6000 server 1.22x, H100 server 1.40x, SPUMA 1.44x, 2x EPYC 3.59x. `brae` also writes ASCII fields only, so both sides write 1.76 GB per case. Unpacked one-case-per-GPU rows (H100 `5.69x`, B200 `7.79x`) and the v0.1.0 QuietBox 2 row are in [performance.md](docs/performance.md); they are not the GPU at its best. At tutorial sizes, CPUs remain cheaper:
 `pitzDaily` (12,225 cells, `kEpsilon`) costs 3x less per case on a 32-core EPYC server than on a Galaxy running 640
 copies at once (Galaxy `0.32x` per dollar; see [details](docs/performance.md#a-small-case-the-pitzdaily-tutorial)).
 
@@ -111,7 +111,7 @@ copies at once (Galaxy `0.32x` per dollar; see [details](docs/performance.md#a-s
 | system | wall | Cd vs OpenFOAM fp64 | notes |
 |---|---|---|---|
 | Blackhole Galaxy, 16 chips (`k16pf`) | **65.0 s** | -7.3 +- 5.6 counts, 4-draw pooled, pass | pre-lowered image, `write=none`, 1343-1350 MHz |
-| Blackhole Galaxy, 32 chips (`k32pf`) | **70.4 s** | -1.6 +- 5.6 counts, 4-draw pooled, pass | same; 32 chips is slightly slower than 16 on this mesh |
+| Blackhole Galaxy, 32 chips (`k32pf`) | **70.9 s** | -1.6 +- 5.6 counts, 4-draw pooled, pass | same; 32 chips is slightly slower than 16 on this mesh |
 | Blackhole Galaxy, 2 chips (`k2main`) | 338.4 s | -7.7 +- 4.6 counts, 9-draw pooled, pass | one case of the 16-at-once batch |
 | 1x H100 SXM, `brae` | 276.9 s tuned dicts ([cell](results/nvidia/h100-brae)) / 400.0 s shipped ([logs](results/nvidia/h100-1gpu)) | -1.3 counts on the shipped run, pass | wall incl. mesh read |
 | 1x RTX PRO 6000, `brae` | 364.5 s tuned ([logs](results/nvidia/rtx-pro-6000-tuned)) / 436.8 s shipped ([logs](results/nvidia/rtx-pro-6000-server)) | tuned -14.6 counts, pass | same |
@@ -119,20 +119,20 @@ copies at once (Galaxy `0.32x` per dollar; see [details](docs/performance.md#a-s
 | 8x RTX PRO 6000, SPUMA MPI np=8 | 1507.0 s | -1.0 counts, pass | one case across 8 GPUs, [logs](results/nvidia/rtx-pro-6000-server) |
 
 The Galaxy walls start from a pre-lowered image and do not write the final fields, the GPU and CPU walls read the mesh
-and include the final write (the write adds about 36 % on the Galaxy, see [performance.md](docs/performance.md)).
+and include the final write (the write adds about 36 % on the Galaxy, see [performance.md](docs/performance.md)). The write cost on the Galaxy is measured at +21 s for one 2-chip case and +36 % for the 16-case batch; it is not measured at 16 or 32 chips per case. Lowering a case for the first time takes about 10 minutes (593 s for 2 chips, 43.4 GB of host RAM) and is paid once per case and chip count. `brae` still reads the mesh when warm (398.4 s warm against 400.0 s cold on one H100). The 1x H100 tuned row (276.9 s) has no committed `coefficient.dat`; its drag is graded on the shipped run (-1.3 counts) and on the tuned k=3 run (+3.2 counts). The 1507.0 s SPUMA np=8 run hit an undiagnosed driver stall (about 22 % GPU utilisation); one case across 8 H100s was not measured because `brae` runs one GPU per case.
 
 <details>
 <summary>Benchmark methodology, hardware power/pricing rules, and QuietBox 2 notes</summary>
 
 - **Blackhole Galaxy:** Mean of three batches (338.2, 338.4, 338.7 s), 16 cases started together (2 chips per case),
   charged from first launch to last exit. Busy chips ran at AICLK 1343 to 1350 MHz (99.99 % of 30,446 samples at or above 1343; 2 ramp samples at 800) (`k2main.status`
-  records flags, chips, commit `c305a9f` and final states; `k2main_r<N>.aiclk` the clock samples). Priced at $160,000 list (Galaxy only, no host; with a $25,947 host the compute-only ratio against `brae` falls from 1.46x to 1.30x, see [performance.md](docs/performance.md)) and 10 kW rated average
+  records flags, chips, commit `c305a9f` and final states; `k2main_r<N>.aiclk` the clock samples). Priced at $160,000 list (Galaxy only, no host; with a $25,947 host the compute-only ratio against `brae` falls from 1.46x to 1.30x and the with-write ratio to 0.96x, see [performance.md](docs/performance.md)) and 10 kW rated average
   (the wall supplies read 8.38 kW mean, 49.2 Wh per case, from the BMC). Uses the multigrid configuration in
   [docs/tutorial.md](docs/tutorial.md#part-2-hpc_motorbike-small-on-a-quietbox-2) with `--usolve jacobi1 --ucad 4 --uomega 1.0 --tsolve mr` and the matched AMG stack (full resolved flag line in `results/tenstorrent/galaxy-blackhole/k2main.status`).
 - **QuietBox 2:** Mean of two runs (338.4 and 331.4 s process wall; 310.7 s device wall on both) on one p300c board
   (AICLK >= 1343 MHz), charged the full $9,999 box and full 1.3 kW rating while the second board sat idle. Running both
   boards at once on the current program has not been measured yet and would roughly halve $/case. Both runs produced
-  byte-identical drag histories to the Galaxy runs from the same starts.
+  byte-identical drag histories to the Galaxy runs from the same starts. Both ran the earlier `glx7c` program, not the `c305a9f` program of the Galaxy rows.
 - **Packed H100 SXM:** Cheapest documented HGX price ($247,500) and fastest measured precision mode (SPDP: fp32 fields,
   fp64 solver sums). Power is measured busy board power plus host share. Under SPUMA, 2/4/8 cases per GPU under MPS
   cost $0.1569 / $0.1184 / $0.0952 per case ($0.0924 with Richardson smoother). Under `brae`, 3 cases fill 79.1 GiB of
@@ -180,7 +180,7 @@ graded against OpenFOAM fp64 on the case named in that cell, which is not always
 | `icoFoam`, `cavity3D` 1M / 8M | 1 M / 8 M | U 1.1e-4 / 1.0e-3, p 8.9e-4 / 7.3e-3 (pass) | withheld, no raw GPU logs in `results/` | **3.14x** / **6.03x** | provisional: GPU step-15 field grade pending; CPU column is the older, slower chip time |
 | `simpleFoam` `kEpsilon`, `HPC_motorbike Small` | 8.66 M | not graded on this mesh; `pitzDaily` tutorial dp +0.015 % (pass); unmodified `pitzDaily` U 0.09 %, p 0.11 % ([coverage](docs/coverage.md)) | withheld, no raw GPU logs in `results/` | - | GPU ratio withheld |
 | `simpleFoam` limited/non-orth, `diffuser3M` | 3.0 M | Cp within bar (pass) | withheld, no raw GPU logs in `results/` | - | GPU Cp verified (-0.0009 % vs OF) |
-| `pimpleFoam` 3D LES WALE, `conicalDiffuser` | 3.0 M | dp 0.98 % (pass), needs a developed start (an impulsive t=0 start fails in fp32) | withheld, no raw GPU logs in `results/` | - | 1 chip/case, default `ttfluid run` profile; chip time restated by a same-card A/B (0.886x) against the measured commit |
+| `pimpleFoam` 3D LES WALE, `conicalDiffuser` | 3.0 M | dp 0.98 % (pass), needs a developed start (an impulsive t=0 start fails in fp32) | withheld, no raw GPU logs in `results/` | - | 1 chip/case, default `ttfluid run` profile |
 | `simpleFoam` MRF, porosity, cyclic | 6.4 k - 191 k | torque 3e-7, cyclic 1e-4 (pass) | - | - | small cases; CPU is cheaper at this size |
 | `interFoam` VOF, `damBreak` 1M / `DTCHull` | 1.0 M / 845 k | 2,268-cell tutorial: front 0.014 %, vol 0.0002 % (pass). 1.0 M mesh after 600 steps: `alpha.water` 7.4e-5, `p_rgh` 6.3e-5, `U` 5.0e-3 vs OpenFOAM fp64 (pass, [coverage](docs/coverage.md)) | withheld, no raw GPU logs in `results/` | **4.24x** | 1 chip/case, 600 steps; process wall 15.2 s with the lowering cache warm (31.5 s on a first run); CPU column is the Galaxy pack; GPU field grade pending; `DTCHull` time-mean resistance +0.71 % vs OF over steps 3001..4000 (pass; the 200-iteration tutorial row in coverage reads `Fx` -2.6 %) |
 | `rhoSimpleFoam`, `aerofoilNACA0012` | 1.0 M | U 0.0007 %, T 0.006 % over 5 tight-tolerance iterations (pass); the 1.0 M mesh at 100 iterations is graded in [coverage](docs/coverage.md) (U 3.7e-3, T 1.7e-2 vs 4-rank OpenFOAM) | withheld, no raw GPU logs in `results/` | **5.81x** | 1 chip/case, 100 iterations; process wall 12.2 s warm (34.1 s on a first run); CPU column is the Galaxy pack; GPU accuracy grade pending |

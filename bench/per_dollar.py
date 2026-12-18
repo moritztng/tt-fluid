@@ -108,6 +108,11 @@ def systems(r):
              s_batch=galaxy_batches(r / "tenstorrent/galaxy-blackhole"),
              how="measured: 16 cases at once, one per pair of chips, first launch to last exit, mean of 3 batches",
              price="Tenstorrent list price (starting at)"),
+        dict(name="Tenstorrent Blackhole Galaxy (32 Blackhole chips), with final write", capex=160_000, kw=10.0, cases=16,
+             s_batch=float(re.findall(r"batch wall=([\d.]+)s", (r / "tenstorrent/galaxy-blackhole/k2main_write.status").read_text())[-1]),
+             how="measured: 16 cases at once with real-disk --write of the final ASCII fields (28.2 GB), first launch to last exit "
+                 "(8.01 kW measured at the supply would give $0.0616)",
+             price="Tenstorrent list price (starting at)"),
         dict(name="Tenstorrent QuietBox 2, v0.1.0 program", capex=9_999, kw=1.30, cases=2,
              s_batch=max(process_wall(qb / "vq3_A.log"), process_wall(qb / "vq3_B.log")),
              how="measured: one case per board, both boards at once, slower board's process wall",
