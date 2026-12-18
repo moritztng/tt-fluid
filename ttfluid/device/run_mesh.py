@@ -255,6 +255,8 @@ ap.add_argument("--min-free-gb", type=int, default=200, help="refuse an --images
                 "under this many GB free (checked before lowering, and again with the image's exact size before writing it)")
 ap.add_argument("--cache", help="CPU lowering: directory of the staged cache (ttfluid/lower/cache.py). A stage whose flags, input files and "
                 "source did not change is read from it instead of rebuilt; the images are byte-equal to an uncached lowering's")
+ap.add_argument("--mesh-cache", help="CPU lowering: directory where the parsed polyMesh and its wall distance are kept "
+                "(ttfluid/lower/mesh_cache.py): a case on a mesh lowered before skips reading and sweeping it. --cache keeps them too")
 ap.add_argument("--cache-keep-gb", type=float, default=0, help="with --cache: after a stage is stored, drop the least recently used "
                 "entries no process has mapped until the cache holds at most this many GB (0: never drop)")
 ap.add_argument("--cache-omit", default="", help=argparse.SUPPRESS)   # tests only: key inputs left out, to show the digest gate fails
@@ -319,6 +321,7 @@ if a.tabpin is None:
     a.tabpin = 0
 from ttfluid.lower.image import check_free  # noqa: E402
 from ttfluid.lower.l1_slots import most_slots  # noqa: E402
+from contextlib import nullcontext as _nullcontext  # noqa: E402
 for out in (a.images, a.save, a.mcache and not Path(a.mcache).exists() and a.mcache):
     if out:   # fail before a lowering that can take an hour, not after it
         check_free(out, 0, a.min_free_gb)
@@ -553,7 +556,10 @@ else:
                 SpalartAllmarasDDES.ddes_fd_scale = 0.0
                 KOmegaSSTDDES.ddes_fd_scale = 0.0
                 print("BROKEN ARM no-ddes: this run is a control and must fail its accuracy gate", flush=True)
-            with ST("case"):
+            from ttfluid.lower import mesh_cache
+            from ttfluid.lower.cache import Cache as _MeshCache
+            meshes = CACHE if CACHE is not None else a.mesh_cache and _MeshCache(a.mesh_cache, a.min_free_gb, keep_gb=a.cache_keep_gb)
+            with ST("case"), (mesh_cache.cached(meshes) if meshes else _nullcontext()):
                 s = SimpleFoam(a.case, backend="ell", dtype=np.float32, log=lambda *x: None,
                                ell_order=ELL_ORDER, **H_REF)
             if a.layout == "rcb" and K > 1:

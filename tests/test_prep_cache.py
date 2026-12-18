@@ -149,3 +149,35 @@ def test_the_key_misses_on_what_shapes_the_program_and_hits_on_values(tmp_path):
     f0 = start.split_digest(cav)[0]
     edit(cav, "system/controlDict", "endTime         0.5;", "endTime         0.6;")
     assert start.split_digest(cav)[0] != f0
+
+
+def test_the_run_cache_serves_a_value_sweep_from_one_lowering(tmp_path):
+    """ttfluid run's cache (lower/run_cache.py): the lowering of one case serves an inlet change from its images with
+    the new start state, a dictionary change misses, and a start that zeroes other registers gets its own entry."""
+    from ttfluid.lower import run_cache
+    a, b, nu, z = (tmp_path / x for x in ("a", "b", "nu", "z"))
+    shutil.copytree(ROOT / "cases" / "pitzDaily", a)
+    for c in (b, nu, z):
+        shutil.copytree(a, c)
+    edit(b, "0/U", "uniform (10 0 0)", "uniform (17 0 0)")
+    edit(b, "system/controlDict", "endTime         2000;", "endTime         900;")
+    edit(nu, "constant/transportProperties", "1e-05", "2e-05")
+    edit(z, "0/U", "internalField   uniform (0 0 0)", "internalField   uniform (3 0.5 0)")
+    rc, runner = run_cache.RunCache(tmp_path / "cache"), ["case", "50", *FLAGS]
+    e = rc.entry(a, runner)
+    assert not e.hit
+    lower(a, e.tmp)
+    assert e.store() and e.record(a, rc.meshes)["state_ok"]
+    assert rc.entry(a, runner).hit and rc.entry(a, runner).state is None   # its own values: the images as they are
+    eb = rc.entry(b, runner)
+    assert eb.hit and eb.path == e.path and eb.state is not None
+    assert eb.run_flags() == ["--from-images", str(e.path), "--state-in", str(eb.state)]
+    assert start_differences(e.path, eb.state, lower(b, tmp_path / "img_b")) == []
+    assert not rc.entry(nu, runner).hit
+    ez = rc.entry(z, runner)
+    assert not ez.hit and ez.path != e.path
+
+
+def start_differences(*a):
+    from ttfluid.lower import start
+    return start.differences(*a)

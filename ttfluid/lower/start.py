@@ -56,15 +56,23 @@ def _field_parts(path):
     return free, values
 
 
+def steady(case):
+    """The case runs a steady solver. Only those start from another case's images: a transient run's time step is a
+    scalar of its program, which a start state does not carry (run_mesh --state-in refuses adjustTimeStep)."""
+    from ttfluid.solver import supported
+    try:
+        return supported._words(supported.control(case).get("application", "simpleFoam")) not in supported.TRANSIENT + supported.VOF
+    except Exception:
+        return False
+
+
 def _control_part(path):
     """system/controlDict without RUN_LENGTH for a steady solver, or None: keyed by its bytes."""
     from ttfluid.solver import supported
-    try:
-        c = supported.control(path.parent.parent)
-        steady = supported._words(c.get("application", "simpleFoam")) not in supported.TRANSIENT + supported.VOF
-    except Exception:
+    case = path.parent.parent
+    if not steady(case):
         return None
-    return {k: _dig(v) for k, v in c.items() if not (steady and k in RUN_LENGTH)} if steady else None
+    return {k: _dig(v) for k, v in supported.control(case).items() if k not in RUN_LENGTH}
 
 
 def split_digest(case):
