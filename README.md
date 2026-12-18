@@ -27,9 +27,9 @@ Euler-Euler multiphase solvers.
 A Tenstorrent chip is a grid of cores with their own SRAM, linked by an on-chip network and to neighbouring chips by
 Ethernet. TT-Fluid keeps every solver iteration on that grid, so one large case spreads across many chips without
 returning to the host. On the 8.66 M-cell `HPC_motorbike Small` benchmark, half a Galaxy (16 Blackhole chips) runs the
-800 SIMPLE iterations in 46 s, and a full 32-chip Galaxy costs about the same per case as an 8x H100 server running the
-fastest GPU code we found. Its throughput is 0.85x of that server on solver time today (0.80x including the final
-write), which is the gap we are working on.
+800 SIMPLE iterations in 46 s of solver time (65 s process wall), and a full 32-chip Galaxy costs about the same per
+case as an 8x H100 server running the fastest GPU setup we measured. Its throughput is 0.85x of that server on solver
+time today (0.80x including the final write), which is the gap we are working on.
 
 | `HPC_motorbike Small`, 800 iterations | Blackhole Galaxy, with host | 8x H100 SXM, [`brae`](https://github.com/simd-ai/brae) (one H100 measured, x8) |
 |---|---|---|
@@ -38,12 +38,13 @@ write), which is the gap we are working on.
 | cost per case: solver time / whole run with final write | $0.050 / $0.072 | $0.051 / $0.069 |
 | mean drag vs OpenFOAM fp64 (1 count = 0.0001 in Cd) | -7.7 +- 4.6 counts over 9 runs, pass | +3.2 counts, one run, pass |
 
-Solver time is the 800 iterations only on both sides; the whole run adds loading the case and writing the final
-fields. Cost is one three-year formula for both: the Galaxy at $185,947 with its host, charged its 10 kW rating, and the
-H100 server at $247,500 with measured power. `brae` is an open-source GPU build of OpenFOAM's incompressible solvers;
-the GPU column is its fastest setup we measured (GPU-tuned `fvSolution`, three cases per GPU). All 16 Galaxy cases
-share one pre-lowered image; lowering a new mesh takes about 10 minutes on the host. Method, every other system and
-all caveats: [docs/performance.md](docs/performance.md).
+Solver time is the 800 iterations only on both sides; the whole run adds loading the case and writing the final fields
+as ASCII on both sides. Cost is one three-year formula for both: the Galaxy at $185,947 with its host, charged its 10
+kW rating, and the H100 server at $247,500 with measured board power plus a 0.15 kW per-GPU host allowance. `brae` is
+an open-source GPU build of OpenFOAM's incompressible solvers; the GPU column is its fastest setup we measured
+(GPU-tuned `fvSolution`, three cases per GPU). All 16 Galaxy cases share one pre-lowered image; lowering a new mesh
+takes about 10 minutes on the host. Method, every other system and all caveats:
+[docs/performance.md](docs/performance.md).
 
 ## Quickstart
 
