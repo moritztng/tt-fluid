@@ -130,7 +130,7 @@ for the server.
 Loop against loop. The rows above are cold process walls: the Galaxy figure includes lowering, the H100 figure includes
 about 136 s of mesh read and setup (559.7 s wall, 420 to 424 s solver loop at k=3). Counting only the solver loop, one
 H100 at k=3 runs 203.8 cases/h (424 s per three cases, scaled to 8 GPUs) and the Galaxy runs 185.4 cases/h (310.7 s
-device wall for 16 cases), which is $0.0523 against $0.0434 per case: **1.21x** per dollar on the Galaxy, not 1.47x.
+device wall for 16 cases), which is $0.0523 against $0.0434 per case: **1.21x** per dollar on the Galaxy, not 1.47x. In raw throughput the Galaxy is behind in this view (185.4 against 203.8 cases/h, 0.91x); the per-dollar lead comes from price.
 Both ratios are real; which one applies depends on whether a run pays for mesh read and lowering each time.
 
 ## A small case: the pitzDaily tutorial
