@@ -9,9 +9,10 @@ below is computed by `bench/per_dollar.py` from the files in `results/`.
 HPC_motorbike Small from the OpenFOAM HPC Technical Committee benchmark set
 (`incompressible/simpleFoam/HPC_motorbike/Small`: OpenFOAM's motorBike geometry meshed with snappyHexMesh to
 8,662,309 cells), steady incompressible
-simpleFoam with k-omega SST, 800 SIMPLE iterations from a potentialFoam initialisation, the solver settings the case
-ships with (p: tolerance 1e-7, relTol 0.01; U, k, omega: tolerance 1e-8, relTol 0.1). Both sides run all 800
-iterations; neither stops early. Accuracy is graded on the drag and lift history ([accuracy.md](accuracy.md)).
+simpleFoam with k-omega SST, 800 SIMPLE iterations from a potentialFoam initialisation, the case's own
+convergence tolerances (p: 1e-7, relTol 0.01; U, k, omega: 1e-8, relTol 0.1). Each system uses its own linear solvers
+(Galaxy `DRAM_AMG` with Jacobi and multigrid, `brae` its own multigrid with `fvSolution.spuma.mbs`, SPUMA and OpenFOAM GAMG),
+so inner iteration counts differ; all run the full 800 outer iterations and none stops early. Accuracy is graded on the drag and lift history ([accuracy.md](accuracy.md)).
 
 ## Cost per case
 
@@ -152,6 +153,8 @@ cold lowering time is not in these walls. `k=32` is slightly slower than `k=16` 
 `k=4`/`k=8` single-case runs have not been logged yet.
 
 ### CPU baseline on HPC_motorbike Small
+
+The 722.5 s is the process wall of one case strong-scaled over 192 ranks, which includes about 96 s of uncollated per-rank result I/O (`processor0..191/`). The 32-core 9355P row in the multi-solver tables is a solver-loop time, so the two CPU rows do not share a basis.
 
 The headline CPU row is a two-socket EPYC 9654 server (192 cores, $25,800, 0.87 kW estimated as 2x 360 W TDP plus a 0.15 kW platform, power not measured), running OpenFOAM v2412 fp64 on all cores for one case: 722.5 s, `$0.2311` per case, `4.89x` the Galaxy's cost (`3.92x` the QuietBox 2's). The 32-core 9354P/9355P figures elsewhere in this document are the cheaper one-case-per-32-cores setting used for the 1 M to 8 M cell solver comparisons and the `pitzDaily` tutorial, not the best CPU for one large case. Run log: `results/openfoam/motorbike-small-epyc9654x2/`.
 
