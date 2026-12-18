@@ -56,7 +56,7 @@ def test_cached_mesh_traces_the_same_program(tmp_path):
     with mesh_cache.cached(cache):
         miss = trace(a)
         hit = trace(b)   # mesh and wall distance read back for a case with other values
-    assert sorted(p.name.split("-")[0] for p in (tmp_path / "cache").iterdir()) == ["mesh", "walldist"]
+    assert sorted(p.name.split("-")[0] for p in (tmp_path / "cache").iterdir()) == ["ell", "mesh", "walldist"]
     assert diff(miss, trace(a)) == {}
     assert diff(hit, trace(b)) == {}
 
