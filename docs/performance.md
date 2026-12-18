@@ -6,25 +6,43 @@ below is computed by `bench/per_dollar.py` from the files in `results/`.
 
 ## Headline
 
-The README compares a Blackhole Galaxy against the cheapest GPU setup we measured per case: `brae` with the GPU-tuned
-`fvSolution.spuma.mbs`, three cases per H100 under MPS, measured on one H100 and scaled to an 8-GPU server. Both sides
-are counted the same way, on two bases (`bench/per_dollar.py`, "Headline" table):
+The README compares a Blackhole Galaxy with its host against the fastest GPU setup we measured: `brae` `ef66d0f` with
+the GPU-tuned `fvSolution.spuma.mbs`, three cases per H100 under MPS (cell `AB4` in `results/nvidia/h100-ab-brae/`,
+dictionary md5 recorded in every case directory), measured on one H100 and scaled to an 8-GPU server. Both sides are
+counted the same way, on two bases (`python3 bench/per_dollar.py`, table "Headline"):
 
-| basis | Galaxy, 16 cases at once | 8x H100, 24 cases at once | Galaxy per $ | Galaxy throughput |
+| basis | Galaxy with host, 16 cases at once | 8x H100, 24 cases at once | Galaxy per $ | Galaxy throughput |
 |---|---|---|---|---|
-| solver time: the 800 iterations only (Galaxy device time, slowest of 48 cases; `brae`'s own clock, slowest of 3) | 321.4 s, 179.2 cases/h, $0.0504/case | 424.0 s, 203.8 cases/h, $0.0523/case | 1.04x | 0.88x |
-| whole run: start to exit, final fields written as ASCII on both sides | 460.5 s, 125.1 cases/h, $0.0722/case | 559.7 s, 154.4 cases/h, $0.0691/case | 0.96x | 0.81x |
+| solver time: the 800 iterations only (Galaxy device time, slowest of 48 cases; `brae`'s own clock, slowest of 3) | 321.4 s, 179.2 cases/h, $0.0504/case | 412.0 s, 209.7 cases/h, $0.0509/case | 1.01x | 0.85x |
+| whole run: start to exit, final fields written as ASCII on both sides | 460.5 s, 125.1 cases/h, $0.0722/case | 555.3 s, 155.6 cases/h, $0.0685/case | 0.95x | 0.80x |
 
-The Galaxy is priced at $185,947: its $160,000 list price plus a $25,947 host of the class it ran with (EPYC 9354P,
-HPE DL345 Gen11), charged its 10 kW rating, which is 1.6 kW above the 8.38 kW its supplies read while busy. The H100
-server is $247,500 with measured busy board power. On the whole-run basis the Galaxy loads a pre-lowered image of the
-case; lowering a new mesh or dictionary set takes about 10 minutes on the host once (593 s for 2 chips), while `brae`
-reads the mesh in every run and, started cold as here, also builds its multigrid (about 136 s of its 559.7 s wall is outside its solver clock).
-The Galaxy's final write is host-side ASCII formatting of 28.2 GB and adds 36 % to the batch; it is the largest part
-of the whole-run gap and is unfinished work.
+What each side includes:
 
-The rest of this page has every system we measured, including rows priced without the Galaxy host and rows with the
-GPU at less than its best; those are context, not the headline.
+- **Price and power.** The Galaxy is $185,947: its $160,000 list price plus a $25,947 host of the class it ran with
+  (EPYC 9354P, HPE DL345 Gen11). It is charged its 10 kW rating; its supplies read 8.38 kW while busy, so the 1.6 kW
+  between the two covers the host, whose power was not measured. The H100 server is $247,500, charged measured busy
+  board power divided by 0.94 plus 0.15 kW of host per GPU.
+- **Scaling.** The GPU column is one H100 multiplied by eight. A full 8x H100 server measured with the shipped
+  dictionary took 741.3 s, 2 to 5 % longer than one H100 with the same dictionary (728.2 s at 1830 MHz, 707.4 s at
+  1980 MHz), so the scaling favours the GPU.
+- **Solver time.** `brae`'s clock starts after it has read the mesh and built its multigrid (it reads 1 to 2 s at the
+  first iteration). The Galaxy device time starts after the case image is loaded. The per-case device times come from
+  the run's JSON logs and are summarised in `results/tenstorrent/galaxy-blackhole/k2main_timing_lowering.status`; the
+  per-case logs themselves are not in this repository.
+- **Whole run.** The Galaxy loads a pre-lowered image, and all 16 cases in the batch are the same case sharing one
+  image. Lowering a new mesh or dictionary set takes about 10 minutes and 43 GB of host memory once per chip count
+  (593 s for 2 chips), so a sweep of 16 different meshes would pay 16 lowerings. `brae` reads the mesh every run and,
+  started cold as here, also builds its multigrid; started warm it was under 1 % faster on one H100 (398.4 s against
+  400.0 s, shipped dictionary). The Galaxy's final write is host-side ASCII formatting of 28.2 GB and adds 36 % to the
+  batch. It is the largest part of the whole-run gap and is unfinished work.
+- **One case.** Half a Galaxy (16 chips) runs one case's 800 iterations in 46.1 s of device time (65.0 s process wall,
+  no write). One H100 under `brae`, which runs a case on one GPU, takes 151 s of solver time (276.9 s wall including
+  mesh read and write). That single-case cell ran in the same session and with the same script default dictionary as
+  the 3-case run of record, whose drag history matches the tuned dictionary.
+
+Everything below this section is context. Unless a row says otherwise, its "Galaxy advantage" is priced without the
+Galaxy host (multiply the Galaxy $/case by 1.12 to add it) and compares a Galaxy batch without the final write against
+GPU walls that include it.
 
 ## The case
 
@@ -84,7 +102,7 @@ the Galaxy batch covers them.
 | cases in the batch | 16 |
 | batch wall | 338.4 s (first launch to last exit, mean of three batches: 338.2, 338.4, 338.7 s) |
 | $/case | **0.0472** |
-| Galaxy advantage per $ over `brae` `ef66d0f` k=3, one H100 scaled to 8 ($0.0691) | **1.46x** (bar) |
+| Galaxy advantage per $ over `brae` `ef66d0f` k=3, one H100 scaled to 8 ($0.0691) | 1.46x (host excluded, mixed wall definitions; see Headline) |
 | Same, over `brae` `cef8739` on a measured 8x H100 server ($0.0897, shipped `fvSolution`, 1.25x slower than the tuned one on the same H100) | 1.90x |
 | Galaxy advantage per $ over SPUMA k=8 H100 ($0.0924, scaled from one GPU) | **1.96x** |
 
@@ -137,7 +155,7 @@ captured, so it has no time here (`results/nvidia/rtx-pro-6000-dev/amgx/`).
 The `brae` k=3 column (`results/nvidia/h100-brae/`) is the fastest open GPU path measured on this case: three cases fill
 79.1 GiB of an H100's 80 GiB (`k=4` OOMs) in 559.7 s on one H100 at 1980 MHz ($0.0691/case if scaled to 8 GPUs, `Cd +3.2 counts` PASS), but 741.3 s on a full 8-GPU server
 ($0.0897/case, 1.90x on the Galaxy). That server ran the shipped `fvSolution`; a same-box A/B shows `ef66d0f` and `cef8739` are equal and the tuned
-dictionary is 1.25x faster, so the tuned row ($0.0691/case, 1.46x) is the bar. A tuned server figure would be scaled from the tuned busy power ($10.666/h): $0.0730/case, 1.55x. `brae` reads the shipped `fvSolution` but preconditions the
+dictionary is 1.25x faster, so the tuned dictionary is the GPU at its best (see Headline for the fastest tuned cell). A tuned server figure would be scaled from the tuned busy power ($10.666/h): $0.0730/case, 1.55x. `brae` reads the shipped `fvSolution` but preconditions the
 pressure PCG with its own multigrid instead of the DIC the file asks for (its log says so, and p takes about 13
 iterations per outer step at iteration 400); with the shipped dictionary U, k and omega run DILU-PBiCGStab as asked (the tuned `fvSolution.spuma.mbs` asks for Jacobi-BiCGStab on U, Neumann6-BiCGStab on k and omega and an FP32-AMG PCG on p)
 (`results/nvidia/rtx-pro-6000-dev/brae_solvers_excerpt.txt`). Under SPUMA, eight cases with the Richardson smoother
@@ -152,11 +170,9 @@ Two things the packed number does not show: a packed batch returns its first res
 (2,122 s for eight cases against 681 s for one case alone on that GPU), and each packed case holds one host core, 64
 for the server.
 
-Loop against loop. The Galaxy wall above starts from a pre-lowered image, so it holds no lowering time; about 136 s of the H100 wall is outside `brae`'s solver clock: mesh read, setup and the final write (559.7 s wall, 420 to 424 s solver loop at k=3). Counting only the solver loop, one H100 at k=3 runs 203.8 cases/h (424 s per three cases, scaled to 8 GPUs). The current Galaxy batch (`c305a9f`, 48 cases in 3 batches of 16) logged device walls of 317.98 to 321.42 s (mean 319.88 s), which is 179.2 cases/h at the slowest. That gives $0.0523 per case on the H100 server against $0.0449 on the Galaxy without its host (1.17x per dollar) and $0.0504 with it (1.04x, the headline basis), and 0.88x raw throughput. Raw data: `results/tenstorrent/galaxy-blackhole/k2main_timing_lowering.status`.
-Raw throughput on the same tuned dictionary: the Galaxy batch does 170.2 cases/h against 146.0 for the scaled tuned 8x H100 server (591.6 s for 24 cases), 1.17x on wall time; counting solver loops only it is 0.88x.
-Both ratios are real; which one applies depends on whether a run pays for mesh read and lowering each time.
+Loop against loop and whole run against whole run, with the Galaxy host included, are in the Headline section at the top of this page.
 
-Writing results. The GPU walls include the final field write (`writeInterval 800`), the headline Galaxy batch ran with `write=none`. Measured on the Galaxy with real-disk `--write` (`k2main_write.status`): one k=2 case 359.1 s, sixteen at once 460.5 s (+122.1 s, +36.1 %, 28.2 GB of ASCII fields, 125.1 cases/h), $0.0643 per case at 10 kW ($0.0616 at the measured 8.01 kW supply), 1.07x vs `brae`. `brae` also emits ASCII fields only (`results/nvidia/rtx-pro-6000-dev/brae_solvers_excerpt.txt`: "brae's field writer emits ascii only"), so both sides write the same 1.76 GB per case. The row is in `bench/per_dollar.py`.
+Writing results. The GPU walls include the final field write (`writeInterval 800`), the headline Galaxy batch ran with `write=none`. Measured on the Galaxy with real-disk `--write` (`k2main_write.status`): one k=2 case 359.1 s, sixteen at once 460.5 s (+122.1 s, +36.1 %, 28.2 GB of ASCII fields, 125.1 cases/h), $0.0643 per case at 10 kW ($0.0616 at the measured 8.01 kW supply), 1.07x vs `brae` with the Galaxy host excluded (0.95x with it, against the fastest `brae` cell; see Headline). `brae` also emits ASCII fields only (`results/nvidia/rtx-pro-6000-dev/brae_solvers_excerpt.txt`: "brae's field writer emits ascii only"), so both sides write the same 1.76 GB per case. The row is in `bench/per_dollar.py`.
 
 ### Power and energy per case
 
@@ -327,8 +343,8 @@ Reproduce scripts, one per system:
 ## What the number is not
 
 - It is not a speed record. One H100 alone finishes a case in 277 s under `brae` (151 s in the solver; about 770 s
-  under SPUMA), a pair of Blackhole chips in about 330 s on the current program, and one p300c board took about 1300 s on the v0.1.0 one. Per dollar the QuietBox 2
-  and the Galaxy are both ahead of the GPU server, packed or not.
+  under SPUMA), a pair of Blackhole chips in about 330 s on the current program, and one p300c board took about 1300 s on the v0.1.0 one. On the like-for-like Headline basis the
+  Galaxy costs about the same per case as the best 8x H100 setup and has 0.80x to 0.85x of its throughput.
 - It is one case. HPC_motorbike Small is a realistic snappyHexMesh external-aerodynamics mesh, but other meshes and models will land
   elsewhere.
 - The Galaxy number is the mean of three batches, the QuietBox 2 number the mean of two runs on one board. The packed GPU rows are one run of one GPU, with eight assumed.

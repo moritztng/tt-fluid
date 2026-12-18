@@ -157,18 +157,19 @@ def systems(r):
 
 
 def headline(r):
-    """The README headline: Galaxy (host included) against the best GPU setup measured, brae with the tuned
-    fvSolution.spuma.mbs, 3 cases per H100 under MPS, one H100 scaled to 8. Two bases, each the same on both sides:
+    """The README headline: Galaxy (host included) against the fastest GPU setup measured, brae ef66d0f with the tuned
+    fvSolution.spuma.mbs, 3 cases per H100 under MPS (cell AB4), one H100 scaled to 8. Two bases, each the same on both sides:
     solver time (the 800 iterations only: Galaxy device time, brae's own ClockTime) and process wall (each side
     reads or loads its case and writes the final fields; the Galaxy loads a cached pre-lowered image)."""
     r = Path(r)
-    gx, br = r / "tenstorrent/galaxy-blackhole", r / "nvidia/h100-brae"
+    gx, ab = r / "tenstorrent/galaxy-blackhole", r / "nvidia/h100-ab-brae"
     g_loop = float(re.search(r"^k2main_all48: .* max=([\d.]+)s", (gx / "k2main_timing_lowering.status").read_text(), re.M).group(1))
     g_wall = float(re.findall(r"batch wall=([\d.]+)s", (gx / "k2main_write.status").read_text())[-1])
-    line = re.search(r"^CELL B_mps_k3_bin .*", (br / "cells.tsv").read_text(), re.M).group(0)
-    b_loop = max(float(x) for x in re.search(r"clock=([\d,]+)", line).group(1).split(","))
-    b_wall = cell(br / "cells.tsv", "B_mps_k3_bin")
-    b_kw = 8 * (busy_board_kw(str(br / "gpu_B_mps_k3_bin.csv")) / PSU + GPU_HOST_KW)
+    tag = "AB4_ef66d0f_mps_k3_cold"  # fastest brae cell measured, tuned dictionary, md5 recorded in every case dir
+    line = re.search(rf"^CELL {tag} .*", (ab / "cells.tsv").read_text(), re.M).group(0)
+    b_loop = max(float(x) for x in re.search(r"loop=([\d,]+)", line).group(1).split(","))
+    b_wall = cell_wall(ab / "cells.tsv", tag)
+    b_kw = 8 * (busy_board_kw(str(ab / f"gpu_{tag}.csv")) / PSU + GPU_HOST_KW)
     glx = dict(name="Tenstorrent Blackhole Galaxy (32 chips) with its host", capex=GALAXY_CAPEX + GALAXY_HOST_CAPEX, kw=10.0, cases=16)
     gpu = dict(name="8x H100 SXM, brae, tuned fvSolution, 3 cases per GPU (one H100 scaled to 8)", capex=H100_CAPEX, kw=b_kw, cases=24)
     out = []
