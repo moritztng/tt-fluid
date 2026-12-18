@@ -1,0 +1,44 @@
+{
+  "ok": true,
+  "schema_version": "1.0",
+  "command": "run",
+  "exit_code": 0,
+  "data": {
+    "schema_version": "1.0",
+    "timestamp_utc": "2026-12-18T22:34:05.615924+00:00",
+    "command": "run",
+    "case": "/home/ttuser/flx/referee/sweepA5/cases/s097",
+    "solver": "simpleFoam",
+    "profile": "dram-amg",
+    "iterations": 800,
+    "arch": "bh",
+    "chips": 2,
+    "ok": true,
+    "status": "completed",
+    "exit_code": 0,
+    "wall_s": 94.0875,
+    "rows_completed": null,
+    "residuals": {},
+    "forces": {},
+    "diverged": false,
+    "triage": null,
+    "aiclk": null,
+    "ms_device": null,
+    "vs_emu": null,
+    "write_dir": "/home/ttuser/flx/referee/sweepA5/write/s097",
+    "foam_file": "/home/ttuser/flx/referee/sweepA5/write/s097/s097.foam",
+    "resume_command": "ttfluid run /home/ttuser/flx/referee/sweepA5/cases/s097 -n 800 --profile dram-amg --arch bh --chips 2 --write /home/ttuser/flx/referee/sweepA5/write/s097 --resume",
+    "resumed": false,
+    "skipped_compute": false
+  },
+  "verdict": {
+    "status": "completed",
+    "summary": "run completed on s097 (800 iters, 94.09s)."
+  },
+  "next_actions": [
+    "paraview /home/ttuser/flx/referee/sweepA5/write/s097/s097.foam",
+    "ttfluid status /home/ttuser/flx/referee/sweepA5/write/s097 --json"
+  ],
+  "warnings": [],
+  "error": null
+}

@@ -1,0 +1,85 @@
+[t     0.1 s] python imports done
+images lowered with --page 16: code ring raised
+images /home/ttuser/flx/referee/sweepA5/cache/images-55618c9e5e92945b4c90004d: {"K": 2, "mesh": [1, 2], "place": {"0": [0, 0], "1": [0, 1]}, "T": 39, "hmax": 7380, "nhalo": 6, "shs": 20432, "nsh": 2, "cross_pairs": {"1->0": 85, "0->1": 85}, "gateways": {"0->1": 50, "1->0": 111}, "shadow_kb": 159.625, "gw_load": {"50": [85, 85, 31], "111": [85, 85, 29]}, "cells_per_chip": [4331154, 4331155], "gw_plans": 5, "mgw": 1, "loc": [188317769, 561679], "ldr_psync": true}
+[t     0.1 s] images set up
+state from /home/ttuser/flx/referee/sweepA5/out/argv/u40.json.state.npz
+[t     0.1 s] state read
+[t     0.1 s] host tables built
+2026-12-18 22:32:30.083 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-18 22:32:30.086 | info     |             UMD | Established firmware bundle version: 19.11.0 (topology_discovery.cpp:471)
+2026-12-18 22:32:30.086 | info     |             UMD | Firmware bundle version 19.11.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-18 22:32:30.096 | info     |          Device | Opening user mode device driver (tt_cluster.cpp:224)
+2026-12-18 22:32:30.096 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-18 22:32:30.104 | info     |             UMD | Established firmware bundle version: 19.11.0 (topology_discovery.cpp:471)
+2026-12-18 22:32:30.104 | info     |             UMD | Firmware bundle version 19.11.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-18 22:32:30.119 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-18 22:32:30.123 | info     |             UMD | Established firmware bundle version: 19.11.0 (topology_discovery.cpp:471)
+2026-12-18 22:32:30.123 | info     |             UMD | Firmware bundle version 19.11.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-18 22:32:30.143 | info     |             UMD | Harvesting masks for chip 0 tensix: 0x12 dram: 0x0 eth: 0x120 pcie: 0x1 l2cpu: 0x0 (cluster.cpp:325)
+2026-12-18 22:32:30.152 | info     |             UMD | Initializing iommu for sysmem (size: 0x40000000). (silicon_sysmem_manager.cpp:275)
+2026-12-18 22:32:30.152 | info     |             UMD | Allocating sysmem without hugepages (size: 0x40000000). (silicon_sysmem_manager.cpp:281)
+2026-12-18 22:32:30.324 | info     |             UMD | Harvesting masks for chip 1 tensix: 0x140 dram: 0x0 eth: 0x120 pcie: 0x2 l2cpu: 0x0 (cluster.cpp:325)
+2026-12-18 22:32:30.334 | info     |             UMD | Initializing iommu for sysmem (size: 0x40000000). (silicon_sysmem_manager.cpp:275)
+2026-12-18 22:32:30.334 | info     |             UMD | Allocating sysmem without hugepages (size: 0x40000000). (silicon_sysmem_manager.cpp:281)
+2026-12-18 22:32:30.614 | info     |             UMD | Opening local chip ids/PCIe ids: {0, 1}/[0, 1] and remote chip ids {} (cluster.cpp:180)
+2026-12-18 22:32:30.614 | info     |             UMD | IOMMU: enabled (cluster.cpp:155)
+2026-12-18 22:32:30.614 | info     |             UMD | KMD version: 2.11.0 (cluster.cpp:158)
+2026-12-18 22:32:30.615 | info     |             UMD | Starting devices in cluster (cluster.cpp:951)
+2026-12-18 22:32:30.693 | info     |             UMD | Mapped sysmem without hugepages to IOVA 0x3ffffff80000000; NOC address 0x1000000000000000 (silicon_sysmem_manager.cpp:329)
+2026-12-18 22:32:30.774 | info     |             UMD | Mapped sysmem without hugepages to IOVA 0x3ffffff80000000; NOC address 0x1000000000000000 (silicon_sysmem_manager.cpp:329)
+[t     0.9 s] python up, opening the mesh
+2026-12-18 22:32:30.880 | info     |     Distributed | Using auto discovery to generate mesh graph. (metal_env.cpp:330)
+2026-12-18 22:32:30.880 | info     |     Distributed | Constructing control plane using auto-discovery (no mesh graph descriptor). (metal_env.cpp:392)
+2026-12-18 22:32:30.880 | info     |             UMD | Creating TopologyDiscovery for architecture: blackhole (topology_discovery.cpp:69)
+2026-12-18 22:32:30.889 | info     |             UMD | Established firmware bundle version: 19.11.0 (topology_discovery.cpp:471)
+2026-12-18 22:32:30.889 | info     |             UMD | Firmware bundle version 19.11.0 on the system is newer than the latest fully tested version 19.5.0 for blackhole architecture. Newest features may not be supported. (topology_discovery.cpp:503)
+2026-12-18 22:32:30.904 | info     |          Fabric | TopologyMapper: Logical Multi-Mesh Adjacency Map: (topology_mapper.cpp:1474)
+2026-12-18 22:32:30.904 | info     |          Fabric | 
+=== Logical Mesh-Level Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-12-18 22:32:30.904 | info     |          Fabric | 
+=== Logical Mesh 0 Internal Graph Adjacency Map ===
+Total nodes: 2
+Degree histogram: {1:2}
+ (topology_solver.tpp:91)
+2026-12-18 22:32:30.904 | info     |          Fabric | TopologyMapper: Physical Multi-Mesh Adjacency Map: (topology_mapper.cpp:1485)
+2026-12-18 22:32:30.904 | info     |          Fabric | 
+=== Physical Mesh-Level Graph Adjacency Map ===
+Total nodes: 1
+Degree histogram: {0:1}
+ (topology_solver.tpp:91)
+2026-12-18 22:32:30.904 | info     |          Fabric | 
+=== Physical Mesh 0 Internal Graph Adjacency Map ===
+Total nodes: 2
+Degree histogram: {1:2}
+ (topology_solver.tpp:91)
+2026-12-18 22:32:30.904 | info     |          Fabric | Starting multi-mesh mapping: 1 logical mesh(es) to 1 physical mesh(es) (topology_mapper_utils.cpp:1117)
+2026-12-18 22:32:30.904 | info     |          Fabric | Multi-mesh mapping attempt 1/2: Trying inter-mesh mapping (topology_mapper_utils.cpp:1158)
+2026-12-18 22:32:30.904 | info     |          Fabric | Attempt 1: Inter-mesh mapping succeeded, found 1 mesh pair(s) (topology_mapper_utils.cpp:1187)
+2026-12-18 22:32:30.904 | info     |          Fabric | Multi-mesh mapping succeeded after 1 attempt(s): 1 mesh pair(s) mapped (topology_mapper_utils.cpp:1326)
+2026-12-18 22:32:30.911 | info     |    BuildKernels | Using pre-compiled firmware from: /home/ttuser/flx/sol/venv/lib/python3.10/site-packages/ttnn/tt_metal/pre-compiled/6745986192171285359/ (build_env_manager.cpp:259)
+2026-12-18 22:32:30.913 | info     |    BuildKernels | Using pre-compiled firmware from: /home/ttuser/flx/sol/venv/lib/python3.10/site-packages/ttnn/tt_metal/pre-compiled/6745986192171285359/ (build_env_manager.cpp:259)
+2026-12-18 22:32:30.949 | info     |           Metal | Initializing Fabric (fabric_firmware_initializer.cpp:45)
+2026-12-18 22:32:30.980 | info     |           Metal | Fabric initialized on Device 0 (device.cpp:400)
+2026-12-18 22:32:30.981 | info     |           Metal | Fabric initialized on Device 1 (device.cpp:400)
+2026-12-18 22:32:30.981 | info     |           Metal | Fabric initialized on 2 devices (fabric_firmware_initializer.cpp:173)
+2026-12-18 22:32:30.981 | info     |           Metal | Fabric Initialized with config FabricConfig::FABRIC_1D (fabric_firmware_initializer.cpp:48)
+[t     1.1 s] mesh + fabric up
+--bpatch auto: 335.3 local residue entries per patched map tile (min 64) -> 4
+--bgts / --tgts auto: 6 / 3
+gcache 39 slots (T 39, ring 8/4)
+L1 bytes per core 1458464 of 1461760 (sync 13888, shadow 163456)
+2026-12-18 22:32:34.138 | info     |           Metal | Clearing program cache on MeshDevice 0 (mesh_device.cpp:972)
+[t     4.4 s] images uploaded (arena, consts, home, blob, tab)
+run 0: program built, launching
+run 0: enqueued after 0.0 s (compile included), waiting for the device
+run 0 wall 249.810 s core0 ticks [337006110515, 337077865301] aiclk {'min': 1350, 'max': 1350, 'n': 4}
+[t   254.4 s] run 0 done, dump read
+state: 1122 of 13019 home pages read, ranges [(0, 78), (741, 780), (858, 897), (2223, 2262), (7332, 7371), (8658, 9438), (11583, 11622), (12155, 12164), (12191, 12200), (12335, 12344), (12353, 12380), (12667, 12673), (12754, 12763)]
+[t   254.6 s] state downloaded
+{"tabdense": 250, "jointred": 0, "cg1": 0, "fold1": 0, "fusepart": 0, "gsplit": 0, "wplace": 3, "bcast": 0, "ring": 8, "page": 16, "nwin": 2560, "sched": 3, "dedup": 2, "tsort": 1, "bpatch": 4, "bgts": 6, "tgts": 3, "tpat": 0, "dshare": "13,13,13,13,12", "pshare": "", "sprefetch": 1, "usolve": "jacobi1", "tsolve": "mr", "ucad": 9, "uomega": "1.6,0.65,1.0", "gtile": 0, "amg": true, "amg_kind": "matched", "amg_shape": "agg=3,fine=add,k=1,a=8,coarse=sym,ck=1,ca=8,kc=8,ac=30,w=1.9,g=2,gf=3", "amg_depth": null, "amg_min_core": 0, "hoist": 1, "tabstream": true, "state_in": "/home/ttuser/flx/referee/sweepA5/out/argv/u40.json.state.npz", "gcache": 39, "icache": 1, "red2": false, "redm": true, "red2_joint": 0, "fuse": true, "what": "case", "n": 800, "chips": [0, 1], "mesh": [1, 2], "K": 2, "layout": "rcb", "T": 39, "l1_vec": "auto", "ndram": 631, "narrow": 0, "case": "/home/ttuser/flx/referee/sweepA5/cases/u40", "plan": {"K": 2, "mesh": [1, 2], "place": {"0": [0, 0], "1": [0, 1]}, "T": 39, "hmax": 7380, "nhalo": 6, "shs": 20432, "nsh": 2, "cross_pairs": {"1->0": 85, "0->1": 85}, "gateways": {"0->1": 50, "1->0": 111}, "shadow_kb": 159.625, "gw_load": {"50": [85, 85, 31], "111": [85, 85, 29]}, "cells_per_chip": [4331154, 4331155], "gw_plans": 5, "mgw": 1, "loc": [188317769, 561679], "ldr_psync": true}, "sizes": {"page": true, "loop_pages": 12, "c_words": 61184, "b_words": 7115, "n_words": 37403, "tab_words": 38840, "arena_kb": 752, "home_mb": 11188.203125, "const_mb": 20254.609375, "halo": [6, 7380, 14760], "consts": 820}, "l1": 1458464, "cores": 110, "pack": 1, "rows": 800, "walls": [249.81025099754333], "ticks": [[337006110515, 337077865301]], "ms_device": [249687.30763037037], "aiclk": [{"min": 1350, "max": 1350, "n": 4}], "aiclk_suspect": null, "same_history_all_chips": true, "all_cores_done": true, "abort": {"cores": 0, "brisc": [], "ncrisc": [], "chips": {"0": [{}, {}], "1": [{}, {}]}, "gw": {"50": 0, "111": 0}, "compute": {"unpack": [], "math": [], "pack": []}, "cdone_timeout": 0}, "counts": {"red": 76409, "halo": 415995, "rows": 800}, "stage": {"root": [7, 7], "gw": {"50": 5, "111": 5}}, "mesh_cyc": {"barrier": [817, 805], "xred": [637916738, 6501659978], "xred_n": [76409, 76409], "halo_all_max": 49273601666, "halo_all_med": 23032882919.5, "gw": {"50": {"relay": 14720944622, "members": 902225960, "rcred": 1021384042, "send": 7597938303}, "111": {"relay": 22816196174, "members": 1236084174, "rcred": 13213598042, "send": 18795642694}}}, "last": {"Cd_in": 1.7184749841690063, "Cl_in": 0.3372718393802643, "U": 0.030737411230802536, "p": 0.008632606826722622, "omega": 8.97529607755132e-05, "k": 0.0015857805265113711, "its0": 18.0, "its1": 18.0, "its2": 18.0, "its3": 18.0, "its4": 5.0, "its5": 4.0, "outer": 800.0}, "diverged": null, "written": "/home/ttuser/flx/referee/sweepA5/write/u40/800"}
+[t   254.7 s] mesh closed
+[t   255.3 s] fields written
+[t   255.5 s] state saved
