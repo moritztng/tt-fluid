@@ -916,7 +916,7 @@ void kernel_main() {
 #endif
 #if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && (defined(CFD_DENSE) || defined(CFD_WIDE))
     auto scatter5 = [&](const uint32_t* src_p, const uint32_t* xs_p, uint32_t n, uint32_t* out_p, bool tile_mode = false) -> bool {
-        if (n < 32) {
+        if (n < 64) {
             if (n) {
 #ifdef CFD_WIDE
                 if (tile_mode) cfd_scatter8_tile_wide(src_p, xs_p, n, out_p);
@@ -928,7 +928,8 @@ void kernel_main() {
             }
             return true;
         }
-        const uint32_t q5 = (n * 52429u) >> 18;
+        // Wakeup-aware 5-RISC split: NCRISC takes ~1/3 (working through helper wakeup latency), each helper takes ~1/6.
+        const uint32_t q5 = (n * 43691u) >> 18;
         const uint32_t oP = n - q5, oM = oP - q5, oB = oM - q5, oU = oB - q5;
         S[D_SRC] = reinterpret_cast<uint32_t>(src_p);
         S[D_IX] = reinterpret_cast<uint32_t>(xs_p);
@@ -963,47 +964,52 @@ void kernel_main() {
         if (!WAIT_UNTIL(S[D_PDONE] == pseq, 24)) return false;
         return true;
     };
+#ifdef CFD_TSORT
+    auto gc_prep_dm = [&](uint32_t d, const uint32_t* xs, uint32_t n) -> const uint32_t* {
+        const uint32_t gc_base = get_write_ptr(cb_gc);
+        if (gc_full_d != d) {
+            bool issued = false;
+            for (uint32_t e = 0; e < n;) {
+                const uint32_t tb = xs[e] & XT;
+                const uint32_t t_cur = tb >> 10;
+                if (gcd[t_cur] != d) {
+                    if (gcd[t_cur] == gc_full_d) gc_full_d = 0xffffffffu;
+                    if (d != gc_d) { gc_d = d; gc_cnt = 0; }
+#ifdef CFD_TRID
+                    noc_async_read_set_trid(TID_GC);
+                    noc_async_read(dpage(d, t_cur), gc_base + t_cur * 4096, 4096);
+                    noc_async_read_set_trid(0);
+#else
+                    noc_async_read(dpage(d, t_cur), gc_base + t_cur * 4096, 4096);
+#endif
+                    gcd[t_cur] = d;
+                    ++gmiss;
+                    if (++gc_cnt == CFD_NT) gc_full_d = d;
+                    issued = true;
+                }
+                uint32_t e1 = e + 1;
+                while (e1 + 8 <= n && (xs[e1 + 7] & XT) == tb) e1 += 8;
+                while (e1 < n && (xs[e1] & XT) == tb) ++e1;
+                e = e1;
+            }
+            if (issued) {
+                gld = 0xffffffffu;
+#ifdef CFD_TRID
+                tbar(TID_GC);
+#else
+                noc_async_read_barrier();
+#endif
+            }
+        }
+        return reinterpret_cast<const uint32_t*>(gc_base);
+    };
+#endif
     auto patch_s5 = [&](uint32_t d, const uint32_t* xs, uint32_t n, uint32_t* out) -> bool {
         if (n == 0) return true;
         if ((d >> 28) == 0) return scatter5(A + d * 1024, xs, n, out, false);
 #ifdef CFD_TSORT
         if constexpr (GC_DM) {
-            const uint32_t gc_base = get_write_ptr(cb_gc);
-            if (gc_full_d != d) {
-                bool issued = false;
-                for (uint32_t e = 0; e < n;) {
-                    const uint32_t tb = xs[e] & XT;
-                    const uint32_t t_cur = tb >> 10;
-                    if (gcd[t_cur] != d) {
-                        if (gcd[t_cur] == gc_full_d) gc_full_d = 0xffffffffu;
-                        if (d != gc_d) { gc_d = d; gc_cnt = 0; }
-#ifdef CFD_TRID
-                        noc_async_read_set_trid(TID_GC);
-                        noc_async_read(dpage(d, t_cur), gc_base + t_cur * 4096, 4096);
-                        noc_async_read_set_trid(0);
-#else
-                        noc_async_read(dpage(d, t_cur), gc_base + t_cur * 4096, 4096);
-#endif
-                        gcd[t_cur] = d;
-                        ++gmiss;
-                        if (++gc_cnt == CFD_NT) gc_full_d = d;
-                        issued = true;
-                    }
-                    uint32_t e1 = e + 1;
-                    while (e1 + 8 <= n && (xs[e1 + 7] & XT) == tb) e1 += 8;
-                    while (e1 < n && (xs[e1] & XT) == tb) ++e1;
-                    e = e1;
-                }
-                if (issued) {
-                    gld = 0xffffffffu;
-#ifdef CFD_TRID
-                    tbar(TID_GC);
-#else
-                    noc_async_read_barrier();
-#endif
-                }
-            }
-            return scatter5(reinterpret_cast<const uint32_t*>(gc_base), xs, n, out, false);
+            return scatter5(gc_prep_dm(d, xs, n), xs, n, out, false);
         }
 #ifdef CFD_WIDE
         if constexpr (NGC != 0) {
@@ -1919,7 +1925,15 @@ void kernel_main() {
                                     pf_load(pp_pf, nt_pf, pbuf);
                                 }
                             };
-                            if (!dn) do_sprefetch();
+                            int32_t pf_after_k = -1;
+#if defined(CFD_TSORT) && defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && ((defined(CFD_DENSE) && defined(CFD_PSHARE) && (CFD_PM > 0) && (CFD_PP > 0) && !defined(CFD_WIDE)) || defined(CFD_WIDE))
+                            if (!dn && GC_DM) {
+                                for (uint32_t k = 0; k < np_; ++k) {
+                                    if (sn[2 * k] && ((N[p + 2 + 2 * k] >> 28) != 0)) pf_after_k = static_cast<int32_t>(k);
+                                }
+                            }
+#endif
+                            if (!dn && pf_after_k < 0) do_sprefetch();
 #else
 #ifdef CFD_TABSTREAM
                             np_ = N[p + 1] & 0xf;
@@ -2066,6 +2080,13 @@ void kernel_main() {
                                 } else
 #endif
 #if defined(CFD_BMBOX) && defined(CFD_TMBOX) && defined(CFD_DMP_M) && defined(CFD_DMP_P) && ((defined(CFD_DENSE) && defined(CFD_PSHARE) && (CFD_PM > 0) && (CFD_PP > 0) && !defined(CFD_WIDE)) || defined(CFD_WIDE))
+#if defined(CFD_SPREFETCH) && defined(CFD_TABSTREAM) && !defined(CFD_TRID) && !defined(CFD_DEFER) && defined(CFD_TSORT)
+                                if (static_cast<int32_t>(k) == pf_after_k) {
+                                    const uint32_t* const gc_src_ = gc_prep_dm(sd, sp[2 * k], sn[2 * k]);
+                                    do_sprefetch();
+                                    if (!scatter5(gc_src_, sp[2 * k], sn[2 * k], const_cast<uint32_t*>(pl), false)) { run = false; break; }
+                                } else
+#endif
                                 if (!patch_s5(sd, sp[2 * k], sn[2 * k], const_cast<uint32_t*>(pl))) { run = false; break; }
 #elif defined(CFD_BPATCH)
                                 patch(sd, sp[2 * k], nkeep[k], const_cast<uint32_t*>(pl));

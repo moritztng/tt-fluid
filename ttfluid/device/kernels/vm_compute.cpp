@@ -34,7 +34,7 @@
 #include "vm_gather.h"
 #endif
 
-#if defined(CFD_OS) && CFD_OS >= 2   // run_mesh --os 2: compute built for size (hot gather/wait helpers stay -O3); --os 3 adds NCRISC
+#if defined(CFD_OS) && (CFD_OS >= 2 || (CFD_OS == 1 && defined(TRISC_MATH) && defined(CFD_NARROW)))   // run_mesh --os 2: compute built for size (hot gather/wait helpers stay -O3); --os 3 adds NCRISC; --os 1 + --narrow 1 sizes only TRISC_MATH so UNPACK/PACK/NCRISC stay -O3
 #pragma GCC optimize("Os")
 #endif
 
