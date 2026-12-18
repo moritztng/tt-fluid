@@ -330,6 +330,15 @@ class T:
                         x2 = xs.reshape(n0, m)
                     else:
                         x2 = np.moveaxis(xs, 0, -1).reshape(m, n0).T
+                    lkey2 = None
+                    if lcache is not None and not x2.flags.writeable:
+                        lkey2 = ("x2", x2.__array_interface__["data"][0], x2.shape, x2.strides, x2.dtype, sp.name)
+                        hit2 = lcache.get(lkey2)
+                        if hit2 is not None:
+                            c_r = hit2[0].reshape(x.shape[1:])
+                            if lkey is not None:
+                                lcache[lkey] = (c_r, hit2[1])
+                            return sp, c_r
                     from .. import _native
                     if (type(tr) is Tracer and tr.dtype == np.float32 and n0 * m >= 4096
                             and x2.ndim == 2 and x2.dtype in (np.float32, np.float64, np.bool_)):
@@ -342,8 +351,11 @@ class T:
                                     c_flat[k] = tr.imm(uni_val[k])
                                 else:
                                     c_flat[k] = tr._const_prehashed(cols[k], sp, hashes[k].tobytes())
+                            keep_obj = x.base if x.base is not None else x
                             if lkey is not None:
-                                lcache[lkey] = (c, x.base if x.base is not None else x)
+                                lcache[lkey] = (c, keep_obj)
+                            if lkey2 is not None:
+                                lcache[lkey2] = (c_flat, x2.base if x2.base is not None else x2)
                             return sp, c
                     # Fast uniform check on 2D+ arrays (non-native fallback)
                     if n0 >= 4096 and bool((x2[0] == x2[1]).all()) and bool((x2[0] == x2[-1]).all()) and bool((x2 == x2[0]).all()):

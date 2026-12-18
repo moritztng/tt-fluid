@@ -100,3 +100,101 @@ def test_native_bf16_bits_finite_bit_exact():
     bad_nan = np.array([1.0, np.nan, -2.0], dtype=np.float32)
     _, nonfin_n = _native.bf16_bits_finite(bad_nan)
     assert nonfin_n
+
+
+def test_native_wall_mesh_wave_parallel_bit_exact():
+    """Verify two-phase OpenMP wall_mesh_wave_f64 is bit-identical to the Python reference
+    above the parallel front thresholds (nF > 4096, nC > 2048)."""
+    import numpy as np
+    from ttfluid import _native
+    from ttfluid.solver.turbulence import WallDistance
+    if _native.get_lib() is None:
+        pytest.skip("g++ not available for native prep accelerator")
+    nx, ny, nz = 24, 24, 24   # 13,824 cells, 43,200 faces (hits both parallel half-sweep thresholds)
+    nC = nx * ny * nz
+    cid = np.arange(nC, dtype=np.int64).reshape(nx, ny, nz)
+    own_l, nei_l, cf_l = [], [], []
+    # x-internal faces
+    o = cid[:-1, :, :].ravel(); n = cid[1:, :, :].ravel()
+    gx, gy, gz = np.meshgrid(np.arange(1, nx), np.arange(ny) + 0.5, np.arange(nz) + 0.5, indexing="ij")
+    own_l.append(o); nei_l.append(n); cf_l.append(np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()]))
+    # y-internal faces
+    o = cid[:, :-1, :].ravel(); n = cid[:, 1:, :].ravel()
+    gx, gy, gz = np.meshgrid(np.arange(nx) + 0.5, np.arange(1, ny), np.arange(nz) + 0.5, indexing="ij")
+    own_l.append(o); nei_l.append(n); cf_l.append(np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()]))
+    # z-internal faces
+    o = cid[:, :, :-1].ravel(); n = cid[:, :, 1:].ravel()
+    gx, gy, gz = np.meshgrid(np.arange(nx) + 0.5, np.arange(ny) + 0.5, np.arange(1, nz), indexing="ij")
+    own_l.append(o); nei_l.append(n); cf_l.append(np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()]))
+    nI = sum(len(x) for x in own_l)
+    # Two opposite wall faces (x=0 and y=0) so fronts collide and exercise tie/tol overwrites
+    gx, gy, gz = np.meshgrid([0.0], np.arange(ny) + 0.5, np.arange(nz) + 0.5, indexing="ij")
+    own_l.append(cid[0, :, :].ravel()); cf_l.append(np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()]))
+    gx, gy, gz = np.meshgrid(np.arange(nx) + 0.5, [0.0], np.arange(nz) + 0.5, indexing="ij")
+    own_l.append(cid[:, 0, :].ravel()); cf_l.append(np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()]))
+
+    own = np.concatenate(own_l)
+    nei = np.concatenate(nei_l)
+    Cf = np.vstack(cf_l).astype(np.float64)
+    gx, gy, gz = np.meshgrid(np.arange(nx) + 0.5, np.arange(ny) + 0.5, np.arange(nz) + 0.5, indexing="ij")
+    Cc = np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()]).astype(np.float64)
+    wf = np.arange(nI, len(own), dtype=np.int64)
+
+    y_nat = _native.wall_mesh_wave(nC, own, nei, Cf, Cc, wf, 0.01)
+    assert y_nat is not None
+
+    # Compare against Python fallback (bit-exact uint64)
+    class _StubMesh:
+        pass
+    sm = _StubMesh()
+    sm.nCells, sm.nFaces, sm.nInternalFaces = nC, len(own), nI
+    sm.owner, sm.neighbour, sm.allCf, sm.C = own, nei, Cf, Cc
+    wd = object.__new__(WallDistance)
+    wd.mesh = sm
+    orig_get = _native.get_lib
+    try:
+        _native.get_lib = lambda: None
+        y_py = wd._mesh_wave(wf, 0.01)
+    finally:
+        _native.get_lib = orig_get
+    assert np.array_equal(y_nat.view(np.uint64), y_py.view(np.uint64))
+
+
+def test_native_chip_arena_cores_bit_exact():
+    """Verify core-grouped scatter_f32_cores and scatter_bf16_cores match the direct scatter bit-for-bit."""
+    import numpy as np
+    from ttfluid import _native
+    if _native.get_lib() is None:
+        pytest.skip("g++ not available for native prep accelerator")
+    rng = np.random.default_rng(13)
+    n_tot, P_all, c0, nP, n_tiles = 120_000, 16, 4, 8, 12
+    own = rng.integers(0, P_all, size=n_tot, dtype=np.int64)
+    lane = np.zeros(n_tot, dtype=np.int64)
+    cnt = np.zeros(P_all, dtype=np.int64)
+    for i in range(n_tot):
+        c = int(own[i])
+        lane[i] = cnt[c]
+        cnt[c] += 1
+    vals_f32 = rng.standard_normal(n_tot).astype(np.float32)
+    vals_f32[::7] = 0.0
+    vals_f32[::19] = -0.0
+    vals_u16 = rng.integers(0, 65535, size=n_tot, dtype=np.uint16)
+    vals_u16[::11] = 0
+
+    idx = np.flatnonzero((own >= c0) & (own < c0 + nP))
+    oc = own[idx] - c0
+    ln = lane[idx]
+    grp = _native.chip_arena_group_by_core(own, lane, c0, nP)
+    assert grp is not None
+
+    ref_f32 = np.zeros((nP, n_tiles + 4, 1024), np.float32)
+    got_f32 = np.zeros((nP, n_tiles + 4, 1024), np.float32)
+    assert _native.chip_arena_scatter_f32(ref_f32[:, 2:2 + n_tiles], idx, oc, ln, vals_f32, n_tiles)
+    assert _native.chip_arena_scatter_f32_cores(got_f32[:, 2:2 + n_tiles], grp[0], grp[1], grp[2], vals_f32, n_tiles)
+    assert np.array_equal(got_f32.view(np.uint32), ref_f32.view(np.uint32))
+
+    ref_bf16 = np.zeros((nP, n_tiles + 4, 1024), np.float32)
+    got_bf16 = np.zeros((nP, n_tiles + 4, 1024), np.float32)
+    assert _native.chip_arena_scatter_bf16(ref_bf16[:, 1:1 + n_tiles], idx, oc, ln, vals_u16, n_tiles)
+    assert _native.chip_arena_scatter_bf16_cores(got_bf16[:, 1:1 + n_tiles], grp[0], grp[1], grp[2], vals_u16, n_tiles)
+    assert np.array_equal(got_bf16.view(np.uint32), ref_bf16.view(np.uint32))

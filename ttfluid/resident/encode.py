@@ -19,6 +19,7 @@ read must keep the address mod 32), so C_LDR skips `page_phase` 16-B units.
 """
 from concurrent.futures import ThreadPoolExecutor
 import functools
+import threading
 
 import numpy as np
 
@@ -496,18 +497,20 @@ class Encoded:
                 else:
                     slices = [slice(k0, min(k0 + P, n_cores)) for k0 in range(0, n_cores, P)]
                     _chip_bytes = n_cores * (m.ntiles + max(m.hpages, 1) + max(m.cpages, 1)) * LANES * 4
+                    if evict is not None:
+                        evict()
                     _reuse_cap = 1536 << 20
                     try:
                         from ..lower.cache import mem_available_gb
                         _reuse_cap = max(_reuse_cap, int(mem_available_gb() * 0.45 * (1 << 30)))
                     except Exception:
                         pass
-                    _can_reuse = (type(self) is Encoded and evict is None
+                    _can_reuse = (type(self) is Encoded
                                   and len(slices) <= max(self.workers, 1)
                                   and _chip_bytes <= _reuse_cap)
                     if _can_reuse:
                         _reuse_store = {}
-                        m._enc_arena_once = ((id(m.phys), m.ntiles, m.hpages, m.cpages), _reuse_store)
+                        m._enc_arena_once = ((id(m.phys), m.ntiles, m.hpages, m.cpages), _reuse_store, threading.Lock())
                     else:
                         if hasattr(m, "_enc_arena_once"):
                             delattr(m, "_enc_arena_once")
@@ -2141,24 +2144,33 @@ class Encoded:
         nP = len(sub)
         c0 = int(sub[0]) if nP else 0
         assert nP == m.P or np.array_equal(sub, np.arange(c0, c0 + nP))
-        if populate_tables and type(self) is Encoded and evict is None:
+        if populate_tables and type(self) is Encoded:
             _once = getattr(m, "_enc_arena_once", None)
             if _once is not None:
-                _okey, _ostore = _once
+                _okey, _ostore, _olock = _once
                 if _okey == (id(m.phys), m.ntiles, m.hpages, m.cpages):
-                    cached = _ostore.pop(sub.tobytes(), None)
+                    with _olock:
+                        cached = _ostore.pop(sub.tobytes(), None)
+                        if cached is not None and not _ostore and hasattr(m, "_enc_arena_once"):
+                            try:
+                                delattr(m, "_enc_arena_once")
+                            except AttributeError:
+                                pass
                     if cached is not None:
-                        if not _ostore:
-                            delattr(m, "_enc_arena_once")
                         A, Hm, C = cached
                         sl = slice(None) if rows is None else rows
                         if getattr(m, "kfold", False) and self.kfold is not None:
                             A[:, m.kfold_tile:m.kfold_tile + m.kfold_tiles].view(np.uint32).reshape(nP, -1)[:] = self.kfold[sl]
                         if getattr(m, "deadpass", False) and self.dp is not None:
                             A[:, m.dp_tile:m.dp_tile + m.dp_tiles].view(np.uint32).reshape(nP, -1)[:] = self.dp[sl]
+                        if evict is not None:
+                            evict()
                         return A, Hm, C
                 else:
-                    delattr(m, "_enc_arena_once")
+                    try:
+                        delattr(m, "_enc_arena_once")
+                    except AttributeError:
+                        pass
         A = np.zeros((nP, m.ntiles, LANES), np.float32)
         Hm = np.zeros((nP, max(m.hpages, 1), LANES), np.float32)   # DRAM homes: page core * hpages + offset + t
         C = np.zeros((nP, max(m.cpages, 1), LANES), np.float32)
@@ -2221,17 +2233,31 @@ class Encoded:
 
         from .. import _native
         has_native = _native.get_lib() is not None
+        sp_core_idx = {}
+
+        def _sp_cores(sp):
+            key = sp.name
+            if key not in sp_core_idx:
+                own, lane = m.lay.owner[key], m.lay.lane[key]
+                sp_core_idx[key] = _native.chip_arena_group_by_core(own, lane, c0, nP)
+            return sp_core_idx[key]
 
         def _run_task(item):
             kind, dst, sp, vals, n = item
             if kind == 0:
                 if has_native:
+                    grp = _sp_cores(sp)
+                    if grp is not None and _native.chip_arena_scatter_f32_cores(dst, grp[0], grp[1], grp[2], vals, n):
+                        return
                     idx, oc, ln, _ = _sp(sp)
                     if _native.chip_arena_scatter_f32(dst, idx, oc, ln, vals, n):
                         return
                 _write_into(dst, sp, vals, n)
             else:
                 if has_native:
+                    grp = _sp_cores(sp)
+                    if grp is not None and _native.chip_arena_scatter_bf16_cores(dst, grp[0], grp[1], grp[2], vals, n):
+                        return
                     idx, oc, ln, _ = _sp(sp)
                     if _native.chip_arena_scatter_bf16(dst, idx, oc, ln, vals, n):
                         return
