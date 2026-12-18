@@ -74,7 +74,7 @@ import shutil
 import subprocess
 import sys
 
-from ttfluid.lower import run_cache
+from ttfluid.lower import run_cache, start
 
 RUNNER = ["case", "100", "--case", "CASE", "--arch", "bh", "--mesh", "1,1", "--out", "a.jsonl", "--runs", "1", "--layout", "rcb",
           "--tabstream", "--noemu", "--write", "/tmp/out"]
@@ -112,7 +112,8 @@ def test_store_hit_and_prune(tmp_path):
     e.tmp.mkdir()
     (e.tmp / "digests.json").write_text("{}")
     (e.tmp / "x").write_bytes(b"0" * 4000)
-    assert e.store() and rc.entry(c, RUNNER).hit
+    assert e.store() and e.record(c, tmp_path / "mesh") == dict(values=start.split_digest(c)[1], state_ok=False)  # no real images
+    assert rc.entry(c, RUNNER).hit
     e2 = rc.entry(c, RUNNER + ["--pseg", "3"])
     e2.tmp.mkdir()
     (e2.tmp / "digests.json").write_text("{}")

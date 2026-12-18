@@ -809,9 +809,11 @@ def _handle_run_or_check(a, extra, ap, is_json):
     if entry is None:
         passes = [runner]
     elif entry.hit:
-        passes = [runner + ["--from-images", str(entry.path)]]
-    else:   # lower once into the cache, then run from it
-        passes = [runner + ["--images", str(entry.tmp), "--min-free-gb", str(CACHE_FLOOR_GB)], None]
+        passes = [runner + entry.run_flags()]
+    else:   # lower once into the cache, then run from it; the parsed mesh is kept for the next case on it
+        meshes = Path(a.cache).expanduser() / "mesh"
+        passes = [runner + ["--images", str(entry.tmp), "--min-free-gb", str(CACHE_FLOOR_GB), "--mesh-cache", str(meshes),
+                            "--cache-keep-gb", str(CACHE_KEEP_GB)], None]
 
     if not is_json:
         print(format_run_header(plan), flush=True)
@@ -851,13 +853,15 @@ def _handle_run_or_check(a, extra, ap, is_json):
             if argv is None:   # the lowering pass is done: run from the images it kept, or lower in memory without them
                 lowered = not (exc_caught or raw_rc) and entry.store()
                 entry.discard()
+                if lowered and entry.start() is None:
+                    entry.record(case, Path(a.cache).expanduser() / "mesh")
                 print("lowering cache: %s" % ("stored %s" % entry.path if lowered else "not stored, lowering in memory"), flush=True)
                 argv = runner + ["--from-images", str(entry.path)] if lowered else runner
                 raised_exit, raw_rc, exc_caught = False, 0, None
                 import gc
                 gc.collect()
             elif entry is not None and entry.hit:
-                print("lowering cache: hit %s" % entry.path, flush=True)
+                print("lowering cache: hit %s%s" % (entry.path, ", started from this case's values" if entry.state else ""), flush=True)
             sys.argv = ["ttfluid.device.run_mesh", *argv]
             import ttfluid.device
             ttfluid.device.IN_CLI = True   # a finished run returns here (run_mesh skips its os._exit)
@@ -874,6 +878,8 @@ def _handle_run_or_check(a, extra, ap, is_json):
                     setattr(mod, k, v)
     stdout_tee.flush()
     stderr_tee.flush()
+    if entry is not None and entry.state:
+        Path(entry.state).unlink(missing_ok=True)
 
     wall_s = time.monotonic() - t0
     parsed = _parse_runner_stdout(stdout_tee.buf.getvalue())
