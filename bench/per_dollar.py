@@ -144,7 +144,7 @@ def systems(r):
                  "the 2 complete batches (the third was cut by the session deadline at 581-654 of 800 iterations)",
              price=H100_PRICE),
         dict(name="2x EPYC 9654 server (192 cores), OpenFOAM v2412 fp64", capex=25_799.99, kw=0.87, cases=1,
-             s_batch=mean(re.findall(r"^CELL \S+ case=mbs_gamg cases=1 ranks=192 .* rc=0 .*process_makespan_s=([\d.]+)",
+             s_batch=mean(re.findall(r"^CELL \S+ case=mbs_gamg cases=1 ranks=192 .* rc=0 .*loop_makespan_s=([\d.]+)",
                                      (r / "openfoam/motorbike-small-epyc9654x2/cells.out").read_text(), re.M)),
              how="measured: one case on all 192 cores, scotch, pinned, p on GAMG, process wall, mean of 3 runs; "
                  "power not measured (2x 360 W TDP plus 0.15 kW platform)",
@@ -189,8 +189,10 @@ EPYC_CAPEX, EPYC_KW = 25_799.99, 0.87      # Dell PowerEdge R7625 2x EPYC 9654; 
 
 def cpu_headline(r):
     """The README headline: a QuietBox 2 against a 2x EPYC 9654 server running OpenFOAM v2412 fp64 on all 192 cores.
-    One basis both sides: process wall from the prepared case (CPU: decomposed; QuietBox 2: lowered image) through 800
-    iterations from the same potentialFoam field to the final fields on disk (CPU binary per rank, QuietBox 2 ASCII).
+    800 iterations from the same potentialFoam field to the final fields on disk (CPU binary per rank, Tenstorrent
+    ASCII). Tenstorrent: process wall from the lowered image, so loading it counts. CPU: first iteration to `End`, so
+    its mesh read and set-up are free; our MPI launch costs it about 92 s whatever the mesh (a 1 M-cell cavity takes
+    88 to 96 s of process wall for a 0.4 s loop), which a well-configured cluster would not pay.
     QuietBox 2: one case on board A, the whole box charged to it; if both boards ran at once, that row is added.
     Until it is measured, a projected row assumes board B runs a second case in the same wall as board A: on the Galaxy,
     16 such pairs at once each spend 318 to 321 s on the device against 317.8 s for one pair alone on the QuietBox 2
@@ -198,7 +200,7 @@ def cpu_headline(r):
     r = Path(r)
     q = r / "tenstorrent/quietbox2-p300x4/matched"
     cpu_log = (r / "openfoam/motorbike-small-epyc9654x2/cells.out").read_text()
-    c_wall = mean(re.findall(r"^CELL \S+ case=mbs_gamg cases=1 ranks=192 .* rc=0 .*process_makespan_s=([\d.]+)", cpu_log, re.M))
+    c_wall = mean(re.findall(r"^CELL \S+ case=mbs_gamg cases=1 ranks=192 .* rc=0 .*loop_makespan_s=([\d.]+)", cpu_log, re.M))
     lower = float(re.search(r"cold_lowering_wall_s=([\d.]+)", (q / "lower_k2.wall").read_text()).group(1))
     out = [dict(name="2x EPYC 9654 server (192 cores), OpenFOAM v2412 fp64", capex=EPYC_CAPEX, kw=EPYC_KW, cases=1,
                 s_batch=c_wall, prep_s=80.0, prep="decomposePar np=192, scotch (epyc_baseline.log)")]
@@ -209,9 +211,14 @@ def cpu_headline(r):
         walls = [max(float(w) for w in re.findall(r"group \S+ rc=0 wall=([\d.]+)s", open(f).read())) for f in reps]
         out.append(dict(name=f"QuietBox 2 (2x p300c), {cases} case{'s' * (cases > 1)} at once", capex=QB2_CAPEX, kw=QB2_KW,
                         cases=cases, s_batch=mean(walls), runs=walls, prep_s=lower, prep="k=2 lowering on the host, cached"))
-    if len(out) == 2:   # both boards not measured yet: project board B from board A
+    gx = r / "tenstorrent/galaxy-blackhole"
+    out.append(dict(name="Tenstorrent Blackhole Galaxy (32 chips) with its host, 16 cases at once",
+                    capex=GALAXY_CAPEX + GALAXY_HOST_CAPEX, kw=10.0, cases=16, prep="k=2 lowering on its host",
+                    s_batch=float(re.findall(r"batch wall=([\d.]+)s", (gx / "k2main_write.status").read_text())[-1]),
+                    prep_s=float(re.search(r"^lower_k2: +cli_wall_s=([\d.]+)s", (gx / "k2main_timing_lowering.status").read_text(), re.M).group(1))))
+    if not any(s["name"].startswith("QuietBox 2 (2x p300c), 2") for s in out):   # both boards not measured yet: project board B from board A
         a = out[1]
-        out.append(dict(a, name="QuietBox 2 (2x p300c), 2 cases at once, PROJECTED from one board", cases=2, projected=True))
+        out.insert(2, dict(a, name="QuietBox 2 (2x p300c), 2 cases at once, PROJECTED from one board", cases=2, projected=True))
     for s in out:
         s["usd_h"] = tco_h(s["capex"], s["kw"])
         s["cases_h"] = 3600 * s["cases"] / s["s_batch"]
@@ -359,7 +366,7 @@ def main():
               f"{s['s_batch']:.1f} | {s['cases_h']:.1f} | {s['usd_case']:.4f} | {per} | {tput} |")
     cpu = cpu_headline(a.results)
     print("\nHeadline: QuietBox 2 against a 192-core CPU server, prepared case to final fields on disk\n")
-    print("| system | capex $ | wall kW | $/h | cases at once | process wall s | cases/h | $/case | cases/h vs CPU | cost advantage | one-time prep s | first run s | first-run speed | first-run cost advantage |")
+    print("| system | capex $ | wall kW | $/h | cases at once | wall s | cases/h | $/case | cases/h vs CPU | cost advantage | one-time prep s | first run s | first-run speed | first-run cost advantage |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for s in cpu:
         first = (f"{s['first_s']:.1f} | {s['speed_first_vs_cpu']:.2f}x | {s['cost_first_vs_cpu']:.2f}x" if "first_s" in s

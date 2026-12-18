@@ -48,7 +48,7 @@ The Cavity 1M whole-job gap on the CPU side (93.8 s for a 0.43 s loop) is 192-ra
 
 Bottleneck on losing cell: the Cavity 1M solver loop (`0.80 s` vs `0.43 s`) loses to 192 EPYC cores because at 1M cells (9,091 cells/Tensix core) the pressure multigrid exceeds on-chip SRAM and streams 93 vectors from DRAM per iteration, while the dual-EPYC pair holds the full case in 768 MB of L3. That is unfinished work, not a hardware ceiling; `damBreak` 1M and `NACA0012` 1M do more arithmetic per cell and win both solver loop and whole job.
 Unfunded cells (left out rather than estimated): the tutorial-size rows, `DTCHull`, `motorBike` tutorial, `buoyantCavity 1M`, `occDrivAer 1.6M`, `cavity 8M`, and 8-case packing for `NACA` on the EPYC node; all non-motorbike coverage rows on NVIDIA GPUs.
-`HPC_motorbike Small` (8.66M, 800 it) server baselines: `2x EPYC 9654` `722.5 s` (`n=3`, `$0.2311/case`); `8x RTX PRO 6000 SE` `brae` `k=3` `959.0 s` per 24 cases (`90.1 cases/h`, `n=3`, 2422 MHz, `$0.0782/case`); `8x H100 SXM` `brae` `k=3` shipped dict `741.3 s` per 24 cases (`116.5 cases/h`, `n=2`, 1980 MHz), tuned `fvSolution.spuma.mbs` 1.25x faster (`$0.0691/case` basis).
+`HPC_motorbike Small` (8.66M, 800 it) server baselines: `2x EPYC 9654` `626.3 s` first iteration to `End` (`722.5 s` process wall, `n=3`, `$0.2003/case`); `8x RTX PRO 6000 SE` `brae` `k=3` `959.0 s` per 24 cases (`90.1 cases/h`, `n=3`, 2422 MHz, `$0.0782/case`); `8x H100 SXM` `brae` `k=3` shipped dict `741.3 s` per 24 cases (`116.5 cases/h`, `n=2`, 1980 MHz), tuned `fvSolution.spuma.mbs` 1.25x faster (`$0.0691/case` basis).
 The OpenFOAM column in the first table is the Ryzen 5 8600G reference box, not the dual-EPYC node.
 
 ## First-time user path (`install -> tutorial -> ParaView`, target < 10 min)
