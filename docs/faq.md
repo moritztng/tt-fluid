@@ -27,14 +27,15 @@ Run `ttfluid schema --json` for live capability discovery, and see [AGENTS.md](.
 [skills/tt-fluid/SKILL.md](../skills/tt-fluid/SKILL.md).
 
 **Why fp32? OpenFOAM runs in fp64.**
-The chip's vector unit works in fp32. On the benchmark case the mean drag coefficient over nine runs is 7.7 counts (0.00077)
-below OpenFOAM's fp64 result, inside the 12.5-count band; nine GPU runs in OpenFOAM's mixed precision (SPUMA SPDP) pool to +8.4 counts
-([accuracy.md](accuracy.md)). Mixed-precision OpenFOAM (SPDP) on GPUs makes the same trade.
+The chip's vector unit works in fp32. On `HPC_motorbike Small`, the mean drag coefficient over nine runs on the Galaxy
+build is 7.7 counts (0.00077) below OpenFOAM's fp64 result, inside the 12.5-count band, and the single-draw QuietBox 2
+headline build is 11.6 counts below OpenFOAM's, inside the 17.8-count band; nine GPU runs in OpenFOAM's mixed precision
+(SPUMA SPDP) pool to +8.4 counts ([accuracy.md](accuracy.md)). Mixed-precision OpenFOAM (SPDP) on GPUs makes the same trade.
 
 **Is a single H100 faster than a QuietBox 2?**
-Yes, per case. One H100 SXM running `brae` finishes one 8.66 M-cell case in 277 s with the final write (151 s in the
-solver); one p300c board of a QuietBox 2 takes 372 s, also with the final write. A QuietBox 2 costs $9,999 with its
-host, an 8-GPU H100 server $247,500, and per case the two come out about even against the fastest GPU setup we measured ($0.066 against $0.069).
+Yes, slightly per case. One H100 SXM running `brae` finishes one 8.66 M-cell case in 277 s cold including mesh read and the final write (151 s in the
+solver); one p300c board of a QuietBox 2 takes 289 s on a prepared case, also with the final write (binary on the QuietBox 2, ASCII on `brae`). A QuietBox 2 costs $9,999 with its
+host, an 8-GPU H100 server $247,500, and per case the QuietBox 2 costs $0.051 prepared on one board ($0.025 projected with both boards busy; $0.073 on a first run including one-time lowering) against $0.0685 on the fastest tuned GPU setup we measured.
 The calculation and its caveats are in [performance.md](performance.md).
 
 **How does it compare with Ansys Fluent or STAR-CCM+?**

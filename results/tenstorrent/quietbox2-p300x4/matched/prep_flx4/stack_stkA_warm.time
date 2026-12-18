@@ -1,0 +1,23 @@
+	Command being timed: "env PYTHONPATH=/home/ttuser/flx/prep/tf_stack /home/ttuser/flx/sol/venv/bin/python -u /home/ttuser/flx/prep/tf_stack/bench/g35/lower_only.py run /home/ttuser/flx/prep/cases/u30 --arch bh --chips 2 -n 800 --no-check --cache /tmp/stkA_prep_cache --out /tmp/stkA_warm.jsonl --json -- --forces /home/ttuser/flx/sol/case/small_fc_controlDict:forceCoeffsAll --ptiles --narrow 1 --amg-global --amg-shape agg=3,fine=add,k=1,a=4,coarse=sym,ck=1,ca=4,kc=8,ac=30,w=1.65,g=2,gf=2 --dshare 13,13,13,13,12"
+	User time (seconds): 8.54
+	System time (seconds): 1.91
+	Percent of CPU this job got: 327%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:03.19
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 9578268
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 0
+	Minor (reclaiming a frame) page faults: 139556
+	Voluntary context switches: 290
+	Involuntary context switches: 1890
+	Swaps: 0
+	File system inputs: 144
+	File system outputs: 1959984
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

@@ -1,0 +1,99 @@
+=== START 2026-12-18T18:23:20Z ===
+ 18:23:20 up 4 days, 17 min, 14 users,  load average: 3.89, 5.33, 6.45
+SO: <CDLL '/home/ttuser/.cache/tt-fluid/prep_118d4fa2d88a6bd1.so', handle 62452fdd7970 at 0x73ea8e3ecd60>
+ 18:23:20 up 4 days, 17 min, 14 users,  load average: 3.89, 5.33, 6.45
+{
+  "ok": true,
+  "schema_version": "1.0",
+  "command": "run",
+  "exit_code": 0,
+  "data": {
+    "schema_version": "1.0",
+    "timestamp_utc": "2026-12-18T18:25:28.294003+00:00",
+    "command": "run",
+    "case": "/home/ttuser/cfd3/qb2/small_tt",
+    "solver": "simpleFoam",
+    "profile": "dram-amg",
+    "iterations": 800,
+    "arch": "bh",
+    "chips": 2,
+    "ok": true,
+    "status": "completed",
+    "exit_code": 0,
+    "wall_s": 127.2945,
+    "rows_completed": null,
+    "residuals": {},
+    "forces": {},
+    "diverged": false,
+    "triage": null,
+    "aiclk": null,
+    "ms_device": null,
+    "vs_emu": null,
+    "write_dir": null,
+    "foam_file": null,
+    "resume_command": "ttfluid run /home/ttuser/cfd3/qb2/small_tt -n 800 --profile dram-amg --arch bh --chips 2 --resume",
+    "resumed": false,
+    "skipped_compute": false
+  },
+  "verdict": {
+    "status": "completed",
+    "summary": "run completed on small_tt (800 iters, 127.29s)."
+  },
+  "next_actions": [
+    "ttfluid status /tmp --json"
+  ],
+  "warnings": [],
+  "error": null
+}
+=== DIGEST CHECK vs flx4-referee stkA560 ===
+IMG=/tmp/stkA_prep_cache/images-56e430dee6410c618e97c06a
+chip0: got=169dcc59ad4eca312a9fc0c5c44f8609285163968789d4289654509d493094c0 ref=169dcc59ad4eca312a9fc0c5c44f8609285163968789d4289654509d493094c0 MATCH=True
+chip1: got=b8a48c6729df5db6ed106be993d15e6ecfd63aa29224aeda3bea977385bf184c ref=b8a48c6729df5db6ed106be993d15e6ecfd63aa29224aeda3bea977385bf184c MATCH=True
+=== START.JSON CHECK ===
+{"values": "f16cad2de2d334db684b6a5612e11c0d", "zeros": {"U": [false, true, true], "U.inlet": [false, true, true], "U.lowerWall": [false, true, true], "U.motorBike_frt-fairing:001%1+66": [true, true, true], "U.outlet": [false, true, true], "U.side1+1": [false, false, false], "U.upperWall": [false, false, false], "k": [false], "k.inlet": [false], "k.lowerWall": [false], "k.motorBike_frt-fairing:001%1+66": [false], "k.outlet": [false], "k.outlet.w": [true], "k.side1+1": [false], "k.upperWall": [false], "nut": [false], "nut.inlet": [false], "nut.lowerWall": [false], "nut.motorBike_frt-fairing:001%1+66": [false], "nut.outlet": [false], "nut.side1+1": [false], "nut.upperWall": [false], "omega": [false], "omega.inlet": [false], "omega.lowerWall": [false], "omega.motorBike_frt-fairing:001%1+66": [false], "omega.outlet": [false], "omega.side1+1": [false], "omega.upperWall": [false], "p": [true], "p.inlet": [true], "p.lowerWall": [true], "p.motorBike_frt-fairing:001%1+66": [true], "p.outlet": [true], "p.side1+1": [true], "p.upperWall": [true], "phi": [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]}, "state_ok": true}
+=== WARM U30 CACHE HIT TIMING ===
+    2.9 s wrote /tmp/stkA_prep_cache/.state-56e430dee6410c618e97c06a-96dac54c.1389369.npz 37 state arrays
+{
+  "ok": true,
+  "schema_version": "1.0",
+  "command": "run",
+  "exit_code": 0,
+  "data": {
+    "schema_version": "1.0",
+    "timestamp_utc": "2026-12-18T18:25:31.774372+00:00",
+    "command": "run",
+    "case": "/home/ttuser/flx/prep/cases/u30",
+    "solver": "simpleFoam",
+    "profile": "dram-amg",
+    "iterations": 800,
+    "arch": "bh",
+    "chips": 2,
+    "ok": true,
+    "status": "completed",
+    "exit_code": 0,
+    "wall_s": 0.0271,
+    "rows_completed": null,
+    "residuals": {},
+    "forces": {},
+    "diverged": false,
+    "triage": null,
+    "aiclk": null,
+    "ms_device": null,
+    "vs_emu": null,
+    "write_dir": null,
+    "foam_file": null,
+    "resume_command": "ttfluid run /home/ttuser/flx/prep/cases/u30 -n 800 --profile dram-amg --arch bh --chips 2 --resume",
+    "resumed": false,
+    "skipped_compute": false
+  },
+  "verdict": {
+    "status": "completed",
+    "summary": "run completed on u30 (800 iters, 0.03s)."
+  },
+  "next_actions": [
+    "ttfluid status /tmp --json"
+  ],
+  "warnings": [],
+  "error": null
+}
+=== DONE 2026-12-18T18:25:33Z ===

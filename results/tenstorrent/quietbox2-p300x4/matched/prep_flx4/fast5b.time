@@ -1,0 +1,23 @@
+	Command being timed: "/home/ttuser/flx/sol/venv/bin/python -u -m ttfluid.device.run_mesh case 800 --case /home/ttuser/cfd3/qb2/small_tt --arch bh --mesh 1,2 --runs 1 --layout rcb --wplace 3 --tabstream --lsched --sliced --fuse --cse 4 --gbatch 1 --hlate 1 --tsort 1 --l1 auto --lsplit 1 --span 3 --span-homes 1 --pseg 4 --dedup 2 --tdefer 1 --deadpass 1 --kfold 1 --gcache -1 --page 32 --nwin 2560 --order boxu --usolve auto --ucad 4 --uomega 1.0 --tsolve mr --reuse-gu 1 --amg --amg-kind matched --amg-stack --amg-shape auto --workers 16 --gw 1 --links 0 --rlink 1 --noemu --forces /home/ttuser/flx/sol/case/small_fc_controlDict:forceCoeffsAll --images /tmp/fast5b.img --min-free-gb 20 --stages /home/ttuser/flx/prep/fast5b.stages"
+	User time (seconds): 267.60
+	System time (seconds): 50.79
+	Percent of CPU this job got: 338%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 1:33.95
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 41823964
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 0
+	Minor (reclaiming a frame) page faults: 16358171
+	Voluntary context switches: 403607
+	Involuntary context switches: 1087760
+	Swaps: 0
+	File system inputs: 42456
+	File system outputs: 14777808
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

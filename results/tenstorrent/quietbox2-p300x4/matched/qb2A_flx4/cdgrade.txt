@@ -1,0 +1,4 @@
+window 201-799 (599 its), reference OpenFOAM its 501-3372
+Cd 0.42110 +- 8.2 counts (own batch error 11.3) | OpenFOAM 0.42226 +- 3.5 | diff -11.6 counts, same its -5.5 | band 17.8 inside
+Cl 0.07759 +- 7.4 counts (own batch error 9.4) | OpenFOAM 0.07714 +- 3.5 | diff +4.4 counts, same its +10.0 | band 16.3 inside
+GRADE: PASS  Cd -11.6 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9 times in 10
