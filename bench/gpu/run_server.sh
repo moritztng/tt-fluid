@@ -13,11 +13,13 @@
 #                 --tts-first 1 runs (b) before (a), so a deadline cuts throughput rather than time to solution.
 #   --mode ab     Same-box build A/B: brae at /opt/brae_ef66d0f (A) vs /opt/brae (B, cef8739), k cases/GPU under MPS,
 #                 cold, ABBA order repeated --reps/2 times (n=REPS per build), so drift and warm-up hit both builds alike.
+#   --mode tuned-ab  Same-box tuned-vs-shipped fvSolution check for stock brae (/opt/brae): runs tuned k-case MPS,
+#                 tuned 1-GPU TTS, shipped k-case MPS control, and additional tuned k-case MPS reps while time remains.
 #
 # Usage:
-#   run_server.sh --mode dev|timed --gpus 0[,1,...] --work /root/s [--iters 800] [--reps 3] [--k 3] [--write 1]
-#                 [--tput-solver brae|spuma] (timed: which stock solver fills the GPUs; pick the faster one per GPU
-#                 model from the dev packing screen) [--spuma-ks 1,8] [--brae-ks 3] (dev: 100-it MPS packing screen)
+#   run_server.sh --mode dev|timed|ab|tuned-ab --gpus 0[,1,...] --work /root/s [--iters 800] [--reps 3] [--k 3] [--write 1]
+#                 [--tput-solver brae|spuma] [--brae-fvs <fvSolution>] (timed/tuned-ab: fvSolution for brae cells)
+#                 [--spuma-ks 1,8] [--brae-ks 3] (dev: 100-it MPS packing screen)
 #                 [--deadline 5400] [--skip-amgx 0]
 set -euo pipefail
 
@@ -42,6 +44,7 @@ SKIP_BRAE_SWEEP=0
 SKIP_BRAE_BUILD=0
 SKIP_DECOMP=0
 BRAE_REF="cef873972b77324067e305bb3fed89b8e9cde4d7"
+BRAE_FVS=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -66,11 +69,12 @@ while [ $# -gt 0 ]; do
     --skip-brae-build)    SKIP_BRAE_BUILD="$2"; shift 2 ;;
     --skip-decomp)        SKIP_DECOMP="$2"; shift 2 ;;
     --brae-ref)           BRAE_REF="$2"; shift 2 ;;
+    --brae-fvs)           BRAE_FVS="$2"; shift 2 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
 
-[ -n "$MODE" ] || { echo "need --mode dev|timed|ab" >&2; exit 2; }
+[ -n "$MODE" ] || { echo "need --mode dev|timed|ab|tuned-ab" >&2; exit 2; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # brae runtimes packed before build_brae.sh excluded it carry the build box's libcuda.so.1; it shadows the host driver and
 # every MPS client fails (cudaErrorSystemDriverMismatch) or hangs at start-up. The host library is the only right one.
@@ -290,12 +294,12 @@ tput_cells() {
     if [ "$TPUT_SOLVER" = spuma ]; then
       run_cell "T_spumaD_mps_k${PACK_K}_cold_r${r}" spuma mps "$PACK_K" "$ITERS" 1 "$FVS_SPUMA_RICH" "$WORK/mbs_np1_bin" /opt/brae ""
     else
-      run_cell "T_brae_mps_k${PACK_K}_cold_r${r}" brae mps "$PACK_K" "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
+      run_cell "T_brae_mps_k${PACK_K}_cold_r${r}" brae mps "$PACK_K" "$ITERS" 1 "$BRAE_FVS" "$WORK/mbs_np1_bin" /opt/brae ""
     fi
   done
   if [ "$TPUT_SOLVER" = brae ]; then
     for r in $(seq 1 "$WARM_REPS"); do
-      run_cell "T_brae_mps_k${PACK_K}_warm_r${r}" brae mps "$PACK_K" "$ITERS" 0 "" "$WORK/mbs_np1_bin_warm" /opt/brae ""
+      run_cell "T_brae_mps_k${PACK_K}_warm_r${r}" brae mps "$PACK_K" "$ITERS" 0 "$BRAE_FVS" "$WORK/mbs_np1_bin_warm" /opt/brae ""
     done
   fi
 }
@@ -322,11 +326,11 @@ tts_cells() {
     GPU_ARR=("${local_arr[@]}"); GPUS=$(IFS=,; echo "${GPU_ARR[*]}"); NG=$per
     for r in $(seq 1 "$rounds"); do
       sfx=""; [ "$rounds" -gt 1 ] && sfx="_r$r"
-      run_cell "TTS_brae_1gpu_cold$sfx" brae off 1 "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
+      run_cell "TTS_brae_1gpu_cold$sfx" brae off 1 "$ITERS" 1 "$BRAE_FVS" "$WORK/mbs_np1_bin" /opt/brae ""
     done
     for r in $(seq 1 "$TTS_1GPU_WARM_REPS"); do
       sfx=""; [ "$TTS_1GPU_WARM_REPS" -gt 1 ] && sfx="_r$r"
-      run_cell "TTS_brae_1gpu_warm$sfx" brae off 1 "$ITERS" 0 "" "$WORK/mbs_np1_bin_warm" /opt/brae ""
+      run_cell "TTS_brae_1gpu_warm$sfx" brae off 1 "$ITERS" 0 "$BRAE_FVS" "$WORK/mbs_np1_bin_warm" /opt/brae ""
     done
     GPU_ARR=("${T_GPU_ARR[@]}") GPUS=$T_GPUS NG=$T_NG
   fi
@@ -447,6 +451,26 @@ elif [ "$MODE" = "ab" ]; then
       run_cell "AB${n}_${b}_mps_k${PACK_K}_cold" brae mps "$PACK_K" "$ITERS" 1 "" "$WORK/mbs_np1_bin" "$d" ""
       n=$((n + 1))
     done
+  done
+elif [ "$MODE" = "tuned-ab" ]; then
+  [ -x /opt/brae/bin/brae ] || { stamp "PLAN-FAILED: need /opt/brae"; exit 3; }
+  FVS_TUNED="${BRAE_FVS:-$HERE/../nvidia/fvSolution.spuma.mbs}"
+  [ -f "$FVS_TUNED" ] || { stamp "PLAN-FAILED: missing tuned fvSolution $FVS_TUNED"; exit 3; }
+  echo "/opt/brae $(cat /opt/brae/SHA 2>/dev/null || echo no-SHA) $(md5sum /opt/brae/bin/brae | cut -c1-12)" | tee -a "$WORK/provenance.txt"
+  md5sum "$FVS_TUNED" | tee -a "$WORK/provenance.txt"
+  run_cell "T_brae_tuned_mps_k${PACK_K}_cold_r1" brae mps "$PACK_K" "$ITERS" 1 "$FVS_TUNED" "$WORK/mbs_np1_bin" /opt/brae ""
+  run_cell "TTS_brae_tuned_1gpu_cold_r1" brae off 1 "$ITERS" 1 "$FVS_TUNED" "$WORK/mbs_np1_bin" /opt/brae ""
+  if [ "$(left)" -ge 900 ]; then
+    run_cell "T_brae_shipped_mps_k${PACK_K}_cold_r1" brae mps "$PACK_K" "$ITERS" 1 "" "$WORK/mbs_np1_bin" /opt/brae ""
+  else
+    stamp "T_brae_shipped_mps_k${PACK_K}_cold_r1 SKIPPED ($(left)s left < 900s)"
+  fi
+  for r in $(seq 2 "$REPS"); do
+    if [ "$(left)" -ge 800 ]; then
+      run_cell "T_brae_tuned_mps_k${PACK_K}_cold_r${r}" brae mps "$PACK_K" "$ITERS" 1 "$FVS_TUNED" "$WORK/mbs_np1_bin" /opt/brae ""
+    else
+      stamp "T_brae_tuned_mps_k${PACK_K}_cold_r${r} SKIPPED ($(left)s left < 800s)"
+    fi
   done
 else
   echo "bad --mode $MODE" >&2

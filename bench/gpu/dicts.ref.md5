@@ -1,5 +1,7 @@
 # md5 of the case dictionaries a timed G1 cell may run; grade_session.py checks every cell's dicts.md5 against these.
 # controlDict is not listed: run_case.sh rewrites endTime/writeInterval per cell, so each cell records its own.
 b689846f9b3575045b8423b84524802f  fvSolution  shipped HPC_motorbike Small (PCG/DIC p), brae cells
+29d9b1cce2700a294a9a4c04fe9edda7  fvSolution  bench/nvidia/fvSolution.spuma.mbs (GAMG p, smoothSolver U/k/omega), brae tuned cells
+661b024fc0c8c997b659681f9c6db0b9  fvSolution  bench/nvidia/fvSolution.spuma.mbs (d863c99, adds unused epsilon), h100-brae and h100-ab-brae tuned cells
 9ab6cb999ee2bd0526db8ae281dcf4f3  fvSolution  bench/nvidia/fvSolution.spuma.mbs.richardson, SPUMA cells
 0c51c542d9739a60f5caf28c0ea3edb8  fvSchemes   shipped HPC_motorbike Small, every cell
