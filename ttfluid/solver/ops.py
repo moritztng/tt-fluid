@@ -839,8 +839,17 @@ class EllOps:
             return self._cell_limited_traced(x, g, bvd, k, comps=getattr(field, "_active_comps", None))
         gh = self.ghosts(bvd, x)
         out = np.empty(g.shape, g.dtype)
-        for r in self._rows():
+        rows = self._rows()
+        pool = _ops_pool() if len(rows) > 1 else None
+
+        def block(r):   # rows are independent: a block on a thread computes exactly what it computes in the loop
             out[r] = self._cell_limited_rows(x, g, self._bslots_rows(gh, r), r, k)
+        if pool is None:
+            for r in rows:
+                block(r)
+        else:
+            for f in [pool.submit(block, r) for r in rows]:
+                f.result()
         return out
 
     def _cell_limited_traced(self, x, g, bvd, k, comps=None):
