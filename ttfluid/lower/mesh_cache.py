@@ -18,6 +18,7 @@ import numpy as np
 from ttfluid.lower import cache as lcache
 from ttfluid.solver import ops, simple, turbulence
 
+FULL_ROWS = ("slot_dself",)   # solver/ell.py vectors kept for every row (linearUpwind and cellLimited read them)
 SOURCE = ["ttfluid.solver.mesh", "ttfluid.solver.foamio", "ttfluid.solver.turbulence", "ttfluid.solver.ell"]
 
 
@@ -56,8 +57,10 @@ def cached(cache):
             return Ell(m, dtype, order)
         patches = [(p.name, p.type, int(p.start), int(p.size)) for p in m.patches]
 
-        def build():   # as wall_distance: the layout's attributes without the mesh
-            return {k: v for k, v in vars(Ell(m, dtype, order)).items() if k != "mesh"}
+        def build():   # as wall_distance: the layout's attributes without the mesh, and the per-slot vectors the host
+            e = Ell(m, dtype, order)   # operators ask for block by block, for every row at once (row-local: same bits)
+            full = {name: getattr(Ell, name).__wrapped__(e, slice(0, e.nCells)) for name in FULL_ROWS}
+            return dict({k: v for k, v in vars(e).items() if k not in ("mesh", "_rows_memo")}, _rows_full=full)
         e = object.__new__(Ell)
         k = dict(polyMesh=key, patches=patches, cyclic=len(getattr(m, "cyclic", [])), dtype=np.dtype(dtype).str,
                  order=order, source=src)
