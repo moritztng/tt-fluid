@@ -29,7 +29,7 @@ with local SRAM, linked by an on-chip network and chip-to-chip Ethernet. tt-flui
 that grid: each core owns a block of cells, exchanges halos directly with its neighbours, and never returns to the host
 inside a run. On `HPC_motorbike Small` (8.66 M cells, 800 SIMPLE iterations), a 32-chip Blackhole Galaxy delivers
 **$0.0472 per case**: **1.46x** cheaper than `brae` on an H100 (the faster `ef66d0f` build, scaled to 8 GPUs) and **1.96x** cheaper than packed SPUMA (derived from one H100),
-with mean drag 8 counts (0.2 %) from OpenFOAM fp64. These are cold process walls; counting only the solver loop it is 1.21x per dollar and 0.91x raw throughput against `brae` ([performance](docs/performance.md)).
+with mean drag 8 counts (0.2 %) from OpenFOAM fp64. The Galaxy wall starts from a pre-lowered image (no lowering time), while the GPU walls include mesh read. Counting only the solver loop it is about 1.19x per dollar and 0.90x raw throughput against `brae` ([performance](docs/performance.md)). With real-disk `--write` of the final fields the Galaxy batch takes 460.5 s ($0.0643 per case, 1.07x vs `brae`).
 
 ## Quickstart
 
@@ -94,12 +94,12 @@ reproduced by `python3 bench/per_dollar.py` from raw logs in `results/`.
 | system | price | cases at once | batch wall | $/case | vs Galaxy ($/case) | vs QuietBox 2 ($/case) | raw data |
 |---|---|---|---|---|---|---|---|
 | Blackhole Galaxy (32 chips) | $160,000 | 16 (2 chips/case) | 338.4 s | **$0.0472** | 1.00x | 0.80x | [logs](results/tenstorrent/galaxy-blackhole) |
-| QuietBox 2 (4 chips, 1 board busy) | $9,999 | 1 (other board idle) | 334.9 s | $0.0590 | 1.26x | 1.00x | [logs](results/tenstorrent/quietbox2-p300x4) |
+| QuietBox 2 (4 chips, 1 board busy) | $9,999 | 1 (other board idle) | 334.9 s | $0.0590 | 1.25x | 1.00x | [logs](results/tenstorrent/quietbox2-p300x4) |
 | 8x H100 SXM, SPUMA SPDP (8/GPU, Richardson) | $247,500 | 64 (MPS, 8x derived) | 2062.2 s | $0.0924 | 1.96x | 1.57x | [cells](results/nvidia/h100-packed) |
 | 8x H100 SXM, `brae` `ef66d0f` (3/GPU), one H100 scaled to 8 | $247,500 | 24 (MPS, 8x derived) | 559.7 s | **$0.0691** | **1.46x** | **1.17x** | [cells](results/nvidia/h100-brae) |
 | 8x H100 SXM server, `brae` `cef8739` (3/GPU), measured | $247,500 | 24 (MPS) | 741.3 s | $0.0897 | 1.90x | 1.52x | [cells](results/nvidia/h100-server) |
 
-Ratios above `1.00x` mean the Tenstorrent system is cheaper per case. Unpacked one-case-per-GPU rows (H100 `5.73x`, B200 `7.84x`) and the v0.1.0 QuietBox 2 row are in [performance.md](docs/performance.md); they are not the GPU at its best. At tutorial sizes, CPUs remain cheaper:
+Ratios above `1.00x` mean the Tenstorrent system is cheaper per case. Unpacked one-case-per-GPU rows (H100 `5.69x`, B200 `7.79x`) and the v0.1.0 QuietBox 2 row are in [performance.md](docs/performance.md); they are not the GPU at its best. At tutorial sizes, CPUs remain cheaper:
 `pitzDaily` (12,225 cells, `kEpsilon`) costs 3x less per case on a 32-core EPYC server than on a Galaxy running 640
 copies at once (Galaxy `0.32x` per dollar; see [details](docs/performance.md#a-small-case-the-pitzdaily-tutorial)).
 
@@ -107,10 +107,10 @@ copies at once (Galaxy `0.32x` per dollar; see [details](docs/performance.md#a-s
 <summary>Benchmark methodology, hardware power/pricing rules, and QuietBox 2 notes</summary>
 
 - **Blackhole Galaxy:** Mean of three batches (338.2, 338.4, 338.7 s), 16 cases started together (2 chips per case),
-  charged from first launch to last exit. Busy chips ran at AICLK 1343 to 1350 MHz, none below 1300 (`k2main.status`
+  charged from first launch to last exit. Busy chips ran at AICLK 1343 to 1350 MHz (99.99 % of 30,446 samples at or above 1343; 2 ramp samples at 800) (`k2main.status`
   records flags, chips, commit `c305a9f` and final states; `k2main_r<N>.aiclk` the clock samples). Priced at $160,000 list and 10 kW rated average
   (the wall supplies read 8.38 kW mean, 49.2 Wh per case, from the BMC). Uses the multigrid configuration in
-  [docs/tutorial.md](docs/tutorial.md#part-2-hpc_motorbike-small-on-a-quietbox-2) with `--usolve jacobi3 --tsolve jacobi --ucad 2 --uomega 1.0` (full flag line in `results/tenstorrent/galaxy-blackhole/k2main.status`).
+  [docs/tutorial.md](docs/tutorial.md#part-2-hpc_motorbike-small-on-a-quietbox-2) with `--usolve jacobi1 --ucad 4 --uomega 1.0 --tsolve mr` and the matched AMG stack (full resolved flag line in `results/tenstorrent/galaxy-blackhole/k2main.status`).
 - **QuietBox 2:** Mean of two runs (338.4 and 331.4 s process wall; 310.7 s device wall on both) on one p300c board
   (AICLK >= 1343 MHz), charged the full $9,999 box and full 1.3 kW rating while the second board sat idle. Running both
   boards at once on the current program has not been measured yet and would roughly halve $/case. Both runs produced
@@ -123,7 +123,7 @@ copies at once (Galaxy `0.32x` per dollar; see [details](docs/performance.md#a-s
   server row is $0.0897/case (1.90x on Galaxy). That server ran `brae` `cef8739` with the shipped `fvSolution`. A same-box
   A/B on one H100 (`results/nvidia/h100-ab-brae/`) shows `ef66d0f` and `cef8739` are equal; the 1.25x gap is the tuned
   `fvSolution.spuma.mbs` used for the `ef66d0f` run. The tuned row ($0.0691/case, 1.46x) stays the bar because it is the GPU at its best.
-  A tuned-dictionary server figure would be scaled, not measured: 591.6 s, $0.0716/case, 1.53x. The other packed rows scale one
+  A tuned-dictionary server figure would be scaled, not measured: 591.6 s, $0.0716/case, 1.52x. The other packed rows scale one
   measured H100 to 8 GPUs.
 
 </details>
