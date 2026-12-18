@@ -19,7 +19,6 @@ read must keep the address mod 32), so C_LDR skips `page_phase` 16-B units.
 """
 from concurrent.futures import ThreadPoolExecutor
 import functools
-import threading
 
 import numpy as np
 

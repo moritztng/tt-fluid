@@ -6,7 +6,7 @@ from ttfluid.lower.image import PAGE, _npy_head, _save_sparse, _used_pages
 from ttfluid.resident.trace import SCALAR, Space, Tracer
 from ttfluid.solver import foamio
 from ttfluid.solver.ell import Ell
-from ttfluid.solver.mesh import ROOTVSMALL, VSMALL, Mesh, _dot, _mag, cell_geometry, face_geometry
+from ttfluid.solver.mesh import ROOTVSMALL, VSMALL, Mesh, _dot, _mag, face_geometry
 
 ROOT = Path(__file__).resolve().parents[1]
 

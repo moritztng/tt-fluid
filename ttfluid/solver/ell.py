@@ -222,7 +222,7 @@ class Ell:
                 self.side.ravel()[flat] = side[order_idx]
                 del rows_s, start, flat, order_idx
             self.padding = float((~self.mask).sum()) / self.mask.size
-        del rows, other, face, side, fkey
+        rows = other = face = side = fkey = None   # free the build arrays
         self.boundary = self.mask & (self.face < 0)
         self.internal = self.mask & (self.face >= 0)
         # inner: the mesh's own interior faces; cyclic: the pair faces (their per-side vectors in self.cy)

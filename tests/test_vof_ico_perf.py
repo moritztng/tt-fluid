@@ -4,7 +4,6 @@ import shutil
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from ttfluid.solver.inter import InterFoam, mules_limit, mules_limit_ell
 from ttfluid.solver.mesh import Mesh
