@@ -224,6 +224,10 @@ def _blks_of(inner):
 def _uniform_pages(arr_f32, cols=None):
     """(P, N, LANES) float32 -> (P, M) int64: uint32 bits if all lanes equal, else -1.
     When `cols` is given (sequence of column indices), inspect only those columns without copying the full 3D slice."""
+    from .. import _native
+    nat = _native.uniform_pages(arr_f32, cols)
+    if nat is not None:
+        return nat
     P = arr_f32.shape[0]
     u = arr_f32.view(np.uint32)
     u64 = u.view(np.uint64)
@@ -258,6 +262,7 @@ def _uniform_pages(arr_f32, cols=None):
 
 def _build_map_tile_counts(m, cores, mids=None):
     """Precompute per-map (nl, nh, nz) of shape (P_local, T) int32 for cores."""
+    from .. import _native
     P = len(cores)
     T = m.T
     c0 = int(cores[0])
@@ -265,6 +270,10 @@ def _build_map_tile_counts(m, cores, mids=None):
     counts = {}
     for mid, tab in enumerate(m.maps.tab):
         if mids is not None and mid not in mids:
+            continue
+        nat = _native.map_tile_counts(P, T, c0, contiguous, cores, tab)
+        if nat is not None:
+            counts[mid] = nat
             continue
         c = tab["core"]
         if not contiguous:
@@ -837,7 +846,7 @@ def _run_cores(job, rs):
     token = id(job)
     _JOBS[token] = job
     try:
-        nw = min(len(rs), os.cpu_count() or 1, 8)
+        nw = min(len(rs), os.cpu_count() or 1, 16)
         if len(rs) < _PAR_MIN or nw < 2 or "fork" not in mp.get_all_start_methods():
             return [_core_job(token, r) for r in rs]
         with mp.get_context("fork").Pool(nw) as pool:
@@ -1603,8 +1612,12 @@ def analyze_deadpass(m, cores, consts, arena, home, skip_mir=(), skip_gtile=(), 
             if ck not in core_cache and ck not in todo:
                 todo[ck] = r
     if todo:
-        job = (comp, const_uni, ro_rs, map_counts, dense_mids, dense_gather_j)
-        done = _run_cores(job, list(todo.values()))
+        from .. import _native
+        rs = list(todo.values())
+        done = _native.deadpass_analyze_cores(comp, const_uni, ro_rs, map_counts, dense_mids, dense_gather_j, rs)
+        if done is None:
+            job = (comp, const_uni, ro_rs, map_counts, dense_mids, dense_gather_j)
+            done = _run_cores(job, rs)
         with lock:
             for ck, ms in zip(todo, done):
                 core_cache.setdefault(ck, ms)

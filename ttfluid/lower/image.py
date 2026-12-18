@@ -390,6 +390,9 @@ class Image:
     def used_chip(ch):
         """Non-zero 4-KB blocks of each array in one chip's dict, scanned in parallel across arrays."""
         items = list(ch.items())
+        from .. import _native
+        if _native.get_lib() is not None:
+            return {n: _used_pages(v) for n, v in items}
         return dict(zip((n for n, _ in items), _READERS.map(lambda kv: _used_pages(kv[1]), items)))
 
     @staticmethod
@@ -903,6 +906,10 @@ def _npy_head(arr):
 def _used_pages(arr):
     """Which 4-KB blocks of np.save's file of arr hold a non-zero byte, the first (it has the header) left out."""
     b = np.ascontiguousarray(arr).reshape(-1).view(np.uint8)[PAGE - len(_npy_head(arr)):]
+    from ttfluid import _native
+    nat = _native.used_pages_4k(b)
+    if nat is not None:
+        return nat
     n = len(b) // PAGE
     head = b[:n * PAGE].view(np.uint64).reshape(n, PAGE // 8).any(1) if n else np.zeros(0, bool)
     return np.r_[head, b[n * PAGE:].any()] if len(b) > n * PAGE else head
