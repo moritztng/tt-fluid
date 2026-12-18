@@ -92,6 +92,7 @@ def test_key_is_the_lowering_not_the_run(tmp_path):
     other_run = [x.replace("100", "300").replace("a.jsonl", "b.jsonl").replace("/tmp/out", "/tmp/o2") for x in RUNNER]
     assert run_cache.key(c, other_run) == k   # iterations, result file and write directory are the run's own
     assert run_cache.key(c, RUNNER + ["--cases", "3", "--overlap", "1", "--legs", "2"]) == k   # sweep and chain flags too
+    assert run_cache.key(c, RUNNER + ["--state-in", "pf.npz"]) == k   # a start state: the lowering never reads it
     assert run_cache.key(c, RUNNER + ["--pseg", "3"]) != k   # a lowering flag
     fvs = c / "system" / "fvSolution"
     fvs.write_text(fvs.read_text().replace("1e-06", "1e-07", 1))
