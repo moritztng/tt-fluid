@@ -82,7 +82,7 @@ feature, `4` hardware/clock fault, `5` diverged/parity fail (with structured div
 
 ### Headline: HPC_motorbike Small (8.66 M cells, 800 SIMPLE iterations)
 
-OpenFOAM HPC Technical Committee benchmark (`simpleFoam`, `kOmegaSST`, identical `potentialFoam` start on every system).
+OpenFOAM HPC Technical Committee benchmark (`simpleFoam`, `kOmegaSST`). Galaxy numbers are provisional: the current Galaxy batch does not start from the same `potentialFoam` field as the GPU runs and is being rerun.
 Cost per case uses one formula for every system: `capex / 3 years + wall kW x PUE 1.3 x $0.15/kWh`, then
 `$/case = batch wall time x $/h / cases in the batch` ([methodology](docs/performance.md)). Every number below is
 reproduced by `python3 bench/per_dollar.py` from raw logs in `results/`.
