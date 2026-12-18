@@ -14,7 +14,7 @@ counted the same way, on two bases (`python3 bench/per_dollar.py`, table "Headli
 | basis | Galaxy with host, 16 cases at once | 8x H100, 24 cases at once | Galaxy per $ | Galaxy throughput |
 |---|---|---|---|---|
 | solver time: the 800 iterations only (Galaxy device time, slowest of 48 cases; `brae`'s own clock, slowest of 3) | 321.4 s, 179.2 cases/h, $0.0504/case | 412.0 s, 209.7 cases/h, $0.0509/case | 1.01x | 0.85x |
-| whole run: start to exit, final fields written as ASCII on both sides | 460.5 s, 125.1 cases/h, $0.0722/case | 555.3 s, 155.6 cases/h, $0.0685/case | 0.95x | 0.80x |
+| whole run: start to exit, final fields written as ASCII on both sides (`brae` writes ASCII whatever `writeFormat` says, see its NOTICE in `results/nvidia/rtx-pro-6000-dev/brae_solvers_excerpt.txt`; Galaxy: one batch) | 460.5 s, 125.1 cases/h, $0.0722/case | 555.3 s, 155.6 cases/h, $0.0685/case | 0.95x | 0.80x |
 
 What each side includes:
 
@@ -37,8 +37,8 @@ What each side includes:
   batch. It is the largest part of the whole-run gap and is unfinished work.
 - **One case.** Half a Galaxy (16 chips) runs one case's 800 iterations in 46.1 s of device time (65.0 s process wall,
   no write). One H100 under `brae`, which runs a case on one GPU, takes 151 s of solver time (276.9 s wall including
-  mesh read and write). That single-case cell ran in the same session and with the same script default dictionary as
-  the 3-case run of record, whose drag history matches the tuned dictionary.
+  mesh read and write). That single-case cell ran in the same session and setup as the 3-case run of record; its
+  dictionaries were not recorded, but that run's drag history matches the tuned dictionary (cell `AB4`).
 
 Everything below this section is context. Unless a row says otherwise, its "Galaxy advantage" is priced without the
 Galaxy host (multiply the Galaxy $/case by 1.12 to add it) and compares a Galaxy batch without the final write against
