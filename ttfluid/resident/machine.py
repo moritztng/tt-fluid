@@ -682,8 +682,9 @@ def _acid(a):
     """An index array's identity by its content (dtype, shape, digest of the bytes): --cse 2. The tracer builds equal
     index arrays again per caller (interp and grad of one field from two schemes), and by memory identity those
     gathers never match, so everything computed from them is computed and gathered once per caller."""
+    from .. import _native
     a = np.ascontiguousarray(a)
-    return (a.dtype.str, a.shape, hashlib.blake2b(a.reshape(-1).view(np.uint8), digest_size=16).digest())
+    return (a.dtype.str, a.shape, _native.hash128(a))
 
 
 def _cfg_dom(code):
@@ -1372,6 +1373,7 @@ class Maps:
             parts = sliced
 
         dig_cache = self._dig_cache
+        from .. import _native
         def _dig(a):
             if isinstance(a, np.ndarray):
                 ak = _aid(a)
@@ -1379,12 +1381,12 @@ class Maps:
                 if v is not None:
                     return v
                 ac = np.ascontiguousarray(a)
-                v = (ac.shape, ac.dtype.str, hashlib.blake2b(ac.reshape(-1).view(np.uint8), digest_size=16).digest())
+                v = (ac.shape, ac.dtype.str, _native.hash128(ac))
                 dig_cache[ak] = v
                 self._aid_refs.append(a)
                 return v
             a = np.ascontiguousarray(a)
-            return (a.shape, a.dtype.str, hashlib.blake2b(a.reshape(-1).view(np.uint8), digest_size=16).digest())
+            return (a.shape, a.dtype.str, _native.hash128(a))
 
         key = (dst_space.name, lanes) + tuple((self.space[s].name, _dig(d), _dig(p)) for s, d, p in parts)
         mid = self.key2id.get(key)
@@ -1406,16 +1408,32 @@ class Maps:
         cells = self.prog.cells.name
         rem_pairs = defaultdict(list)
 
+        from .. import _native
+        has_native = _native.get_lib() is not None
+
         def _prep_map(mid):
             dsp, parts = self.maps[mid]
+            for ssp, _, _ in parts:
+                assert ssp is not SCALAR, "scalar gather source"
+            own_d = lay.owner[dsp.name]
+            if has_native:
+                nat = _native.maps_prep_one(
+                    dsp.n, [(d, p) for _, d, p in parts], own_d,
+                    [lay.owner[ssp.name] for ssp, _, _ in parts],
+                )
+                if nat is not None:
+                    rows, rems = nat
+                    lrem = defaultdict(list)
+                    for k, rem in enumerate(rems):
+                        if rem is not None:
+                            lrem[parts[k][0].name].append(rem)
+                    return (dsp, rows), lrem
             n = dsp.n
             which = np.full(n, -1, np.int16 if len(parts) < 32767 else np.int32)
             src = np.zeros(n, np.int32)
             for k, (ssp, d, p) in enumerate(parts):
-                assert ssp is not SCALAR, "scalar gather source"
                 which[d] = k
                 src[d] = p
-            own_d = lay.owner[dsp.name]
             rows, lrem = [], defaultdict(list)
             for k, (ssp, _, _) in enumerate(parts):
                 e = np.nonzero(which == k)[0]
@@ -1430,7 +1448,7 @@ class Maps:
 
         nm = len(self.maps)
         pool = _rcb_pool(min(workers, nm)) if (workers > 1 and nm > 1) else None
-        if pool is not None:
+        if pool is not None and not has_native:
             prep_res = list(pool.map(_prep_map, range(nm)))
         else:
             prep_res = [_prep_map(mid) for mid in range(nm)]
@@ -1486,12 +1504,33 @@ class Maps:
         assert P < 1 << 15
         cat = lambda xs, t: (xs[0].astype(t, copy=False) if len(xs) == 1 else np.concatenate(xs).astype(t, copy=False)) if xs else np.zeros(0, t)
 
+        _empty_lk = np.empty(0, np.int64)
+        _empty_lv = np.empty(0, np.int32)
+
         def _build_tab(m):
             (dsp, rows), self.flat[m] = self.flat[m], None     # freed as the tables grow
             own_d, lane_d = lay.owner[dsp.name], lay.lane[dsp.name]
+            parts_m = self.maps[m][1]
+            if has_native:
+                ssp_lanes, lks, lvs = [], [], []
+                for k in range(len(parts_m)):
+                    ssp = parts_m[k][0]
+                    ssp_lanes.append(lay.lane[ssp.name])
+                    q_pl = self.plan_of.get(ssp.name)
+                    if q_pl is not None:
+                        pl_s = self.plans[q_pl]
+                        lks.append(pl_s["lookup_k"])
+                        lvs.append(pl_s["lookup_v"])
+                    else:
+                        lks.append(_empty_lk)
+                        lvs.append(_empty_lv)
+                nat = _native.maps_build_tab_one(
+                    dsp.n, own_d, lane_d, self.cores, self.lanes[m], rows, ssp_lanes, lks, lvs,
+                )
+                if nat is not None:
+                    return nat
             unw = np.ones(dsp.n, bool)
             C, L, K, Pt, I = [], [], [], [], []
-            parts_m = self.maps[m][1]
             for k, e, loc, se in rows:
                 unw[e] = False
                 if self.cores:
@@ -1520,7 +1559,7 @@ class Maps:
                         part=cat(Pt, np.int16), idx=cat(I, np.int32), zc=own_d[z].astype(np.int16),
                         zl=lane_d[z].astype(zt), nparts=len(parts_m))
 
-        if pool is not None:
+        if pool is not None and not has_native:
             self.tab = list(pool.map(_build_tab, range(nm)))
         else:
             self.tab = [_build_tab(m) for m in range(nm)]
@@ -2004,7 +2043,30 @@ def rcm_rank(owner, faces, P):
     children of a refined cell anywhere on the core."""
     from scipy.sparse import csr_matrix
     from scipy.sparse.csgraph import reverse_cuthill_mckee
+    from .. import _native
     fo, fn = (np.asarray(f, np.int64) for f in faces)
+    nat = _native.rcm_group_edges(owner, fo, fn, P)
+    rank = np.empty(len(owner), np.int64)
+    if nat is not None:
+        cell_start, cells, edge_start, ea, eb = nat
+
+        def _one_nat(i):
+            c0, c1 = int(cell_start[i]), int(cell_start[i + 1])
+            ni = c1 - c0
+            if ni == 0:
+                return
+            e0, e1 = int(edge_start[i]), int(edge_start[i + 1])
+            a, b = ea[e0:e1], eb[e0:e1]
+            A = csr_matrix((np.ones(2 * len(a), np.int8), (np.r_[a, b], np.r_[b, a])), shape=(ni, ni))
+            rank[cells[c0:c1][reverse_cuthill_mckee(A, symmetric_mode=True)]] = np.arange(ni)
+
+        nw = min(_rcb_workers(), P)
+        if nw > 1 and P > 1 and len(owner) >= 16384:
+            list(_rcb_pool(nw).map(_one_nat, range(P)))
+        else:
+            for i in range(P):
+                _one_nat(i)
+        return rank
     inner = owner[fo] == owner[fn]
     fo, fn = fo[inner], fn[inner]
     by = np.argsort(owner[fo], kind="stable")
@@ -2015,7 +2077,6 @@ def rcm_rank(owner, faces, P):
     start = np.cumsum(cnt) - cnt
     loc = np.empty(len(owner), np.int64)
     loc[cells] = np.arange(len(owner)) - np.repeat(start, cnt)
-    rank = np.empty(len(owner), np.int64)
     for i in range(P):
         a, b = loc[fo[fstart[i]:fstart[i + 1]]], loc[fn[fstart[i]:fstart[i + 1]]]
         A = csr_matrix((np.ones(2 * len(a), np.int8), (np.r_[a, b], np.r_[b, a])), shape=(cnt[i], cnt[i]))
@@ -2047,17 +2108,36 @@ def box_rank(owner, mesh, P, per_piece=False):
     start = np.cumsum(cnt) - cnt
     loc = np.empty(len(owner), np.int64)
     loc[cells] = np.arange(len(owner)) - np.repeat(start, cnt)
-    rank, lat, rows = np.empty(len(owner), np.int64), [], np.zeros(3, np.int64)
-    for i in range(P):
+    rank = np.empty(len(owner), np.int64)
+
+    def _lat_one(i):
         e, c = slice(estart[i], estart[i + 1]), cells[start[i]:start[i] + cnt[i]]
         inside = (oth[e] >= 0) & (owner[oth[e]] == i)
         _, comp, xyz, size, _, _ = pieces(cnt[i], loc[row[e]], np.where(inside, loc[oth[e]], 0), inside, dc[e], fc[c])
-        lat.append((c, comp, xyz, size))
-        if not per_piece:
-            rows += rows8(comp, xyz, len(size)).sum(0)
+        r8 = None if per_piece else rows8(comp, xyz, len(size)).sum(0)
+        return (c, comp, xyz, size), r8
+
+    nw = min(_rcb_workers(), P)
+    if nw > 1 and P > 1 and len(owner) >= 16384:
+        res = list(_rcb_pool(nw).map(_lat_one, range(P)))
+    else:
+        res = [_lat_one(i) for i in range(P)]
+    lat = [x[0] for x in res]
+    rows = np.zeros(3, np.int64)
+    if not per_piece:
+        for _, r8 in res:
+            rows += r8
     fast = None if per_piece else "xyz"[int(rows.argmax())]
-    for c, comp, xyz, size in lat:
+
+    def _ord_one(item):
+        c, comp, xyz, size = item
         rank[c] = box_order(comp, xyz, size, tie[c], fast)
+
+    if nw > 1 and P > 1 and len(owner) >= 16384:
+        list(_rcb_pool(nw).map(_ord_one, lat))
+    else:
+        for item in lat:
+            _ord_one(item)
     return rank
 
 
