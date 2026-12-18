@@ -202,3 +202,22 @@ def test_cached_multigrid_traces_the_same_program(tmp_path):
     assert any(p.name.startswith("amg-") for p in (tmp_path / "cache").iterdir())
     assert diff(miss, amg_trace(a)) == {}
     assert diff(hit, amg_trace(b)) == {}
+
+
+def test_wall_distance_on_threads_is_bit_identical(monkeypatch):
+    """WallDistance's nearest-face distances run in blocks on threads: every value is the one block-free code gives."""
+    from ttfluid.solver import turbulence
+    from ttfluid.solver.simple import case_mesh
+    m = case_mesh(ROOT / "cases" / "pitzDaily")
+    monkeypatch.setattr(turbulence.WallDistance, "THREADS", 1)
+    monkeypatch.setattr(turbulence.WallDistance, "CHUNK", 1 << 22)
+    one = vars(turbulence.WallDistance(m))
+    monkeypatch.setattr(turbulence.WallDistance, "THREADS", 8)
+    monkeypatch.setattr(turbulence.WallDistance, "CHUNK", 1 << 9)
+    many = vars(turbulence.WallDistance(m))
+    assert one.keys() == many.keys()
+    for k, v in one.items():
+        if isinstance(v, np.ndarray):
+            assert v.dtype == many[k].dtype and np.array_equal(v.view(np.uint8), many[k].view(np.uint8)), k
+        elif isinstance(v, dict):
+            assert all(np.array_equal(np.asarray(v[q]).view(np.uint8), np.asarray(many[k][q]).view(np.uint8)) for q in v), k
