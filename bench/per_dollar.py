@@ -25,6 +25,7 @@ from pathlib import Path
 PUE, USD_KWH, HOURS = 1.3, 0.15, 3 * 8760
 PSU, GPU_HOST_KW = 0.94, 0.15
 H100_CAPEX, H100_PRICE = 247_500, "Pro Disk Network, Supermicro SYS-821GE-TNHR (new, cheapest documented), 2026-12-17"
+GALAXY_CAPEX, GALAXY_HOST_CAPEX = 160_000, 25_947  # host: HPE DL345 Gen11, the EPYC 9354P class the Galaxy ran with
 
 
 def tco_h(capex, kw):
@@ -155,6 +156,32 @@ def systems(r):
     ]
 
 
+def headline(r):
+    """The README headline: Galaxy (host included) against the best GPU setup measured, brae with the tuned
+    fvSolution.spuma.mbs, 3 cases per H100 under MPS, one H100 scaled to 8. Two bases, each the same on both sides:
+    solver time (the 800 iterations only: Galaxy device time, brae's own ClockTime) and process wall (each side
+    reads or loads its case and writes the final fields; the Galaxy loads a cached pre-lowered image)."""
+    r = Path(r)
+    gx, br = r / "tenstorrent/galaxy-blackhole", r / "nvidia/h100-brae"
+    g_loop = float(re.search(r"^k2main_all48: .* max=([\d.]+)s", (gx / "k2main_timing_lowering.status").read_text(), re.M).group(1))
+    g_wall = float(re.findall(r"batch wall=([\d.]+)s", (gx / "k2main_write.status").read_text())[-1])
+    line = re.search(r"^CELL B_mps_k3_bin .*", (br / "cells.tsv").read_text(), re.M).group(0)
+    b_loop = max(float(x) for x in re.search(r"clock=([\d,]+)", line).group(1).split(","))
+    b_wall = cell(br / "cells.tsv", "B_mps_k3_bin")
+    b_kw = 8 * (busy_board_kw(str(br / "gpu_B_mps_k3_bin.csv")) / PSU + GPU_HOST_KW)
+    glx = dict(name="Tenstorrent Blackhole Galaxy (32 chips) with its host", capex=GALAXY_CAPEX + GALAXY_HOST_CAPEX, kw=10.0, cases=16)
+    gpu = dict(name="8x H100 SXM, brae, tuned fvSolution, 3 cases per GPU (one H100 scaled to 8)", capex=H100_CAPEX, kw=b_kw, cases=24)
+    out = []
+    for basis, gs, bs in (("solver time", g_loop, b_loop), ("process wall with final write", g_wall, b_wall)):
+        for sysd, sec in ((glx, gs), (gpu, bs)):
+            usd_h = tco_h(sysd["capex"], sysd["kw"])
+            out.append(dict(sysd, basis=basis, s_batch=sec, usd_h=usd_h, cases_h=sysd["cases"] * 3600 / sec,
+                            usd_case=sec / 3600 * usd_h / sysd["cases"]))
+        g, b = out[-2], out[-1]
+        g["galaxy_per_usd"], g["galaxy_throughput"] = b["usd_case"] / g["usd_case"], g["cases_h"] / b["cases_h"]
+    return out
+
+
 def pitzdaily(r):
     """The simpleFoam/pitzDaily tutorial (k-epsilon, 12,225 cells, run to its own residualControl stop): a CPU server
     with one serial OpenFOAM case per hardware thread against a Galaxy with 20 cases on every chip."""
@@ -275,8 +302,16 @@ def main():
             s["galaxy_advantage"] = s["usd_case"] / pair[1]["usd_case"]
             print(f"| {case} | {s['name']} | {s['usd_h']:.3f} | {s['cases']} | {s['s_batch']:.2f} | {s['s_case']:.4f} | "
                   f"{s['usd_case']:.6f} | {s['galaxy_advantage']:.2f}x | {s['how']} |")
+    head = headline(a.results)
+    print("\nHeadline: Galaxy with its host against the best GPU setup measured\n")
+    print("| basis | system | capex $ | wall kW | $/h | cases at once | batch s | cases/h | $/case | Galaxy per $ | Galaxy throughput |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
+    for s in head:
+        per, tput = (f"{s['galaxy_per_usd']:.2f}x", f"{s['galaxy_throughput']:.2f}x") if "galaxy_per_usd" in s else ("", "")
+        print(f"| {s['basis']} | {s['name']} | {s['capex']:,.0f} | {s['kw']:.2f} | {s['usd_h']:.3f} | {s['cases']} | "
+              f"{s['s_batch']:.1f} | {s['cases_h']:.1f} | {s['usd_case']:.4f} | {per} | {tput} |")
     if a.json:
-        Path(a.json).write_text(json.dumps(rows + small + [s for _, *pair in big for s in pair], indent=1) + "\n")
+        Path(a.json).write_text(json.dumps(rows + small + [s for _, *pair in big for s in pair] + head, indent=1) + "\n")
 
 
 if __name__ == "__main__":

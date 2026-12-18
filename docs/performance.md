@@ -4,6 +4,28 @@ The question this page answers is narrow: **what does one HPC_motorbike Small ca
 each system runs the same physics from the same start and is graded against the same OpenFOAM reference? Everything
 below is computed by `bench/per_dollar.py` from the files in `results/`.
 
+## Headline
+
+The README compares a Blackhole Galaxy against the cheapest GPU setup we measured per case: `brae` with the GPU-tuned
+`fvSolution.spuma.mbs`, three cases per H100 under MPS, measured on one H100 and scaled to an 8-GPU server. Both sides
+are counted the same way, on two bases (`bench/per_dollar.py`, "Headline" table):
+
+| basis | Galaxy, 16 cases at once | 8x H100, 24 cases at once | Galaxy per $ | Galaxy throughput |
+|---|---|---|---|---|
+| solver time: the 800 iterations only (Galaxy device time, slowest of 48 cases; `brae`'s own clock, slowest of 3) | 321.4 s, 179.2 cases/h, $0.0504/case | 424.0 s, 203.8 cases/h, $0.0523/case | 1.04x | 0.88x |
+| whole run: start to exit, final fields written as ASCII on both sides | 460.5 s, 125.1 cases/h, $0.0722/case | 559.7 s, 154.4 cases/h, $0.0691/case | 0.96x | 0.81x |
+
+The Galaxy is priced at $185,947: its $160,000 list price plus a $25,947 host of the class it ran with (EPYC 9354P,
+HPE DL345 Gen11), charged its 10 kW rating, which is 1.6 kW above the 8.38 kW its supplies read while busy. The H100
+server is $247,500 with measured busy board power. On the whole-run basis the Galaxy loads a pre-lowered image of the
+case; lowering a new mesh or dictionary set takes about 10 minutes on the host once (593 s for 2 chips), while `brae`
+reads the mesh in every run and, started cold as here, also builds its multigrid (about 136 s of its 559.7 s wall is outside its solver clock).
+The Galaxy's final write is host-side ASCII formatting of 28.2 GB and adds 36 % to the batch; it is the largest part
+of the whole-run gap and is unfinished work.
+
+The rest of this page has every system we measured, including rows priced without the Galaxy host and rows with the
+GPU at less than its best; those are context, not the headline.
+
 ## The case
 
 HPC_motorbike Small from the OpenFOAM HPC Technical Committee benchmark set
@@ -130,7 +152,7 @@ Two things the packed number does not show: a packed batch returns its first res
 (2,122 s for eight cases against 681 s for one case alone on that GPU), and each packed case holds one host core, 64
 for the server.
 
-Loop against loop. The Galaxy wall above starts from a pre-lowered image, so it holds no lowering time; the H100 wall includes about 136 s of mesh read and setup (559.7 s wall, 420 to 424 s solver loop at k=3). Counting only the solver loop, one H100 at k=3 runs 203.8 cases/h (424 s per three cases, scaled to 8 GPUs). The current Galaxy batch (`c305a9f`, 48 cases in 3 batches of 16) logged device walls of 317.98 to 321.42 s (mean 319.88 s), which is 179.2 cases/h at the slowest. That gives $0.0523 per case on the H100 server against $0.0449 on the Galaxy: about **1.17x** per dollar on the Galaxy, not 1.46x, and 0.88x raw throughput. Raw data: `results/tenstorrent/galaxy-blackhole/k2main_timing_lowering.status`.
+Loop against loop. The Galaxy wall above starts from a pre-lowered image, so it holds no lowering time; about 136 s of the H100 wall is outside `brae`'s solver clock: mesh read, setup and the final write (559.7 s wall, 420 to 424 s solver loop at k=3). Counting only the solver loop, one H100 at k=3 runs 203.8 cases/h (424 s per three cases, scaled to 8 GPUs). The current Galaxy batch (`c305a9f`, 48 cases in 3 batches of 16) logged device walls of 317.98 to 321.42 s (mean 319.88 s), which is 179.2 cases/h at the slowest. That gives $0.0523 per case on the H100 server against $0.0449 on the Galaxy without its host (1.17x per dollar) and $0.0504 with it (1.04x, the headline basis), and 0.88x raw throughput. Raw data: `results/tenstorrent/galaxy-blackhole/k2main_timing_lowering.status`.
 Raw throughput on the same tuned dictionary: the Galaxy batch does 170.2 cases/h against 146.0 for the scaled tuned 8x H100 server (591.6 s for 24 cases), 1.17x on wall time; counting solver loops only it is 0.88x.
 Both ratios are real; which one applies depends on whether a run pays for mesh read and lowering each time.
 

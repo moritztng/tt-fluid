@@ -400,5 +400,53 @@
   "s_case": 21.152083333333334,
   "usd_case": 0.04722954714012909,
   "galaxy_advantage": 1.0
+ },
+ {
+  "name": "Tenstorrent Blackhole Galaxy (32 chips) with its host",
+  "capex": 185947,
+  "kw": 10.0,
+  "cases": 16,
+  "basis": "solver time",
+  "s_batch": 321.42,
+  "usd_h": 9.025608828006089,
+  "cases_h": 179.20477879410117,
+  "usd_case": 0.050364777595446476,
+  "galaxy_per_usd": 1.0392729690999638,
+  "galaxy_throughput": 0.8794308588969779
+ },
+ {
+  "name": "8x H100 SXM, brae, tuned fvSolution, 3 cases per GPU (one H100 scaled to 8)",
+  "capex": 247500,
+  "kw": 6.401343535567952,
+  "cases": 24,
+  "basis": "solver time",
+  "s_batch": 424.0,
+  "usd_h": 10.666070208613833,
+  "cases_h": 203.77358490566039,
+  "usd_case": 0.052342751949678995
+ },
+ {
+  "name": "Tenstorrent Blackhole Galaxy (32 chips) with its host",
+  "capex": 185947,
+  "kw": 10.0,
+  "cases": 16,
+  "basis": "process wall with final write",
+  "s_batch": 460.5,
+  "usd_h": 9.025608828006089,
+  "cases_h": 125.0814332247557,
+  "usd_case": 0.07215786224473618,
+  "galaxy_per_usd": 0.9575519482126861,
+  "galaxy_throughput": 0.8102786825913862
+ },
+ {
+  "name": "8x H100 SXM, brae, tuned fvSolution, 3 cases per GPU (one H100 scaled to 8)",
+  "capex": 247500,
+  "kw": 6.401343535567952,
+  "cases": 24,
+  "basis": "process wall with final write",
+  "s_batch": 559.7,
+  "usd_h": 10.666070208613833,
+  "cases_h": 154.3684116490977,
+  "usd_case": 0.06909490157130975
  }
 ]
