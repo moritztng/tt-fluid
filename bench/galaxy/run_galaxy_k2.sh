@@ -37,7 +37,7 @@ REPS=3
 STAGGER=0
 PSU=0
 PYTHON_BIN="${PYTHON_BIN:-python3}"
-GROUPS_STR=""
+CHIP_GROUPS_STR=""
 
 usage() {
   sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
@@ -56,7 +56,7 @@ while [ $# -gt 0 ]; do
     --iters) ITERS="$2"; shift 2 ;;
     --reps) REPS="$2"; shift 2 ;;
     --stagger) STAGGER="$2"; shift 2 ;;
-    --groups) GROUPS_STR="$2"; shift 2 ;;
+    --groups) CHIP_GROUPS_STR="$2"; shift 2 ;;
     --python) PYTHON_BIN="$2"; shift 2 ;;
     --psu) PSU=1; shift ;;
     -h|--help) usage ;;
@@ -67,14 +67,14 @@ done
 [ -n "$CASE" ] || { echo "error: --case is required" >&2; usage; }
 [ -d "$CASE" ] || { echo "error: case directory not found: $CASE" >&2; exit 2; }
 
-if [ -n "$GROUPS_STR" ]; then
-  read -r -a GROUPS <<< "$GROUPS_STR"
+if [ -n "$CHIP_GROUPS_STR" ]; then
+  read -r -a CHIP_GROUPS <<< "$CHIP_GROUPS_STR"
 else
   case "$CHIPS" in
-    1)  GROUPS=(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31) ;;
-    2)  GROUPS=(0,1 2,3 4,5 6,7 8,9 10,11 12,13 14,15 16,17 18,19 20,21 22,23 24,25 26,27 28,29 30,31) ;;
-    16) GROUPS=("0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15") ;;
-    32) GROUPS=("0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31") ;;
+    1)  CHIP_GROUPS=(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31) ;;
+    2)  CHIP_GROUPS=(0,1 2,3 4,5 6,7 8,9 10,11 12,13 14,15 16,17 18,19 20,21 22,23 24,25 26,27 28,29 30,31) ;;
+    16) CHIP_GROUPS=("0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15") ;;
+    32) CHIP_GROUPS=("0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31") ;;
     *)  echo "error: pass --groups explicitly for --chips $CHIPS" >&2; exit 2 ;;
   esac
 fi
@@ -83,7 +83,7 @@ mkdir -p "$OUT_DIR"
 [ -n "$CACHE_DIR" ] || CACHE_DIR="$OUT_DIR/cache_k${CHIPS}"
 mkdir -p "$CACHE_DIR"
 
-ALL_CHIPS="$(IFS=,; echo "${GROUPS[*]}")"
+ALL_CHIPS="$(IFS=,; echo "${CHIP_GROUPS[*]}")"
 SHA="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 HOST="$(hostname)"
 
@@ -93,7 +93,7 @@ if [ -z "$(find "$CACHE_DIR" -maxdepth 2 -type f 2>/dev/null | head -n 1)" ]; th
   lower_extra=()
   [ -n "$FORCES" ] && lower_extra+=(--forces "$FORCES")
   t_l0=$(date +%s.%N)
-  TT_VISIBLE_DEVICES="${GROUPS[0]}" PYTHONPATH="$REPO_ROOT:${PYTHONPATH:-}" PYTHONDONTWRITEBYTECODE=1 \
+  TT_VISIBLE_DEVICES="${CHIP_GROUPS[0]}" PYTHONPATH="$REPO_ROOT:${PYTHONPATH:-}" PYTHONDONTWRITEBYTECODE=1 \
     "$PYTHON_BIN" -u "$REPO_ROOT/bench/g35/lower_only.py" run "$CASE" \
       --arch bh --chips "$CHIPS" -n "$ITERS" --no-check --cache "$CACHE_DIR" \
       --out "$OUT_DIR/lower_k${CHIPS}.jsonl" --json -- "${lower_extra[@]}" \
@@ -104,7 +104,8 @@ fi
 
 sample_hwmon() {
   local out_tsv="$1" chips_csv="$2"
-  "$PYTHON_BIN" - "$out_tsv" "$chips_csv" <<'PY'
+  # exec: the backgrounded subshell becomes the sampler, so `kill $SP` stops it
+  exec "$PYTHON_BIN" - "$out_tsv" "$chips_csv" <<'PY'
 import glob, os, signal, sys, time
 out_tsv, chips_csv = sys.argv[1], sys.argv[2]
 chips = [int(x) for x in chips_csv.split(",")]
@@ -150,6 +151,10 @@ with open(out_tsv, "w") as f:
 PY
 }
 
+# Stop this rep's samplers even when a rep fails under set -e.
+SP=""; PSP=""
+trap 'kill $SP $PSP 2>/dev/null || true' EXIT
+
 for rep in $(seq 1 "$REPS"); do
   RDIR="$OUT_DIR/r${rep}"
   mkdir -p "$RDIR"
@@ -157,7 +162,7 @@ for rep in $(seq 1 "$REPS"); do
   : > "$SUM"
   log() { echo "$(date -u +%FT%TZ) $*" >> "$SUM"; }
 
-  log "start rep=$rep sha=$SHA k=$CHIPS iters=$ITERS groups=${GROUPS[*]} cache=$CACHE_DIR stagger=${STAGGER}s state_in=${STATE_IN:-none} write=${WRITE_DIR:-none} host=$HOST"
+  log "start rep=$rep sha=$SHA k=$CHIPS iters=$ITERS groups=${CHIP_GROUPS[*]} cache=$CACHE_DIR stagger=${STAGGER}s state_in=${STATE_IN:-none} write=${WRITE_DIR:-none} host=$HOST"
 
   sample_hwmon "$RDIR/clk.tsv" "$ALL_CHIPS" &
   SP=$!
@@ -174,7 +179,7 @@ for rep in $(seq 1 "$REPS"); do
 
   t0=$(date +%s.%N)
   pids=()
-  for g in "${GROUPS[@]}"; do
+  for g in "${CHIP_GROUPS[@]}"; do
     (
       s=$(date +%s.%N)
       wargs=()
@@ -211,7 +216,7 @@ for rep in $(seq 1 "$REPS"); do
   bwall="$("$PYTHON_BIN" -c "import time; print(f'{time.time()-float($t0):.1f}')")"
   log "batch wall=${bwall}s"
 
-  "$PYTHON_BIN" - "$RDIR" "$ALL_CHIPS" "$PSU" "${#GROUPS[@]}" >> "$SUM" <<'PY'
+  "$PYTHON_BIN" - "$RDIR" "$ALL_CHIPS" "$PSU" "${#CHIP_GROUPS[@]}" >> "$SUM" <<'PY'
 import datetime as dt, glob, hashlib, json, os, statistics as st, sys
 rdir, chips_csv, psu_on, ng = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 n = len(chips_csv.split(","))
