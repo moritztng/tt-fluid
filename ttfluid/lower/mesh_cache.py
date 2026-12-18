@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from ttfluid.lower import cache as lcache
+from ttfluid.resident import program
 from ttfluid.solver import ops, simple, turbulence
 
 FULL_ROWS = ("slot_dself",)   # solver/ell.py vectors kept for every row (linearUpwind and cellLimited read them)
@@ -29,7 +30,8 @@ def polymesh_digest(case):
 @contextmanager
 def cached(cache):
     """simple.Mesh, turbulence.WallDistance and the host operators' ELL layout (ops.Ell) served from `cache` while inside."""
-    Mesh, WallDistance, Ell = simple.Mesh, turbulence.WallDistance, ops.Ell
+    Mesh, WallDistance, Ell, amg_setup = simple.Mesh, turbulence.WallDistance, ops.Ell, program.amg_setup
+    amg_src = lcache.source_digest(["ttfluid.resident.amg", "ttfluid.resident.program"])
     src = lcache.source_digest(SOURCE)
 
     def mesh(case):
@@ -67,8 +69,18 @@ def cached(cache):
         vars(e).update(cache.get("ell", k, build), mesh=m)
         return e
 
-    simple.Mesh, turbulence.WallDistance, ops.Ell = mesh, wall_distance, ell
+    def amg(o, owner, log=print, kind="pairwise", shape=None, chip_cores=None, depth=None):
+        """The pressure multigrid's levels, keyed on everything program.amg_setup reads: the face graph (cnbr, which
+        slots are internal), its |Sf| deltaCoeffs weights (the mesh's alone), the cores' partition and the shape."""
+        e = o.e
+        k = dict(inputs=[lcache.array_digest(np.ascontiguousarray(x)) for x in (o.cnbr, e.internal, e.magSf, e.dc, owner)],
+                 kind=kind, shape=shape, chip_cores=chip_cores, depth=depth, source=amg_src)
+        levels = cache.get("amg", k, lambda: amg_setup(o, owner, log, kind, shape, chip_cores, depth))
+        log(f"amg: levels {[e.nCells] + [L.nc for L in levels]} (mesh cache)")
+        return levels
+
+    simple.Mesh, turbulence.WallDistance, ops.Ell, program.amg_setup = mesh, wall_distance, ell, amg
     try:
         yield
     finally:
-        simple.Mesh, turbulence.WallDistance, ops.Ell = Mesh, WallDistance, Ell
+        simple.Mesh, turbulence.WallDistance, ops.Ell, program.amg_setup = Mesh, WallDistance, Ell, amg_setup
