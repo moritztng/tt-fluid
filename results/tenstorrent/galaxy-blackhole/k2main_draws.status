@@ -1,0 +1,96 @@
+# k2main_draws: 8 perturbed potentialFoam starts x 2 chip pairs across trays (p and p+8) on c305a9f, pooled with k2main_0-1.hist.json (9 draws total).
+# host Equinix DC16-2-BG-0102-u13-35, 2026-12-18. Re-grade locally:
+#   python3 bench/cdgrade.py --run results/tenstorrent/galaxy-blackhole/k2main_0-1.hist.json:0 --pool results/tenstorrent/galaxy-blackhole/k2main_d{1..8}.hist.json:0 --draws
+# 2026-12-18T02:21:31Z STEP4 k2pf_draws wall=340.9s
+# STEP4_CLK busy=10114 min=1343 max=1350 below1300=0
+# 2026-12-18T02:21:31Z STEP4_POOL cross_tray_same=8/8 | pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d8_p7.hist.json:0: window 201-799, Cd +1.5 counts, tracks to 0.52 POOLED GRADE: PASS  Cd -7.7 +- 4.6 counts (Cl +1.9) against a band of 12.5 on 5391 iterations of 9 runs; a bias of 18 counts fails 9 times in 10 | sigma from the run means 2.4, from the model 3.0 
+## perturb
+state keys: U(8662309, 3):float32 U.side1+1(2100, 3):float32 U.inlet(420, 3):float32 U.outlet(420, 3):float32 U.lowerWall(27357, 3):float32 U.upperWall(1000, 3):float32 U.motorBike_frt-fairing:001%1+66(1158479, 3):float32 p(8662309,):float32 p.side1+1(2100,):float32 p.inlet(420,):float32 p.outlet(420,):float32 p.lowerWall(27357,):float32 p.upperWall(1000,):float32 p.motorBike_frt-fairing:001%1+66(1158479,):float32 k(8662309,):float32 k.side1+1(2100,):float32 k.inlet(420,):float32 k.outlet(420,):float32 k.lowerWall(27357,):float32 k.upperWall(1000,):float32 k.motorBike_frt-fairing:001%1+66(1158479,):float32 omega(8662309,):float32 omega.side1+1(2100,):float32 omega.inlet(420,):float32 omega.outlet(420,):float32 omega.lowerWall(27357,):float32 omega.upperWall(1000,):float32 omega.motorBike_frt-fairing:001%1+66(1158479,):float32 nut(8662309,):float32 nut.side1+1(2100,):float32 nut.inlet(420,):float32 nut.outlet(420,):float32 nut.lowerWall(27357,):float32 nut.upperWall(1000,):float32 nut.motorBike_frt-fairing:001%1+66(1158479,):float32 phi(8662309, 21):float32 ell_order():<U3
+perturbed: ['U', 'U.side1+1', 'U.inlet', 'U.outlet', 'U.lowerWall', 'U.upperWall', 'U.motorBike_frt-fairing:001%1+66']
+d1 U: changed 25986927 of 25986927
+d1 U.side1+1: changed 4945 of 6300
+d1 U.inlet: changed 420 of 1260
+d1 U.outlet: changed 1260 of 1260
+d1 U.lowerWall: changed 27357 of 82071
+d1 U.upperWall: changed 2710 of 3000
+d1 U.motorBike_frt-fairing:001%1+66: changed 0 of 3475437
+d2 U: changed 25986927 of 25986927
+d2 U.side1+1: changed 4945 of 6300
+d2 U.inlet: changed 420 of 1260
+d2 U.outlet: changed 1260 of 1260
+d2 U.lowerWall: changed 27357 of 82071
+d2 U.upperWall: changed 2710 of 3000
+d2 U.motorBike_frt-fairing:001%1+66: changed 0 of 3475437
+d3 U: changed 25986927 of 25986927
+d3 U.side1+1: changed 4945 of 6300
+d3 U.inlet: changed 420 of 1260
+d3 U.outlet: changed 1260 of 1260
+d3 U.lowerWall: changed 27357 of 82071
+d3 U.upperWall: changed 2710 of 3000
+d3 U.motorBike_frt-fairing:001%1+66: changed 0 of 3475437
+d4 U: changed 25986927 of 25986927
+d4 U.side1+1: changed 4945 of 6300
+d4 U.inlet: changed 420 of 1260
+d4 U.outlet: changed 1260 of 1260
+d4 U.lowerWall: changed 27357 of 82071
+d4 U.upperWall: changed 2710 of 3000
+d4 U.motorBike_frt-fairing:001%1+66: changed 0 of 3475437
+d5 U: changed 25986927 of 25986927
+d5 U.side1+1: changed 4945 of 6300
+d5 U.inlet: changed 420 of 1260
+d5 U.outlet: changed 1260 of 1260
+d5 U.lowerWall: changed 27357 of 82071
+d5 U.upperWall: changed 2710 of 3000
+d5 U.motorBike_frt-fairing:001%1+66: changed 0 of 3475437
+d6 U: changed 25986927 of 25986927
+d6 U.side1+1: changed 4945 of 6300
+d6 U.inlet: changed 420 of 1260
+d6 U.outlet: changed 1260 of 1260
+d6 U.lowerWall: changed 27357 of 82071
+d6 U.upperWall: changed 2710 of 3000
+d6 U.motorBike_frt-fairing:001%1+66: changed 0 of 3475437
+d7 U: changed 25986927 of 25986927
+d7 U.side1+1: changed 4945 of 6300
+d7 U.inlet: changed 420 of 1260
+d7 U.outlet: changed 1260 of 1260
+d7 U.lowerWall: changed 27357 of 82071
+d7 U.upperWall: changed 2710 of 3000
+d7 U.motorBike_frt-fairing:001%1+66: changed 0 of 3475437
+d8 U: changed 25986927 of 25986927
+d8 U.side1+1: changed 4945 of 6300
+d8 U.inlet: changed 420 of 1260
+d8 U.outlet: changed 1260 of 1260
+d8 U.lowerWall: changed 27357 of 82071
+d8 U.upperWall: changed 2710 of 3000
+d8 U.motorBike_frt-fairing:001%1+66: changed 0 of 3475437
+## draws.log (all 16 pairs, 8/8 cross-tray pairs bit-identical)
+2026-12-18T02:21:25Z d5_p4 pair=8,9 rc=0 wall=334.5s state=5f441ce7f58a405a
+2026-12-18T02:21:26Z d6_p13 pair=26,27 rc=0 wall=335.9s state=0f325563eb9617de
+2026-12-18T02:21:27Z d4_p3 pair=6,7 rc=0 wall=336.6s state=0ce0ee2827c5a828
+2026-12-18T02:21:28Z d1_p8 pair=16,17 rc=0 wall=337.4s state=bd0185a684b1a5b6
+2026-12-18T02:21:29Z d5_p12 pair=24,25 rc=0 wall=338.5s state=5f441ce7f58a405a
+2026-12-18T02:21:29Z d8_p7 pair=14,15 rc=0 wall=338.5s state=8be5622d3d1405cb
+2026-12-18T02:21:30Z d2_p9 pair=18,19 rc=0 wall=340.0s state=8a72575df058604f
+2026-12-18T02:21:30Z d4_p11 pair=22,23 rc=0 wall=340.0s state=0ce0ee2827c5a828
+2026-12-18T02:21:30Z d7_p6 pair=12,13 rc=0 wall=340.1s state=b42cea953b99b964
+2026-12-18T02:21:30Z d7_p14 pair=28,29 rc=0 wall=340.1s state=b42cea953b99b964
+2026-12-18T02:21:31Z d1_p0 pair=0,1 rc=0 wall=340.1s state=bd0185a684b1a5b6
+2026-12-18T02:21:31Z d6_p5 pair=10,11 rc=0 wall=340.3s state=0f325563eb9617de
+2026-12-18T02:21:31Z d2_p1 pair=2,3 rc=0 wall=340.5s state=8a72575df058604f
+2026-12-18T02:21:31Z d3_p10 pair=20,21 rc=0 wall=340.7s state=cfbb2d26fa61efa3
+2026-12-18T02:21:31Z d3_p2 pair=4,5 rc=0 wall=340.8s state=cfbb2d26fa61efa3
+2026-12-18T02:21:31Z d8_p15 pair=30,31 rc=0 wall=340.9s state=8be5622d3d1405cb
+## pool.grade
+window 201-799 (599 its), reference OpenFOAM its 501-3372
+Cd 0.42171 +- 8.2 counts (own batch error 8.9) | OpenFOAM 0.42226 +- 3.5 | diff -5.6 counts, same its +0.6 | band 17.8 inside
+Cl 0.07721 +- 7.4 counts (own batch error 7.3) | OpenFOAM 0.07714 +- 3.5 | diff +0.7 counts, same its +6.3 | band 16.3 inside
+GRADE: PASS  Cd -5.6 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9 times in 10
+pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d1_p0.hist.json:0: window 201-799, Cd -12.5 counts, tracks to 0.56
+pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d2_p1.hist.json:0: window 201-799, Cd -2.2 counts, a draw, 3.05 counts away by iteration 5
+pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d3_p2.hist.json:0: window 201-799, Cd -11.5 counts, a draw, 1.16 counts away by iteration 5
+pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d4_p3.hist.json:0: window 201-799, Cd -11.7 counts, a draw, 1.26 counts away by iteration 5
+pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d5_p4.hist.json:0: window 201-799, Cd -21.9 counts, tracks to 0.59
+pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d6_p5.hist.json:0: window 201-799, Cd -2.5 counts, tracks to 0.77
+pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d7_p6.hist.json:0: window 201-799, Cd -3.4 counts, a draw, 1.40 counts away by iteration 5
+pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d8_p7.hist.json:0: window 201-799, Cd +1.5 counts, tracks to 0.52
+POOLED GRADE: PASS  Cd -7.7 +- 4.6 counts (Cl +1.9) against a band of 12.5 on 5391 iterations of 9 runs; a bias of 18 counts fails 9 times in 10 | sigma from the run means 2.4, from the model 3.0

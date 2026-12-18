@@ -1,0 +1,13 @@
+window 201-799 (599 its), reference OpenFOAM its 501-3372
+Cd 0.42171 +- 8.2 counts (own batch error 8.9) | OpenFOAM 0.42226 +- 3.5 | diff -5.6 counts, same its +0.6 | band 17.8 inside
+Cl 0.07721 +- 7.4 counts (own batch error 7.3) | OpenFOAM 0.07714 +- 3.5 | diff +0.7 counts, same its +6.3 | band 16.3 inside
+GRADE: PASS  Cd -5.6 counts against a band of 17.8 on 201-799; a bias of 29 counts fails 9 times in 10
+pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d1_p0.hist.json:0: window 201-799, Cd -12.5 counts, tracks to 0.56
+pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d2_p1.hist.json:0: window 201-799, Cd -2.2 counts, a draw, 3.05 counts away by iteration 5
+pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d3_p2.hist.json:0: window 201-799, Cd -11.5 counts, a draw, 1.16 counts away by iteration 5
+pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d4_p3.hist.json:0: window 201-799, Cd -11.7 counts, a draw, 1.26 counts away by iteration 5
+pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d5_p4.hist.json:0: window 201-799, Cd -21.9 counts, tracks to 0.59
+pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d6_p5.hist.json:0: window 201-799, Cd -2.5 counts, tracks to 0.77
+pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d7_p6.hist.json:0: window 201-799, Cd -3.4 counts, a draw, 1.40 counts away by iteration 5
+pooled with /home/ttuser/flx3/galaxy/runs/k2pf_draws_1218T0152/d8_p7.hist.json:0: window 201-799, Cd +1.5 counts, tracks to 0.52
+POOLED GRADE: PASS  Cd -7.7 +- 4.6 counts (Cl +1.9) against a band of 12.5 on 5391 iterations of 9 runs; a bias of 18 counts fails 9 times in 10 | sigma from the run means 2.4, from the model 3.0
