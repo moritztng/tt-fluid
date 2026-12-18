@@ -1947,6 +1947,8 @@ class EllMatrix:
     def H(self):
         x = self.psi.internal
         av = self.bdiag_av()
+        cached_offx = getattr(self, "_solved_offx", None)
+        self._solved_offx = None
         comps = getattr(self.psi, "_active_comps", None)
         if x.ndim > 1 and hasattr(x, "space") and comps is not None and len(comps) < 3:
             out_c = []
@@ -1955,14 +1957,14 @@ class EllMatrix:
                     out_c.append(0.0)
                     continue
                 xc = x[:, c]
-                hc = (av - self.bdiag_c(c)) * xc - self.offx(xc) + self.source[:, c] + self._rs(self.bsrc[..., c])
+                hc = (av - self.bdiag_c(c)) * xc - (cached_offx[c] if (cached_offx is not None and c in cached_offx) else self.offx(xc)) + self.source[:, c] + self._rs(self.bsrc[..., c])
                 out_c.append(hc / self.e.V)
             return np.stack(out_c, 1)
         if x.ndim == 1:
             h = (av - self.bdiag_c(0)) * x
         else:
             h = np.stack([(av - self.bdiag_c(c)) * x[:, c] for c in range(x.shape[1])], 1)
-        h = h - self.offx(x) + self.source + self._rs(self.bsrc)
+        h = h - (np.stack([cached_offx[c] for c in range(x.shape[1])], 1) if (cached_offx is not None and x.ndim > 1 and len(cached_offx) == x.shape[1]) else self.offx(x)) + self.source + self._rs(self.bsrc)
         h = h / _b(self.e.V, h)
         if x.ndim > 1:
             h[:, ~self.ops.mesh.solutionD] = 0
@@ -2004,6 +2006,7 @@ class EllMatrix:
         self._diag_sum = None
 
     def solve(self, controls, symmetric=False, elliptic=False):
+        self._solved_offx = None
         psi = self.psi
         x = psi.internal
         bsrc = self.source + self._rs(self.bsrc)
@@ -2027,9 +2030,13 @@ class EllMatrix:
                 As.append(_EllOp(diag, offc(c), self.ops.cnbr, self.ops.rowsum, self.ops.rowdot))
                 xcs.append(x[:, c].copy())
                 bs.append(bsrc[:, c])
-            perfs = km(As, xcs, bs, controls)
+            want_nx = getattr(km, "_supports_out_nx", False) and not self.e.rot
+            out_nx = [] if want_nx else None
+            perfs = km(As, xcs, bs, controls, out_nx=out_nx) if want_nx else km(As, xcs, bs, controls)
             for c, xc in zip(comps, xcs):
                 x[:, c] = xc
+            if want_nx and len(out_nx) == len(comps):
+                self._solved_offx = dict(zip(comps, out_nx))
         else:
             perfs = []
             for c in comps:
