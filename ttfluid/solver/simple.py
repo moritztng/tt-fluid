@@ -364,7 +364,10 @@ class SimpleFoam:
             u_comps = getattr(U, "_active_comps", None)
             T = nuc[:, None, None] * _dev2T(gU, u_comps)
             Tb = {k: nub[k][:, None, None] * _dev2T(v, u_comps) for k, v in gUb.items()}
-            add_source(UEqn, ops.V[:, None] * ops.surface_integrate(ops.flux_tensor(T, Tb, comps=u_comps)))   # - fvc::div(nuEff dev2(T(grad U)))
+            if hasattr(ops, "div_tensor") and hasattr(T, "space"):
+                add_source(UEqn, ops.div_tensor(T, Tb, comps=u_comps))
+            else:
+                add_source(UEqn, ops.V[:, None] * ops.surface_integrate(ops.flux_tensor(T, Tb, comps=u_comps)))   # - fvc::div(nuEff dev2(T(grad U)))
         if self.porous is not None:                                        # == fvOptions(U): Cd . U in the zones
             diag, off, speed = self.porous
             Ui = U.internal
