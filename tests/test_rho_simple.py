@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ttfluid.solver import forces, rho_simple
+from ttfluid.solver import forces, rho_simple, thermo
 from ttfluid.solver.foamio import read_field
 from ttfluid.solver.pimple import open_case
 
@@ -16,6 +16,8 @@ BAR = 1e-9
 
 
 def _step(arm=None, monkeypatch=None):
+    if arm == "RR":       # the common 8314 J/(kmol K) in place of OpenFOAM's RR: a thermo.py gas-constant slip
+        monkeypatch.setattr(thermo, "RR", 8314.0)
     s = open_case(CASE, backend="ell", log=lambda *a, **k: None)
     assert isinstance(s, rho_simple.RhoSimpleFoam)
     # A continuing OpenFOAM run keeps nut's patch values of the last correctNut. A restart recomputes them from a
@@ -47,7 +49,7 @@ def test_one_iteration_matches_openfoam():
     assert max(err.values()) < BAR, err
 
 
-@pytest.mark.parametrize("arm,field,least", [("Prt", "e", 1e-5), ("work", "e", 1e-3)])
+@pytest.mark.parametrize("arm,field,least", [("Prt", "e", 1e-5), ("work", "e", 1e-3), ("RR", "e", 1e-5)])
 def test_a_wrong_energy_equation_fails_the_bar(monkeypatch, arm, field, least):
     err = _step(arm, monkeypatch)
     assert err[field] > least, err
