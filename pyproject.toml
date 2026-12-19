@@ -7,7 +7,7 @@ name = "tt-fluid"
 version = "0.1.0"
 description = "OpenFOAM finite-volume CFD solvers (steady/transient RANS, LES/DDES, VOF interFoam, compressible, buoyant heat transfer) on Tenstorrent chips"
 readme = "README.md"
-license = "MIT"
+license = "GPL-3.0-or-later"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 authors = [{ name = "Moritz Thüning", email = "moritz.thuening@gmail.com" }]
 requires-python = ">=3.10"
