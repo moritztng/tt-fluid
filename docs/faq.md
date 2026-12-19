@@ -1,8 +1,9 @@
 # FAQ
 
 **Is this OpenFOAM?**
-No. tt-fluid is an independent implementation of simpleFoam's algorithm and discretisation, written in Python (numpy)
-for the reference and compiled to Tenstorrent kernels for the run. It reads and writes OpenFOAM case directories and is
+No. tt-fluid reimplements simpleFoam's algorithm and discretisation in Python (numpy) for the reference and compiles
+it to Tenstorrent kernels for the run. A few functions are translated from OpenFOAM's source and keep its copyright
+(see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)). It reads and writes OpenFOAM case directories and is
 tested against OpenFOAM v2412 results, so OpenFOAM stays your mesher and post-processor. OpenFOAM is a trademark of
 OpenCFD Ltd; this project is not affiliated with or endorsed by OpenCFD.
 
