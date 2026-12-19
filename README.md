@@ -162,6 +162,11 @@ device emulator on one and two chips. CI runs on Python 3.10 and 3.12 with `ruff
 
 If you use tt-fluid, please cite it using the metadata in [CITATION.cff](CITATION.cff).
 
+## Related work
+
+[OpenFOAM-TT](https://github.com/daisytuner/OpenFOAM-TT) by Daisytuner is an earlier project running OpenFOAM on Tenstorrent
+hardware.
+
 ## Acknowledgements
 
 TT-Fluid builds on OpenFOAM and its community: the solvers it reimplements, the tutorial cases and the reference
