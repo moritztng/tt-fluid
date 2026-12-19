@@ -297,6 +297,8 @@ class IrregularMultiDirectional(WaveModel):
         return np.where((frac > 0)[:, None], frac[:, None] * Uf * tc, 0.0)
 
 
+# _elliptic_ke and _jacobi are translated from OpenFOAM v2412 Elliptic.H (GPL-3.0-or-later, Copyright (C) IH-Cantabria
+# and OpenCFD Ltd), modified in 2026 for TT-Fluid; see THIRD_PARTY_NOTICES.md.
 def _elliptic_ke(m):
     """Complete elliptic integrals K(m), E(m) by OpenFOAM's arithmetic-geometric mean loop (Elliptic.H)."""
     a, g, aux, tot = 1.0, np.sqrt(1 - m), 1.0, 2 - m
@@ -452,6 +454,8 @@ class Grimshaw(Solitary):
         return u, w
 
 
+# McCowan._mn and McCowan.eta are translated from OpenFOAM v2412 McCowanWaveModel.C (GPL-3.0-or-later, Copyright (C)
+# IH-Cantabria and OpenCFD Ltd), modified in 2026 for TT-Fluid; see THIRD_PARTY_NOTICES.md.
 class McCowan(Solitary):
     """McCowan's solitary wave. OpenFOAM finds m and the level by Newton iterations it stops at a residual of 1e-5,
     so the numbers are those of its iteration count, not of the converged roots: the same loops here."""

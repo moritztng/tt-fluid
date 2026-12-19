@@ -1,6 +1,8 @@
 """nutUBlendedWallFunction against a line-by-line float64 transcription of OpenFOAM v2412's calcUTau and calcNut
 (nutUBlendedWallFunctionFvPatchScalarField.C): the loop leaves after the step whose error falls under 0.001, so that
 step's average is taken; a face with uTau 0 never starts."""
+# openfoam() is translated from OpenFOAM v2412 nutUBlendedWallFunctionFvPatchScalarField.C (GPL-3.0-or-later,
+# Copyright (C) 2016-2022 OpenCFD Ltd), modified in 2026 for TT-Fluid; see THIRD_PARTY_NOTICES.md.
 import math
 from types import SimpleNamespace
 

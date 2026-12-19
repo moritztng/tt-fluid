@@ -498,6 +498,8 @@ extern "C" void wall_mesh_wave_f64(
     }
 }
 
+// Wall-distance geometry translated from OpenFOAM v2412 triangleI.H, face.C and faceIntersection.C (GPL-3.0-or-later,
+// Copyright (C) OpenFOAM Foundation and OpenCFD Ltd), modified in 2026 for TT-Fluid; see THIRD_PARTY_NOTICES.md.
 static inline double _tri_nearest_dist_scalar(
     const double* a, const double* b, const double* c, const double* p
 ) {

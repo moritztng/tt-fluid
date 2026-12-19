@@ -39,6 +39,8 @@ class LevelledFixedValue(FixedValue):
     evaluate = update_coeffs
 
 
+# Translated from OpenFOAM v2412 interfaceProperties.C and alphaContactAngleTwoPhaseFvPatchScalarField.C
+# (GPL-3.0-or-later, Copyright (C) OpenFOAM Foundation and OpenCFD Ltd), modified in 2026 for TT-Fluid; see THIRD_PARTY_NOTICES.md.
 class ContactAngle(FixedGradient):
     """constantAlphaContactAngle: a wall the interface meets at theta0 degrees. InterFoam.mixture turns the interface
     normal on the wall to that angle and sets the gradient from it; `limit` keeps the wall value in [0, 1]."""
@@ -79,6 +81,8 @@ van_leer = fvm.van_leer
 ALPHAR = {"linear": None, "vanLeer": fvm.van_leer, "interfaceCompression": fvm.interface_compression}
 
 
+# mules_limit and mules_limit_ell are translated from OpenFOAM v2412 CMULESTemplates.C and MULESTemplates.C
+# (GPL-3.0-or-later, Copyright (C) OpenFOAM Foundation and OpenCFD Ltd), modified in 2026 for TT-Fluid; see THIRD_PARTY_NOTICES.md.
 def mules_limit(mesh, rDeltaT, psi, phi_b, corr, n_iter, psi_max=1.0, psi_min=0.0, old=None, out=0.0):
     """MULES::limiterCorr with rho 1 and no sources: lambda per face (internal, {patch}) such that adding
     lambda * corr to the bounded flux keeps psi between the extrema of each cell's neighbours, clipped to

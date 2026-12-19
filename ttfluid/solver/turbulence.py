@@ -204,6 +204,8 @@ REGISTRY = {"omegaWallFunction": OmegaWallFunction, "epsilonWallFunction": Epsil
 
 
 # ---- geometry helpers (exact transcriptions) ------------------------------------------------------------------------
+# Translated from OpenFOAM v2412 triangleI.H, face.C and faceIntersection.C (GPL-3.0-or-later, Copyright (C) OpenFOAM
+# Foundation and OpenCFD Ltd), modified in 2026 for TT-Fluid; see THIRD_PARTY_NOTICES.md.
 
 def _tdot(a, b):
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
