@@ -25,7 +25,7 @@ License
 
     You should have received a copy of the GNU General Public License
     along with OpenFOAM.  If not, see <http://www.gnu.org/licenses/>.
-    A copy is in LICENSES/GPL-3.0.txt at the root of this repository.
+    A copy is in LICENSE at the root of this repository.
 
 Modification (2026)
     Drop-in replacement for Foam::bound(volScalarField&, const dimensionedScalar&)
