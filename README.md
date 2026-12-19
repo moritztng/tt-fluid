@@ -1,7 +1,7 @@
 # TT-Fluid
 
 [![CI](https://github.com/moritztng/tt-fluid/actions/workflows/ci.yml/badge.svg)](https://github.com/moritztng/tt-fluid/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
 **TT-Fluid runs OpenFOAM finite-volume CFD solvers directly on Tenstorrent chips.** Point it at a standard OpenFOAM case
 directory: it reads `application` from `system/controlDict`, executes every iteration or time step on the device
@@ -171,8 +171,8 @@ for tt-metal and ttnn.
 
 ## License
 
-MIT ([LICENSE](LICENSE)). The OpenFOAM tutorial cases, case dictionaries and reference results under `cases/` and
-`tests/data/` come from OpenFOAM (OpenCFD Ltd) and stay GPL-3.0-or-later; see
+GPL-3.0-or-later ([LICENSE](LICENSE)). The OpenFOAM tutorial cases, case dictionaries and reference results under `cases/` and
+`tests/data/` come from OpenFOAM (OpenCFD Ltd, GPL-3.0-or-later); see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for every third-party file and its license. OpenFOAM is a registered
 trademark of OpenCFD Ltd; this project is not affiliated with or endorsed by OpenCFD. Development history before v0.1.0 lives in a private repository; this repository starts from a
 curated snapshot.

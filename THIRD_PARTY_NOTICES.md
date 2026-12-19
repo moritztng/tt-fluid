@@ -1,7 +1,7 @@
 # Third-party notices and credits
 
-TT-Fluid's own code is MIT licensed ([LICENSE](LICENSE)). The files below come from other projects and keep their
-original licenses. The MIT license does not apply to them.
+TT-Fluid is licensed under GPL-3.0-or-later ([LICENSE](LICENSE)). The files below come from other projects and keep
+their original licenses and copyright holders.
 
 ## OpenFOAM (GPL-3.0-or-later, copyright OpenCFD Ltd)
 
