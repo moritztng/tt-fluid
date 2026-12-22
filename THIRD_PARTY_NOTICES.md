@@ -58,7 +58,8 @@ These files come from or are derived from OpenFOAM:
 - `bench/nvidia/boundfix/boundFix.C`: derived from OpenFOAM's `bound.C`.
 - `bench/nvidia/fvSolution.spuma.*`: OpenFOAM case dictionaries for the SPUMA GPU runs.
 
-OpenFOAM is a registered trademark of OpenCFD Ltd. TT-Fluid is not affiliated with or endorsed by OpenCFD Ltd or the
+This offering is not approved or endorsed by OpenCFD Limited, producer and distributor of the OpenFOAM software via
+www.openfoam.com, and owner of the OPENFOAM and OpenCFD trade marks. It is also not affiliated with or endorsed by the
 OpenFOAM Foundation.
 
 ## Benchmark cases

@@ -4,8 +4,9 @@
 No. tt-fluid reimplements simpleFoam's algorithm and discretisation in Python (numpy) for the reference and compiles
 it to Tenstorrent kernels for the run. A few functions are translated from OpenFOAM's source and keep its copyright
 (see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)). It reads and writes OpenFOAM case directories and is
-tested against OpenFOAM v2412 results, so OpenFOAM stays your mesher and post-processor. OpenFOAM is a trademark of
-OpenCFD Ltd; this project is not affiliated with or endorsed by OpenCFD.
+tested against OpenFOAM v2412 results, so OpenFOAM stays your mesher and post-processor. This offering is not approved
+or endorsed by OpenCFD Limited, producer and distributor of the OpenFOAM software via www.openfoam.com, and owner of the
+OPENFOAM and OpenCFD trade marks. It is also not affiliated with or endorsed by the OpenFOAM Foundation.
 
 **Which solvers and models are supported?**
 Steady incompressible SIMPLE/SIMPLEC (`simpleFoam`) on the device, with `kOmegaSST`, `kEpsilon`, `realizableKE`,

@@ -179,6 +179,7 @@ for tt-metal and ttnn.
 GPL-3.0-or-later ([LICENSE](LICENSE)). The OpenFOAM tutorial cases, case dictionaries and reference results under `cases/` and
 `tests/data/` come from OpenFOAM (OpenCFD Ltd, GPL-3.0-or-later), and a few solver functions are translated from
 OpenFOAM's source and keep its copyright; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for every third-party
-file and function and its license. OpenFOAM is a registered
-trademark of OpenCFD Ltd; this project is not affiliated with or endorsed by OpenCFD. Development history before v0.1.0 lives in a private repository; this repository starts from a
-curated snapshot.
+file and function and its license. This offering is not approved or endorsed by OpenCFD Limited, producer and
+distributor of the OpenFOAM software via www.openfoam.com, and owner of the OPENFOAM and OpenCFD trade marks. It is
+also not affiliated with or endorsed by the OpenFOAM Foundation. Development history before v0.1.0 lives in a private
+repository; this repository starts from a curated snapshot.
