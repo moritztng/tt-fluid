@@ -4,6 +4,11 @@ Copyright (c) 2026 Moritz Thüning (legal entity confirmation pending transfer)
 This software is licensed under the GNU General Public License v3.0 or later
 (GPL-3.0-or-later); see LICENSE at the root of this repository.
 
+Runtime boundary: TT-Fluid calls Tenstorrent's ttnn / tt-metal libraries
+(Apache-2.0, Copyright Tenstorrent Inc.) as external runtime dependencies; no
+tt-metal or ttnn source code is vendored in this repository. Apache-2.0 is
+compatible with GPL-3.0-or-later.
+
 See THIRD_PARTY_NOTICES.md for the full list of upstream OpenFOAM v2412 files,
 translated functions, benchmark cases (HPC_motorbike, occDrivAer), and optional
 runtime dependencies.
