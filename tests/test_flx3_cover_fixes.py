@@ -84,7 +84,11 @@ def test_run_mesh_source_guards_from_images_and_t1_tabstream():
 def test_pyproject_packages_all_device_kernels_and_headers():
     """Every file under ttfluid/device/kernels/ (including .h headers like vm_gather.h) is covered by package-data."""
     import fnmatch
-    import tomllib
+
+    try:
+        import tomllib
+    except ModuleNotFoundError:   # Python 3.10: pytest itself depends on tomli there
+        import tomli as tomllib
 
     cfg = tomllib.loads((REPO / "pyproject.toml").read_text())
     patterns = cfg["tool"]["setuptools"]["package-data"]["ttfluid.device"]

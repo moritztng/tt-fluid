@@ -22,14 +22,13 @@ The lowered program (MIR) is a list of
 Registers are IR register numbers plus temporaries; after allocation they are arena tile numbers (`phys`).
 """
 import bisect
-import hashlib
 import os
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from .analysis import PURE, live_outs, liveness
+from .analysis import PURE
 from . import krylov
 from .trace import SCALAR, Space
 

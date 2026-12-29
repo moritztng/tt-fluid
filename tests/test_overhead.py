@@ -12,7 +12,6 @@ import pytest
 
 from ttfluid.lower import cache as lower_cache
 from ttfluid.lower import image as img_mod
-from ttfluid.lower import image_dev
 from ttfluid.solver import foamio
 from ttfluid.solver.simple import SimpleFoam
 

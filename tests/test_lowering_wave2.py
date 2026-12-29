@@ -5,7 +5,7 @@ import numpy as np
 from ttfluid.lower.spmd import spmd_tracer
 from ttfluid.resident.trace import SCALAR, Space, T, Tracer
 from ttfluid.solver.ell import Ell
-from ttfluid.solver.mesh import Mesh, _dot, _mag, cell_geometry
+from ttfluid.solver.mesh import Mesh, _dot, cell_geometry
 
 ROOT = Path(__file__).resolve().parents[1]
 

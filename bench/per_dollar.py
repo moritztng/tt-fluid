@@ -19,6 +19,7 @@ rating and the Galaxy the top of its rated 8-10 kW average, not measurements. NV
 import argparse
 import glob
 import json
+import math
 import re
 from pathlib import Path
 
@@ -44,7 +45,7 @@ def cell(tsv, tag):
 
 def mean(xs):
     xs = [float(x) for x in xs]
-    return sum(xs) / len(xs)
+    return math.fsum(xs) / len(xs)
 
 
 def cell_wall(tsv, tag):
@@ -60,7 +61,7 @@ def busy_board_kw(pattern):
             p = [x.strip() for x in line.split(",")]
             if int(next(x for x in p if x.endswith("%")).rstrip(" %")) > 0:
                 w.append(float(next(x for x in p if x.endswith(" W"))[:-2]))
-    return sum(w) / len(w) / 1e3
+    return math.fsum(w) / len(w) / 1e3
 
 
 def process_wall(log):
@@ -71,14 +72,14 @@ def batch_wall(d, tags):
     """Mean batch wall of the Galaxy batches `tags`: first launch to last exit, as their driver logged each."""
     w = [float(re.search(rf"batch {t} done: \d+ cases, batch wall ([\d.]+) s", (d / f"{t}.status").read_text()).group(1))
          for t in tags]
-    return sum(w) / len(w)
+    return math.fsum(w) / len(w)
 
 
 def galaxy_batches(d):
     """Mean batch wall of the three k2main batches of the Galaxy motorbike run (`k2main.status`)."""
     w = [float(x) for x in re.findall(r"batch wall=([\d.]+)s", (d / "k2main.status").read_text())]
     assert len(w) == 3, w
-    return sum(w) / len(w)
+    return math.fsum(w) / len(w)
 
 
 def systems(r):
@@ -102,7 +103,7 @@ def systems(r):
 
     return [
         dict(name="Tenstorrent QuietBox 2 (2x p300c, 4 Blackhole chips)", capex=9_999, kw=1.30, cases=1,
-             s_batch=sum(process_wall(qb / f"qb2a_{h}_A.log") for h in ("H1", "H2")) / 2,
+             s_batch=math.fsum(process_wall(qb / f"qb2a_{h}_A.log") for h in ("H1", "H2")) / 2,
              how="measured: one case on one board, the other board idle, whole box charged, mean of 2 runs",
              price="Tenstorrent store, host included"),
         dict(name="Tenstorrent Blackhole Galaxy (32 Blackhole chips)", capex=160_000, kw=10.0, cases=16,
@@ -250,7 +251,7 @@ def pitzdaily(r):
              how=f"measured on an EPYC 9354P: {n} serial cases at once, one per pinned hardware thread, fastest of 5",
              price="CDW, HPE DL325 Gen11 P94953-005 plus a 1 TB NVMe"),
         dict(name="Tenstorrent Blackhole Galaxy (32 Blackhole chips)", capex=160_000, kw=10.0, cases=b[0][0],
-             s_batch=sum(x for _, x in b) / len(b),
+             s_batch=math.fsum(x for _, x in b) / len(b),
              how=f"measured: {b[0][0] // 32} cases on every chip, first launch to last exit, mean of {len(b)} batches",
              price="Tenstorrent list price (starting at)"),
     ]
